@@ -1,6 +1,6 @@
 import { browserUi } from './lib/browserUi'
 import { useUiLanguage } from '../../lib/i18n'
-import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { Box, Button, Typography } from '@mui/material'
 import type { BrowserRendererBridge, BrowserTabSnapshot } from '../../../../shared/browserTypes'
 import { workspacePanelText } from '../../layout'
@@ -133,7 +133,7 @@ export interface BrowserPanelProps {
   headerActions?: ReactNode
 }
 
-export default function BrowserPanel(props: BrowserPanelProps): React.JSX.Element {
+const BrowserPanel = memo(function BrowserPanel(props: BrowserPanelProps): React.JSX.Element {
   useUiLanguage()
   const workspace = useBrowserWorkspace(props.bridge, props.activePhiSessionId)
   const currentSnapshot =
@@ -263,4 +263,6 @@ export default function BrowserPanel(props: BrowserPanelProps): React.JSX.Elemen
       </Box>
     </Box>
   )
-}
+})
+
+export default BrowserPanel

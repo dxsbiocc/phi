@@ -574,7 +574,7 @@ test('Home composer shares file drop target, @ file menu, file reference cards, 
   )
   assert.match(
     appSource,
-    /onPickInputFiles=\{activeProjectLocation\?\.kind === 'ssh' \? undefined : onPickInputFiles\}/
+    /onPickInputFiles=\{\s*activeProjectLocation\?\.kind === 'ssh' \? undefined : onPickInputFiles\s*\}/
   )
   assert.match(appSource, /onListInputDirectory=\{onListChatInputDirectory\}/)
 })

@@ -384,7 +384,7 @@ test('terminal panel renders through its workbench slot with the slot header act
 
 test('workspace session tabs do not stack stale file previews under chat', () => {
   const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
-  const chatWorkspaceStart = appSource.indexOf('const chatWorkspaceContent = (')
+  const chatWorkspaceStart = appSource.indexOf('const chatWorkspaceContent =')
   const activeAnalysisViewStart = appSource.indexOf(
     'const activeAnalysisView =',
     chatWorkspaceStart
@@ -520,7 +520,7 @@ test('collapsed-sidebar workspace titlebars keep their leading reserve with any 
   )
   assert.match(
     appSource,
-    /const chromeLayout = windowChromeLayout\(\{\s*isMac,\s*sidebarOpen: isSidebarOpen,\s*fullscreen: isWindowFullscreen\s*\}\)/
+    /const chromeLayout = (?:useMemo\(\s*\(\) =>\s*)?windowChromeLayout\(\{\s*isMac,\s*sidebarOpen: isSidebarOpen,\s*fullscreen: isWindowFullscreen\s*\}\)/
   )
   const viewSource = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/features/workspace/WorkspaceView.tsx'),

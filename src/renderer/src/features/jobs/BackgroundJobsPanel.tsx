@@ -6,7 +6,7 @@ import { formatUserFacingError } from '../../lib/userFacingError'
 import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
 import { Box, Tooltip, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 
 import { PhiIcons } from '../../icons'
 import { workspacePanelText } from '../../layout'
@@ -255,18 +255,7 @@ function LiveBackgroundJobDetail(
   return <BackgroundJobDetail {...props} nowMs={nowMs} />
 }
 
-export function BackgroundJobsPanel({
-  currentSessionPath,
-  onOpenSession,
-  onOpenAgentJobSession,
-  onOpenWrapper,
-  requestedConnectorJobId,
-  onRequestedConnectorJobHandled,
-  requestedJobKey,
-  onRequestedJobHandled,
-  onOpenSetupAgent,
-  onOpenSetupTerminal
-}: {
+type BackgroundJobsPanelProps = {
   currentSessionPath?: string | null
   onOpenSession: (path: string) => void
   onOpenAgentJobSession?: (job: BackgroundAgentJob) => void
@@ -278,7 +267,20 @@ export function BackgroundJobsPanel({
   onRequestedJobHandled?: (key: string) => void
   onOpenSetupAgent?: (prompt: string) => void
   onOpenSetupTerminal?: (command: string) => void
-}): React.JSX.Element {
+}
+
+export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
+  currentSessionPath,
+  onOpenSession,
+  onOpenAgentJobSession,
+  onOpenWrapper,
+  requestedConnectorJobId,
+  onRequestedConnectorJobHandled,
+  requestedJobKey,
+  onRequestedJobHandled,
+  onOpenSetupAgent,
+  onOpenSetupTerminal
+}: BackgroundJobsPanelProps): React.JSX.Element {
   useUiLanguage()
   const { data, jobs, loaded, error, refresh, setError } = useBackgroundJobsListData()
   const {
@@ -599,4 +601,4 @@ export function BackgroundJobsPanel({
       )}
     </Box>
   )
-}
+})

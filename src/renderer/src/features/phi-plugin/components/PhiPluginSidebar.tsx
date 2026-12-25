@@ -16,6 +16,7 @@ import {
 } from '../lib/phiPluginSidebar'
 import { phiPluginSourceCategoryLabels, type PhiPluginSourceCategory } from '../lib/phiPlugins'
 import { DiscoverButton } from '../../../components/DiscoverButton'
+import { preloadPhiPluginCatalogDialog } from '../../../lib/app-shell/sidePanelPreload'
 
 export type PhiPluginSidebarProps = {
   plugins: readonly PhiPluginDisplayItem[]
@@ -70,7 +71,13 @@ export function PhiPluginSidebar({
       onQueryChange={setQuery}
       searchPlaceholder={pluginCopy.searchPlugins}
       summary={pluginCopy.installedCount(plugins.length)}
-      action={<DiscoverButton expanded={catalogOpen} onClick={onOpenCatalog} />}
+      action={
+        <DiscoverButton
+          expanded={catalogOpen}
+          onPreload={preloadPhiPluginCatalogDialog}
+          onClick={onOpenCatalog}
+        />
+      }
     >
       <List disablePadding sx={{ flex: 1, minHeight: 0, overflowY: 'auto', py: 1 }}>
         {loading && plugins.length === 0 ? (

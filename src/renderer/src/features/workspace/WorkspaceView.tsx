@@ -57,6 +57,14 @@ export type WorkspaceViewContent = {
   empty: ReactNode
 }
 
+function activeSlotContent(mode: WorkspaceViewMode, content: WorkspaceViewContent): ReactNode {
+  if (mode === 'analysis') return content.analysis
+  if (mode === 'chat-empty') return content.empty
+  if (mode === 'chat') return content.chat
+  if (mode === 'tabs') return content.tabs
+  return content.filePreview
+}
+
 function resolveTitlebarTransition(transparentOverlay: boolean, bleedTransition?: string): string {
   if (transparentOverlay && bleedTransition === 'none') return 'none'
   const base = `padding-left ${MOTION_PANEL_LAYOUT_MS}ms ${MOTION_EASE_OUT}`
@@ -305,14 +313,16 @@ export const WorkspaceView = memo(
     prev.bleedTransition === next.bleedTransition &&
     prev.chromeLayout === next.chromeLayout &&
     prev.mode === next.mode &&
-    prev.workspaceTitle === next.workspaceTitle &&
     prev.showTitlebar === next.showTitlebar &&
-    prev.hideTitle === next.hideTitle &&
-    prev.titlebarTrailing === next.titlebarTrailing &&
-    prev.resourceStrip === next.resourceStrip &&
-    prev.content === next.content &&
-    prev.fileStrip.tabs === next.fileStrip.tabs &&
-    prev.fileStrip.activeId === next.fileStrip.activeId &&
-    prev.fileStrip.onSelect === next.fileStrip.onSelect &&
-    prev.fileStrip.onClose === next.fileStrip.onClose
+    (!next.showTitlebar ||
+      (prev.workspaceTitle === next.workspaceTitle &&
+        prev.hideTitle === next.hideTitle &&
+        prev.titlebarTrailing === next.titlebarTrailing)) &&
+    (next.mode !== 'tabs' || prev.resourceStrip === next.resourceStrip) &&
+    (next.mode !== 'file-preview' ||
+      (prev.fileStrip.tabs === next.fileStrip.tabs &&
+        prev.fileStrip.activeId === next.fileStrip.activeId &&
+        prev.fileStrip.onSelect === next.fileStrip.onSelect &&
+        prev.fileStrip.onClose === next.fileStrip.onClose)) &&
+    activeSlotContent(prev.mode, prev.content) === activeSlotContent(next.mode, next.content)
 )

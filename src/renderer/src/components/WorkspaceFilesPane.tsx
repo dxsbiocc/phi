@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Box, Typography } from '@mui/material'
 import { PhiIcons } from '../icons'
 import { useUiLanguage } from '../lib/i18n'
@@ -10,7 +11,7 @@ import { ProjectFileTree } from '../features/file-preview/components/ProjectFile
 
 const DirectoryTreeIcon = PhiIcons.entity.directoryTree
 
-export function WorkspaceFilesPane({
+export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
   rootPath,
   activePath,
   treeRevision,
@@ -36,6 +37,7 @@ export function WorkspaceFilesPane({
   onListDirectory?: (path: string) => Promise<DirectoryListing>
 }): React.JSX.Element {
   useUiLanguage()
+
   if (!rootPath || !onOpenFile || !onListDirectory) {
     return (
       <Box
@@ -69,6 +71,7 @@ export function WorkspaceFilesPane({
         key={`${rootPath}:${treeRevision}`}
         rootPath={rootPath}
         activePath={activePath ?? rootPath}
+        cacheRevision={treeRevision}
         remoteConnectionUnavailable={remoteConnectionUnavailable}
         onOpenFile={onOpenFile}
         onSelectDirectory={onSelectDirectory}
@@ -79,4 +82,4 @@ export function WorkspaceFilesPane({
       />
     </Box>
   )
-}
+})

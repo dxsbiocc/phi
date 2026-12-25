@@ -285,6 +285,21 @@ export function useAnalysisNotebookRuntime({
   const analysisNotebookOpenRequestRef = useRef(0)
   const analysisKernelsRequestRef = useRef(0)
   const analysisJupyterRequestRef = useRef(0)
+  const inFlightNotebooksRefreshRef = useRef<{
+    cwd: string
+    request: number
+    promise: Promise<void>
+  } | null>(null)
+  const inFlightKernelsRefreshRef = useRef<{
+    cwd: string
+    request: number
+    promise: Promise<void>
+  } | null>(null)
+  const inFlightJupyterStatusRefreshRef = useRef<{
+    cwd: string
+    request: number
+    promise: Promise<void>
+  } | null>(null)
   const jupyterCellStartInFlightRef = useRef(false)
   const analysisJupyterRuntimeRequestRef = useRef(0)
   const analysisNotebookSessionRequestRef = useRef(0)
@@ -347,31 +362,43 @@ export function useAnalysisNotebookRuntime({
     return cwd || null
   }, [getActiveCwd])
 
-  const refreshAnalysisNotebooks = useCallback(async (): Promise<void> => {
-    const request = ++analysisNotebooksRequestRef.current
+  const refreshAnalysisNotebooks = useCallback((): Promise<void> => {
     const cwd = getActiveCwd()
+    const inFlight = inFlightNotebooksRefreshRef.current
+    if (inFlight && inFlight.cwd === cwd) {
+      return inFlight.promise
+    }
+    const request = ++analysisNotebooksRequestRef.current
     setIsLoadingAnalysisNotebooks(true)
     setAnalysisNotebookError(null)
-    try {
-      const registry = await rendererApi.listAnalysisNotebooks(cwd)
-      if (request !== analysisNotebooksRequestRef.current || cwd !== getActiveCwd()) return
-      notebookRegistryCwdRef.current = cwd
-      scopeCwdRef.current ??= cwd
-      setAnalysisNotebookRegistry(registry)
-    } catch (error) {
-      if (request !== analysisNotebooksRequestRef.current) return
-      setAnalysisNotebookError(formatUserFacingError(error, analysisCopy.readNotebooksFailed))
-    } finally {
-      if (request === analysisNotebooksRequestRef.current) {
-        setIsLoadingAnalysisNotebooks(false)
+    const promise = (async (): Promise<void> => {
+      try {
+        const registry = await rendererApi.listAnalysisNotebooks(cwd)
+        if (request !== analysisNotebooksRequestRef.current || cwd !== getActiveCwd()) return
+        notebookRegistryCwdRef.current = cwd
+        scopeCwdRef.current ??= cwd
+        setAnalysisNotebookRegistry(registry)
+      } catch (error) {
+        if (request !== analysisNotebooksRequestRef.current) return
+        setAnalysisNotebookError(formatUserFacingError(error, analysisCopy.readNotebooksFailed))
+      } finally {
+        if (inFlightNotebooksRefreshRef.current?.request === request) {
+          inFlightNotebooksRefreshRef.current = null
+        }
+        if (request === analysisNotebooksRequestRef.current) {
+          setIsLoadingAnalysisNotebooks(false)
+        }
       }
-    }
+    })()
+    inFlightNotebooksRefreshRef.current = { cwd, request, promise }
+    return promise
   }, [getActiveCwd, rendererApi])
 
   const onInitializeProjectAnalysis = useCallback(
     async (cwd: string): Promise<void> => {
       try {
         await rendererApi.initializeProjectAnalysis(cwd)
+        inFlightNotebooksRefreshRef.current = null
         await refreshAnalysisNotebooks()
       } catch (error) {
         setAnalysisNotebookError(
@@ -589,6 +616,7 @@ export function useAnalysisNotebookRuntime({
             .syncAnalysisNotebookDraft(cwd, next.path, next.document, next.savedRevision)
             .catch(() => {})
         }
+        inFlightNotebooksRefreshRef.current = null
         void refreshAnalysisNotebooks()
         return saved
       } catch (error) {
@@ -673,6 +701,7 @@ export function useAnalysisNotebookRuntime({
         const file = await rendererApi.createAnalysisNotebook(cwd)
         setActiveAnalysisNotebook(file)
         void refreshAnalysisNotebookSessionStatus(file)
+        inFlightNotebooksRefreshRef.current = null
         await refreshAnalysisNotebooks()
       } catch (error) {
         setAnalysisNotebookContentError(
@@ -707,6 +736,7 @@ export function useAnalysisNotebookRuntime({
           setExecutingAnalysisCellId(null)
           setAnalysisCellExecutionError(null)
         }
+        inFlightNotebooksRefreshRef.current = null
         await refreshAnalysisNotebooks()
         showSnackbar(analysisCopy.deletedNamed(file.relativePath), 'success')
       } catch (error) {
@@ -725,58 +755,82 @@ export function useAnalysisNotebookRuntime({
     ]
   )
 
-  const refreshAnalysisKernels = useCallback(async (): Promise<void> => {
-    const request = ++analysisKernelsRequestRef.current
+  const refreshAnalysisKernels = useCallback((): Promise<void> => {
     const cwd = getActiveCwd()
+    const inFlight = inFlightKernelsRefreshRef.current
+    if (inFlight && inFlight.cwd === cwd) {
+      return inFlight.promise
+    }
+    const request = ++analysisKernelsRequestRef.current
     setIsLoadingAnalysisKernels(true)
     setAnalysisKernelError(null)
-    try {
-      const listAnalysisKernels = requireRendererApiMethod(
-        rendererApi,
-        'listAnalysisKernels',
-        analysisCopy.kernelApiUnavailable
-      )
-      const diagnostics = await listAnalysisKernels(cwd)
-      if (request !== analysisKernelsRequestRef.current || cwd !== getActiveCwd()) return
-      setAnalysisKernelDiagnostics(diagnostics)
-    } catch (error) {
-      if (request !== analysisKernelsRequestRef.current) return
-      setAnalysisKernelError(formatUserFacingError(error, analysisCopy.checkKernelsFailed))
-    } finally {
-      if (request === analysisKernelsRequestRef.current) {
-        setIsLoadingAnalysisKernels(false)
+    const promise = (async (): Promise<void> => {
+      try {
+        const listAnalysisKernels = requireRendererApiMethod(
+          rendererApi,
+          'listAnalysisKernels',
+          analysisCopy.kernelApiUnavailable
+        )
+        const diagnostics = await listAnalysisKernels(cwd)
+        if (request !== analysisKernelsRequestRef.current || cwd !== getActiveCwd()) return
+        setAnalysisKernelDiagnostics(diagnostics)
+      } catch (error) {
+        if (request !== analysisKernelsRequestRef.current) return
+        setAnalysisKernelError(formatUserFacingError(error, analysisCopy.checkKernelsFailed))
+      } finally {
+        if (inFlightKernelsRefreshRef.current?.request === request) {
+          inFlightKernelsRefreshRef.current = null
+        }
+        if (request === analysisKernelsRequestRef.current) {
+          setIsLoadingAnalysisKernels(false)
+        }
       }
-    }
+    })()
+    inFlightKernelsRefreshRef.current = { cwd, request, promise }
+    return promise
   }, [getActiveCwd, rendererApi])
 
-  const refreshAnalysisJupyterStatus = useCallback(async (): Promise<void> => {
-    const request = ++analysisJupyterRequestRef.current
+  const refreshAnalysisJupyterStatus = useCallback((): Promise<void> => {
     const cwd = getActiveCwd()
     if (!cwd) {
+      inFlightJupyterStatusRefreshRef.current = null
+      analysisJupyterRequestRef.current += 1
       setAnalysisJupyterStatus(null)
       setAnalysisJupyterError(null)
       setAnalysisJupyterErrorStatus(null)
-      return
+      return Promise.resolve()
     }
-
+    const inFlight = inFlightJupyterStatusRefreshRef.current
+    if (inFlight && inFlight.cwd === cwd) {
+      return inFlight.promise
+    }
+    const request = ++analysisJupyterRequestRef.current
     setAnalysisJupyterError(null)
     setAnalysisJupyterErrorStatus(null)
-    try {
-      const getAnalysisJupyterStatus = requireRendererApiMethod(
-        rendererApi,
-        'getAnalysisJupyterStatus',
-        analysisCopy.jupyterApiUnavailable
-      )
-      const status = await getAnalysisJupyterStatus(cwd)
-      if (request !== analysisJupyterRequestRef.current || cwd !== getActiveCwd()) return
-      setAnalysisJupyterStatus(status)
-      if (jupyterServerIsReady(status)) setPendingJupyterCellStart(null)
-    } catch (error) {
-      if (request !== analysisJupyterRequestRef.current) return
-      setAnalysisJupyterError(formatUserFacingError(error, analysisCopy.jupyterStatusFailed))
-      setAnalysisJupyterErrorStatus(null)
-      setAnalysisJupyterStatus(null)
-    }
+    const promise = (async (): Promise<void> => {
+      try {
+        const getAnalysisJupyterStatus = requireRendererApiMethod(
+          rendererApi,
+          'getAnalysisJupyterStatus',
+          analysisCopy.jupyterApiUnavailable
+        )
+        const status = await getAnalysisJupyterStatus(cwd)
+        if (request !== analysisJupyterRequestRef.current || cwd !== getActiveCwd()) return
+        setAnalysisJupyterStatus(status)
+        if (jupyterServerIsReady(status)) setPendingJupyterCellStart(null)
+      } catch (error) {
+        if (request !== analysisJupyterRequestRef.current) return
+        setAnalysisJupyterError(formatUserFacingError(error, analysisCopy.jupyterStatusFailed))
+        setAnalysisJupyterErrorStatus(null)
+        setAnalysisJupyterStatus(null)
+      } finally {
+        if (inFlightJupyterStatusRefreshRef.current?.request === request) {
+          inFlightJupyterStatusRefreshRef.current = null
+        }
+      }
+    })()
+    inFlightJupyterStatusRefreshRef.current = { cwd, request, promise }
+    return promise
   }, [getActiveCwd, rendererApi])
 
   const onJumpToAnalysisNotebookCell = useCallback(
@@ -859,6 +913,8 @@ export function useAnalysisNotebookRuntime({
 
   const onStartAnalysisJupyter = useCallback(
     async (cwd: string): Promise<void> => {
+      inFlightJupyterStatusRefreshRef.current = null
+      inFlightKernelsRefreshRef.current = null
       const request = ++analysisJupyterRequestRef.current
       setIsStartingAnalysisJupyter(true)
       setAnalysisJupyterError(null)
@@ -915,6 +971,8 @@ export function useAnalysisNotebookRuntime({
 
   const onStopAnalysisJupyter = useCallback(
     async (cwd: string, options: { abandonUnconfirmed?: boolean } = {}): Promise<void> => {
+      inFlightJupyterStatusRefreshRef.current = null
+      inFlightKernelsRefreshRef.current = null
       const request = ++analysisJupyterRequestRef.current
       setIsStartingAnalysisJupyter(true)
       setAnalysisJupyterError(null)
@@ -1357,6 +1415,9 @@ export function useAnalysisNotebookRuntime({
   )
 
   const resetAnalysisJupyterRuntimeForCwdChange = useCallback((): void => {
+    inFlightNotebooksRefreshRef.current = null
+    inFlightKernelsRefreshRef.current = null
+    inFlightJupyterStatusRefreshRef.current = null
     notebookScopeEpochRef.current += 1
     analysisNotebookOpenRequestRef.current += 1
     notebookRefreshRequestRef.current += 1
@@ -1456,6 +1517,7 @@ export function useAnalysisNotebookRuntime({
         })
       }
       void refreshAnalysisNotebookSessionStatus(next)
+      inFlightNotebooksRefreshRef.current = null
       void refreshAnalysisNotebooks()
     },
     [
@@ -1480,6 +1542,7 @@ export function useAnalysisNotebookRuntime({
       )
         return
 
+      inFlightNotebooksRefreshRef.current = null
       void refreshAnalysisNotebooks()
       const current =
         analysisNotebookFileCacheRef.current.get(change.path) ??

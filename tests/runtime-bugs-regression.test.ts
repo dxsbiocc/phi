@@ -216,11 +216,18 @@ test('Bug 5: UserInteractionPanel custom input uses placeholder without floating
   assert.match(html, /min-height:48px/)
   assert.doesNotMatch(html, /<label[^>]*>自定义答案<\/label>/)
 
-  const source = readFileSync(
-    join(process.cwd(), 'src/renderer/src/components/UserInteractionPanel.tsx'),
+  const stepperSource = readFileSync(
+    join(
+      process.cwd(),
+      'src/renderer/src/features/chat/components/QuestionStepperInteractionCard.tsx'
+    ),
     'utf-8'
   )
-  assert.match(source, /const hasCustomAnswer = customValue\.trim\(\)\.length > 0/)
-  assert.match(source, /!hasCustomAnswer &&/)
-  assert.match(source, /const hadCustom = Boolean\(trimmedOrUndefined/)
+  const modelSource = readFileSync(
+    join(process.cwd(), 'src/renderer/src/features/chat/lib/questionStepperModel.ts'),
+    'utf-8'
+  )
+  assert.match(stepperSource, /hasCustomAnswer:\s*customValue\.trim\(\)\.length > 0/)
+  assert.match(stepperSource, /!hasCustomAnswer &&/)
+  assert.match(modelSource, /const hadCustom = Boolean\(trimmedStepperTextOrUndefined/)
 })

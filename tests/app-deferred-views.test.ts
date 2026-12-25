@@ -10,6 +10,10 @@ import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 import { appCopy } from '../src/renderer/src/lib/appCopy'
 
 const appSource = readFileSync(resolve('src/renderer/src/App.tsx'), 'utf8')
+const preloadSource = readFileSync(
+  resolve('src/renderer/src/lib/app-shell/sidePanelPreload.ts'),
+  'utf8'
+)
 const require = createRequire(import.meta.url)
 const viewModules = {
   ChatView: './features/chat/ChatView',
@@ -55,6 +59,25 @@ function viewFallbacks(): Partial<Record<ViewName, string>> {
 
 setUiLanguage('zh-CN')
 
+function loadSidePanelPreloadModule(
+  customRequire: (name: string) => unknown
+): Record<string, unknown> {
+  const code = ts.transpileModule(preloadSource, {
+    fileName: 'sidePanelPreload.ts',
+    compilerOptions: {
+      module: ts.ModuleKind.CommonJS,
+      target: ts.ScriptTarget.ES2022,
+      jsx: ts.JsxEmit.ReactJSX
+    }
+  }).outputText
+  const exports: Record<string, unknown> = {}
+  new Function('require', 'exports', code)((spec: string) => {
+    const normalized = spec.startsWith('../../') ? `./${spec.slice(6)}` : spec
+    return customRequire(normalized)
+  }, exports)
+  return exports
+}
+
 function loadAppModule(): {
   views: Record<ViewName, ComponentType<{ marker: string }>>
   fallbacks: Partial<Record<ViewName, ReactNode>>
@@ -79,9 +102,14 @@ function loadAppModule(): {
     startupViews?: Record<ViewName, ComponentType<{ marker: string }>>
     startupFallbacks?: Partial<Record<ViewName, ReactNode>>
   } = {}
-  new Function('require', 'exports', code)((name: string) => {
+  let preloadExports: Record<string, unknown> | null = null
+  const customRequire = (name: string): unknown => {
     if (name === 'react' || name === 'react/jsx-runtime' || name === '@mui/material') {
       return require(name)
+    }
+    if (name === './lib/app-shell/sidePanelPreload') {
+      preloadExports ??= loadSidePanelPreloadModule(customRequire)
+      return preloadExports
     }
     const viewName = (Object.keys(viewModules) as ViewName[]).find(
       (view) => viewModules[view] === name
@@ -96,7 +124,8 @@ function loadAppModule(): {
     if (name === './lib/appCopy') return { appCopy }
     if (name === './lib/windowChromeLayout') return { WINDOW_TITLEBAR_HEIGHT: 44 }
     return {}
-  }, exports)
+  }
+  new Function('require', 'exports', code)(customRequire, exports)
   assert.ok(exports.startupViews)
   return {
     views: exports.startupViews,

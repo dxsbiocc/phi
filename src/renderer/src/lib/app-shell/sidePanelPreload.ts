@@ -8,15 +8,19 @@ import {
   type ReactElement,
   type ReactNode
 } from 'react'
+import { warmProjectFileTreeRoot } from '../../features/file-preview/lib/fileTreeDirectoryCache'
+import { warmSessionSearchDefaultSnapshot } from '../../features/session-search/hooks/useSessionSearchData'
+import { getRendererApi } from '../rendererApi'
+import { useSessionStore } from '../../stores/sessionStore'
 import type { WorkspaceSidePanelMode } from '../workspaceSidePanelMode'
 import type { WorkspaceSidebarMode } from '../workspaceSidebar'
 import { preloadWorkspaceSidebarMode } from './lazyWorkspaceSidebars'
 
 /**
- * Memoized dynamic-import loaders, synchronous component cache, and intent/idle
- * preloading for the right-side workspace panel shell, its four sub-panel chunks,
- * high-frequency dialogs (SessionSearchPanel, SettingsDialog, NewProjectDialog),
- * primary views (ChatView, FilePreviewPanel, AnalysisView), and resource detail views.
+ * Memoized dynamic-import loaders, synchronous component cache, closed-dialog
+ * fast-bail guards, and intent/idle preloading for the right-side workspace panel
+ * shell, its four sub-panel chunks, all modal dialogs, primary views (ChatView,
+ * FilePreviewPanel, AnalysisView), and resource detail views.
  *
  * Caching the resolved components synchronously allows callers to render preloaded
  * surfaces directly without crossing a React.lazy / Suspense microtask boundary,
@@ -42,6 +46,16 @@ type SkillDetailModule = typeof import('../../features/skill/components/SkillDet
 type McpDetailModule = typeof import('../../features/mcp/components/McpDetailPanel')
 type WrapperDetailModule = typeof import('../../features/wrapper/WrapperView')
 type WorkspaceTitlebarModule = typeof import('../../components/app-shell/WorkspaceTitlebar')
+type PhiPluginCatalogDialogModule =
+  typeof import('../../features/phi-plugin/components/PhiPluginCatalogDialog')
+type SkillCatalogDialogModule = typeof import('../../features/skill/components/SkillCatalogDialog')
+type SessionExportDialogModule = typeof import('../../features/chat/components/SessionExportDialog')
+type ChatShellConfirmationModule =
+  typeof import('../../features/chat/components/ChatShellConfirmation')
+type AddProviderDialogModule = typeof import('../../components/AddProviderDialog')
+type OnboardingDialogModule = typeof import('../../components/OnboardingDialog')
+type EnvironmentSummaryDialogModule =
+  typeof import('../../features/environment/components/EnvironmentSummaryDialog')
 
 type WorkspaceSidePanelComponent = WorkspaceSidePanelModule['WorkspaceSidePanel']
 type MessagesPanelComponent = MessagesPanelModule['MessagesPanel']
@@ -63,6 +77,13 @@ type McpDetailComponent = McpDetailModule['McpDetailPanel']
 type WrapperDetailComponent = WrapperDetailModule['WrapperDetail']
 type WorkspaceFileHeaderComponent = WorkspaceTitlebarModule['WorkspaceFileHeader']
 type WorkspaceResourceHeaderComponent = WorkspaceTitlebarModule['WorkspaceResourceHeader']
+type PhiPluginCatalogDialogComponent = PhiPluginCatalogDialogModule['PhiPluginCatalogDialog']
+type SkillCatalogDialogComponent = SkillCatalogDialogModule['SkillCatalogDialog']
+type SessionExportDialogComponent = SessionExportDialogModule['SessionExportDialog']
+type ChatShellConfirmationComponent = ChatShellConfirmationModule['ChatShellConfirmation']
+type AddProviderDialogComponent = AddProviderDialogModule['default']
+type OnboardingDialogComponent = OnboardingDialogModule['default']
+type EnvironmentSummaryDialogComponent = EnvironmentSummaryDialogModule['EnvironmentSummaryDialog']
 
 let workspaceSidePanelPromise: Promise<{ default: WorkspaceSidePanelComponent }> | null = null
 let messagesPanelPromise: Promise<{ default: MessagesPanelComponent }> | null = null
@@ -87,6 +108,16 @@ let workspaceTitlebarModulePromise: Promise<WorkspaceTitlebarModule> | null = nu
 let workspaceFileHeaderPromise: Promise<{ default: WorkspaceFileHeaderComponent }> | null = null
 let workspaceResourceHeaderPromise: Promise<{ default: WorkspaceResourceHeaderComponent }> | null =
   null
+let phiPluginCatalogDialogPromise: Promise<{ default: PhiPluginCatalogDialogComponent }> | null =
+  null
+let skillCatalogDialogPromise: Promise<{ default: SkillCatalogDialogComponent }> | null = null
+let sessionExportDialogPromise: Promise<{ default: SessionExportDialogComponent }> | null = null
+let chatShellConfirmationPromise: Promise<{ default: ChatShellConfirmationComponent }> | null = null
+let addProviderDialogPromise: Promise<AddProviderDialogModule> | null = null
+let onboardingDialogPromise: Promise<OnboardingDialogModule> | null = null
+let environmentSummaryDialogPromise: Promise<{
+  default: EnvironmentSummaryDialogComponent
+}> | null = null
 
 let loadedWorkspaceSidePanel: WorkspaceSidePanelComponent | null = null
 let loadedMessagesPanel: MessagesPanelComponent | null = null
@@ -108,6 +139,13 @@ let loadedMcpDetail: McpDetailComponent | null = null
 let loadedWrapperDetail: WrapperDetailComponent | null = null
 let loadedWorkspaceFileHeader: WorkspaceFileHeaderComponent | null = null
 let loadedWorkspaceResourceHeader: WorkspaceResourceHeaderComponent | null = null
+let loadedPhiPluginCatalogDialog: PhiPluginCatalogDialogComponent | null = null
+let loadedSkillCatalogDialog: SkillCatalogDialogComponent | null = null
+let loadedSessionExportDialog: SessionExportDialogComponent | null = null
+let loadedChatShellConfirmation: ChatShellConfirmationComponent | null = null
+let loadedAddProviderDialog: AddProviderDialogComponent | null = null
+let loadedOnboardingDialog: OnboardingDialogComponent | null = null
+let loadedEnvironmentSummaryDialog: EnvironmentSummaryDialogComponent | null = null
 
 function loadWorkspaceSidePanel(): Promise<{ default: WorkspaceSidePanelComponent }> {
   if (!workspaceSidePanelPromise) {
@@ -327,20 +365,146 @@ function loadWrapperDetail(): Promise<{ default: WrapperDetailComponent }> {
   return wrapperDetailPromise
 }
 
+function loadPhiPluginCatalogDialog(): Promise<{ default: PhiPluginCatalogDialogComponent }> {
+  if (!phiPluginCatalogDialogPromise) {
+    phiPluginCatalogDialogPromise =
+      import('../../features/phi-plugin/components/PhiPluginCatalogDialog').then((module) => {
+        loadedPhiPluginCatalogDialog = module.PhiPluginCatalogDialog
+        return { default: module.PhiPluginCatalogDialog }
+      })
+  }
+  return phiPluginCatalogDialogPromise
+}
+
+function loadSkillCatalogDialog(): Promise<{ default: SkillCatalogDialogComponent }> {
+  if (!skillCatalogDialogPromise) {
+    skillCatalogDialogPromise = import('../../features/skill/components/SkillCatalogDialog').then(
+      (module) => {
+        loadedSkillCatalogDialog = module.SkillCatalogDialog
+        return { default: module.SkillCatalogDialog }
+      }
+    )
+  }
+  return skillCatalogDialogPromise
+}
+
+function loadSessionExportDialog(): Promise<{ default: SessionExportDialogComponent }> {
+  if (!sessionExportDialogPromise) {
+    sessionExportDialogPromise = import('../../features/chat/components/SessionExportDialog').then(
+      (module) => {
+        loadedSessionExportDialog = module.SessionExportDialog
+        return { default: module.SessionExportDialog }
+      }
+    )
+  }
+  return sessionExportDialogPromise
+}
+
+function loadChatShellConfirmation(): Promise<{ default: ChatShellConfirmationComponent }> {
+  if (!chatShellConfirmationPromise) {
+    chatShellConfirmationPromise =
+      import('../../features/chat/components/ChatShellConfirmation').then((module) => {
+        loadedChatShellConfirmation = module.ChatShellConfirmation
+        return { default: module.ChatShellConfirmation }
+      })
+  }
+  return chatShellConfirmationPromise
+}
+
+function loadAddProviderDialog(): Promise<AddProviderDialogModule> {
+  if (!addProviderDialogPromise) {
+    addProviderDialogPromise = import('../../components/AddProviderDialog').then((module) => {
+      loadedAddProviderDialog = module.default
+      return module
+    })
+  }
+  return addProviderDialogPromise
+}
+
+function loadOnboardingDialog(): Promise<OnboardingDialogModule> {
+  if (!onboardingDialogPromise) {
+    onboardingDialogPromise = import('../../components/OnboardingDialog').then((module) => {
+      loadedOnboardingDialog = module.default
+      return module
+    })
+  }
+  return onboardingDialogPromise
+}
+
+function loadEnvironmentSummaryDialog(): Promise<{ default: EnvironmentSummaryDialogComponent }> {
+  if (!environmentSummaryDialogPromise) {
+    environmentSummaryDialogPromise =
+      import('../../features/environment/components/EnvironmentSummaryDialog').then((module) => {
+        loadedEnvironmentSummaryDialog = module.EnvironmentSummaryDialog
+        return { default: module.EnvironmentSummaryDialog }
+      })
+  }
+  return environmentSummaryDialogPromise
+}
+
+function shallowEqualRecord(prev: Record<string, unknown>, next: Record<string, unknown>): boolean {
+  const prevKeys = Object.keys(prev)
+  const nextKeys = Object.keys(next)
+  if (prevKeys.length !== nextKeys.length) return false
+  for (let i = 0; i < prevKeys.length; i += 1) {
+    const key = prevKeys[i]
+    if (!Object.prototype.hasOwnProperty.call(next, key) || !Object.is(prev[key], next[key])) {
+      return false
+    }
+  }
+  return true
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 function createPreloadedPanel<C extends ComponentType<any>>(
   getLoaded: () => C | null,
   loader: () => Promise<{ default: C }>,
-  fallback: ReactNode = null
+  options?: {
+    fallback?: ReactNode
+    wrapSuspense?: boolean
+    arePropsEqual?: (
+      prevProps: Readonly<ComponentProps<C>>,
+      nextProps: Readonly<ComponentProps<C>>
+    ) => boolean
+  }
 ): C {
   const LazyComponent = lazy(loader)
-  return memo(function PreloadedPanel(props: ComponentProps<C>): ReactElement {
+  const wrapSuspense = options?.wrapSuspense ?? true
+  const fallback = options?.fallback ?? null
+  return memo<ComponentProps<C>>(function PreloadedPanel(props: ComponentProps<C>): ReactElement {
     const Loaded = getLoaded()
     if (Loaded) {
       return createElement(Loaded, props)
     }
-    return createElement(Suspense, { fallback }, createElement(LazyComponent, props))
-  }) as unknown as C
+    const lazyElement = createElement(LazyComponent, props)
+    return wrapSuspense ? createElement(Suspense, { fallback }, lazyElement) : lazyElement
+  }, options?.arePropsEqual) as unknown as C
+}
+
+/**
+ * Retained modal dialogs stay mounted after their first open (`useMountOnFirstOpen`)
+ * so subsequent opens pay 0ms mount cost. While `prev.open === false && next.open === false`,
+ * background App shell updates (streaming run state, session lists, theme/immersive flags)
+ * do not need to reconcile the hidden dialog subtree; when `next.open` flips to `true`,
+ * the dialog renders immediately with all fresh props.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function createPreloadedDialog<C extends ComponentType<any>>(
+  getLoaded: () => C | null,
+  loader: () => Promise<{ default: C }>,
+  fallback: ReactNode = null
+): C {
+  return createPreloadedPanel(getLoaded, loader, {
+    fallback,
+    arePropsEqual: (prev, next) => {
+      const prevRecord = prev as Record<string, unknown>
+      const nextRecord = next as Record<string, unknown>
+      if (prevRecord.open === false && nextRecord.open === false) {
+        return true
+      }
+      return shallowEqualRecord(prevRecord, nextRecord)
+    }
+  })
 }
 
 export const PreloadedWorkspaceSidePanel = createPreloadedPanel(
@@ -363,16 +527,18 @@ export const PreloadedBrowserPanel = createPreloadedPanel(
   () => loadedBrowserPanel,
   loadBrowserPanel
 )
-export const PreloadedSessionSearchPanel = createPreloadedPanel(
+export const PreloadedSessionSearchPanel = createPreloadedDialog(
   () => loadedSessionSearchPanel,
   loadSessionSearchPanel
 )
-export const PreloadedSettingsDialog = createPreloadedPanel(
+export const PreloadedSettingsDialog = createPreloadedDialog(
   () => loadedSettingsDialog,
   loadSettingsDialog
 )
-export const PreloadedChatView = createPreloadedPanel(() => loadedChatView, loadChatView)
-export const PreloadedNewProjectDialog = createPreloadedPanel(
+export const PreloadedChatView = createPreloadedPanel(() => loadedChatView, loadChatView, {
+  wrapSuspense: false
+})
+export const PreloadedNewProjectDialog = createPreloadedDialog(
   () => loadedNewProjectDialog,
   loadNewProjectDialog
 )
@@ -386,7 +552,8 @@ export const PreloadedFilePreviewTitleTab = createPreloadedPanel(
 )
 export const PreloadedAnalysisView = createPreloadedPanel(
   () => loadedAnalysisView,
-  loadAnalysisView
+  loadAnalysisView,
+  { wrapSuspense: false }
 )
 export const PreloadedSessionPlanRunPanel = createPreloadedPanel(
   () => loadedSessionPlanRunPanel,
@@ -394,7 +561,8 @@ export const PreloadedSessionPlanRunPanel = createPreloadedPanel(
 )
 export const PreloadedSubagentSessionTabPanel = createPreloadedPanel(
   () => loadedSubagentSessionTabPanel,
-  loadSubagentSessionTabPanel
+  loadSubagentSessionTabPanel,
+  { wrapSuspense: false }
 )
 export const PreloadedPhiPluginsView = createPreloadedPanel(
   () => loadedPhiPluginsView,
@@ -414,13 +582,66 @@ export const PreloadedWorkspaceResourceHeader = createPreloadedPanel(
   () => loadedWorkspaceResourceHeader,
   loadWorkspaceResourceHeader
 )
+export const PreloadedPhiPluginCatalogDialog = createPreloadedDialog(
+  () => loadedPhiPluginCatalogDialog,
+  loadPhiPluginCatalogDialog
+)
+export const PreloadedSkillCatalogDialog = createPreloadedDialog(
+  () => loadedSkillCatalogDialog,
+  loadSkillCatalogDialog
+)
+export const PreloadedSessionExportDialog = createPreloadedPanel(
+  () => loadedSessionExportDialog,
+  loadSessionExportDialog
+)
+export const PreloadedChatShellConfirmation = createPreloadedPanel(
+  () => loadedChatShellConfirmation,
+  loadChatShellConfirmation
+)
+export const PreloadedAddProviderDialog = createPreloadedDialog(
+  () => loadedAddProviderDialog,
+  loadAddProviderDialog
+)
+export const PreloadedOnboardingDialog = createPreloadedDialog(
+  () => loadedOnboardingDialog,
+  loadOnboardingDialog
+)
+export const PreloadedEnvironmentSummaryDialog = createPreloadedDialog(
+  () => loadedEnvironmentSummaryDialog,
+  loadEnvironmentSummaryDialog
+)
 
 export function preloadSessionSearchPanel(): void {
   void loadSessionSearchPanel().catch(() => {})
+  warmSessionSearchDefaultSnapshot()
 }
 
 export function preloadSettingsDialog(): void {
   void loadSettingsDialog().catch(() => {})
+}
+
+export function preloadNewProjectDialog(): void {
+  void loadNewProjectDialog().catch(() => {})
+}
+
+export function preloadPhiPluginCatalogDialog(): void {
+  void loadPhiPluginCatalogDialog().catch(() => {})
+}
+
+export function preloadSkillCatalogDialog(): void {
+  void loadSkillCatalogDialog().catch(() => {})
+}
+
+export function preloadAddProviderDialog(): void {
+  void loadAddProviderDialog().catch(() => {})
+}
+
+function warmLocalWorkspaceRoot(): void {
+  const state = useSessionStore.getState()
+  if (!state.activeCwd || state.activeProjectLocation?.kind === 'ssh') return
+  const rendererApi = getRendererApi()
+  if (typeof rendererApi?.listDirectory !== 'function') return
+  warmProjectFileTreeRoot(state.activeCwd, rendererApi.listDirectory)
 }
 
 const SIDEBAR_DETAIL_LOADERS: Partial<Record<WorkspaceSidebarMode, () => Promise<unknown>>> = {
@@ -440,6 +661,9 @@ export function preloadWorkspaceSidebarWithDetail(mode: WorkspaceSidebarMode): v
   preloadWorkspaceSidebarMode(mode)
   const detailLoader = SIDEBAR_DETAIL_LOADERS[mode]
   if (detailLoader) void detailLoader().catch(() => {})
+  if (mode === 'files') warmLocalWorkspaceRoot()
+  if (mode === 'plugins') void loadPhiPluginCatalogDialog().catch(() => {})
+  if (mode === 'skills') void loadSkillCatalogDialog().catch(() => {})
 }
 
 const MODE_LOADERS: Record<WorkspaceSidePanelMode, () => Promise<unknown>> = {
@@ -524,6 +748,7 @@ export function scheduleIdleSidePanelPreload(): () => void {
       void loadMessagesPanel().catch(() => {})
       void loadBackgroundJobsPanel().catch(() => {})
       void loadSessionSearchPanel().catch(() => {})
+      warmSessionSearchDefaultSnapshot()
       void loadFilePreviewPanel().catch(() => {})
       void loadWorkspaceTitlebar().catch(() => {})
       schedulePhase(
@@ -531,13 +756,21 @@ export function scheduleIdleSidePanelPreload(): () => void {
           void loadBrowserPanel().catch(() => {})
           void loadSettingsDialog().catch(() => {})
           void loadNewProjectDialog().catch(() => {})
+          void loadAddProviderDialog().catch(() => {})
           void loadAnalysisView().catch(() => {})
           preloadWorkspaceSidebarMode('files')
+          warmLocalWorkspaceRoot()
           preloadWorkspaceSidebarMode('runtime')
           schedulePhase(
             () => {
               void loadTerminalPanel().catch(() => {})
               void loadSubagentSessionTabPanel().catch(() => {})
+              void loadPhiPluginCatalogDialog().catch(() => {})
+              void loadSkillCatalogDialog().catch(() => {})
+              void loadSessionExportDialog().catch(() => {})
+              void loadChatShellConfirmation().catch(() => {})
+              void loadOnboardingDialog().catch(() => {})
+              void loadEnvironmentSummaryDialog().catch(() => {})
               preloadWorkspaceSidebarWithDetail('plugins')
               preloadWorkspaceSidebarWithDetail('skills')
               preloadWorkspaceSidebarWithDetail('mcp')

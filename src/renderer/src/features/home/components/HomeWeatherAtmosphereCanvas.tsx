@@ -147,6 +147,11 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
       rafId = 0
       return
     }
+    if (document.documentElement.dataset.phiGenieActive === 'true') {
+      lastTs = now
+      rafId = window.requestAnimationFrame(frame)
+      return
+    }
     if (geometryDirty) {
       syncGeometry()
     }

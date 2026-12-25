@@ -8,6 +8,7 @@ import { CatalogSidebar } from '../../../components/CatalogSidebar'
 import { CatalogResourceRow } from '../../../components/CatalogResourceRow'
 import { ResourceIcon } from '../../../components/ResourceIcon'
 import { DiscoverButton } from '../../../components/DiscoverButton'
+import { preloadSkillCatalogDialog } from '../../../lib/app-shell/sidePanelPreload'
 import {
   SidebarAccordionGroup,
   SIDEBAR_GROUP_HEADER_HEIGHT
@@ -162,7 +163,12 @@ export function SkillSidebar({
       notice={notice}
       action={
         onOpenCatalog ? (
-          <DiscoverButton expanded={false} onClick={onOpenCatalog} label={resourceUi.discover} />
+          <DiscoverButton
+            expanded={false}
+            onPreload={preloadSkillCatalogDialog}
+            onClick={onOpenCatalog}
+            label={resourceUi.discover}
+          />
         ) : undefined
       }
     >

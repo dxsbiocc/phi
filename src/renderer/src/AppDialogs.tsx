@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useState } from 'react'
+import { memo, useCallback, useEffect, useState } from 'react'
 import { useMountOnFirstOpen } from './lib/useMountOnFirstOpen'
 import { Snackbar } from '@mui/material'
 import AppSnackbarCard, {
@@ -34,16 +34,13 @@ import type {
 import { snackbarAutoHideDuration } from './lib/snackbarDuration'
 
 import {
+  preloadAddProviderDialog,
+  PreloadedAddProviderDialog,
+  PreloadedEnvironmentSummaryDialog,
   PreloadedNewProjectDialog,
+  PreloadedOnboardingDialog,
   PreloadedSettingsDialog
 } from './lib/app-shell/sidePanelPreload'
-const AddProviderDialog = lazy(() => import('./components/AddProviderDialog'))
-const OnboardingDialog = lazy(() => import('./components/OnboardingDialog'))
-const EnvironmentSummaryDialog = lazy(() =>
-  import('./features/environment/components/EnvironmentSummaryDialog').then((module) => ({
-    default: module.EnvironmentSummaryDialog
-  }))
-)
 
 export type { SnackbarNotice, SnackbarSeverity } from './components/AppSnackbarCard'
 
@@ -238,6 +235,13 @@ const AppDialogs = memo(function AppDialogs({
   const onboardingMounted = useMountOnFirstOpen(showOnboarding)
   const providerMounted = useMountOnFirstOpen(isProviderDialogOpen)
   const newProjectMounted = useMountOnFirstOpen(isNewProjectDialogOpen)
+
+  useEffect(() => {
+    if (isSettingsOpen && settingsCategory === 'providers') {
+      preloadAddProviderDialog()
+    }
+  }, [isSettingsOpen, settingsCategory])
+
   const handleSettingsNotify = useCallback(
     (severity: SnackbarSeverity, message: string) => {
       onShowSnackbar(message, severity)
@@ -275,6 +279,27 @@ const AppDialogs = memo(function AppDialogs({
     setSettingsCategory('remote')
     setIsSettingsOpen(true)
   }, [setIsNewProjectDialogOpen, setIsSettingsOpen, setSettingsCategory])
+  const handleCloseEnvironmentSummary = useCallback(() => {
+    void onDismissEnvironmentSummary()
+  }, [onDismissEnvironmentSummary])
+  const handleOpenEnvironmentSettings = useCallback(() => {
+    void onDismissEnvironmentSummary()
+    setSettingsCategory('environment')
+    setIsSettingsOpen(true)
+  }, [onDismissEnvironmentSummary, setIsSettingsOpen, setSettingsCategory])
+  const handleCloseProviderDialog = useCallback(() => {
+    setEditingCustomProvider(null)
+    closeProviderDialog()
+  }, [closeProviderDialog])
+  const handleSelectProvider = useCallback(
+    (provider: { providerId: string }) => {
+      setProviderDialogProviderId(provider.providerId)
+    },
+    [setProviderDialogProviderId]
+  )
+  const handleBackToProviderList = useCallback(() => {
+    setProviderDialogProviderId(null)
+  }, [setProviderDialogProviderId])
 
   return (
     <>
@@ -337,59 +362,40 @@ const AppDialogs = memo(function AppDialogs({
       ) : null}
 
       {envSummaryMounted ? (
-        <Suspense fallback={null}>
-          <EnvironmentSummaryDialog
-            open={showEnvironmentSummary}
-            snapshot={environmentSnapshot}
-            onClose={() => {
-              void onDismissEnvironmentSummary()
-            }}
-            onOpenSettings={() => {
-              void onDismissEnvironmentSummary()
-              setSettingsCategory('environment')
-              setIsSettingsOpen(true)
-            }}
-          />
-        </Suspense>
+        <PreloadedEnvironmentSummaryDialog
+          open={showEnvironmentSummary}
+          snapshot={environmentSnapshot}
+          onClose={handleCloseEnvironmentSummary}
+          onOpenSettings={handleOpenEnvironmentSettings}
+        />
       ) : null}
 
       {onboardingMounted ? (
-        <Suspense fallback={null}>
-          <OnboardingDialog
-            open={showOnboarding}
-            onComplete={onCompleteOnboarding}
-            onSkip={onSkipOnboarding}
-          />
-        </Suspense>
+        <PreloadedOnboardingDialog
+          open={showOnboarding}
+          onComplete={onCompleteOnboarding}
+          onSkip={onSkipOnboarding}
+        />
       ) : null}
 
       {providerMounted ? (
-        <Suspense fallback={null}>
-          <AddProviderDialog
-            open={isProviderDialogOpen}
-            providers={providerStatuses}
-            initialProviderId={providerDialogProviderId}
-            editingCustomProvider={editingCustomProvider}
-            activePrompts={selectedPrompts}
-            providerHint={providerDialogProviderId ? providerHints[providerDialogProviderId] : ''}
-            isProcessing={isBusy}
-            onClose={() => {
-              setEditingCustomProvider(null)
-              closeProviderDialog()
-            }}
-            onSelectProvider={(provider) => {
-              setProviderDialogProviderId(provider.providerId)
-            }}
-            onBackToList={() => {
-              setProviderDialogProviderId(null)
-            }}
-            onSubmitApiKey={submitProviderApiKey}
-            onSaveCustomProvider={saveCustomProvider}
-            onStartOAuth={submitProviderOAuth}
-            onSubmitPrompt={onSubmitAuthPrompt}
-            onUpdatePromptValue={onUpdatePromptValue}
-          />
-        </Suspense>
+        <PreloadedAddProviderDialog
+          open={isProviderDialogOpen}
+          providers={providerStatuses}
+          initialProviderId={providerDialogProviderId}
+          editingCustomProvider={editingCustomProvider}
+          activePrompts={selectedPrompts}
+          providerHint={providerDialogProviderId ? providerHints[providerDialogProviderId] : ''}
+          isProcessing={isBusy}
+          onClose={handleCloseProviderDialog}
+          onSelectProvider={handleSelectProvider}
+          onBackToList={handleBackToProviderList}
+          onSubmitApiKey={submitProviderApiKey}
+          onSaveCustomProvider={saveCustomProvider}
+          onStartOAuth={submitProviderOAuth}
+          onSubmitPrompt={onSubmitAuthPrompt}
+          onUpdatePromptValue={onUpdatePromptValue}
+        />
       ) : null}
 
       {newProjectMounted ? (

@@ -392,10 +392,12 @@ test('browser panel and status panes render friendly empty restore and failure s
 
 test('App composes the browser feature through the narrow side-panel seam', () => {
   const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
-  assert.match(
-    appSource,
-    /(?:import BrowserPanel from |const BrowserPanel = lazy\(\(\) => import\()'\.\/features\/browser\/BrowserPanel'/
+  const preloadSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/lib/app-shell/sidePanelPreload.ts'),
+    'utf8'
   )
+  assert.match(appSource, /PreloadedBrowserPanel as BrowserPanel/)
+  assert.match(preloadSource, /import\('\.\.\/\.\.\/features\/browser\/BrowserPanel'\)/)
   assert.match(
     appSource,
     /if \(mode === 'browser'\)[\s\S]{0,500}<BrowserPanel[\s\S]{0,300}bridge=\{rendererApi\.browser\}/
@@ -404,8 +406,9 @@ test('App composes the browser feature through the narrow side-panel seam', () =
   assert.match(appSource, /activeSessionGeneration=\{activeBrowserSessionGeneration\}/)
   assert.match(
     appSource,
-    /visible=\{[\s\S]{0,300}!pendingApproval[\s\S]{0,300}!pendingUserInteraction/
+    /const browserSlotInteractiveVisible =\s*browserSlotVisible[\s\S]{0,300}!pendingApproval[\s\S]{0,300}!pendingUserInteraction/
   )
+  assert.match(appSource, /visible=\{browserSlotInteractiveVisible\}/)
   assert.equal(appSource.includes('!isWorkspaceSidebarPreviewOpen'), false)
   assert.match(appSource, /features\/browser\/hooks\/useBrowserTrustedOverlayGate/)
   assert.match(appSource, /features\/browser\/hooks\/useBrowserPanelRequests/)
@@ -454,8 +457,9 @@ test('App composes the browser feature through the narrow side-panel seam', () =
   assert.match(appSource, /setIsSettingsOpen=\{setSettingsOpenWithBrowserGate\}/)
   assert.match(
     appSource,
-    /onOpenSessionSearch=\{\(\) => setSessionSearchOpenWithBrowserGate\(true\)\}/
+    /handleOpenSessionSearch = useCallback\(\(\): void => \{\s*setSessionSearchOpenWithBrowserGate\(true\)\s*\}/
   )
+  assert.match(appSource, /onOpenSessionSearch=\{handleOpenSessionSearch\}/)
   assert.match(appSource, /openLocalTrustedOverlay\('session-export'/)
   assert.doesNotMatch(appSource, /onOpenExternal=\{[^}]+\}/)
 

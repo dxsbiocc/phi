@@ -28,7 +28,6 @@ import {
 } from './features/file-preview/lib/textFileDrafts'
 import type { NotebookViewStateStore } from './features/analysis/lib/notebookViewState'
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -231,17 +230,21 @@ import {
   SIDE_PANEL_MOTION_EASING
 } from './lib/app-shell/workspaceSidePanelMotion'
 import {
-  PreloadedAnalysisView,
+  PreloadedAnalysisView as AnalysisView,
   PreloadedBackgroundJobsPanel,
-  PreloadedBrowserPanel,
-  PreloadedChatView,
+  PreloadedBrowserPanel as BrowserPanel,
+  PreloadedChatShellConfirmation,
+  PreloadedChatView as ChatView,
   PreloadedFilePreviewPanel,
   PreloadedFilePreviewTitleTab,
   PreloadedMcpDetail,
   PreloadedMessagesPanel,
+  PreloadedPhiPluginCatalogDialog,
   PreloadedPhiPluginsView,
+  PreloadedSessionExportDialog,
   PreloadedSessionPlanRunPanel,
   PreloadedSessionSearchPanel,
+  PreloadedSkillCatalogDialog,
   PreloadedSkillDetail,
   PreloadedSubagentSessionTabPanel,
   PreloadedTerminalPanel,
@@ -258,6 +261,7 @@ import {
 } from './lib/sessionRuntimeState'
 import type { UserMessageRetryTarget } from './components/chat/ChatUserMessage'
 import type {
+  AnalysisNotebookFile,
   AnalysisNotebookFileChange,
   CurrentSession,
   McpServerSummary,
@@ -276,26 +280,6 @@ export type AppView =
 
 const activityBarWidth = 48
 const EMPTY_ACTIVE_PROMPTS: never[] = []
-const PhiPluginCatalogDialog = lazy(() =>
-  import('./features/phi-plugin/components/PhiPluginCatalogDialog').then((module) => ({
-    default: module.PhiPluginCatalogDialog
-  }))
-)
-const SkillCatalogDialog = lazy(() =>
-  import('./features/skill/components/SkillCatalogDialog').then((module) => ({
-    default: module.SkillCatalogDialog
-  }))
-)
-const SessionExportDialog = lazy(() =>
-  import('./features/chat/components/SessionExportDialog').then((module) => ({
-    default: module.SessionExportDialog
-  }))
-)
-const ChatShellConfirmation = lazy(() =>
-  import('./features/chat/components/ChatShellConfirmation').then((module) => ({
-    default: module.ChatShellConfirmation
-  }))
-)
 
 const minNavigationPaneWidth = 240
 const maxNavigationPaneWidth = 520
@@ -543,11 +527,15 @@ function App(): React.JSX.Element {
     isSidebarOpen && workspaceSidebarMode === 'runtime'
   )
   const isWindowFullscreen = useWindowFullscreen(rendererApi, isMac)
-  const chromeLayout = windowChromeLayout({
-    isMac,
-    sidebarOpen: isSidebarOpen,
-    fullscreen: isWindowFullscreen
-  })
+  const chromeLayout = useMemo(
+    () =>
+      windowChromeLayout({
+        isMac,
+        sidebarOpen: isSidebarOpen,
+        fullscreen: isWindowFullscreen
+      }),
+    [isSidebarOpen, isWindowFullscreen]
+  )
   const getActiveCwd = useCallback(() => useSessionStore.getState().activeCwd, [])
   const getActiveProjectId = useCallback(() => useSessionStore.getState().activeProjectId, [])
 
@@ -1572,7 +1560,7 @@ function App(): React.JSX.Element {
     [openLocalTrustedOverlay, setExportTarget]
   )
 
-  const confirmExportSession = async (): Promise<void> => {
+  const confirmExportSession = useCallback(async (): Promise<void> => {
     if (!exportTarget?.phiSessionId || isExportingSession) return
     setIsExportingSession(true)
     try {
@@ -1584,7 +1572,15 @@ function App(): React.JSX.Element {
     } finally {
       setIsExportingSession(false)
     }
-  }
+  }, [
+    exportTarget,
+    isExportingSession,
+    rendererApi,
+    setExportTarget,
+    setIsExportingSession,
+    showSnackbar,
+    showSnackbarError
+  ])
 
   const showActiveConversationInSidebar = useCallback((): void => {
     setIsConversationDocked(true)
@@ -1759,7 +1755,7 @@ function App(): React.JSX.Element {
         showSnackbarError(error, appCopy.readChatFailed)
       })
     },
-    [createChatSession, showSnackbarError]
+    [createChatSession, setIsSettingsOpen, showSnackbarError]
   )
 
   const onCreateProject = useCallback(
@@ -3371,25 +3367,39 @@ function App(): React.JSX.Element {
     chatSelected: activeView === 'chat',
     visibleTabCount: visibleWorkspaceTabs.length
   })
-  const activeFilePreviewState =
-    activeWrapperResultScope &&
-    !wrapperResultBelongsToProject(activeWrapperResultScope, activeProjectId)
-      ? null
-      : activeWorkspaceFileTab && activeWorkspaceFileTab.kind !== 'notebook'
-        ? filePreview && filePreviewStatePath(filePreview) === activeWorkspaceFileTab.path
-          ? filePreview
-          : (cachedActiveFilePreview ??
-            (activeWorkspaceFileTab.pathKind === 'directory'
-              ? ({
-                  status: 'loading',
-                  path: activeWorkspaceFileTab.path,
-                  pathKind: 'directory'
-                } satisfies FilePreviewPanelState)
-              : ({
-                  status: 'loading',
-                  path: activeWorkspaceFileTab.path
-                } satisfies FilePreviewPanelState)))
-        : null
+  const activeFilePreviewState = useMemo<FilePreviewPanelState | null>(() => {
+    if (
+      activeWrapperResultScope &&
+      !wrapperResultBelongsToProject(activeWrapperResultScope, activeProjectId)
+    ) {
+      return null
+    }
+    if (!activeWorkspaceFileTab || activeWorkspaceFileTab.kind === 'notebook') {
+      return null
+    }
+    if (filePreview && filePreviewStatePath(filePreview) === activeWorkspaceFileTab.path) {
+      return filePreview
+    }
+    if (cachedActiveFilePreview) {
+      return cachedActiveFilePreview
+    }
+    return activeWorkspaceFileTab.pathKind === 'directory'
+      ? {
+          status: 'loading',
+          path: activeWorkspaceFileTab.path,
+          pathKind: 'directory'
+        }
+      : {
+          status: 'loading',
+          path: activeWorkspaceFileTab.path
+        }
+  }, [
+    activeProjectId,
+    activeWorkspaceFileTab,
+    activeWrapperResultScope,
+    cachedActiveFilePreview,
+    filePreview
+  ])
   const activeWorkspaceSidePanelPath =
     activeWrapperResultScope &&
     !wrapperResultBelongsToProject(activeWrapperResultScope, activeProjectId)
@@ -4097,7 +4107,7 @@ function App(): React.JSX.Element {
     [openHomeForNewConversation]
   )
 
-  const startPlaceholderProjectSession = (): void => {
+  const startPlaceholderProjectSession = useCallback((): void => {
     const [project] = orderProjectsForSessionSelection(
       projectsRef.current,
       useSessionStore.getState().activeCwd
@@ -4107,7 +4117,7 @@ function App(): React.JSX.Element {
       return
     }
     setNewProjectDialogOpenWithBrowserGate(true)
-  }
+  }, [openHomeForNewConversation, projectsRef, setNewProjectDialogOpenWithBrowserGate])
 
   const acknowledgeActiveSessionInteraction = useCallback((): void => {
     void acknowledgeActiveSession()
@@ -4129,70 +4139,111 @@ function App(): React.JSX.Element {
       ? (mcpServers.find((server) => server.id === activeWorkspaceResourceTab.itemId) ?? null)
       : null
 
-  const activeWorkspaceResourceContent = activeWorkspaceResourceTab ? (
-    activeWorkspaceResourceTab.kind === 'plugins' ? (
-      <PreloadedPhiPluginsView
-        plugin={activeResourcePhiPlugin}
-        busyPluginId={
-          activePhiPluginId && phiPluginsState.busyPluginIds.has(activePhiPluginId)
-            ? activePhiPluginId
-            : null
-        }
-        busyPluginIds={phiPluginsState.busyPluginIds}
-        error={phiPluginsState.errorForPlugin(activePhiPluginId)}
-        notice={phiPluginsState.noticeForPlugin(activePhiPluginId)}
-        onClearError={() => phiPluginsState.clearError(activePhiPluginId)}
-        onClearNotice={() => phiPluginsState.clearNotice(activePhiPluginId)}
-        onRefresh={phiPluginsState.refresh}
-        onSetEnabled={phiPluginsState.setEnabled}
-        onUninstall={onUninstallPhiPlugin}
-      />
-    ) : activeWorkspaceResourceTab.kind === 'skills' ? (
-      <PreloadedSkillDetail
-        selectedSkill={activeResourceSkill}
-        busySkillId={busySkillId}
-        projectCwd={activeProject?.workingDirectory}
-        onSetGlobalEnabled={onSetSkillGlobalEnabled}
-        onSetProjectOverride={onSetSkillProjectOverride}
-        onNavigateToPlugin={(pluginId) => {
-          const plugin = phiPluginsState.plugins.find((item) => item.id === pluginId)
-          if (plugin) onOpenPhiPluginTab(plugin)
-          else onOpenPhiPlugins()
-        }}
-        onSetSkillDisabled={onSetSkillDisabled}
-        onDeleteSkill={onDeleteSkill}
-        onRefresh={refreshSkills}
-      />
-    ) : activeWorkspaceResourceTab.kind === 'mcp' ? (
-      <PreloadedMcpDetail
-        selectedServer={activeResourceMcpServer}
-        onRemoveServer={onRemoveMcpServer}
-        onRefreshServers={refreshMcpServers}
-      />
-    ) : activeWorkspaceResourceTab.kind === 'wrappers' ? (
-      <PreloadedWrapperDetail
-        catalog={wrapperCatalog}
-        runs={wrapperRuns}
-        selectedId={activeWorkspaceResourceTab.itemId}
-        error={wrapperError}
-        onOpenLocalPath={onOpenLocalPath}
-        onOpenRemoteResult={onOpenWrapperResult}
-        onExportReproducibility={(runId) => void exportWrapperReproducibility(runId)}
-        onCancelRun={(runId) => void cancelWrapperRun(runId)}
-        packageEnablementBusy={packageEnablementBusy}
-        onSetPackageEnabled={setPackageEnabled}
-        project={activeProject ?? undefined}
-        updatingRemoteProjectId={updatingRemoteProjectId}
-        onUpdateProjectRemoteConnection={onUpdateProjectRemoteConnection}
-        onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
-        onOpenRemoteSettings={() => openSettings('remote')}
-        onSelectWrapper={onOpenWrapperTab}
-      />
-    ) : null
-  ) : (
-    <Stack spacing={1} sx={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
-      <Typography color="text.secondary">{appCopy.selectProjectForTab}</Typography>
-    </Stack>
+  const handleOpenRemoteSettings = useCallback((): void => {
+    openSettings('remote')
+  }, [openSettings])
+
+  const activeWorkspaceResourceContent = useMemo(
+    () =>
+      activeWorkspaceResourceTab ? (
+        activeWorkspaceResourceTab.kind === 'plugins' ? (
+          <PreloadedPhiPluginsView
+            plugin={activeResourcePhiPlugin}
+            busyPluginId={
+              activePhiPluginId && phiPluginsState.busyPluginIds.has(activePhiPluginId)
+                ? activePhiPluginId
+                : null
+            }
+            busyPluginIds={phiPluginsState.busyPluginIds}
+            error={phiPluginsState.errorForPlugin(activePhiPluginId)}
+            notice={phiPluginsState.noticeForPlugin(activePhiPluginId)}
+            onClearError={() => phiPluginsState.clearError(activePhiPluginId)}
+            onClearNotice={() => phiPluginsState.clearNotice(activePhiPluginId)}
+            onRefresh={phiPluginsState.refresh}
+            onSetEnabled={phiPluginsState.setEnabled}
+            onUninstall={onUninstallPhiPlugin}
+          />
+        ) : activeWorkspaceResourceTab.kind === 'skills' ? (
+          <PreloadedSkillDetail
+            selectedSkill={activeResourceSkill}
+            busySkillId={busySkillId}
+            projectCwd={activeProject?.workingDirectory}
+            onSetGlobalEnabled={onSetSkillGlobalEnabled}
+            onSetProjectOverride={onSetSkillProjectOverride}
+            onNavigateToPlugin={(pluginId) => {
+              const plugin = phiPluginsState.plugins.find((item) => item.id === pluginId)
+              if (plugin) onOpenPhiPluginTab(plugin)
+              else onOpenPhiPlugins()
+            }}
+            onSetSkillDisabled={onSetSkillDisabled}
+            onDeleteSkill={onDeleteSkill}
+            onRefresh={refreshSkills}
+          />
+        ) : activeWorkspaceResourceTab.kind === 'mcp' ? (
+          <PreloadedMcpDetail
+            selectedServer={activeResourceMcpServer}
+            onRemoveServer={onRemoveMcpServer}
+            onRefreshServers={refreshMcpServers}
+          />
+        ) : activeWorkspaceResourceTab.kind === 'wrappers' ? (
+          <PreloadedWrapperDetail
+            catalog={wrapperCatalog}
+            runs={wrapperRuns}
+            selectedId={activeWorkspaceResourceTab.itemId}
+            error={wrapperError}
+            onOpenLocalPath={onOpenLocalPath}
+            onOpenRemoteResult={onOpenWrapperResult}
+            onExportReproducibility={(runId) => void exportWrapperReproducibility(runId)}
+            onCancelRun={(runId) => void cancelWrapperRun(runId)}
+            packageEnablementBusy={packageEnablementBusy}
+            onSetPackageEnabled={setPackageEnabled}
+            project={activeProject ?? undefined}
+            updatingRemoteProjectId={updatingRemoteProjectId}
+            onUpdateProjectRemoteConnection={onUpdateProjectRemoteConnection}
+            onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
+            onOpenRemoteSettings={handleOpenRemoteSettings}
+            onSelectWrapper={onOpenWrapperTab}
+          />
+        ) : null
+      ) : (
+        <Stack spacing={1} sx={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+          <Typography color="text.secondary">{appCopy.selectProjectForTab}</Typography>
+        </Stack>
+      ),
+    [
+      activePhiPluginId,
+      activeProject,
+      activeResourceMcpServer,
+      activeResourcePhiPlugin,
+      activeResourceSkill,
+      activeWorkspaceResourceTab,
+      busySkillId,
+      cancelWrapperRun,
+      exportWrapperReproducibility,
+      handleOpenRemoteSettings,
+      onDeleteSkill,
+      onOpenLocalPath,
+      onOpenPhiPluginTab,
+      onOpenPhiPlugins,
+      onOpenWrapperResult,
+      onOpenWrapperTab,
+      onRemoveMcpServer,
+      onSetSkillDisabled,
+      onSetSkillGlobalEnabled,
+      onSetSkillProjectOverride,
+      onUninstallPhiPlugin,
+      onUpdateProjectRemoteConnection,
+      onUpdateProjectRemoteDefaults,
+      packageEnablementBusy,
+      phiPluginsState,
+      refreshMcpServers,
+      refreshSkills,
+      setPackageEnabled,
+      updatingRemoteProjectId,
+      wrapperCatalog,
+      wrapperError,
+      wrapperRuns
+    ]
   )
 
   const chatResourceMentions = useMemo<ChatResourceMention[]>(
@@ -4387,9 +4438,6 @@ function App(): React.JSX.Element {
         : undefined,
     [activePhiSessionId, rendererApi]
   )
-  const handleOpenRemoteSettings = useCallback((): void => {
-    openSettings('remote')
-  }, [openSettings])
   const needsActiveChatView =
     isConversationDockedInSidebar ||
     (activeView === 'chat' && !showHomeWorkspace && !showProjectSessionPlaceholder)
@@ -4430,212 +4478,303 @@ function App(): React.JSX.Element {
       rendererApi
     ]
   )
-  const activeChatView = needsActiveChatView ? (
-    <RemoteProjectFileContext.Provider value={remoteProjectFileContext}>
-      <Box
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          display: 'flex',
-          flexDirection: 'column',
-          position: 'relative'
-        }}
-      >
-        {activeProjectLocation?.kind === 'ssh' &&
-        activeRemoteConnection &&
-        !['unchecked', 'reachable'].includes(activeRemoteConnection.phase) ? (
-          <RemoteConnectionNotice
-            hostAlias={activeProject?.remoteHostAlias}
-            connection={activeRemoteConnection}
-            onRetry={onRetryRemoteConnection}
-            onOpenRemoteSettings={handleOpenRemoteSettings}
-          />
-        ) : null}
-        <Suspense
-          fallback={
-            <Box
-              role="status"
-              aria-live="polite"
-              sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-            >
-              <Typography variant="body2" color="text.secondary">
-                {appCopy.loadingChat}
-              </Typography>
-            </Box>
-          }
-        >
-          <PreloadedChatView
-            sessionId={isSessionChanging ? undefined : (activePhiSessionId ?? undefined)}
-            onOpenAgentSession={onOpenAgentSession}
-            legacyRemoteSession={activeLegacyRemoteSession}
-            onCreateSessionInProject={handleCreateSessionInProject}
-            draftKey={activeDraftKey}
-            images={inputImages}
-            onImagesAdded={addInputImages}
-            onRemoveImage={removeInputImage}
-            scrollResetKey={activeChatScrollResetKey}
-            scrollPositionStore={chatScrollPositionStore}
-            tabViewStateStore={tabViewStateStore}
-            historyPrependRevision={historyPrependRevision}
-            historyPaging={chatHistoryPaging}
-            inputDisabled={historyPagingStatus?.loadingMode === 'full'}
-            canSend={
-              !isSessionChanging &&
-              !currentSessionIsBusy &&
-              !currentSessionIsCompacting &&
-              !isBusy &&
-              historyPagingStatus?.loadingMode !== 'full'
-            }
-            canQueue={
-              !isSessionChanging &&
-              currentSessionIsBusy &&
-              !currentSessionIsCompacting &&
-              !isBusy &&
-              historyPagingStatus?.loadingMode !== 'full'
-            }
-            isGenerating={currentSessionIsBusy}
-            isQueued={activeSessionRuntimeState.status === 'queued'}
-            queuePosition={activeSessionRuntimeState.queuePosition}
-            currentRunId={activeSessionRuntimeState.currentRunId}
-            maxConcurrentRuns={maxConcurrentRuns}
-            currentRunStartedAt={activeSessionRuntimeState.currentRunStartedAt}
-            models={availableModels}
-            selectedModel={selectedModel}
-            contextUsageTarget={chatContextUsageTarget}
-            contextUsageRefreshKey={contextUsageRefreshKey}
-            contextCompacting={currentSessionIsCompacting}
-            compactDisabled={compactContextDisabled}
-            onCompactContext={handleCompactCurrentContext}
-            skills={skills}
-            resourceMentions={chatResourceMentions}
-            promptAgents={promptAgents}
-            onSelectModel={handleSelectChatModel}
-            thinkingLevel={thinkingLevel}
-            onSelectThinkingLevel={onSelectThinkingLevel}
-            onInputChange={setActiveInput}
-            onRetryUserMessage={onRetryUserMessage}
-            onResumeOlderKernelPrompt={onResumeOlderKernelPrompt}
-            sessionTitle={activeSessionName ?? undefined}
-            onForkUserMessage={
-              currentSessionIsBusy || currentSessionIsCompacting || !activePhiSessionId
-                ? undefined
-                : onForkUserMessage
-            }
-            onOpenInputAddMenu={onOpenInputAddMenu}
-            onRefreshPromptAgents={refreshPromptAgents}
-            onPickInputFiles={activeProjectLocation?.kind === 'ssh' ? undefined : onPickInputFiles}
-            onGetPathForInputFile={rendererApi.getPathForFile}
-            onInputFilesDropped={rendererApi.onInputFilesDropped}
-            onListInputDirectory={onListChatInputDirectory}
-            onChatSubmit={onChatSubmit}
-            planRunPanel={chatPlanRunPanel}
-            onStopGeneration={onStopGeneration}
-            onAcknowledgeActiveSession={acknowledgeActiveSessionInteraction}
-            onGoSettings={onGoProviderSettings}
-            onOpenBackgroundJobs={onOpenBackgroundJobs}
-            permissionMode={permissionModeControl.mode}
-            onSelectPermissionMode={handleSelectPermissionMode}
-            disablePermissionModeSelect={
-              isSessionChanging || currentSessionIsCompacting || permissionModeControl.updating
-            }
-            workMode={workModeControl.mode}
-            onSelectWorkMode={handleSelectWorkMode}
-            disableWorkModeSelect={
-              isSessionChanging ||
-              currentSessionIsBusy ||
-              currentSessionIsCompacting ||
-              workModeControl.updating
-            }
-            disableModelControls={
-              isSessionChanging || currentSessionIsCompacting || remoteControlsUnavailable
-            }
-            pendingApproval={pendingApproval}
-            pendingUserInteraction={pendingUserInteraction}
-            queuedPrompts={chatQueuedPromptItems}
-            queuedPromptsPaused={queuedPromptsPaused}
-            sendQueuedPromptDisabled={isSessionChanging || isBusy}
-            onQueueDraggingChange={handleQueueDraggingChange}
-            onRespondApproval={onRespondToolApproval}
-            onRespondUserInteraction={onRespondAgentUserInteraction}
-            onReorderQueuedPrompt={reorderQueuedPrompt}
-            onSendQueuedPrompt={onSendQueuedPrompt}
-            onEditQueuedPrompt={onEditQueuedPrompt}
-            onRemoveQueuedPrompt={removeQueuedPrompt}
-            onClearQueuedPrompts={clearQueuedPrompts}
-            onOpenLocalPath={onOpenLocalPath}
-            onOpenWebUrl={onOpenWebUrl}
-            onJumpToNotebookCell={onJumpToAnalysisNotebookCell}
-            onRunBash={canRunChatBash ? onRunChatBash : undefined}
-            onCreateCodeNotebook={
-              activeCwd && !isSessionChanging && !activeLegacyRemoteSession
-                ? onCreateCodeNotebook
-                : undefined
-            }
-            compactComposerControls={activeView === 'analysis'}
-            placement={isConversationDockedInSidebar ? 'sidebar' : 'tab'}
-            cwd={activeDisplayCwd}
-            loadPlanRun={handleLoadPlanRun}
-            onAuditPlanRun={onAuditPlanRun}
-            auditPlanRunDisabled={
-              !activePhiSessionId ||
-              isSessionChanging ||
-              currentSessionIsBusy ||
-              currentSessionIsCompacting ||
-              isBusy ||
-              activeLegacyRemoteSession
-            }
-            onSteerNextRound={onAuditPlanRun}
-            steerDisabled={
-              !activePhiSessionId ||
-              isSessionChanging ||
-              currentSessionIsBusy ||
-              currentSessionIsCompacting ||
-              isBusy ||
-              activeLegacyRemoteSession
-            }
-            onArchiveFindings={activeProjectId ? onArchivePlanFindings : undefined}
-          />
-        </Suspense>
-      </Box>
-    </RemoteProjectFileContext.Provider>
-  ) : null
-
-  const chatWorkspaceContent = (
-    <>
-      {showProjectSessionPlaceholder ? (
-        <Box
-          sx={{
-            flex: 1,
-            minWidth: 0,
-            minHeight: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            px: 3
-          }}
-        >
+  const chatHistoryLoadingFull = historyPagingStatus?.loadingMode === 'full'
+  const activeChatView = useMemo(
+    () =>
+      needsActiveChatView ? (
+        <RemoteProjectFileContext.Provider value={remoteProjectFileContext}>
           <Box
             sx={{
-              width: 'min(420px, 100%)',
+              flex: 1,
+              minHeight: 0,
               display: 'flex',
               flexDirection: 'column',
-              alignItems: 'center',
-              gap: 2,
-              textAlign: 'center'
+              position: 'relative'
             }}
           >
-            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-              {appCopy.selectProjectChat}
-            </Typography>
-            <Button variant="outlined" onClick={startPlaceholderProjectSession}>
-              {projects.length > 0 ? appCopy.newProjectChat : appCopy.newProject}
-            </Button>
+            {activeProjectLocation?.kind === 'ssh' &&
+            activeRemoteConnection &&
+            !['unchecked', 'reachable'].includes(activeRemoteConnection.phase) ? (
+              <RemoteConnectionNotice
+                hostAlias={activeProject?.remoteHostAlias}
+                connection={activeRemoteConnection}
+                onRetry={onRetryRemoteConnection}
+                onOpenRemoteSettings={handleOpenRemoteSettings}
+              />
+            ) : null}
+            <Suspense
+              fallback={
+                <Box
+                  role="status"
+                  aria-live="polite"
+                  sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+                >
+                  <Typography variant="body2" color="text.secondary">
+                    {appCopy.loadingChat}
+                  </Typography>
+                </Box>
+              }
+            >
+              <ChatView
+                sessionId={isSessionChanging ? undefined : (activePhiSessionId ?? undefined)}
+                onOpenAgentSession={onOpenAgentSession}
+                legacyRemoteSession={activeLegacyRemoteSession}
+                onCreateSessionInProject={handleCreateSessionInProject}
+                draftKey={activeDraftKey}
+                images={inputImages}
+                onImagesAdded={addInputImages}
+                onRemoveImage={removeInputImage}
+                scrollResetKey={activeChatScrollResetKey}
+                scrollPositionStore={chatScrollPositionStore}
+                tabViewStateStore={tabViewStateStore}
+                historyPrependRevision={historyPrependRevision}
+                historyPaging={chatHistoryPaging}
+                inputDisabled={chatHistoryLoadingFull}
+                canSend={
+                  !isSessionChanging &&
+                  !currentSessionIsBusy &&
+                  !currentSessionIsCompacting &&
+                  !isBusy &&
+                  !chatHistoryLoadingFull
+                }
+                canQueue={
+                  !isSessionChanging &&
+                  currentSessionIsBusy &&
+                  !currentSessionIsCompacting &&
+                  !isBusy &&
+                  !chatHistoryLoadingFull
+                }
+                isGenerating={currentSessionIsBusy}
+                isQueued={activeSessionRuntimeState.status === 'queued'}
+                queuePosition={activeSessionRuntimeState.queuePosition}
+                currentRunId={activeSessionRuntimeState.currentRunId}
+                maxConcurrentRuns={maxConcurrentRuns}
+                currentRunStartedAt={activeSessionRuntimeState.currentRunStartedAt}
+                models={availableModels}
+                selectedModel={selectedModel}
+                contextUsageTarget={chatContextUsageTarget}
+                contextUsageRefreshKey={contextUsageRefreshKey}
+                contextCompacting={currentSessionIsCompacting}
+                compactDisabled={compactContextDisabled}
+                onCompactContext={handleCompactCurrentContext}
+                skills={skills}
+                resourceMentions={chatResourceMentions}
+                promptAgents={promptAgents}
+                onSelectModel={handleSelectChatModel}
+                thinkingLevel={thinkingLevel}
+                onSelectThinkingLevel={onSelectThinkingLevel}
+                onInputChange={setActiveInput}
+                onRetryUserMessage={onRetryUserMessage}
+                onResumeOlderKernelPrompt={onResumeOlderKernelPrompt}
+                sessionTitle={activeSessionName ?? undefined}
+                onForkUserMessage={
+                  currentSessionIsBusy || currentSessionIsCompacting || !activePhiSessionId
+                    ? undefined
+                    : onForkUserMessage
+                }
+                onOpenInputAddMenu={onOpenInputAddMenu}
+                onRefreshPromptAgents={refreshPromptAgents}
+                onPickInputFiles={
+                  activeProjectLocation?.kind === 'ssh' ? undefined : onPickInputFiles
+                }
+                onGetPathForInputFile={rendererApi.getPathForFile}
+                onInputFilesDropped={rendererApi.onInputFilesDropped}
+                onListInputDirectory={onListChatInputDirectory}
+                onChatSubmit={onChatSubmit}
+                planRunPanel={chatPlanRunPanel}
+                onStopGeneration={onStopGeneration}
+                onAcknowledgeActiveSession={acknowledgeActiveSessionInteraction}
+                onGoSettings={onGoProviderSettings}
+                onOpenBackgroundJobs={onOpenBackgroundJobs}
+                permissionMode={permissionModeControl.mode}
+                onSelectPermissionMode={handleSelectPermissionMode}
+                disablePermissionModeSelect={
+                  isSessionChanging || currentSessionIsCompacting || permissionModeControl.updating
+                }
+                workMode={workModeControl.mode}
+                onSelectWorkMode={handleSelectWorkMode}
+                disableWorkModeSelect={
+                  isSessionChanging ||
+                  currentSessionIsBusy ||
+                  currentSessionIsCompacting ||
+                  workModeControl.updating
+                }
+                disableModelControls={
+                  isSessionChanging || currentSessionIsCompacting || remoteControlsUnavailable
+                }
+                pendingApproval={pendingApproval}
+                pendingUserInteraction={pendingUserInteraction}
+                queuedPrompts={chatQueuedPromptItems}
+                queuedPromptsPaused={queuedPromptsPaused}
+                sendQueuedPromptDisabled={isSessionChanging || isBusy}
+                onQueueDraggingChange={handleQueueDraggingChange}
+                onRespondApproval={onRespondToolApproval}
+                onRespondUserInteraction={onRespondAgentUserInteraction}
+                onReorderQueuedPrompt={reorderQueuedPrompt}
+                onSendQueuedPrompt={onSendQueuedPrompt}
+                onEditQueuedPrompt={onEditQueuedPrompt}
+                onRemoveQueuedPrompt={removeQueuedPrompt}
+                onClearQueuedPrompts={clearQueuedPrompts}
+                onOpenLocalPath={onOpenLocalPath}
+                onOpenWebUrl={onOpenWebUrl}
+                onJumpToNotebookCell={onJumpToAnalysisNotebookCell}
+                onRunBash={canRunChatBash ? onRunChatBash : undefined}
+                onCreateCodeNotebook={
+                  activeCwd && !isSessionChanging && !activeLegacyRemoteSession
+                    ? onCreateCodeNotebook
+                    : undefined
+                }
+                compactComposerControls={activeView === 'analysis'}
+                placement={isConversationDockedInSidebar ? 'sidebar' : 'tab'}
+                cwd={activeDisplayCwd}
+                loadPlanRun={handleLoadPlanRun}
+                onAuditPlanRun={onAuditPlanRun}
+                auditPlanRunDisabled={planRunActionsDisabled}
+                onSteerNextRound={onAuditPlanRun}
+                steerDisabled={planRunActionsDisabled}
+                onArchiveFindings={activeProjectId ? onArchivePlanFindings : undefined}
+              />
+            </Suspense>
           </Box>
-        </Box>
-      ) : (
-        activeChatView
-      )}
-    </>
+        </RemoteProjectFileContext.Provider>
+      ) : null,
+    [
+      acknowledgeActiveSessionInteraction,
+      activeChatScrollResetKey,
+      activeCwd,
+      activeDisplayCwd,
+      activeDraftKey,
+      activeLegacyRemoteSession,
+      activePhiSessionId,
+      activeProject?.remoteHostAlias,
+      activeProjectId,
+      activeProjectLocation?.kind,
+      activeRemoteConnection,
+      activeSessionName,
+      activeSessionRuntimeState.currentRunId,
+      activeSessionRuntimeState.currentRunStartedAt,
+      activeSessionRuntimeState.queuePosition,
+      activeSessionRuntimeState.status,
+      activeView,
+      addInputImages,
+      availableModels,
+      canRunChatBash,
+      chatContextUsageTarget,
+      chatHistoryLoadingFull,
+      chatHistoryPaging,
+      chatPlanRunPanel,
+      chatQueuedPromptItems,
+      chatResourceMentions,
+      chatScrollPositionStore,
+      clearQueuedPrompts,
+      compactContextDisabled,
+      contextUsageRefreshKey,
+      currentSessionIsBusy,
+      currentSessionIsCompacting,
+      handleCompactCurrentContext,
+      handleCreateSessionInProject,
+      handleLoadPlanRun,
+      handleOpenRemoteSettings,
+      handleQueueDraggingChange,
+      handleSelectChatModel,
+      handleSelectPermissionMode,
+      handleSelectWorkMode,
+      historyPrependRevision,
+      inputImages,
+      isBusy,
+      isConversationDockedInSidebar,
+      isSessionChanging,
+      maxConcurrentRuns,
+      needsActiveChatView,
+      onArchivePlanFindings,
+      onAuditPlanRun,
+      onChatSubmit,
+      onCreateCodeNotebook,
+      onEditQueuedPrompt,
+      onForkUserMessage,
+      onGoProviderSettings,
+      onJumpToAnalysisNotebookCell,
+      onListChatInputDirectory,
+      onOpenAgentSession,
+      onOpenBackgroundJobs,
+      onOpenInputAddMenu,
+      onOpenLocalPath,
+      onOpenWebUrl,
+      onPickInputFiles,
+      onRespondAgentUserInteraction,
+      onRespondToolApproval,
+      onResumeOlderKernelPrompt,
+      onRetryRemoteConnection,
+      onRetryUserMessage,
+      onRunChatBash,
+      onSelectThinkingLevel,
+      onSendQueuedPrompt,
+      onStopGeneration,
+      pendingApproval,
+      pendingUserInteraction,
+      permissionModeControl.mode,
+      permissionModeControl.updating,
+      planRunActionsDisabled,
+      promptAgents,
+      queuedPromptsPaused,
+      refreshPromptAgents,
+      remoteControlsUnavailable,
+      remoteProjectFileContext,
+      removeInputImage,
+      removeQueuedPrompt,
+      rendererApi.getPathForFile,
+      rendererApi.onInputFilesDropped,
+      reorderQueuedPrompt,
+      selectedModel,
+      setActiveInput,
+      skills,
+      tabViewStateStore,
+      thinkingLevel,
+      workModeControl.mode,
+      workModeControl.updating
+    ]
+  )
+
+  const hasProjects = projects.length > 0
+  const chatWorkspaceContent = useMemo(
+    () => (
+      <>
+        {showProjectSessionPlaceholder ? (
+          <Box
+            sx={{
+              flex: 1,
+              minWidth: 0,
+              minHeight: 0,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              px: 3
+            }}
+          >
+            <Box
+              sx={{
+                width: 'min(420px, 100%)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                gap: 2,
+                textAlign: 'center'
+              }}
+            >
+              <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+                {appCopy.selectProjectChat}
+              </Typography>
+              <Button variant="outlined" onClick={startPlaceholderProjectSession}>
+                {hasProjects ? appCopy.newProjectChat : appCopy.newProject}
+              </Button>
+            </Box>
+          </Box>
+        ) : (
+          activeChatView
+        )}
+      </>
+    ),
+    [activeChatView, hasProjects, showProjectSessionPlaceholder, startPlaceholderProjectSession]
   )
 
   const fetchHomeProjectSessions = useCallback(
@@ -4726,7 +4865,7 @@ function App(): React.JSX.Element {
   // On immersive Home, right-side bleed snaps in sync with dock mount/unmount so
   // the full-bleed sky never shifts or exposes a white strip behind the Genie canvas.
   const homeBleedTransition =
-    isSidebarResizing || isWorkspaceSidePanelResizing
+    !homeImmersiveChrome || isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
       : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}`
   const homeInsetTransition =
@@ -4789,132 +4928,225 @@ function App(): React.JSX.Element {
     ]
   )
 
-  const notebookViewStateScope = useMemo(
-    () =>
-      JSON.stringify([
-        activeProjectId,
-        activeCwd,
-        activeProjectLocation,
-        activeProject?.remoteHostAlias
-      ]),
-    [activeCwd, activeProject?.remoteHostAlias, activeProjectId, activeProjectLocation]
+  const handleStartJupyterForCell = useCallback((): void => {
+    void onStartJupyterForPendingCell()
+  }, [onStartJupyterForPendingCell])
+  const handleRefreshAnalysisNotebooks = useCallback((): void => {
+    void refreshAnalysisNotebooks()
+  }, [refreshAnalysisNotebooks])
+  const handleSyncAnalysisDraft = useCallback(
+    (file: AnalysisNotebookFile, document: AnalysisNotebookFile['document']): void => {
+      void onSyncAnalysisNotebookDraft(file, document)
+    },
+    [onSyncAnalysisNotebookDraft]
+  )
+  const handleRunAnalysisCell = useCallback(
+    (
+      file: AnalysisNotebookFile,
+      document: AnalysisNotebookFile['document'],
+      cellId: string
+    ): void => {
+      void onRunAnalysisNotebookCell(file, document, cellId)
+    },
+    [onRunAnalysisNotebookCell]
+  )
+  const handleStopAnalysisCell = useCallback(
+    (file: AnalysisNotebookFile, cellId: string): void => {
+      void onStopAnalysisNotebookCell(file, cellId)
+    },
+    [onStopAnalysisNotebookCell]
+  )
+  const handleInitializeAnalysis = useCallback(
+    (cwd: string): void => {
+      void onInitializeProjectAnalysis(cwd)
+    },
+    [onInitializeProjectAnalysis]
+  )
+  const workspaceSidebarModeRef = useRef(workspaceSidebarMode)
+  useLayoutEffect(() => {
+    workspaceSidebarModeRef.current = workspaceSidebarMode
+  }, [workspaceSidebarMode])
+  const handleCloseAnalysisNotebook = useCallback((): void => {
+    closeActiveNotebook()
+    navigateToView(workspaceSidebarModeRef.current === 'projects' ? 'projects' : 'chat')
+  }, [closeActiveNotebook, navigateToView])
+  const handleCreateAnalysisNotebook = useCallback(
+    (cwd: string): void => {
+      void onCreateAnalysisNotebook(cwd)
+    },
+    [onCreateAnalysisNotebook]
   )
 
-  const activeAnalysisView =
-    activeView === 'analysis' ? (
-      <Suspense
-        fallback={
-          <Box
-            role="status"
-            aria-live="polite"
-            sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
-          >
-            <Typography variant="body2" color="text.secondary">
-              {appCopy.loadingAnalysis}
-            </Typography>
-          </Box>
-        }
-      >
-        <PreloadedAnalysisView
-          key={activeProject?.id ?? activeCwd ?? 'notebook-workspace'}
-          hideLeftRail
-          notebookRegistry={analysisNotebookRegistry}
-          notebookFile={activeAnalysisNotebook}
-          notebookViewStateStore={notebookViewStateStore}
-          notebookViewStateScope={notebookViewStateScope}
-          workspaceFileTabs={workspaceFileTabs}
-          activeWorkspaceFilePath={activeWorkspaceFilePath}
-          onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
-          onCloseWorkspaceFileTab={onCloseWorkspaceFileTab}
-          isLoadingNotebooks={isLoadingAnalysisNotebooks}
-          isOpeningNotebook={isOpeningAnalysisNotebook}
-          notebookError={analysisNotebookError}
-          notebookContentError={analysisNotebookContentError}
-          kernelDiagnostics={analysisKernelDiagnostics}
-          isLoadingKernels={isLoadingAnalysisKernels}
-          kernelError={analysisKernelError}
-          notebookSessionStatus={analysisNotebookSessionStatus}
-          isStartingNotebookSession={isStartingAnalysisNotebookSession}
-          notebookSessionError={analysisNotebookSessionError}
-          executingNotebookCellId={executingAnalysisCellId}
-          notebookCellExecutionError={analysisCellExecutionError}
-          pendingJupyterCellStart={pendingJupyterCellStart}
-          isStartingJupyterForCell={isStartingAnalysisJupyter}
-          jupyterCellStartError={analysisJupyterError}
-          onStartJupyterForCell={() => void onStartJupyterForPendingCell()}
-          onDismissJupyterCellStart={onDismissJupyterCellStart}
-          agentFocus={analysisAgentFocus}
-          onRefreshNotebooks={() => {
-            void refreshAnalysisNotebooks()
-          }}
-          onStartNotebookSession={(file, document) => {
-            return onStartAnalysisNotebookSession(file, document)
-          }}
-          onSyncNotebookDraft={(file, document) => {
-            void onSyncAnalysisNotebookDraft(file, document)
-          }}
-          onNotebookDirtyChange={onNotebookDirtyChange}
-          onStopNotebookSession={(file) => {
-            return onStopAnalysisNotebookSession(file)
-          }}
-          onRunNotebookCell={(file, document, cellId) => {
-            void onRunAnalysisNotebookCell(file, document, cellId)
-          }}
-          onOpenWebUrl={onOpenWebUrl}
-          onStopNotebookCell={(file, cellId) => {
-            void onStopAnalysisNotebookCell(file, cellId)
-          }}
-          onCompleteNotebookCell={onCompleteAnalysisNotebookCell}
-          onFormatNotebookCell={onFormatAnalysisNotebookCell}
-          onGenerateNotebookCode={onGenerateAnalysisNotebookCode}
-          onNotebookCodeGenerationProgress={rendererApi.onAnalysisNotebookCodeGenerationProgress}
-          notebookAiModelOptions={availableModels}
-          notebookAiDefaultModel={notebookAiDefaultModel}
-          onPickNotebookContextFiles={onPickInputFiles}
-          onInitializeProjectAnalysis={(cwd) => {
-            void onInitializeProjectAnalysis(cwd)
-          }}
-          onOpenNotebook={(path) => {
-            onOpenNotebookWorkspaceFile(path)
-          }}
-          onCloseNotebook={() => {
-            closeActiveNotebook()
-            navigateToView(workspaceSidebarMode === 'projects' ? 'projects' : 'chat')
-          }}
-          onSaveNotebook={onSaveAnalysisNotebook}
-          onCreateNotebook={(cwd) => {
-            void onCreateAnalysisNotebook(cwd)
-          }}
-        />
-      </Suspense>
-    ) : null
+  const activeAnalysisView = useMemo(
+    () =>
+      activeView === 'analysis' ? (
+        <Suspense
+          fallback={
+            <Box
+              role="status"
+              aria-live="polite"
+              sx={{ flex: 1, display: 'flex', alignItems: 'center', justifyContent: 'center' }}
+            >
+              <Typography variant="body2" color="text.secondary">
+                {appCopy.loadingAnalysis}
+              </Typography>
+            </Box>
+          }
+        >
+          <AnalysisView
+            key={activeProject?.id ?? activeCwd ?? 'notebook-workspace'}
+            hideLeftRail
+            notebookRegistry={analysisNotebookRegistry}
+            notebookFile={activeAnalysisNotebook}
+            notebookViewStateStore={notebookViewStateStore}
+            notebookViewStateScope={JSON.stringify([
+              activeProjectId,
+              activeCwd,
+              activeProjectLocation,
+              activeProject?.remoteHostAlias
+            ])}
+            workspaceFileTabs={workspaceFileTabs}
+            activeWorkspaceFilePath={activeWorkspaceFilePath}
+            onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
+            onCloseWorkspaceFileTab={onCloseWorkspaceFileTab}
+            isLoadingNotebooks={isLoadingAnalysisNotebooks}
+            isOpeningNotebook={isOpeningAnalysisNotebook}
+            notebookError={analysisNotebookError}
+            notebookContentError={analysisNotebookContentError}
+            kernelDiagnostics={analysisKernelDiagnostics}
+            isLoadingKernels={isLoadingAnalysisKernels}
+            kernelError={analysisKernelError}
+            notebookSessionStatus={analysisNotebookSessionStatus}
+            isStartingNotebookSession={isStartingAnalysisNotebookSession}
+            notebookSessionError={analysisNotebookSessionError}
+            executingNotebookCellId={executingAnalysisCellId}
+            notebookCellExecutionError={analysisCellExecutionError}
+            pendingJupyterCellStart={pendingJupyterCellStart}
+            isStartingJupyterForCell={isStartingAnalysisJupyter}
+            jupyterCellStartError={analysisJupyterError}
+            onStartJupyterForCell={handleStartJupyterForCell}
+            onDismissJupyterCellStart={onDismissJupyterCellStart}
+            agentFocus={analysisAgentFocus}
+            onRefreshNotebooks={handleRefreshAnalysisNotebooks}
+            onStartNotebookSession={onStartAnalysisNotebookSession}
+            onSyncNotebookDraft={handleSyncAnalysisDraft}
+            onNotebookDirtyChange={onNotebookDirtyChange}
+            onStopNotebookSession={onStopAnalysisNotebookSession}
+            onRunNotebookCell={handleRunAnalysisCell}
+            onOpenWebUrl={onOpenWebUrl}
+            onStopNotebookCell={handleStopAnalysisCell}
+            onCompleteNotebookCell={onCompleteAnalysisNotebookCell}
+            onFormatNotebookCell={onFormatAnalysisNotebookCell}
+            onGenerateNotebookCode={onGenerateAnalysisNotebookCode}
+            onNotebookCodeGenerationProgress={rendererApi.onAnalysisNotebookCodeGenerationProgress}
+            notebookAiModelOptions={availableModels}
+            notebookAiDefaultModel={notebookAiDefaultModel}
+            onPickNotebookContextFiles={onPickInputFiles}
+            onInitializeProjectAnalysis={handleInitializeAnalysis}
+            onOpenNotebook={onOpenNotebookWorkspaceFile}
+            onCloseNotebook={handleCloseAnalysisNotebook}
+            onSaveNotebook={onSaveAnalysisNotebook}
+            onCreateNotebook={handleCreateAnalysisNotebook}
+          />
+        </Suspense>
+      ) : null,
+    [
+      activeAnalysisNotebook,
+      activeCwd,
+      activeProject?.id,
+      activeProject?.remoteHostAlias,
+      activeProjectId,
+      activeProjectLocation,
+      activeView,
+      activeWorkspaceFilePath,
+      analysisAgentFocus,
+      analysisCellExecutionError,
+      analysisJupyterError,
+      analysisKernelDiagnostics,
+      analysisKernelError,
+      analysisNotebookContentError,
+      analysisNotebookError,
+      analysisNotebookRegistry,
+      analysisNotebookSessionError,
+      analysisNotebookSessionStatus,
+      availableModels,
+      executingAnalysisCellId,
+      handleCloseAnalysisNotebook,
+      handleCreateAnalysisNotebook,
+      handleInitializeAnalysis,
+      handleRefreshAnalysisNotebooks,
+      handleRunAnalysisCell,
+      handleStartJupyterForCell,
+      handleStopAnalysisCell,
+      handleSyncAnalysisDraft,
+      isLoadingAnalysisKernels,
+      isLoadingAnalysisNotebooks,
+      isOpeningAnalysisNotebook,
+      isStartingAnalysisJupyter,
+      isStartingAnalysisNotebookSession,
+      notebookAiDefaultModel,
+      notebookViewStateStore,
+      onCloseWorkspaceFileTab,
+      onCompleteAnalysisNotebookCell,
+      onDismissJupyterCellStart,
+      onFormatAnalysisNotebookCell,
+      onGenerateAnalysisNotebookCode,
+      onNotebookDirtyChange,
+      onOpenNotebookWorkspaceFile,
+      onOpenWebUrl,
+      onPickInputFiles,
+      onSaveAnalysisNotebook,
+      onSelectWorkspaceFileTab,
+      onStartAnalysisNotebookSession,
+      onStopAnalysisNotebookSession,
+      pendingJupyterCellStart,
+      rendererApi.onAnalysisNotebookCodeGenerationProgress,
+      workspaceFileTabs
+    ]
+  )
 
   // One preview element for both workspace layouts: the tab content slot and the
   // analysis file strip render exactly the same panel.
-  const workspaceFilePreviewContent = activeFilePreviewState ? (
-    <PreloadedFilePreviewPanel
-      key={
-        activeWrapperResultScope
-          ? `${activeWrapperResultScope.projectId}:${activeWrapperResultScope.runId}:${activeWrapperResultScope.scope}`
-          : 'project-file'
-      }
-      layout="workspace"
-      state={activeFilePreviewState}
-      onOpenFile={onOpenFilePreview}
-      onOpenDefaultPath={onOpenDefaultPreviewPath}
-      onRevealPath={onRevealPreviewPathInWorkspace}
-      onListDirectory={onListPreviewDirectory}
-      fileActions={workspaceFileActions}
-      treeRevision={workspaceSidePanelTreeRevision}
-      onDownloadFile={
-        activeFilePreviewState && filePreviewStatePath(activeFilePreviewState).startsWith('ssh://')
-          ? downloadWrapperResultFile
-          : undefined
-      }
-      downloadState={fileDownload}
-      onCancelDownload={cancelActiveWrapperResultDownload}
-    />
-  ) : null
+  const workspaceFilePreviewContent = useMemo(
+    () =>
+      activeFilePreviewState ? (
+        <PreloadedFilePreviewPanel
+          key={
+            activeWrapperResultScope
+              ? `${activeWrapperResultScope.projectId}:${activeWrapperResultScope.runId}:${activeWrapperResultScope.scope}`
+              : 'project-file'
+          }
+          layout="workspace"
+          state={activeFilePreviewState}
+          onOpenFile={onOpenFilePreview}
+          onOpenDefaultPath={onOpenDefaultPreviewPath}
+          onRevealPath={onRevealPreviewPathInWorkspace}
+          onListDirectory={onListPreviewDirectory}
+          fileActions={workspaceFileActions}
+          treeRevision={workspaceSidePanelTreeRevision}
+          onDownloadFile={
+            filePreviewStatePath(activeFilePreviewState).startsWith('ssh://')
+              ? downloadWrapperResultFile
+              : undefined
+          }
+          downloadState={fileDownload}
+          onCancelDownload={cancelActiveWrapperResultDownload}
+        />
+      ) : null,
+    [
+      activeFilePreviewState,
+      activeWrapperResultScope,
+      cancelActiveWrapperResultDownload,
+      downloadWrapperResultFile,
+      fileDownload,
+      onListPreviewDirectory,
+      onOpenDefaultPreviewPath,
+      onOpenFilePreview,
+      onRevealPreviewPathInWorkspace,
+      workspaceFileActions,
+      workspaceSidePanelTreeRevision
+    ]
+  )
 
   const activeWorkspaceFileTabContent = isWorkspaceFileWorkspaceTab(activeWorkspaceTab)
     ? activeWorkspaceTab.kind === 'notebook'
@@ -4922,34 +5154,48 @@ function App(): React.JSX.Element {
       : workspaceFilePreviewContent
     : null
 
-  const activeWorkspaceTabContent =
-    activeWorkspaceTab?.kind === 'subagent' ? (
-      <Suspense
-        fallback={
-          <Typography role="status" sx={{ p: 3 }}>
-            {appCopy.loadingChat}
-          </Typography>
-        }
-      >
-        <PreloadedSubagentSessionTabPanel
-          key={activeWorkspaceTab.key}
-          tab={activeWorkspaceTab}
-          scrollPositionStore={chatScrollPositionStore}
-          tabViewStateStore={tabViewStateStore}
-          onOpenLocalPath={onOpenSubagentPath}
-        />
-      </Suspense>
-    ) : activeWorkspaceTab?.kind === 'session' ? (
-      chatWorkspaceContent
-    ) : isWorkspaceFileWorkspaceTab(activeWorkspaceTab) ? (
-      activeWorkspaceFileTabContent
-    ) : activeWorkspaceResourceTab ? (
-      activeWorkspaceResourceContent
-    ) : activeView === 'chat' ? (
-      emptyWorkspaceContent
-    ) : (
-      activeWorkspaceResourceContent
-    )
+  const activeWorkspaceTabContent = useMemo(
+    () =>
+      activeWorkspaceTab?.kind === 'subagent' ? (
+        <Suspense
+          fallback={
+            <Typography role="status" sx={{ p: 3 }}>
+              {appCopy.loadingChat}
+            </Typography>
+          }
+        >
+          <PreloadedSubagentSessionTabPanel
+            key={activeWorkspaceTab.key}
+            tab={activeWorkspaceTab}
+            scrollPositionStore={chatScrollPositionStore}
+            tabViewStateStore={tabViewStateStore}
+            onOpenLocalPath={onOpenSubagentPath}
+          />
+        </Suspense>
+      ) : activeWorkspaceTab?.kind === 'session' ? (
+        chatWorkspaceContent
+      ) : isWorkspaceFileWorkspaceTab(activeWorkspaceTab) ? (
+        activeWorkspaceFileTabContent
+      ) : activeWorkspaceResourceTab ? (
+        activeWorkspaceResourceContent
+      ) : activeView === 'chat' ? (
+        emptyWorkspaceContent
+      ) : (
+        activeWorkspaceResourceContent
+      ),
+    [
+      activeView,
+      activeWorkspaceFileTabContent,
+      activeWorkspaceResourceContent,
+      activeWorkspaceResourceTab,
+      activeWorkspaceTab,
+      chatScrollPositionStore,
+      chatWorkspaceContent,
+      emptyWorkspaceContent,
+      onOpenSubagentPath,
+      tabViewStateStore
+    ]
+  )
 
   const runtimeCanonicalCwd =
     activeProjectLocation?.kind === 'ssh'
@@ -5005,7 +5251,7 @@ function App(): React.JSX.Element {
       }
       if (mode === 'browser') {
         return (
-          <PreloadedBrowserPanel
+          <BrowserPanel
             bridge={rendererApi.browser}
             activePhiSessionId={activeBrowserSessionId}
             activeSessionGeneration={activeBrowserSessionGeneration}
@@ -5050,7 +5296,7 @@ function App(): React.JSX.Element {
 
   const handleToggleSidebar = useCallback((): void => {
     setIsSidebarOpen((value) => !value)
-  }, [])
+  }, [setIsSidebarOpen])
   const handleOpenSessionSearch = useCallback((): void => {
     setSessionSearchOpenWithBrowserGate(true)
   }, [setSessionSearchOpenWithBrowserGate])
@@ -5075,7 +5321,7 @@ function App(): React.JSX.Element {
   )
   const handleRefreshBackgroundJobs = useCallback((): void => {
     void refreshBackgroundJobs()
-  }, [refreshBackgroundJobs])
+  }, [])
   const handlePersonaMarkdownChange = useCallback((next: string): void => {
     setPersonaMarkdownState(next)
     setNeedsPersonaSetup(false)
@@ -5113,10 +5359,42 @@ function App(): React.JSX.Element {
   )
   const handleOpenPhiPluginCatalog = useCallback((): void => {
     openLocalTrustedOverlay('phi-plugin-catalog', () => setIsPhiPluginCatalogOpen(true))
-  }, [openLocalTrustedOverlay])
+  }, [openLocalTrustedOverlay, setIsPhiPluginCatalogOpen])
+  const handleClosePhiPluginCatalog = useCallback((): void => {
+    setIsPhiPluginCatalogOpen(false)
+  }, [setIsPhiPluginCatalogOpen])
+  const handleClearPhiPluginFeedback = useCallback((): void => {
+    phiPluginsState.clearError()
+    phiPluginsState.clearNotice()
+  }, [phiPluginsState])
   const handleOpenSkillCatalog = useCallback((): void => {
     openLocalTrustedOverlay('skill-catalog', () => setIsSkillCatalogOpen(true))
-  }, [openLocalTrustedOverlay])
+  }, [openLocalTrustedOverlay, setIsSkillCatalogOpen])
+  const handleCloseSkillCatalog = useCallback((): void => {
+    setIsSkillCatalogOpen(false)
+  }, [setIsSkillCatalogOpen])
+  const handlePickPackageRegistryDirectory = useCallback(
+    () => rendererApi.pickPackageRegistryDirectory(),
+    [rendererApi]
+  )
+  const handleReadPackageRegistry = useCallback(
+    (dir: string) => rendererApi.readPackageRegistry(dir),
+    [rendererApi]
+  )
+  const handleApplySkillUpdate = useCallback(
+    async (entry: { id: string; title: string }): Promise<void> => {
+      await rendererApi.applyPackageUpdate('skill', entry.id)
+      await refreshSkills()
+      showSnackbar(appCopy.updatedPackage(entry.title), 'success')
+    },
+    [refreshSkills, rendererApi, showSnackbar]
+  )
+  const handleCloseSessionExport = useCallback((): void => {
+    setExportTarget(null)
+  }, [setExportTarget])
+  const handleConfirmSessionExport = useCallback((): void => {
+    void confirmExportSession()
+  }, [confirmExportSession])
   const handleDropRemotePaths = useCallback(
     (...args: Parameters<typeof onDropRemoteProjectFiles>): void => {
       void onDropRemoteProjectFiles(...args)
@@ -5325,48 +5603,37 @@ function App(): React.JSX.Element {
         />
 
         {skillCatalogMounted ? (
-          <Suspense fallback={null}>
-            <SkillCatalogDialog
-              open={isSkillCatalogOpen}
-              skills={skills}
-              isSkillsLoading={isLoadingSkills}
-              onClose={() => setIsSkillCatalogOpen(false)}
-              onPickRegistryDirectory={() => rendererApi.pickPackageRegistryDirectory()}
-              onReadRegistry={(dir) => rendererApi.readPackageRegistry(dir)}
-              onInstallPackage={onInstallSkillPackage}
-              onRefresh={refreshSkills}
-              onApplyUpdate={async (entry) => {
-                await rendererApi.applyPackageUpdate('skill', entry.id)
-                await refreshSkills()
-                showSnackbar(appCopy.updatedPackage(entry.title), 'success')
-              }}
-            />
-          </Suspense>
+          <PreloadedSkillCatalogDialog
+            open={isSkillCatalogOpen}
+            skills={skills}
+            isSkillsLoading={isLoadingSkills}
+            onClose={handleCloseSkillCatalog}
+            onPickRegistryDirectory={handlePickPackageRegistryDirectory}
+            onReadRegistry={handleReadPackageRegistry}
+            onInstallPackage={onInstallSkillPackage}
+            onRefresh={refreshSkills}
+            onApplyUpdate={handleApplySkillUpdate}
+          />
         ) : null}
 
         {phiPluginCatalogMounted ? (
-          <Suspense fallback={null}>
-            <PhiPluginCatalogDialog
-              open={isPhiPluginCatalogOpen}
-              plugins={phiPluginsState.plugins}
-              feedbackError={phiPluginsState.error}
-              feedbackNotice={phiPluginsState.notice}
-              errorForPlugin={phiPluginsState.errorForPlugin}
-              noticeForPlugin={phiPluginsState.noticeForPlugin}
-              onClose={() => setIsPhiPluginCatalogOpen(false)}
-              onChanged={phiPluginsState.refresh}
-              onClearError={phiPluginsState.clearError}
-              onClearNotice={phiPluginsState.clearNotice}
-              onClearFeedback={() => {
-                phiPluginsState.clearError()
-                phiPluginsState.clearNotice()
-              }}
-              onShowError={phiPluginsState.showError}
-              onInstallFromDirectory={phiPluginsState.installFromDirectory}
-              onSetEnabled={phiPluginsState.setEnabled}
-              onUninstall={onUninstallPhiPlugin}
-            />
-          </Suspense>
+          <PreloadedPhiPluginCatalogDialog
+            open={isPhiPluginCatalogOpen}
+            plugins={phiPluginsState.plugins}
+            feedbackError={phiPluginsState.error}
+            feedbackNotice={phiPluginsState.notice}
+            errorForPlugin={phiPluginsState.errorForPlugin}
+            noticeForPlugin={phiPluginsState.noticeForPlugin}
+            onClose={handleClosePhiPluginCatalog}
+            onChanged={phiPluginsState.refresh}
+            onClearError={phiPluginsState.clearError}
+            onClearNotice={phiPluginsState.clearNotice}
+            onClearFeedback={handleClearPhiPluginFeedback}
+            onShowError={phiPluginsState.showError}
+            onInstallFromDirectory={phiPluginsState.installFromDirectory}
+            onSetEnabled={phiPluginsState.setEnabled}
+            onUninstall={onUninstallPhiPlugin}
+          />
         ) : null}
 
         <WorkspaceView
@@ -5624,24 +5891,20 @@ function App(): React.JSX.Element {
           macTitlebarHeight={WINDOW_TITLEBAR_HEIGHT}
         />
         {pendingChatShellRun ? (
-          <Suspense fallback={null}>
-            <ChatShellConfirmation
-              command={pendingChatShellRun.command}
-              cwd={pendingChatShellRun.cwd}
-              onClose={dismissChatShellRun}
-              onRun={confirmChatShellRun}
-            />
-          </Suspense>
+          <PreloadedChatShellConfirmation
+            command={pendingChatShellRun.command}
+            cwd={pendingChatShellRun.cwd}
+            onClose={dismissChatShellRun}
+            onRun={confirmChatShellRun}
+          />
         ) : null}
         {sessionExportMounted ? (
-          <Suspense fallback={null}>
-            <SessionExportDialog
-              session={exportTarget}
-              busy={isExportingSession}
-              onClose={() => setExportTarget(null)}
-              onExport={() => void confirmExportSession()}
-            />
-          </Suspense>
+          <PreloadedSessionExportDialog
+            session={exportTarget}
+            busy={isExportingSession}
+            onClose={handleCloseSessionExport}
+            onExport={handleConfirmSessionExport}
+          />
         ) : null}
         {confirmationDialog}
       </Box>

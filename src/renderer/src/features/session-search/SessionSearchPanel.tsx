@@ -1,6 +1,7 @@
 import {
   cloneElement,
   forwardRef,
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -29,7 +30,8 @@ import { setUiLanguage, useUiLanguage } from '../../lib/i18n'
 import {
   MOTION_EASE_OUT,
   MOTION_POPOVER_ENTER_MS,
-  MOTION_POPOVER_EXIT_MS
+  MOTION_POPOVER_EXIT_MS,
+  prefersReducedMotion
 } from '../../lib/motionTokens'
 import { navigationCopy } from '../../lib/navigationCopy'
 import { useSearchJumpStore } from '../../lib/searchJumpStore'
@@ -47,13 +49,15 @@ import {
 } from './lib/commandRegistry'
 import { readRecentSearchQueries, saveRecentSearchQuery } from './lib/recentSearchQueries'
 
+const EMPTY_MATCHED_COMMANDS: MatchedPaletteCommand[] = []
+const EMPTY_UNIFIED_ROWS: UnifiedSearchRow[] = []
+
 /**
- * Animates `opacity` and `translate3d` directly on `.MuiDialog-paper` instead
- * of `.MuiDialog-container`. In Chromium, setting `opacity < 1` on an ancestor
- * (`.MuiDialog-container`, as MUI `Fade`/`Grow` do) creates a Backdrop Root
- * that disables `backdrop-filter` on `.MuiDialog-paper` until the transition
- * finishes at `opacity: 1`, causing a jarring "transparent -> suddenly blurred"
- * flash on every open.
+ * Animates `opacity` and `translate3d` directly on `.MuiDialog-paper` via the
+ * Web Animations API (compositor thread, 0 forced synchronous `offsetHeight`
+ * reflow) instead of `.MuiDialog-container`. In Chromium, setting `opacity < 1`
+ * on `.MuiDialog-container` creates a Backdrop Root that disables
+ * `backdrop-filter` on `.MuiDialog-paper` until `opacity` reaches `1`.
  */
 const SearchDialogTransition = forwardRef(function SearchDialogTransition(
   props: TransitionProps & {
@@ -76,6 +80,9 @@ const SearchDialogTransition = forwardRef(function SearchDialogTransition(
     timeout = { enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }
   } = props
   const nodeRef = useRef<HTMLElement | null>(null)
+  const paperAnimationRef = useRef<Animation | null>(null)
+
+  useEffect(() => () => paperAnimationRef.current?.cancel(), [])
 
   const setMergedRef = (node: HTMLElement | null): void => {
     nodeRef.current = node
@@ -92,14 +99,20 @@ const SearchDialogTransition = forwardRef(function SearchDialogTransition(
   const handleEnter = (isAppearing: boolean): void => {
     const container = nodeRef.current
     const paper = container?.querySelector('.MuiDialog-paper') as HTMLElement | null
+    paperAnimationRef.current?.cancel()
+    paperAnimationRef.current = null
     if (paper) {
-      paper.style.transition = 'none'
-      paper.style.opacity = '0'
-      paper.style.transform = 'translate3d(0, -6px, 0)'
-      void paper.offsetHeight
-      paper.style.transition = `opacity ${enterMs}ms ${MOTION_EASE_OUT}, transform ${enterMs}ms ${MOTION_EASE_OUT}`
       paper.style.opacity = '1'
       paper.style.transform = 'translate3d(0, 0, 0)'
+      if (!prefersReducedMotion() && typeof paper.animate === 'function') {
+        paperAnimationRef.current = paper.animate(
+          [
+            { opacity: 0, transform: 'translate3d(0, -6px, 0)' },
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' }
+          ],
+          { duration: enterMs, easing: MOTION_EASE_OUT }
+        )
+      }
     }
     if (container) onEnter?.(container, isAppearing)
   }
@@ -107,10 +120,20 @@ const SearchDialogTransition = forwardRef(function SearchDialogTransition(
   const handleExit = (): void => {
     const container = nodeRef.current
     const paper = container?.querySelector('.MuiDialog-paper') as HTMLElement | null
+    paperAnimationRef.current?.cancel()
+    paperAnimationRef.current = null
     if (paper) {
-      paper.style.transition = `opacity ${exitMs}ms cubic-bezier(0.4, 0, 1, 1), transform ${exitMs}ms cubic-bezier(0.4, 0, 1, 1)`
       paper.style.opacity = '0'
       paper.style.transform = 'translate3d(0, -6px, 0)'
+      if (!prefersReducedMotion() && typeof paper.animate === 'function') {
+        paperAnimationRef.current = paper.animate(
+          [
+            { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+            { opacity: 0, transform: 'translate3d(0, -6px, 0)' }
+          ],
+          { duration: exitMs, easing: 'cubic-bezier(0.4, 0, 1, 1)' }
+        )
+      }
     }
     if (container) onExit?.(container)
   }
@@ -211,7 +234,7 @@ function buildDefaultCommands(
   return items
 }
 
-export function SessionSearchPanel({
+export const SessionSearchPanel = memo(function SessionSearchPanel({
   open = true,
   translucent = false,
   onClose,
@@ -265,15 +288,16 @@ export function SessionSearchPanel({
   )
 
   const matchedCommands = useMemo<MatchedPaletteCommand[]>(() => {
-    if (resolvedCommands.length === 0) return []
+    if (!open || resolvedCommands.length === 0) return EMPTY_MATCHED_COMMANDS
     if (mode === 'commands') return filterPaletteCommands(resolvedCommands, innerQuery)
     if (mode === 'unified' && innerQuery.trim().length >= 2) {
       return filterPaletteCommands(resolvedCommands, innerQuery).slice(0, 3)
     }
-    return []
-  }, [innerQuery, mode, resolvedCommands])
+    return EMPTY_MATCHED_COMMANDS
+  }, [innerQuery, mode, open, resolvedCommands])
 
   const unifiedRows = useMemo<UnifiedSearchRow[]>(() => {
+    if (!open) return EMPTY_UNIFIED_ROWS
     if (mode === 'commands') {
       return matchedCommands.map((hit) => ({ kind: 'command', id: `cmd:${hit.command.id}`, hit }))
     }
@@ -292,7 +316,7 @@ export function SessionSearchPanel({
       }
     }
     return rows
-  }, [fileHits, matchedCommands, mode, sessionHits])
+  }, [fileHits, matchedCommands, mode, open, sessionHits])
 
   const effectiveSelectedIndex =
     unifiedRows.length === 0
@@ -592,4 +616,4 @@ export function SessionSearchPanel({
       </Box>
     </Dialog>
   )
-}
+})

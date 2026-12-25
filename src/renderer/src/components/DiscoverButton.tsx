@@ -9,10 +9,12 @@ import { resourceUi } from '../lib/resourceUi'
 export function DiscoverButton({
   expanded,
   onClick,
+  onPreload,
   label = resourceUi.discover
 }: {
   expanded: boolean
   onClick: () => void
+  onPreload?: () => void
   label?: string
 }): React.JSX.Element {
   useUiLanguage()
@@ -25,6 +27,8 @@ export function DiscoverButton({
       aria-label={label}
       aria-haspopup="dialog"
       aria-expanded={expanded}
+      onPointerEnter={onPreload}
+      onFocus={onPreload}
       onClick={onClick}
       sx={discoverButtonSx}
     >

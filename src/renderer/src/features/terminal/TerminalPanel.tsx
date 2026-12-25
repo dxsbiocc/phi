@@ -1,6 +1,6 @@
 import { terminalUi } from './lib/terminalUi'
 import { useUiLanguage } from '../../lib/i18n'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Box, Menu, MenuItem, Typography, useTheme } from '@mui/material'
 import '@xterm/xterm/css/xterm.css'
 
@@ -108,7 +108,7 @@ function UnavailableTerminalPanel(
   )
 }
 
-export default function TerminalPanel(props: TerminalPanelProps): React.JSX.Element {
+const TerminalPanel = memo(function TerminalPanel(props: TerminalPanelProps): React.JSX.Element {
   useUiLanguage()
   if (!isTerminalBridgeAvailable(props.bridge)) {
     return (
@@ -129,7 +129,9 @@ export default function TerminalPanel(props: TerminalPanelProps): React.JSX.Elem
       onRequestedInputHandled={props.onRequestedInputHandled}
     />
   )
-}
+})
+
+export default TerminalPanel
 
 function AvailableTerminalPanel(props: AvailableTerminalPanelProps): React.JSX.Element {
   useUiLanguage()
