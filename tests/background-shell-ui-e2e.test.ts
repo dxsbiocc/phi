@@ -444,10 +444,21 @@ test(
 
       await engine.sessions.abort({ sessionId: logicalSessionId })
 
-      const containersAfter = JSON.parse(readFileSync(fakeDocker.statePath, 'utf8')) as Array<{
+      const dockerCleanupDeadline = Date.now() + 5_000
+      let containersAfter = JSON.parse(readFileSync(fakeDocker.statePath, 'utf8')) as Array<{
         stopped: boolean
         removed: boolean
       }>
+      while (
+        (!containersAfter[0]?.stopped || !containersAfter[0]?.removed) &&
+        Date.now() < dockerCleanupDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25))
+        containersAfter = JSON.parse(readFileSync(fakeDocker.statePath, 'utf8')) as Array<{
+          stopped: boolean
+          removed: boolean
+        }>
+      }
       assert.equal(containersAfter[0]!.stopped, true, 'session abort must stop docker container')
       assert.equal(containersAfter[0]!.removed, true, 'session abort must remove docker container')
 

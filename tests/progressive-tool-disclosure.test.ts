@@ -216,7 +216,8 @@ test('demoted tools preserve parameter schemas, approval modes, and execution be
   assert.deepEqual(Object.keys(diagnose.parameters.properties as Record<string, unknown>), [
     'topic',
     'ref',
-    'profile'
+    'profile',
+    'package'
   ])
   const diagBad = await diagnose.execute('d-bad', { topic: 'bogus' }, undefined, dummyContext)
   assert.equal(diagBad.isError, true)

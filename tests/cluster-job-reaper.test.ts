@@ -244,9 +244,17 @@ test(
       assert.equal(stateAfterSlurmCancel.jobs[1]!.cancelled, false, 'PBS job must stay active')
       assert.equal(stateAfterSlurmCancel.jobs[2]!.cancelled, false, 'LSF job must stay active')
 
-      // Abort session -> RAII reaper cancels remaining PBS + LSF jobs and clears ledger!
+      // Abort session -> RAII reaper cancels remaining PBS + LSF jobs asynchronously and clears ledger!
       await abortSession({ sessionId })
-      const stateAfterAbort = JSON.parse(readFileSync(fake.statePath, 'utf8')) as FakeClusterState
+      const reapDeadline = Date.now() + 5_000
+      let stateAfterAbort = JSON.parse(readFileSync(fake.statePath, 'utf8')) as FakeClusterState
+      while (
+        (!stateAfterAbort.jobs[1]!.cancelled || !stateAfterAbort.jobs[2]!.cancelled) &&
+        Date.now() < reapDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25))
+        stateAfterAbort = JSON.parse(readFileSync(fake.statePath, 'utf8')) as FakeClusterState
+      }
       assert.equal(stateAfterAbort.jobs[1]!.cancelled, true, 'PBS job must be reaped on abort')
       assert.equal(stateAfterAbort.jobs[2]!.cancelled, true, 'LSF job must be reaped on abort')
 

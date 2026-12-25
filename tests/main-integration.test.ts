@@ -3055,6 +3055,22 @@ async function harness(
         cwd,
         ...(resume ? { path: `phi-session:${phiSessionId}` } : {})
       }),
+      createRemoteStartupDiagnostics: () => () => undefined,
+      createRemoteHostConnectionHandlers: (handlerOptions: {
+        noteHostDisconnected: (projectId: string, error?: Error) => void
+        noteHostConnected: (hostProfileId: string) => void
+        invalidateRemoteHostSessions: (hostProfileId: string, filter?: unknown) => Promise<unknown>
+      }) => ({
+        onHostDisconnected: ({ projectIds, error }: { projectIds: string[]; error?: Error }) =>
+          projectIds.forEach((id) => handlerOptions.noteHostDisconnected(id, error)),
+        onHostConnected: ({ hostKey }: { hostKey: string }) => {
+          if (!hostKey.startsWith('ssh:')) return
+          handlerOptions.noteHostConnected(hostKey.slice(4))
+        },
+        reclaimRemoteHost: async (hostProfileId: string) => {
+          await handlerOptions.invalidateRemoteHostSessions(hostProfileId)
+        }
+      }),
       installAppRemoteSessionRouting: (input: Record<string, unknown>): (() => void) => {
         remoteRoutingOptions.push(input)
         operationLog.push({ type: 'installRemoteRouting', enabled: true })

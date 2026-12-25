@@ -760,7 +760,9 @@ test('a late stop reply cannot clear the newly active peer session approvals or 
   f.setTarget(second)
   pending.resolve()
   await stopping
-  assert.equal(f.writes.length, 0)
+  // Pending interactions for the stopped session clear synchronously before awaiting stopGeneration;
+  // the late reply must not write `false` to the newly active peer session's sending state.
+  assert.deepEqual(f.writes, ['pending-cleared'])
   assert.equal(f.isSendingRef.current, true)
 })
 
@@ -771,12 +773,13 @@ test('a late stop reply cannot clear a newer generation of the same session', as
   f.setTarget({ ...first, sessionGeneration: first.sessionGeneration + 1 })
   pending.resolve()
   await stopping
-  assert.equal(f.writes.length, 0)
+  assert.deepEqual(f.writes, ['pending-cleared'])
+  assert.equal(f.isSendingRef.current, true)
 })
 
 test('stopping the current original session retains the existing local cleanup behavior', async () => {
   const f = stopHarness(Promise.resolve())
   await f.stop()
-  assert.deepEqual(f.writes, [false, 'pending-cleared'])
+  assert.deepEqual(f.writes, ['pending-cleared', false])
   assert.equal(f.isSendingRef.current, false)
 })

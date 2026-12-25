@@ -59,9 +59,10 @@ function layoutHarness(path: string): {
       state ??= initial
       return [
         state,
-        (next: number) => {
-          dirty = !Object.is(state, next)
-          state = next
+        (next: number | ((prev: number) => number)) => {
+          const resolved = typeof next === 'function' ? next(state as number) : next
+          dirty = !Object.is(state, resolved)
+          state = resolved
         }
       ]
     },
