@@ -782,19 +782,30 @@ test('aggregates multiple wrapper updates into one release-level notification', 
   assert.equal(wrapperUpdatesGroupMessageId(wrapperUpdates), 'package-group:wrapper@1.1.0')
   assert.deepEqual(messageIdsForContent(wrapperUpdates, null), ['package-group:wrapper@1.1.0'])
 
-  setUiLanguage('zh-CN')
-  const zhMessages = buildMessages({ updates: wrapperUpdates, appUpdate: null })
-  assert.equal(zhMessages.length, 1)
-  assert.equal(zhMessages[0]?.id, 'package-group:wrapper@1.1.0')
-  assert.equal(zhMessages[0]?.title, '2 个 Wrapper 有可用更新')
-  assert.equal(zhMessages[0]?.subtitle, '最新版本 1.1.0 · 点击前往管理')
-  assert.equal(zhMessages[0]?.packageUpdates?.length, 2)
+  // SemVer precedence: final release 1.1.0 must outrank pre-release 1.1.0-rc.1
+  const mixedPreRelease = [
+    update({ id: 'module-nf-core-diann', type: 'wrapper', newVersion: '1.1.0-rc.1' }),
+    update({ id: 'module-nf-core-fastqc', type: 'wrapper', newVersion: '1.1.0' })
+  ]
+  assert.equal(wrapperUpdatesGroupMessageId(mixedPreRelease), 'package-group:wrapper@1.1.0')
 
-  setUiLanguage('en')
-  const enMessages = buildMessages({ updates: wrapperUpdates, appUpdate: null })
-  assert.equal(enMessages.length, 1)
-  assert.equal(enMessages[0]?.title, '2 Wrapper updates available')
-  assert.equal(enMessages[0]?.subtitle, 'Latest 1.1.0 · Open Wrappers')
+  try {
+    setUiLanguage('zh-CN')
+    const zhMessages = buildMessages({ updates: wrapperUpdates, appUpdate: null })
+    assert.equal(zhMessages.length, 1)
+    assert.equal(zhMessages[0]?.id, 'package-group:wrapper@1.1.0')
+    assert.equal(zhMessages[0]?.title, '2 个 Wrapper 有可用更新')
+    assert.equal(zhMessages[0]?.subtitle, '最新版本 1.1.0 · 点击前往管理')
+    assert.equal(zhMessages[0]?.packageUpdates?.length, 2)
+
+    setUiLanguage('en')
+    const enMessages = buildMessages({ updates: wrapperUpdates, appUpdate: null })
+    assert.equal(enMessages.length, 1)
+    assert.equal(enMessages[0]?.title, '2 Wrapper updates available')
+    assert.equal(enMessages[0]?.subtitle, 'Latest 1.1.0 · Open Wrappers')
+  } finally {
+    setUiLanguage('zh-CN')
+  }
 
   const nextRelease = [update({ id: 'module-nf-core-diann', type: 'wrapper', newVersion: '1.1.1' })]
   assert.notEqual(

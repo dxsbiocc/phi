@@ -549,7 +549,11 @@ export function WrapperSidebar({
                 size="small"
                 variant="contained"
                 disabled={wrapperUpdates.updatingAll || Boolean(wrapperUpdates.updatingPackageId)}
-                onClick={() => void wrapperUpdates.updateAll()}
+                onClick={() =>
+                  void wrapperUpdates.updateAll().then((ok) => {
+                    if (ok) setShowUpdatesOnly(false)
+                  })
+                }
                 startIcon={
                   wrapperUpdates.updatingAll ? (
                     <CircularProgress size={11} color="inherit" />

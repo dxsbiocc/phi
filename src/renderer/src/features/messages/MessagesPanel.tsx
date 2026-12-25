@@ -473,7 +473,7 @@ function useMessagesPanelController(
     } else if (message.kind === 'package-update' && message.packageUpdates?.length) {
       if (onOpenWrapperUpdates) {
         onOpenWrapperUpdates()
-      } else if (message.packageUpdates.length === 1) {
+      } else {
         setSelectedUpdate(message.packageUpdates[0])
       }
     } else if (message.kind === 'package-update' && message.packageUpdate) {

@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
 import type { PackageUpdateView } from '../../../../../shared/packageManagerTypes'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
@@ -14,6 +14,37 @@ export interface UseWrapperUpdatesResult {
   updateAll: () => Promise<boolean>
 }
 
+interface WrapperMutationState {
+  updatingPackageId: string | null
+  updatingAll: boolean
+}
+
+/**
+ * Module-scoped shared mutation state so WrapperSidebar and WrapperDetail
+ * always observe the exact same in-flight update lock and busy indicators.
+ */
+let mutationState: WrapperMutationState = {
+  updatingPackageId: null,
+  updatingAll: false
+}
+const mutationListeners = new Set<() => void>()
+
+function setMutationState(next: WrapperMutationState): void {
+  mutationState = next
+  for (const listener of mutationListeners) listener()
+}
+
+function subscribeMutationState(listener: () => void): () => void {
+  mutationListeners.add(listener)
+  return () => {
+    mutationListeners.delete(listener)
+  }
+}
+
+function getMutationState(): WrapperMutationState {
+  return mutationState
+}
+
 /**
  * Single source of truth for Wrapper updates in the sidebar and detail view.
  * Reads from the shared MessagesStore so badge counts, banner, detail button,
@@ -24,8 +55,11 @@ export function useWrapperUpdates(
   onNotify?: (message: string, severity?: SnackbarSeverity) => void
 ): UseWrapperUpdatesResult {
   const { packageUpdates, refreshPackageUpdates } = useMessages()
-  const [updatingPackageId, setUpdatingPackageId] = useState<string | null>(null)
-  const [updatingAll, setUpdatingAll] = useState(false)
+  const { updatingPackageId, updatingAll } = useSyncExternalStore(
+    subscribeMutationState,
+    getMutationState,
+    getMutationState
+  )
 
   const updates = useMemo(
     () => packageUpdates.filter((item) => item.type === 'wrapper'),
@@ -39,45 +73,49 @@ export function useWrapperUpdates(
 
   const updatePackage = useCallback(
     async (packageId: string): Promise<boolean> => {
-      if (updatingAll || updatingPackageId) return false
+      if (mutationState.updatingAll || mutationState.updatingPackageId) return false
       const api = typeof window === 'undefined' ? undefined : window.api
       if (typeof api?.applyPackageUpdate !== 'function') return false
-      setUpdatingPackageId(packageId)
+      setMutationState({ updatingPackageId: packageId, updatingAll: false })
       try {
         await api.applyPackageUpdate('wrapper', packageId)
         await Promise.all([refreshPackageUpdates(), onRefresh?.()])
         onNotify?.(wrapperCopy.updatedWrappersSuccess(1), 'success')
         return true
       } catch (error) {
-        const message = error instanceof Error && error.message ? error.message : wrapperCopy.updateFailed
+        const message =
+          error instanceof Error && error.message ? error.message : wrapperCopy.updateFailed
         onNotify?.(message, 'error')
         return false
       } finally {
-        setUpdatingPackageId(null)
+        setMutationState({ updatingPackageId: null, updatingAll: false })
       }
     },
-    [onNotify, onRefresh, refreshPackageUpdates, updatingAll, updatingPackageId]
+    [onNotify, onRefresh, refreshPackageUpdates]
   )
 
   const updateAll = useCallback(async (): Promise<boolean> => {
-    if (updatingAll || updatingPackageId || updates.length === 0) return false
+    if (mutationState.updatingAll || mutationState.updatingPackageId || updates.length === 0) {
+      return false
+    }
     const api = typeof window === 'undefined' ? undefined : window.api
     if (typeof api?.applyAllPackageUpdates !== 'function') return false
     const targetCount = updates.length
-    setUpdatingAll(true)
+    setMutationState({ updatingPackageId: null, updatingAll: true })
     try {
       await api.applyAllPackageUpdates('wrapper')
       await Promise.all([refreshPackageUpdates(), onRefresh?.()])
       onNotify?.(wrapperCopy.updatedWrappersSuccess(targetCount), 'success')
       return true
     } catch (error) {
-      const message = error instanceof Error && error.message ? error.message : wrapperCopy.updateFailed
+      const message =
+        error instanceof Error && error.message ? error.message : wrapperCopy.updateFailed
       onNotify?.(message, 'error')
       return false
     } finally {
-      setUpdatingAll(false)
+      setMutationState({ updatingPackageId: null, updatingAll: false })
     }
-  }, [onNotify, onRefresh, refreshPackageUpdates, updates.length, updatingAll, updatingPackageId])
+  }, [onNotify, onRefresh, refreshPackageUpdates, updates.length])
 
   return {
     updates,

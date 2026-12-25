@@ -261,7 +261,7 @@ export function WrapperDetail({
                       sx={{ textTransform: 'none', minHeight: 28 }}
                     >
                       {updatingSelected
-                        ? wrapperCopy.updatingAllWrappers
+                        ? wrapperCopy.updatingWrapper
                         : wrapperCopy.updateToVersion(pendingUpdate.newVersion)}
                     </Button>
                   ) : null}
@@ -493,6 +493,7 @@ export function WrapperViewContent({
   onUpdateProjectRemoteConnection,
   onUpdateProjectRemoteDefaults,
   onOpenRemoteSettings,
+  onNotify,
   onStartSidebarResize
 }: WrapperViewContentProps): React.JSX.Element {
   useUiLanguage()
@@ -530,6 +531,7 @@ export function WrapperViewContent({
           onOpenRemoteSettings={onOpenRemoteSettings}
           onSelectWrapper={(entry) => onSelect(entry.id)}
           onRefresh={onRefresh}
+          onNotify={onNotify}
         />
       </DetailPage>
     </>

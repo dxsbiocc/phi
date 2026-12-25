@@ -48,15 +48,25 @@ export interface MessageDayGroup {
 }
 
 function compareDotVersion(left: string, right: string): number {
-  const a = left.split(/[.-]/).map((part) => Number.parseInt(part, 10))
-  const b = right.split(/[.-]/).map((part) => Number.parseInt(part, 10))
+  const [leftCore, leftPre] = left.split('-', 2)
+  const [rightCore, rightPre] = right.split('-', 2)
+  const a = leftCore.split('.').map((part) => Number.parseInt(part, 10))
+  const b = rightCore.split('.').map((part) => Number.parseInt(part, 10))
   const len = Math.max(a.length, b.length)
   for (let i = 0; i < len; i++) {
     const da = Number.isFinite(a[i]) ? a[i] : 0
     const db = Number.isFinite(b[i]) ? b[i] : 0
     if (da !== db) return da - db
   }
+  // SemVer: a release version has higher precedence than a pre-release of the same core version.
+  if (!leftPre && rightPre) return 1
+  if (leftPre && !rightPre) return -1
+  if (leftPre && rightPre) return leftPre.localeCompare(rightPre, undefined, { numeric: true })
   return left.localeCompare(right)
+}
+
+function latestWrapperUpdateVersion(updates: readonly PackageUpdateView[]): string {
+  return [...new Set(updates.map((item) => item.newVersion))].sort(compareDotVersion).at(-1) ?? ''
 }
 
 /** A newer package version produces a new id, so the message returns as unread. */
@@ -66,9 +76,7 @@ export function packageUpdateMessageId(update: PackageUpdateView): string {
 
 /** Aggregates all pending Wrapper updates into one release-level notification id. */
 export function wrapperUpdatesGroupMessageId(updates: readonly PackageUpdateView[]): string {
-  const latestVersion =
-    [...new Set(updates.map((item) => item.newVersion))].sort(compareDotVersion).at(-1) ?? ''
-  return `package-group:wrapper@${latestVersion}`
+  return `package-group:wrapper@${latestWrapperUpdateVersion(updates)}`
 }
 
 export function appUpdateMessageId(version: string): string {
@@ -361,12 +369,9 @@ export function buildMessages({
     })
   }
   if (wrapperUpdates.length > 0) {
-    const versions = [...new Set(wrapperUpdates.map((item) => item.newVersion))].sort(
-      compareDotVersion
-    )
-    const latestVersion = versions.at(-1)
+    const latestVersion = latestWrapperUpdateVersion(wrapperUpdates)
     messages.push({
-      id: wrapperUpdatesGroupMessageId(wrapperUpdates),
+      id: `package-group:wrapper@${latestVersion}`,
       kind: 'package-update',
       title: messagesCopy.wrapperUpdatesTitle(wrapperUpdates.length),
       subtitle: latestVersion
