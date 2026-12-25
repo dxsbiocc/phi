@@ -103,7 +103,7 @@ export const PHI_THINKING_RECOVERY_CLAMP_TAG =
   '<phi_thinking_recovery mode="one_shot_clamp" />' as const
 
 const EFFORT_LADDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-const DOWNGRADABLE_REASONING_LEVELS = new Set(['medium', 'high', 'xhigh', 'max'])
+const DOWNGRADABLE_REASONING_LEVELS = new Set(['medium', 'high', 'xhigh', 'max', 'persistent'])
 
 export function isStrictNoThinkingRecoveryDowngradeEnv(
   env: Readonly<Record<string, string | undefined>> = process.env
@@ -149,7 +149,10 @@ export function downgradeReasoningForRecovery(
       effectiveReasoning: 'low'
     }
   }
-  const currentIdx = EFFORT_LADDER.indexOf(normalized as (typeof EFFORT_LADDER)[number])
+  const currentIdx =
+    normalized === 'persistent'
+      ? EFFORT_LADDER.length
+      : EFFORT_LADDER.indexOf(normalized as (typeof EFFORT_LADDER)[number])
   if (currentIdx <= 0 || supportedEfforts.length === 0) {
     return { downgraded: false, originalReasoning: reasoning, effectiveReasoning: reasoning }
   }
@@ -272,6 +275,36 @@ export function isThinkingLoopInterruptedMessage(message: unknown): boolean {
   return (message as Record<string, unknown>)[PHI_THINKING_LOOP_INTERRUPTED_FIELD] === true
 }
 
+function isSegmentDelimiterCode(code: number): boolean {
+  return (
+    code === 10 || // \n
+    code === 46 || // .
+    code === 33 || // !
+    code === 63 || // ?
+    code === 0x3002 || // 。
+    code === 0xff01 || // ！
+    code === 0xff1f // ？
+  )
+}
+
+function stripTrailingLoneHighSurrogate(text: string): string {
+  if (text.length === 0) return text
+  const last = text.charCodeAt(text.length - 1)
+  return last >= 0xd800 && last <= 0xdbff ? text.slice(0, -1) : text
+}
+
+function stripLeadingLoneLowSurrogate(text: string): string {
+  if (text.length === 0) return text
+  const first = text.charCodeAt(0)
+  return first >= 0xdc00 && first <= 0xdfff ? text.slice(1) : text
+}
+
+export function sliceHeadUtf16Safe(text: string, maxChars: number): string {
+  if (maxChars <= 0) return ''
+  if (text.length <= maxChars) return text
+  return stripTrailingLoneHighSurrogate(text.slice(0, maxChars))
+}
+
 function isWhitespaceCode(code: number): boolean {
   return (
     code === 32 ||
@@ -391,21 +424,27 @@ function extractHeadTailSlices(
 
   return {
     trimmedLength,
-    head: head.slice(0, headChars).trimEnd(),
-    tail: tail.slice(-tailChars).trimStart()
+    head: stripTrailingLoneHighSurrogate(head.slice(0, headChars)).trimEnd(),
+    tail: stripLeadingLoneLowSurrogate(tail.slice(-tailChars)).trimStart()
   }
 }
 
 /**
  * Returns the bounded thinking excerpt for an interrupted message, preferring
- * in-process WeakMap metadata and falling back to the compacted thinking block
- * if the message was cloned across boundaries.
+ * in-process WeakMap metadata and falling back to the already-compacted thinking
+ * block (preserving its truncation divider across clone/RPC boundaries).
  */
 export function extractThinkingLoopExcerpt(message: unknown): string | undefined {
   const meta = getThinkingLoopInterruption(message)
   if (meta) return meta.excerpt
   if (!isThinkingLoopInterruptedMessage(message)) return undefined
-  return extractRawThinkingExcerpt(message)
+  const blocks = collectThinkingBlocks(message)
+  if (blocks.length === 0) return undefined
+  const combined = (blocks.length === 1 ? blocks[0] : blocks.join('\n')).trim()
+  if (!combined) return undefined
+  // Interrupted messages already carry a compacted head+divider+tail block; only cap
+  // pathological external inputs without re-truncating normal compacted excerpts.
+  return combined.length <= 16_384 ? combined : sliceHeadUtf16Safe(combined, 16_384)
 }
 
 /**
@@ -465,7 +504,7 @@ export class ThinkingLoopDetector {
   private readonly cfg: Required<Omit<ThinkingLoopDetectorOptions, 'now'>>
   private readonly now: () => number
   private chunks: string[] = []
-  private unprocessedChunkIdx = 0
+  private readonly unparsedChunks: string[] = []
   private tailWindow = ''
   private pendingSegment = ''
   private parsedChars = 0
@@ -493,7 +532,6 @@ export class ThinkingLoopDetector {
     if (this.chunks.length === 1) return this.chunks[0]
     const merged = this.chunks.join('')
     this.chunks = [merged]
-    this.unprocessedChunkIdx = this.totalLength > this.parsedChars ? 0 : 1
     return merged
   }
 
@@ -565,7 +603,7 @@ export class ThinkingLoopDetector {
       const raw = parts[i]
       const endPos = baseOffset + cursor + raw.length
       cursor += raw.length
-      while (cursor < toSplit.length && SEGMENT_SPLIT_RE.test(toSplit[cursor])) {
+      while (cursor < toSplit.length && isSegmentDelimiterCode(toSplit.charCodeAt(cursor))) {
         cursor += 1
       }
       if (raw.length < minSegChars) continue
@@ -583,7 +621,11 @@ export class ThinkingLoopDetector {
   }
 
   private evictExpiredSegments(cutoff: number): void {
-    while (this.segHead < this.segQueue.length && this.segQueue[this.segHead].endPos <= cutoff) {
+    const minVisibleChars = this.cfg.minSegmentChars
+    while (
+      this.segHead < this.segQueue.length &&
+      this.segQueue[this.segHead].endPos - cutoff < minVisibleChars
+    ) {
       const expired = this.segQueue[this.segHead]
       this.segHead += 1
       const prev = this.windowCounts.get(expired.norm) ?? 0
@@ -603,6 +645,7 @@ export class ThinkingLoopDetector {
       this.startedAtMs = this.now()
     }
     this.chunks.push(delta)
+    this.unparsedChunks.push(delta)
     this.totalLength += delta.length
     const total = this.totalLength
 
@@ -621,10 +664,8 @@ export class ThinkingLoopDetector {
     this.nextCheckAt = total + this.cfg.checkIntervalChars
 
     const newBatch =
-      this.unprocessedChunkIdx === 0 && this.chunks.length === 1
-        ? this.chunks[0].slice(this.parsedChars)
-        : this.chunks.slice(this.unprocessedChunkIdx).join('')
-    this.unprocessedChunkIdx = this.chunks.length
+      this.unparsedChunks.length === 1 ? this.unparsedChunks[0] : this.unparsedChunks.join('')
+    this.unparsedChunks.length = 0
     this.ingestIncrementalBatch(newBatch)
     this.evictExpiredSegments(total - this.cfg.windowChars)
 

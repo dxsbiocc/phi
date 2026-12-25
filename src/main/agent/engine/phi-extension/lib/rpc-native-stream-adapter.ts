@@ -157,14 +157,45 @@ export function createNativeStreamIntegrityAdapter(
       if (controller.signal.aborted) throw abortError()
       integrity(scope.isActive() && !scope.signal?.aborted)
     }
+    const envelopeBytesCache = new WeakMap<object, number>()
     const push = (event: AssistantMessageEvent): void => {
       // Native snapshots are already bounded upstream. Bound this extra queue too.
       const queued = out.queue.filter(Boolean)
       integrity(queued.length < 256)
-      let bytes = Buffer.byteLength(JSON.stringify(event))
+      const partialBytesCache = new Map<object, number>()
+      const measureEventBytes = (item: AssistantMessageEvent): number => {
+        if (
+          item &&
+          typeof item === 'object' &&
+          !Array.isArray(item) &&
+          typeof (item as { toJSON?: unknown }).toJSON !== 'function' &&
+          'partial' in item &&
+          item.partial &&
+          typeof item.partial === 'object'
+        ) {
+          let partialBytes = partialBytesCache.get(item.partial)
+          if (partialBytes === undefined) {
+            const partialJson = JSON.stringify(item.partial)
+            if (partialJson === undefined) return Buffer.byteLength(JSON.stringify(item))
+            partialBytes = Buffer.byteLength(partialJson)
+            partialBytesCache.set(item.partial, partialBytes)
+          }
+          let restBytes = envelopeBytesCache.get(item)
+          if (restBytes === undefined) {
+            const { partial: _partial, ...rest } = item as AssistantMessageEvent & {
+              partial?: unknown
+            }
+            restBytes = Buffer.byteLength(JSON.stringify(rest))
+            envelopeBytesCache.set(item, restBytes)
+          }
+          return restBytes + (restBytes > 2 ? 11 : 10) + partialBytes
+        }
+        return Buffer.byteLength(JSON.stringify(item))
+      }
+      let bytes = measureEventBytes(event)
       integrity(bytes <= NATIVE_EVENT_BYTES)
       for (const entry of queued) {
-        bytes += Buffer.byteLength(JSON.stringify(entry))
+        bytes += measureEventBytes(entry)
         integrity(bytes <= NATIVE_EVENT_BYTES)
       }
       out.push(event)

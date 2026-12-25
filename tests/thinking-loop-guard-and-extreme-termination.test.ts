@@ -44,6 +44,7 @@ import {
   normalizeCustomModelSampling
 } from '../src/shared/customProviderTypes'
 import { chatItemFromPhiTimelineEvent } from '../src/renderer/src/features/chat/lib/chatTimelineNotices'
+import { reconcileAssistantMessageContent } from '../src/renderer/src/features/chat/lib/assistantMessageReconciliation'
 import { findEquivalentErrorMessageIndex } from '../src/renderer/src/lib/chatErrorDeduplication'
 
 test('ThinkingLoopDetector does not trigger on diverse non-repetitive thinking', () => {
@@ -1593,3 +1594,114 @@ bunTest(
     })
   }
 )
+
+test('reading detector.text mid-stream never corrupts incremental segment counts or causes false-positive loop aborts', () => {
+  const detector = new ThinkingLoopDetector({
+    minCharsForRepetitionCheck: 1_000,
+    checkIntervalChars: 500,
+    windowChars: 4_000,
+    maxSegmentRepeats: 3
+  })
+
+  // Feed unique sentences across multiple check intervals while reading detector.text mid-interval
+  for (let i = 0; i < 40; i += 1) {
+    const sentence = `Unique scientific derivation step ${i} evaluating distinct locus_${i * 97 + 13} with beta_${i}. `
+    assert.equal(detector.feed(sentence), undefined)
+    if (i % 3 === 1) {
+      // Mid-interval .text materialization previously reset unprocessedChunkIdx and double-counted history
+      assert.ok(detector.text.includes(`locus_${i * 97 + 13}`))
+    }
+  }
+  assert.equal(detector.detection, undefined)
+})
+
+test('extractThinkingLoopExcerpt preserves truncation divider across shallow clones, slices UTF-16 surrogates safely, and downgrades persistent mode', () => {
+  // 1. Codex 'persistent' mode downgrades to lowest supported standard effort
+  assert.deepEqual(
+    downgradeReasoningForRecovery('persistent', {
+      reasoning: true,
+      thinking: { efforts: ['low', 'medium', 'high', 'persistent'] }
+    }),
+    {
+      downgraded: true,
+      originalReasoning: 'persistent',
+      effectiveReasoning: 'low'
+    }
+  )
+
+  // 2. Cloned interrupted message with >2,000-char compacted excerpt keeps its truncation divider
+  const compacted2500 = buildCompactedThinkingOnLoop(
+    'H'.repeat(3_000) + ' middle ' + 'T'.repeat(3_000),
+    { reason: 'excessive_thinking_duration', totalChars: 6008, elapsedMs: 120_000 },
+    { preservedHeadChars: 1_200, preservedTailChars: 1_200 }
+  )
+  assert.ok(compacted2500.length > 2_200)
+  const clonedInterrupted = {
+    role: 'assistant',
+    content: [{ type: 'thinking', thinking: compacted2500 }],
+    [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true
+  }
+  const clonedExcerpt = extractThinkingLoopExcerpt(clonedInterrupted)
+  assert.equal(clonedExcerpt, compacted2500)
+
+  // 3. Astral mathematical symbols / emojis (UTF-16 surrogate pairs) at slice boundaries never leave lone surrogates
+  const loneSurrogateRe = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u
+  // Place astral '𝛽' (2 UTF-16 code units) spanning index 899..900 (head boundary) and tail boundary
+  const astralThinking = `${'a'.repeat(899)}𝛽${'m'.repeat(3_000)}🧬${'z'.repeat(899)}`
+  const astralCompacted = buildCompactedThinkingOnLoop(astralThinking, {
+    reason: 'excessive_thinking',
+    totalChars: astralThinking.length
+  })
+  assert.equal(loneSurrogateRe.test(astralCompacted), false)
+
+  // Also test inspectPrematureStop 2,000-char slice boundary with astral symbol at index 1999..2000
+  const decision = inspectPrematureStop({
+    text: '',
+    stopReason: 'length',
+    hasToolCalls: false,
+    thinkingLoopExcerpt: `${'x'.repeat(1_999)}𝛽${'y'.repeat(100)}`,
+    toolCallsInRun: 1,
+    awaitingUserOrBackground: false,
+    backgroundJobStarted: false,
+    consecutiveContinuations: 0,
+    totalContinuations: 0,
+    signalAborted: false
+  })
+  assert.equal(decision.continue, true)
+  if (decision.continue) {
+    assert.equal(loneSurrogateRe.test(decision.additionalContext), false)
+  }
+})
+
+test('renderer reconcileAssistantMessageContent prunes orphan streamed thinking blocks on interrupted multi-block turns', () => {
+  const liveMessages: Array<{ id: string; role: string; content: string }> = [
+    { id: 'thinking-1-0', role: 'thinking', content: 'Streamed block 0' },
+    { id: 'thinking-2-1', role: 'thinking', content: 'Uncompacted 55KB orphan block 1' }
+  ]
+  const compacted = 'Head...\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\n...Tail'
+  reconcileAssistantMessageContent({
+    getMessages: () => liveMessages as Parameters<typeof reconcileAssistantMessageContent>[0]['getMessages'] extends () => infer R ? R : never,
+    edit: () => liveMessages as unknown as ReturnType<Parameters<typeof reconcileAssistantMessageContent>[0]['edit']>,
+    event: {
+      type: 'message_end',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [{ type: 'thinking', thinking: compacted }],
+        [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true
+      }
+    } as unknown as Parameters<typeof reconcileAssistantMessageContent>[0]['event'],
+    textBlockIds: new Map(),
+    thinkingBlockIds: new Map([
+      [0, 'thinking-1-0'],
+      [1, 'thinking-2-1']
+    ]),
+    nextId: 3,
+    isError: false,
+    recovered: false
+  })
+
+  assert.equal(liveMessages.length, 1)
+  assert.equal(liveMessages[0]?.id, 'thinking-1-0')
+  assert.equal(liveMessages[0]?.content, compacted)
+})

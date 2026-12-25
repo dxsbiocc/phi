@@ -1,6 +1,7 @@
 import {
   PHI_THINKING_RECOVERY_CLAMP_TAG,
-  isStrictNoThinkingRecoveryDowngradeEnv
+  isStrictNoThinkingRecoveryDowngradeEnv,
+  sliceHeadUtf16Safe
 } from './thinking-loop-guard'
 import {
   extractCommandSubstitutions,
@@ -405,7 +406,7 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
     }
     const excerpt = input.thinkingLoopExcerpt?.trim()
     const excerptBlock = excerpt
-      ? `\n\nKey reasoning excerpt before interruption:\n"""\n${excerpt.slice(0, 2_000)}\n"""`
+      ? `\n\nKey reasoning excerpt before interruption:\n"""\n${sliceHeadUtf16Safe(excerpt, 2_000)}\n"""`
       : ''
 
     if (thinkingFailures === 0) {

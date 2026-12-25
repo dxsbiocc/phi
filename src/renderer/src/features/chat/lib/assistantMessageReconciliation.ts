@@ -233,6 +233,24 @@ export function reconcileAssistantMessageContent(params: ReconcileAssistantMessa
   updateMatchedBlocks(getMessages, edit, thinkingParts, matchedThinking)
   updateMatchedBlocks(getMessages, edit, textParts, matchedText)
 
+  // Synthetic thinking-loop-interrupted messages collapse all streamed thinking blocks of that
+  // turn into a single compacted block; remove any unmatched streamed orphan thinking items so
+  // live React state matches persisted messages.jsonl.
+  if (
+    (event.message as { phiThinkingLoopInterrupted?: unknown } | undefined)
+      ?.phiThinkingLoopInterrupted === true &&
+    thinkingBlockIds.size > matchedThinking.size
+  ) {
+    const keptThinkingIds = new Set(matchedThinking.values())
+    for (const streamedId of thinkingBlockIds.values()) {
+      if (keptThinkingIds.has(streamedId)) continue
+      const idx = findMessageIndexReverse(getMessages(), streamedId)
+      if (idx >= 0 && getMessages()[idx]?.role === 'thinking') {
+        edit().splice(idx, 1)
+      }
+    }
+  }
+
   if (isError && recovered) return params.nextId
 
   return insertMissingBlocks(
