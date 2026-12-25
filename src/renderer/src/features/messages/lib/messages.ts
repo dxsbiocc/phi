@@ -226,7 +226,7 @@ export function formatMessageRelativeTime(
   )
 }
 
-export function messageDayGroup(
+function messageDayGroup(
   message: Message,
   nowMs: number = Date.now()
 ): { key: string; label: string } {

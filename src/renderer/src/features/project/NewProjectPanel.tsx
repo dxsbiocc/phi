@@ -150,6 +150,7 @@ function NewProjectDialog({
   return (
     <Dialog
       open={open}
+      keepMounted
       onClose={() => {
         if (isCreating) return
         reset()

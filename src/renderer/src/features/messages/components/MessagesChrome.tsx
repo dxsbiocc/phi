@@ -1,22 +1,31 @@
-import {
-  Box,
-  Button,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
-  Typography
-} from '@mui/material'
-import { alpha } from '@mui/material/styles'
+import { useState } from 'react'
+import { Box, Button, Typography } from '@mui/material'
+import { alpha, lighten } from '@mui/material/styles'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
-import { LuCheckCheck } from 'react-icons/lu'
+import { LuCheck, LuCheckCheck, LuCopy, LuTrash2 } from 'react-icons/lu'
 
 import { AppUpdateDialog } from '../../../components/AppUpdateDialog'
+import { MinimalGlassDialog } from '../../../components/MinimalGlassDialog'
+import { OverlayScroll } from '../../../components/OverlayScroll'
 import { PackageUpdateDialog } from '../../../components/PackageUpdateDialog'
+import { getUiLocale } from '../../../lib/i18n'
+import {
+  glassDangerButtonSx,
+  glassGhostButtonSx,
+  glassInsetSurfaceSx,
+  glassPrimaryButtonSx
+} from '../../../lib/minimalGlassStyles'
 import type { AppUpdateCheck } from '../../../../../shared/appUpdateTypes'
 import type { PackageUpdateView } from '../../../../../shared/packageManagerTypes'
-import type { Message, MessageTab, SystemNoticeItem } from '../lib/messages'
+import {
+  messageAccentColor,
+  type Message,
+  type MessageTab,
+  type SystemNoticeItem,
+  type SystemNoticeSeverity
+} from '../lib/messages'
 import { messagesCopy } from '../lib/messagesCopy'
+import { MessageIcon } from './MessageIcon'
 
 const UNDO_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
 
@@ -175,6 +184,35 @@ export function DismissUndoBar({
   )
 }
 
+function noticeSeverityLabel(severity: SystemNoticeSeverity): string {
+  switch (severity) {
+    case 'error':
+      return messagesCopy.noticeError
+    case 'warning':
+      return messagesCopy.noticeWarning
+    case 'success':
+      return messagesCopy.noticeSuccess
+    default:
+      return messagesCopy.noticeInfo
+  }
+}
+
+function formatNoticeDetailTimestamp(createdAt: string): string {
+  const parsed = new Date(createdAt)
+  if (Number.isNaN(parsed.getTime())) return createdAt
+  try {
+    return parsed.toLocaleString(getUiLocale(), {
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    })
+  } catch {
+    return createdAt
+  }
+}
+
 function NoticeDetailDialog({
   notice,
   copied,
@@ -188,38 +226,112 @@ function NoticeDetailDialog({
   onRemove: (id: string) => void
   onClose: () => void
 }): React.JSX.Element {
+  // Retain the last opened notice during the 180ms glass exit animation so
+  // header metadata and body text never flash blank while fading out.
+  const [cachedNotice, setCachedNotice] = useState<SystemNoticeItem | null>(notice)
+  if (notice && notice !== cachedNotice) {
+    setCachedNotice(notice)
+  }
+  const activeNotice = notice ?? cachedNotice
+  const severity = activeNotice?.severity ?? 'info'
+  const accent = messageAccentColor('system-notice', undefined, severity)
+
   return (
-    <Dialog open={notice !== null} onClose={onClose} maxWidth="sm" fullWidth>
-      <DialogTitle>{messagesCopy.noticeDetailTitle}</DialogTitle>
-      <DialogContent dividers>
-        <Typography
-          component="pre"
-          sx={{
-            m: 0,
-            fontFamily: 'var(--font-mono)',
-            fontSize: '0.82rem',
-            lineHeight: 1.55,
-            whiteSpace: 'pre-wrap',
-            overflowWrap: 'anywhere',
-            userSelect: 'text'
-          }}
-        >
-          {notice?.message ?? ''}
-        </Typography>
-      </DialogContent>
-      <DialogActions>
-        {notice ? (
-          <Button color="error" onClick={() => onRemove(notice.id)}>
-            {messagesCopy.removeMessage}
+    <MinimalGlassDialog
+      open={notice !== null}
+      onClose={onClose}
+      maxWidth={480}
+      accentColor={accent}
+      closeLabel={messagesCopy.close}
+      headerIcon={
+        activeNotice ? (
+          <MessageIcon kind="system-notice" noticeSeverity={severity} size={38} />
+        ) : null
+      }
+      title={messagesCopy.noticeDetailTitle}
+      description={
+        activeNotice ? (
+          <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 1, flexWrap: 'wrap' }}>
+            <Box
+              component="span"
+              sx={(theme) => ({
+                display: 'inline-flex',
+                alignItems: 'center',
+                px: 0.9,
+                py: 0.15,
+                borderRadius: '999px',
+                fontSize: '0.7rem',
+                fontWeight: 600,
+                lineHeight: 1.4,
+                color: theme.palette.mode === 'dark' ? lighten(accent, 0.32) : accent,
+                bgcolor: alpha(accent, theme.palette.mode === 'dark' ? 0.18 : 0.11)
+              })}
+            >
+              {noticeSeverityLabel(severity)}
+            </Box>
+            <Typography
+              component="span"
+              sx={{
+                fontSize: '0.75rem',
+                color: 'text.secondary',
+                fontVariantNumeric: 'tabular-nums'
+              }}
+            >
+              {formatNoticeDetailTimestamp(activeNotice.createdAt)}
+            </Typography>
+          </Box>
+        ) : undefined
+      }
+      footer={
+        <>
+          {activeNotice ? (
+            <Button
+              startIcon={<LuTrash2 size={14} />}
+              onClick={() => onRemove(activeNotice.id)}
+              sx={glassDangerButtonSx}
+            >
+              {messagesCopy.removeMessage}
+            </Button>
+          ) : null}
+          <Box sx={{ flex: 1 }} />
+          <Button
+            startIcon={copied ? <LuCheck size={14} /> : <LuCopy size={14} />}
+            onClick={onCopy}
+            sx={glassGhostButtonSx}
+          >
+            {copied ? messagesCopy.copied : messagesCopy.copyMessage}
           </Button>
-        ) : null}
-        <Box sx={{ flex: 1 }} />
-        <Button onClick={onCopy}>{copied ? messagesCopy.copied : messagesCopy.copyMessage}</Button>
-        <Button variant="contained" onClick={onClose}>
-          {messagesCopy.close}
-        </Button>
-      </DialogActions>
-    </Dialog>
+          <Button variant="contained" onClick={onClose} sx={glassPrimaryButtonSx}>
+            {messagesCopy.close}
+          </Button>
+        </>
+      }
+    >
+      <Box sx={glassInsetSurfaceSx}>
+        <OverlayScroll
+          sx={{ maxHeight: 'min(48vh, 360px)' }}
+          contentSx={{ overscrollBehavior: 'contain' }}
+        >
+          <Typography
+            component="pre"
+            sx={{
+              m: 0,
+              px: 2,
+              py: 1.75,
+              fontFamily: 'var(--font-mono)',
+              fontSize: '0.8125rem',
+              lineHeight: 1.65,
+              color: 'text.primary',
+              whiteSpace: 'pre-wrap',
+              overflowWrap: 'anywhere',
+              userSelect: 'text'
+            }}
+          >
+            {activeNotice?.message ?? ''}
+          </Typography>
+        </OverlayScroll>
+      </Box>
+    </MinimalGlassDialog>
   )
 }
 

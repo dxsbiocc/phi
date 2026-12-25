@@ -167,8 +167,8 @@ const HomePersonaHintBanner = memo(function HomePersonaHintBanner({
         justifyContent: 'center',
         px: { xs: 2, sm: 3 },
         pointerEvents: 'none',
-        transform: `translate3d(${horizontalShiftPx}px, 0, 0)`,
-        willChange: 'transform',
+        transform: horizontalShiftPx !== 0 ? `translate3d(${horizontalShiftPx}px, 0, 0)` : 'none',
+        willChange: horizontalShiftPx !== 0 ? 'transform' : undefined,
         transition: insetTransition,
         '@media (prefers-reduced-motion: reduce)': {
           transition: 'none'
@@ -355,8 +355,9 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
               totalHorizontalInsetPx > 0
                 ? `min(${HOME_COLUMN_MAX_WIDTH}px, calc(100% - ${totalHorizontalInsetPx}px))`
                 : HOME_COLUMN_MAX_WIDTH,
-            transform: `translate3d(${horizontalShiftPx}px, 0, 0)`,
-            willChange: 'transform',
+            transform:
+              horizontalShiftPx !== 0 ? `translate3d(${horizontalShiftPx}px, 0, 0)` : 'none',
+            willChange: horizontalShiftPx !== 0 ? 'transform' : undefined,
             transition: insetTransition,
             '@media (prefers-reduced-motion: reduce)': {
               transition: 'none'

@@ -256,6 +256,7 @@ function LiveBackgroundJobDetail(
 }
 
 type BackgroundJobsPanelProps = {
+  visible?: boolean
   currentSessionPath?: string | null
   onOpenSession: (path: string) => void
   onOpenAgentJobSession?: (job: BackgroundAgentJob) => void
@@ -270,6 +271,7 @@ type BackgroundJobsPanelProps = {
 }
 
 export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
+  visible = true,
   currentSessionPath,
   onOpenSession,
   onOpenAgentJobSession,
@@ -282,13 +284,14 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
   onOpenSetupTerminal
 }: BackgroundJobsPanelProps): React.JSX.Element {
   useUiLanguage()
-  const { data, jobs, loaded, error, refresh, setError } = useBackgroundJobsListData()
+  const active = visible || Boolean(requestedConnectorJobId) || Boolean(requestedJobKey)
+  const { data, jobs, loaded, error, refresh, setError } = useBackgroundJobsListData(active)
   const {
     downloadState: appUpdateDownloadState,
     startDownload: retryAppUpdateDownload,
     cancelDownload: cancelAppUpdateDownload,
     installUpdate: installAppUpdate
-  } = useAppUpdateDownload()
+  } = useAppUpdateDownload(active)
   const [busyKeys, setBusyKeys] = useState<Set<string>>(() => new Set())
   const [selectedKey, setSelectedKey] = useState<string | null>(null)
   const [expandedOverrides, setExpandedOverrides] = useState<

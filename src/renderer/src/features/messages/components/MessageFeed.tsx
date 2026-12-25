@@ -16,7 +16,6 @@ import { MessageIcon } from './MessageIcon'
 
 const CARD_EASE: [number, number, number, number] = [0.22, 1, 0.36, 1]
 const RELATIVE_TIME_REFRESH_MS = 60_000
-const UNREAD_DOT_SPRING = { type: 'spring', stiffness: 480, damping: 22 } as const
 const INSTANT_TRANSITION = { duration: 0 } as const
 
 const clockListeners = new Set<() => void>()
@@ -274,13 +273,11 @@ function MessageRowSubtitle({
 function MessageRowContent({
   message,
   read,
-  accent,
-  reduceMotion
+  accent
 }: {
   message: Message
   read: boolean
   accent: string
-  reduceMotion: boolean
 }): React.JSX.Element {
   const fullTooltip = message.systemNotice?.message ?? message.title
 
@@ -304,22 +301,15 @@ function MessageRowContent({
         >
           {message.title}
         </Typography>
-        <AnimatePresence initial={false}>
-          {!read ? (
-            <Box
-              component={motion.span}
-              key="unread-dot"
-              initial={reduceMotion ? false : { scale: 0.4, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={reduceMotion ? { opacity: 0 } : { scale: 0.4, opacity: 0 }}
-              transition={reduceMotion ? INSTANT_TRANSITION : UNREAD_DOT_SPRING}
-              aria-hidden="true"
-              title={messagesCopy.unreadMessage}
-              data-phi-slot="message-unread-dot"
-              sx={UNREAD_DOT_SX}
-            />
-          ) : null}
-        </AnimatePresence>
+        {!read ? (
+          <Box
+            component="span"
+            aria-hidden="true"
+            title={messagesCopy.unreadMessage}
+            data-phi-slot="message-unread-dot"
+            sx={UNREAD_DOT_SX}
+          />
+        ) : null}
       </Box>
       <MessageRowSubtitle message={message} accent={accent} />
     </Box>
@@ -407,7 +397,6 @@ function MessageRowTrailing({
 
 interface MessageItemCardProps {
   message: Message
-  staggerIndex: number
   read: boolean
   nowMs: number
   reduceMotion: boolean
@@ -419,7 +408,6 @@ interface MessageItemCardProps {
 
 const MessageItemCard = memo(function MessageItemCard({
   message,
-  staggerIndex,
   read,
   nowMs,
   reduceMotion,
@@ -434,23 +422,17 @@ const MessageItemCard = memo(function MessageItemCard({
     message.packageType,
     message.systemNotice?.severity
   )
-  const enterDelay = reduceMotion ? 0 : staggerIndex * 0.03
 
   return (
     <motion.li
-      layout={reduceMotion ? false : 'position'}
-      initial={reduceMotion ? false : { opacity: 0, y: -6 }}
-      animate={{
-        opacity: 1,
-        y: 0,
-        transition: { duration: reduceMotion ? 0 : 0.24, delay: enterDelay, ease: CARD_EASE }
-      }}
+      initial={reduceMotion ? false : { opacity: 0, y: -4 }}
+      animate={{ opacity: 1, y: 0 }}
       exit={
         reduceMotion
           ? { opacity: 0, transition: INSTANT_TRANSITION }
-          : { opacity: 0, x: 16, transition: { duration: 0.18, ease: CARD_EASE } }
+          : { opacity: 0, x: 12, transition: { duration: 0.14, ease: CARD_EASE } }
       }
-      transition={{ layout: { duration: reduceMotion ? 0 : 0.22, ease: CARD_EASE } }}
+      transition={reduceMotion ? INSTANT_TRANSITION : { duration: 0.16, ease: CARD_EASE }}
       style={LIST_ITEM_STYLE}
     >
       <Box
@@ -477,12 +459,7 @@ const MessageItemCard = memo(function MessageItemCard({
           packageType={message.packageType}
           noticeSeverity={message.systemNotice?.severity}
         />
-        <MessageRowContent
-          message={message}
-          read={read}
-          accent={accent}
-          reduceMotion={reduceMotion}
-        />
+        <MessageRowContent message={message} read={read} accent={accent} />
         <MessageRowTrailing
           message={message}
           read={read}
@@ -520,20 +497,7 @@ function MessageDayGroup({
   onRemoveMessage: (messageId: string) => void
 }): React.JSX.Element {
   return (
-    <Box
-      component={motion.section}
-      layout={reduceMotion ? false : 'position'}
-      initial={reduceMotion ? false : { opacity: 0, y: -4 }}
-      animate={{ opacity: 1, y: 0 }}
-      exit={{ opacity: 0, transition: { duration: reduceMotion ? 0 : 0.16, ease: CARD_EASE } }}
-      transition={{
-        duration: reduceMotion ? 0 : 0.22,
-        ease: CARD_EASE,
-        layout: { duration: reduceMotion ? 0 : 0.22, ease: CARD_EASE }
-      }}
-      data-phi-message-group={groupKey}
-      sx={GROUP_SECTION_SX}
-    >
+    <Box component="section" data-phi-message-group={groupKey} sx={GROUP_SECTION_SX}>
       <Box component="h4" sx={GROUP_HEADING_SX}>
         <span>{label}</span>
         <Box
@@ -543,12 +507,11 @@ function MessageDayGroup({
         />
       </Box>
       <Box component="ul" sx={GROUP_LIST_SX}>
-        <AnimatePresence mode="popLayout">
-          {items.map((message, index) => (
+        <AnimatePresence initial={false}>
+          {items.map((message) => (
             <MessageItemCard
               key={message.id}
               message={message}
-              staggerIndex={Math.min(index, 6)}
               read={readIds.has(message.id)}
               nowMs={nowMs}
               reduceMotion={reduceMotion}
@@ -567,6 +530,7 @@ function MessageDayGroup({
 export function MessageFeed({
   messages,
   readIds,
+  visible = true,
   onOpenMessage,
   onMarkRead,
   onMarkUnread,
@@ -574,6 +538,7 @@ export function MessageFeed({
 }: {
   messages: readonly Message[]
   readIds: ReadonlySet<string>
+  visible?: boolean
   onOpenMessage: (message: Message) => void
   onMarkRead: (messageId: string) => void
   onMarkUnread: (messageId: string) => void
@@ -585,28 +550,26 @@ export function MessageFeed({
     () => messages.some((message) => Boolean(message.createdAt)),
     [messages]
   )
-  const nowMs = useRelativeTimeClock(hasTimestamps)
+  const nowMs = useRelativeTimeClock(visible && hasTimestamps)
   const groups = useMemo(() => groupMessagesByDay(messages, nowMs), [messages, nowMs])
 
   return (
     <Box data-phi-messages-feed="true" sx={FEED_CONTAINER_SX}>
-      <AnimatePresence mode="popLayout">
-        {groups.map((group) => (
-          <MessageDayGroup
-            key={group.key}
-            groupKey={group.key}
-            label={group.label}
-            items={group.items}
-            readIds={readIds}
-            nowMs={nowMs}
-            reduceMotion={reduceMotion}
-            onOpenMessage={onOpenMessage}
-            onMarkRead={onMarkRead}
-            onMarkUnread={onMarkUnread}
-            onRemoveMessage={onRemoveMessage}
-          />
-        ))}
-      </AnimatePresence>
+      {groups.map((group) => (
+        <MessageDayGroup
+          key={group.key}
+          groupKey={group.key}
+          label={group.label}
+          items={group.items}
+          readIds={readIds}
+          nowMs={nowMs}
+          reduceMotion={reduceMotion}
+          onOpenMessage={onOpenMessage}
+          onMarkRead={onMarkRead}
+          onMarkUnread={onMarkUnread}
+          onRemoveMessage={onRemoveMessage}
+        />
+      ))}
     </Box>
   )
 }

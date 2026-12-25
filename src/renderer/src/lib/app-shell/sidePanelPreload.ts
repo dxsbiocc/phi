@@ -508,15 +508,37 @@ function createPreloadedDialog<C extends ComponentType<any>>(
   })
 }
 
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+function createPreloadedRetainedSlot<C extends ComponentType<any>>(
+  getLoaded: () => C | null,
+  loader: () => Promise<{ default: C }>
+): C {
+  return createPreloadedPanel(getLoaded, loader, {
+    arePropsEqual: (prev, next) => {
+      const prevRecord = prev as Record<string, unknown>
+      const nextRecord = next as Record<string, unknown>
+      if (
+        prevRecord.visible === false &&
+        nextRecord.visible === false &&
+        !nextRecord.requestedConnectorJobId &&
+        !nextRecord.requestedJobKey
+      ) {
+        return true
+      }
+      return shallowEqualRecord(prevRecord, nextRecord)
+    }
+  })
+}
+
 export const PreloadedWorkspaceSidePanel = createPreloadedPanel(
   () => loadedWorkspaceSidePanel,
   loadWorkspaceSidePanel
 )
-export const PreloadedMessagesPanel = createPreloadedPanel(
+export const PreloadedMessagesPanel = createPreloadedRetainedSlot(
   () => loadedMessagesPanel,
   loadMessagesPanel
 )
-export const PreloadedBackgroundJobsPanel = createPreloadedPanel(
+export const PreloadedBackgroundJobsPanel = createPreloadedRetainedSlot(
   () => loadedBackgroundJobsPanel,
   loadBackgroundJobsPanel
 )

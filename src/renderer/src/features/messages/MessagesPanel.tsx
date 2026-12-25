@@ -56,6 +56,7 @@ function MessagesPanelBody({
   activeTab,
   visibleMessages,
   readIds,
+  visible,
   onOpenMessage,
   onMarkRead,
   onMarkUnread,
@@ -66,6 +67,7 @@ function MessagesPanelBody({
   activeTab: MessageTab
   visibleMessages: readonly Message[]
   readIds: ReadonlySet<string>
+  visible: boolean
   onOpenMessage: (message: Message) => void
   onMarkRead: (messageId: string) => void
   onMarkUnread: (messageId: string) => void
@@ -107,6 +109,7 @@ function MessagesPanelBody({
               <MessageFeed
                 messages={visibleMessages}
                 readIds={readIds}
+                visible={visible}
                 onOpenMessage={onOpenMessage}
                 onMarkRead={onMarkRead}
                 onMarkUnread={onMarkUnread}
@@ -396,7 +399,7 @@ function useMessageSelectionState(
   }
 }
 
-function useMessagesPanelController(): MessagesPanelController {
+function useMessagesPanelController(visible: boolean): MessagesPanelController {
   const {
     packageUpdates,
     appUpdate,
@@ -412,8 +415,8 @@ function useMessagesPanelController(): MessagesPanelController {
     removeMessage: storeRemoveMessage,
     restoreMessage,
     refreshPackageUpdates
-  } = useMessages()
-  const { downloadState } = useAppUpdateDownload()
+  } = useMessages(visible)
+  const { downloadState } = useAppUpdateDownload(visible)
   const [announcement, setAnnouncement] = useState('')
   const { lastDismissed, recordDismissed, undoDismiss } = useDismissUndoState(
     restoreMessage,
@@ -469,9 +472,13 @@ function useMessagesPanelController(): MessagesPanelController {
   }
 }
 
-export const MessagesPanel = memo(function MessagesPanel(): React.JSX.Element {
+export const MessagesPanel = memo(function MessagesPanel({
+  visible = true
+}: {
+  visible?: boolean
+} = {}): React.JSX.Element {
   useUiLanguage()
-  const ctrl = useMessagesPanelController()
+  const ctrl = useMessagesPanelController(visible)
   const { markRead, markUnread, removeMessage } = ctrl
 
   return (
@@ -503,6 +510,7 @@ export const MessagesPanel = memo(function MessagesPanel(): React.JSX.Element {
         activeTab={ctrl.activeTab}
         visibleMessages={ctrl.visibleMessages}
         readIds={ctrl.readIds}
+        visible={visible}
         onOpenMessage={ctrl.openMessage}
         onMarkRead={markRead}
         onMarkUnread={markUnread}

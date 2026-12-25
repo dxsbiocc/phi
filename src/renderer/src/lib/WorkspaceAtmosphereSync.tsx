@@ -22,15 +22,15 @@ export const WorkspaceAtmosphereSync = memo(function WorkspaceAtmosphereSync({
   backgroundStyle: WorkspaceBackgroundStyle
 }): null {
   const theme = useTheme()
-  const celestial = useHomeCelestialState()
-  const condition = useHomeWeatherCondition()
+  const skyActive = backgroundStyle === 'sky'
+  const celestial = useHomeCelestialState(skyActive)
+  const condition = useHomeWeatherCondition(skyActive)
   const dark = theme.palette.mode === 'dark'
 
   const tokens = useMemo(() => {
-    const skyStops =
-      backgroundStyle === 'sky' ? resolveHomeSkyRgbStops(celestial, dark, condition) : null
+    const skyStops = skyActive ? resolveHomeSkyRgbStops(celestial, dark, condition) : null
     return resolveWorkspaceAtmosphere(theme, backgroundStyle, skyStops)
-  }, [backgroundStyle, celestial, condition, dark, theme])
+  }, [backgroundStyle, celestial, condition, dark, skyActive, theme])
 
   useLayoutEffect(() => {
     if (typeof document === 'undefined') return

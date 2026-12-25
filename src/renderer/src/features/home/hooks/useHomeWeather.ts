@@ -429,13 +429,15 @@ export function useHomeWeatherDismissedMismatchKey(): string | null {
   return useSyncExternalStore(subscribeDismissedMismatch, getDismissedMismatchSnapshot, () => null)
 }
 
+const noopSubscribe = (): (() => void) => () => undefined
+
 /**
  * Primitive selector returning only the weather condition string so sky/greeting/precip
  * leaves skip re-renders when temperature, wind, or fetchedAt refresh with the same condition.
  */
-export function useHomeWeatherCondition(): HomeWeatherCondition | undefined {
+export function useHomeWeatherCondition(enabled = true): HomeWeatherCondition | undefined {
   return useSyncExternalStore(
-    subscribeWeather,
+    enabled ? subscribeWeather : noopSubscribe,
     getWeatherConditionSnapshot,
     getWeatherConditionServerSnapshot
   )
@@ -445,9 +447,9 @@ export function useHomeWeatherCondition(): HomeWeatherCondition | undefined {
  * Shared memoized celestial state computed at most once per minute across all
  * Home leaf components (sky backdrop + weather capsule).
  */
-export function useHomeCelestialState(): HomeCelestialState {
+export function useHomeCelestialState(enabled = true): HomeCelestialState {
   return useSyncExternalStore(
-    subscribeClockAndWeather,
+    enabled ? subscribeClockAndWeather : noopSubscribe,
     getSharedCelestialSnapshot,
     getSharedCelestialSnapshot
   )

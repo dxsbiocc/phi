@@ -25,7 +25,7 @@ import {
 } from '../lib/workspaceAtmosphere'
 import { useHasClearableBackgroundJobs } from '../features/jobs/hooks/useBackgroundJobsData'
 import { jobsCopy } from '../features/jobs/lib/jobsCopy'
-import { useMessages } from '../features/messages/hooks/useMessages'
+import { useMessagesHeaderState } from '../features/messages/hooks/useMessages'
 import { messagesCopy } from '../features/messages/lib/messagesCopy'
 
 const ClearIcon = PhiIcons.action.delete
@@ -57,17 +57,20 @@ const HIDDEN_SLOT_PLACEMENT = {
 
 interface WorkspaceSidePanelSlotRenderContext {
   headerActions: ReactNode
+  visible: boolean
 }
 
 function JobsClearSlotAction({
+  enabled,
   onClear,
   actionSx
 }: {
+  enabled: boolean
   onClear: () => void
   actionSx: Record<string, unknown>
 }): React.JSX.Element {
   useUiLanguage()
-  const hasClearable = useHasClearableBackgroundJobs()
+  const hasClearable = useHasClearableBackgroundJobs(enabled)
   return (
     <Tooltip title={jobsCopy.clearCompletedHistoryRunningJobsAreUnaffected}>
       <span style={{ display: 'inline-flex' }}>
@@ -86,12 +89,15 @@ function JobsClearSlotAction({
 }
 
 function MessagesHeaderSlotAction({
+  enabled,
   actionSx
 }: {
+  enabled: boolean
   actionSx: Record<string, unknown>
 }): React.JSX.Element | null {
   useUiLanguage()
-  const { unreadCount, readCount, activeTab, markAllRead, clearReadMessages } = useMessages()
+  const { hasUnread, hasRead, activeTab, markAllRead, clearReadMessages } =
+    useMessagesHeaderState(enabled)
 
   if (activeTab === 'all' || activeTab === 'unread') {
     return (
@@ -101,7 +107,7 @@ function MessagesHeaderSlotAction({
             type="button"
             aria-label={messagesCopy.markAllRead}
             data-phi-messages-mark-all-read="true"
-            disabled={unreadCount === 0}
+            disabled={!hasUnread}
             onClick={markAllRead}
             sx={actionSx}
           >
@@ -119,7 +125,7 @@ function MessagesHeaderSlotAction({
             type="button"
             aria-label={messagesCopy.clearReadMessages}
             data-phi-messages-clear-read="true"
-            disabled={readCount === 0}
+            disabled={!hasRead}
             onClick={clearReadMessages}
             sx={actionSx}
           >
@@ -134,6 +140,7 @@ function MessagesHeaderSlotAction({
 
 function WorkspaceSidePanelSlotActions({
   mode,
+  visible,
   maximized,
   showLayoutAction,
   onClearJobs,
@@ -142,6 +149,7 @@ function WorkspaceSidePanelSlotActions({
   onClose
 }: {
   mode: WorkspaceSidePanelMode
+  visible: boolean
   maximized: boolean
   showLayoutAction: boolean
   onClearJobs?: () => void
@@ -158,9 +166,11 @@ function WorkspaceSidePanelSlotActions({
       sx={{ display: 'flex', alignItems: 'center', gap: 0.25, flexShrink: 0 }}
     >
       {mode === 'jobs' && onClearJobs ? (
-        <JobsClearSlotAction onClear={onClearJobs} actionSx={SLOT_ACTION_SX} />
+        <JobsClearSlotAction enabled={visible} onClear={onClearJobs} actionSx={SLOT_ACTION_SX} />
       ) : null}
-      {mode === 'messages' ? <MessagesHeaderSlotAction actionSx={SLOT_ACTION_SX} /> : null}
+      {mode === 'messages' ? (
+        <MessagesHeaderSlotAction enabled={visible} actionSx={SLOT_ACTION_SX} />
+      ) : null}
       {showLayoutAction ? (
         <Tooltip title={maximized ? windowUiCopy.restorePanels : windowUiCopy.expandPanel(label)}>
           <IconButton
@@ -285,6 +295,7 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
   const actions = (
     <WorkspaceSidePanelSlotActions
       mode={mode}
+      visible={visible}
       maximized={maximized}
       showLayoutAction
       onClearJobs={onClearJobs}
@@ -342,12 +353,12 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
       })}
     >
       {mode === 'browser' || mode === 'terminal' ? (
-        renderSlot(mode, { headerActions: actions })
+        renderSlot(mode, { headerActions: actions, visible })
       ) : (
         <>
           <WorkspaceSidePanelSlotHeader mode={mode} actions={actions} />
           <Box sx={{ flex: 1, minHeight: 0, display: 'flex' }}>
-            {renderSlot(mode, { headerActions: actions })}
+            {renderSlot(mode, { headerActions: actions, visible })}
           </Box>
         </>
       )}

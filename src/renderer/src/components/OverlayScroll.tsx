@@ -31,7 +31,6 @@ const overlayThumbSx = {
   bgcolor: 'rgba(145, 158, 171, 0.45)',
   pointerEvents: 'none',
   opacity: 0,
-  willChange: 'transform, opacity',
   transition: 'opacity 200ms linear'
 }
 
@@ -50,7 +49,10 @@ function placeOverlayThumb(
   const clientHeight = scroller.clientHeight
   const overflow = scrollHeight - clientHeight
   if (overflow <= 1) {
-    if (thumb.style.opacity !== '0') thumb.style.opacity = '0'
+    if (thumb.style.opacity !== '0') {
+      thumb.style.opacity = '0'
+      thumb.style.willChange = ''
+    }
     return
   }
   const height = Math.round(Math.max(28, (clientHeight / scrollHeight) * clientHeight))
@@ -63,19 +65,32 @@ function placeOverlayThumb(
     cache.top = top
     thumb.style.transform = `translate3d(0, ${top}px, 0)`
   }
-  if (reveal && thumb.style.opacity !== '1') thumb.style.opacity = '1'
+  if (reveal) {
+    if (thumb.style.willChange !== 'transform, opacity') {
+      thumb.style.willChange = 'transform, opacity'
+    }
+    if (thumb.style.opacity !== '1') thumb.style.opacity = '1'
+  }
 }
 
 function revealOverlayThumb(
   scroller: HTMLElement,
   thumb: HTMLElement,
   fadeTimer: { current: number },
+  releaseTimer: { current: number },
   cache: ThumbMetricsCache
 ): void {
+  window.clearTimeout(releaseTimer.current)
   placeOverlayThumb(scroller, thumb, true, cache)
   window.clearTimeout(fadeTimer.current)
   fadeTimer.current = window.setTimeout(() => {
-    if (thumb.isConnected) thumb.style.opacity = '0'
+    if (!thumb.isConnected) return
+    thumb.style.opacity = '0'
+    releaseTimer.current = window.setTimeout(() => {
+      if (thumb.isConnected && thumb.style.opacity === '0') {
+        thumb.style.willChange = ''
+      }
+    }, 220)
   }, 700)
 }
 
@@ -97,6 +112,7 @@ export function OverlayScroll({
   const scrollerRef = useRef<HTMLDivElement>(null)
   const thumbRef = useRef<HTMLDivElement>(null)
   const fadeTimer = useRef(0)
+  const releaseTimer = useRef(0)
   const rafRef = useRef(0)
   const pendingRevealRef = useRef(false)
   const metricsCacheRef = useRef<ThumbMetricsCache>({ height: -1, top: -1 })
@@ -112,7 +128,7 @@ export function OverlayScroll({
       const thumb = thumbRef.current
       if (!scroller || !thumb) return
       if (shouldReveal) {
-        revealOverlayThumb(scroller, thumb, fadeTimer, metricsCacheRef.current)
+        revealOverlayThumb(scroller, thumb, fadeTimer, releaseTimer, metricsCacheRef.current)
       } else {
         placeOverlayThumb(scroller, thumb, false, metricsCacheRef.current)
       }
@@ -133,9 +149,11 @@ export function OverlayScroll({
 
   useEffect(() => {
     const timers = fadeTimer
+    const release = releaseTimer
     const raf = rafRef
     return () => {
       window.clearTimeout(timers.current)
+      window.clearTimeout(release.current)
       if (raf.current !== 0) {
         window.cancelAnimationFrame(raf.current)
         raf.current = 0

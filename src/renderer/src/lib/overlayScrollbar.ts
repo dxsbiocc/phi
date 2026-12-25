@@ -51,6 +51,7 @@ interface AxisController {
   el: HTMLDivElement
   target: HTMLElement | null
   hideTimer: number
+  releaseTimer: number
   dragRafId: number
   hovering: boolean
   dragging: boolean
@@ -58,6 +59,30 @@ interface AxisController {
   dragStartScroll: number
   dragMaxScroll: number
   dragScrollableTrack: number
+}
+
+const OVERFLOW_CACHE_TTL_MS = 1000
+let overflowCacheEpoch = 0
+const overflowStyleCache = new WeakMap<
+  HTMLElement,
+  { x: string; y: string; ts: number; epoch: number }
+>()
+
+function readCachedOverflow(el: HTMLElement, axis: Axis): string {
+  const now = performance.now()
+  const cached = overflowStyleCache.get(el)
+  if (cached && cached.epoch === overflowCacheEpoch && now - cached.ts < OVERFLOW_CACHE_TTL_MS) {
+    return axis === 'vertical' ? cached.y : cached.x
+  }
+  const style = window.getComputedStyle(el)
+  const entry = {
+    x: style.overflowX,
+    y: style.overflowY,
+    ts: now,
+    epoch: overflowCacheEpoch
+  }
+  overflowStyleCache.set(el, entry)
+  return axis === 'vertical' ? entry.y : entry.x
 }
 
 function createThumbElement(axis: Axis): HTMLDivElement {
@@ -75,8 +100,7 @@ function createThumbElement(axis: Axis): HTMLDivElement {
     opacity: '0',
     pointerEvents: 'none',
     zIndex: '2000',
-    transition: 'opacity 200ms ease, background-color 150ms ease',
-    willChange: 'transform, opacity'
+    transition: 'opacity 200ms ease, background-color 150ms ease'
   })
   return thumb
 }
@@ -110,12 +134,24 @@ function scrollViewportRect(el: HTMLElement): {
   return { top, left, right: left + width, bottom: top + height, width, height }
 }
 
-function hideAxis(ctrl: AxisController): void {
+function hideAxis(ctrl: AxisController, immediateRelease = false): void {
   window.clearTimeout(ctrl.hideTimer)
   ctrl.hideTimer = 0
+  window.clearTimeout(ctrl.releaseTimer)
+  ctrl.releaseTimer = 0
   ctrl.el.style.opacity = '0'
   ctrl.el.style.pointerEvents = 'none'
   ctrl.el.style.backgroundColor = THUMB_BG
+  if (immediateRelease) {
+    ctrl.el.style.willChange = ''
+    return
+  }
+  ctrl.releaseTimer = window.setTimeout(() => {
+    ctrl.releaseTimer = 0
+    if (ctrl.el.style.opacity === '0') {
+      ctrl.el.style.willChange = ''
+    }
+  }, 220)
 }
 
 function scheduleHide(ctrl: AxisController): void {
@@ -126,26 +162,35 @@ function scheduleHide(ctrl: AxisController): void {
 }
 
 function positionAxis(ctrl: AxisController, target: HTMLElement): boolean {
-  const rect = scrollViewportRect(target)
-  if (rect.width <= THUMB_THICKNESS * 2 || rect.height <= THUMB_THICKNESS * 2) return false
-  const style = window.getComputedStyle(target)
-  const overflowValue = ctrl.axis === 'vertical' ? style.overflowY : style.overflowX
-  if (overflowValue === 'hidden' || overflowValue === 'clip') return false
-
   const isVertical = ctrl.axis === 'vertical'
-  if (!isVertical && rect.height <= 44 && target.scrollHeight - target.clientHeight <= 1) {
+  const scrollSize = isVertical ? target.scrollHeight : target.scrollWidth
+  const clientSize = isVertical ? target.clientHeight : target.clientWidth
+  if (scrollSize - clientSize <= 1 || clientSize <= THUMB_THICKNESS * 2) return false
+  if (!isVertical && target.clientHeight <= 44 && target.scrollHeight - target.clientHeight <= 1) {
     return false
   }
+
+  const overflowValue = readCachedOverflow(target, ctrl.axis)
+  if (overflowValue === 'hidden' || overflowValue === 'clip') return false
+
+  const rect = scrollViewportRect(target)
+  if (rect.width <= THUMB_THICKNESS * 2 || rect.height <= THUMB_THICKNESS * 2) return false
+
   const geometry = computeOverlayThumbGeometry({
     scrollPos: isVertical ? target.scrollTop : target.scrollLeft,
-    scrollSize: isVertical ? target.scrollHeight : target.scrollWidth,
-    clientSize: isVertical ? target.clientHeight : target.clientWidth,
+    scrollSize,
+    clientSize,
     trackStart: (isVertical ? rect.top : rect.left) + TRACK_INSET,
     trackLength: Math.max(0, (isVertical ? rect.height : rect.width) - TRACK_INSET * 2)
   })
   if (!geometry) return false
 
+  window.clearTimeout(ctrl.releaseTimer)
+  ctrl.releaseTimer = 0
   ctrl.target = target
+  if (ctrl.el.style.willChange !== 'transform, opacity') {
+    ctrl.el.style.willChange = 'transform, opacity'
+  }
   if (isVertical) {
     const x = Math.max(0, rect.right - TRACK_INSET - THUMB_THICKNESS)
     ctrl.el.style.height = `${geometry.size}px`
@@ -254,6 +299,7 @@ export function initGlobalOverlayScrollbars(): () => void {
     el: createThumbElement('vertical'),
     target: null,
     hideTimer: 0,
+    releaseTimer: 0,
     dragRafId: 0,
     hovering: false,
     dragging: false,
@@ -267,6 +313,7 @@ export function initGlobalOverlayScrollbars(): () => void {
     el: createThumbElement('horizontal'),
     target: null,
     hideTimer: 0,
+    releaseTimer: 0,
     dragRafId: 0,
     hovering: false,
     dragging: false,
@@ -328,6 +375,7 @@ export function initGlobalOverlayScrollbars(): () => void {
   }
 
   const onResize = (): void => {
+    overflowCacheEpoch += 1
     hideAxis(vertical)
     hideAxis(horizontal)
   }
@@ -351,8 +399,8 @@ export function initGlobalOverlayScrollbars(): () => void {
     pendingScrollTarget = null
     window.removeEventListener('scroll', onScroll, { capture: true })
     window.removeEventListener('resize', onResize)
-    hideAxis(vertical)
-    hideAxis(horizontal)
+    hideAxis(vertical, true)
+    hideAxis(horizontal, true)
     vertical.el.remove()
     horizontal.el.remove()
   }

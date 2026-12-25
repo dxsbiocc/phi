@@ -4,9 +4,6 @@ import {
   Button,
   Chip,
   CircularProgress,
-  Dialog,
-  Divider,
-  IconButton,
   LinearProgress,
   Stack,
   Typography
@@ -19,7 +16,8 @@ import type {
   AppUpdateInstallMode,
   AppUpdateSourceId
 } from '../../../shared/appUpdateTypes'
-import { PhiIcons } from '../icons'
+import { MessageIcon } from '../features/messages/components/MessageIcon'
+import { messageAccentColor } from '../features/messages/lib/messages'
 import { appUpdateCopy, localizeAppUpdateError } from '../lib/appUpdateCopy'
 import {
   formatAppUpdateBytes,
@@ -28,9 +26,14 @@ import {
 } from '../lib/appUpdateStore'
 import { getUiLocale, useUiLanguage } from '../lib/i18n'
 import MarkdownContent from './MarkdownContent'
+import { MinimalGlassDialog } from './MinimalGlassDialog'
+import {
+  glassGhostButtonSx,
+  glassInsetSurfaceSx,
+  glassPrimaryButtonSx
+} from '../lib/minimalGlassStyles'
 import { OverlayScroll } from './OverlayScroll'
 
-const CloseIcon = PhiIcons.action.close
 const NOTES_MAX_HEIGHT = 'min(46vh, 420px)'
 
 function formatPublishedDate(publishedAt: string | undefined, locale: string): string | null {
@@ -58,46 +61,6 @@ function resolveActiveState(
   return { stage: 'idle', downloadedBytes: 0, totalBytes: 0, percent: null }
 }
 
-function AppUpdateHeader({ update }: { update: AppUpdateCheck }): React.JSX.Element {
-  const publishedDate = formatPublishedDate(update.publishedAt, getUiLocale())
-  const title = update.releaseTitle ?? `Phi v${update.latestVersion ?? ''}`
-  const versionChipLabel = update.currentVersion
-    ? `${update.currentVersion} → ${update.latestVersion ?? ''}`
-    : `v${update.latestVersion ?? ''}`
-  return (
-    <Box sx={{ pr: 4 }}>
-      <Typography variant="overline" color="text.secondary">
-        {appUpdateCopy.applicationUpdate}
-      </Typography>
-      <Stack
-        direction="row"
-        spacing={1.5}
-        useFlexGap
-        sx={{ alignItems: 'center', flexWrap: 'wrap' }}
-      >
-        <Typography variant="h5" sx={{ fontWeight: 700 }}>
-          {title}
-        </Typography>
-        <Chip
-          size="small"
-          color="primary"
-          variant="outlined"
-          label={versionChipLabel}
-          sx={{ fontFamily: 'var(--font-mono)' }}
-        />
-        {publishedDate ? (
-          <Typography variant="caption" color="text.secondary">
-            {publishedDate}
-          </Typography>
-        ) : null}
-      </Stack>
-      <Typography variant="body2" color="text.secondary" sx={{ mt: 0.75 }}>
-        {appUpdateCopy.dataPreservedNotice}
-      </Typography>
-    </Box>
-  )
-}
-
 function AppUpdateNotesSection({
   releaseNotes,
   onOpenGitHub
@@ -108,14 +71,14 @@ function AppUpdateNotesSection({
   return (
     <Box>
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 1 }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 700, flex: 1 }}>
+        <Typography variant="subtitle2" sx={{ fontWeight: 600, flex: 1 }}>
           {appUpdateCopy.whatsNew}
         </Typography>
-        <Button size="small" variant="text" onClick={onOpenGitHub}>
+        <Button size="small" variant="text" onClick={onOpenGitHub} sx={glassGhostButtonSx}>
           {appUpdateCopy.viewOnGitHub}
         </Button>
       </Stack>
-      <Box sx={{ border: 1, borderColor: 'divider', borderRadius: 2, overflow: 'hidden' }}>
+      <Box sx={glassInsetSurfaceSx}>
         {releaseNotes ? (
           <OverlayScroll
             sx={{ maxHeight: NOTES_MAX_HEIGHT }}
@@ -163,7 +126,7 @@ function DownloadingFooter({
     ? appUpdateCopy.downloadingAsset(state.assetName)
     : appUpdateCopy.downloadingGeneric
   return (
-    <Stack spacing={1} data-phi-app-update-stage="downloading">
+    <Stack spacing={1} sx={{ width: '100%' }} data-phi-app-update-stage="downloading">
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
         <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }} noWrap>
           {label}
@@ -190,7 +153,7 @@ function DownloadingFooter({
         </Typography>
       ) : null}
       <Stack direction="row" sx={{ justifyContent: 'flex-end' }}>
-        <Button size="small" variant="outlined" onClick={onCancel}>
+        <Button size="small" onClick={onCancel} sx={glassGhostButtonSx}>
           {appUpdateCopy.cancelDownload}
         </Button>
       </Stack>
@@ -209,7 +172,7 @@ function DownloadedFooter({
 }): React.JSX.Element {
   const isAutoReplace = installMode === 'auto-replace'
   return (
-    <Stack spacing={1.25} data-phi-app-update-stage="downloaded">
+    <Stack spacing={1.25} sx={{ width: '100%' }} data-phi-app-update-stage="downloaded">
       <Stack direction="row" spacing={1} useFlexGap sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         <Chip size="small" color="success" label={appUpdateCopy.checksumVerified} />
         {state.assetName ? (
@@ -226,7 +189,7 @@ function DownloadedFooter({
         {isAutoReplace ? appUpdateCopy.readyAutoReplaceHint : appUpdateCopy.readyOpenInstallerHint}
       </Typography>
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
-        <Button variant="contained" onClick={onInstall}>
+        <Button variant="contained" onClick={onInstall} sx={glassPrimaryButtonSx}>
           {isAutoReplace ? appUpdateCopy.restartAndInstall : appUpdateCopy.openInstallerAndQuit}
         </Button>
       </Stack>
@@ -248,14 +211,14 @@ function ErrorFooter({
   onOpenGitHub: () => void
 }): React.JSX.Element {
   return (
-    <Stack spacing={1.25} data-phi-app-update-stage="error">
+    <Stack spacing={1.25} sx={{ width: '100%' }} data-phi-app-update-stage="error">
       <Alert severity="error">{localizeAppUpdateError(error) ?? appUpdateCopy.updateFailed}</Alert>
       <Stack direction="row" spacing={1} sx={{ justifyContent: 'flex-end' }}>
-        <Button variant="outlined" onClick={onOpenGitHub}>
+        <Button onClick={onOpenGitHub} sx={glassGhostButtonSx}>
           {appUpdateCopy.downloadInBrowser}
         </Button>
         {hasAsset ? (
-          <Button variant="contained" onClick={onStartDownload}>
+          <Button variant="contained" onClick={onStartDownload} sx={glassPrimaryButtonSx}>
             {canResume ? appUpdateCopy.continueDownload : appUpdateCopy.retryDownload}
           </Button>
         ) : null}
@@ -286,7 +249,7 @@ function AppUpdateFooter({
   }
   if (state.stage === 'verifying') {
     return (
-      <Stack spacing={1} data-phi-app-update-stage="verifying">
+      <Stack spacing={1} sx={{ width: '100%' }} data-phi-app-update-stage="verifying">
         <Typography variant="body2">{appUpdateCopy.verifyingChecksum}</Typography>
         <LinearProgress sx={{ height: 6, borderRadius: 999 }} />
       </Stack>
@@ -301,7 +264,7 @@ function AppUpdateFooter({
         direction="row"
         spacing={1.25}
         data-phi-app-update-stage="installing"
-        sx={{ alignItems: 'center', justifyContent: 'flex-end' }}
+        sx={{ alignItems: 'center', justifyContent: 'flex-end', width: '100%' }}
       >
         <CircularProgress size={16} />
         <Typography variant="body2">{appUpdateCopy.launchingInstaller}</Typography>
@@ -324,10 +287,10 @@ function AppUpdateFooter({
       direction="row"
       spacing={1}
       data-phi-app-update-stage="idle"
-      sx={{ justifyContent: 'flex-end', alignItems: 'center' }}
+      sx={{ justifyContent: 'flex-end', alignItems: 'center', width: '100%' }}
     >
       {asset ? (
-        <Button variant="contained" onClick={onStartDownload}>
+        <Button variant="contained" onClick={onStartDownload} sx={glassPrimaryButtonSx}>
           {state.canResume
             ? appUpdateCopy.continueDownload
             : asset.size > 0
@@ -335,7 +298,7 @@ function AppUpdateFooter({
               : appUpdateCopy.downloadUpdate}
         </Button>
       ) : (
-        <Button variant="contained" onClick={onOpenGitHub}>
+        <Button variant="contained" onClick={onOpenGitHub} sx={glassPrimaryButtonSx}>
           {appUpdateCopy.openReleasesPage}
         </Button>
       )}
@@ -367,6 +330,14 @@ export function AppUpdateDialog({
   )
   const asset = update?.asset
   const installMode = activeState.installMode ?? asset?.installMode ?? 'manual'
+  const isAvailable = update !== null && update.status === 'available'
+  const publishedDate = isAvailable ? formatPublishedDate(update.publishedAt, getUiLocale()) : null
+  const title = isAvailable ? (update.releaseTitle ?? `Phi v${update.latestVersion ?? ''}`) : ''
+  const versionChipLabel = isAvailable
+    ? update.currentVersion
+      ? `${update.currentVersion} → ${update.latestVersion ?? ''}`
+      : `v${update.latestVersion ?? ''}`
+    : ''
 
   const openReleasesInBrowser = (): void => {
     if (!update?.releasesUrl) return
@@ -374,30 +345,42 @@ export function AppUpdateDialog({
   }
 
   return (
-    <Dialog
-      open={open && update !== null && update.status === 'available'}
+    <MinimalGlassDialog
+      open={open && isAvailable}
       onClose={onClose}
-      maxWidth="md"
-      fullWidth
-      data-phi-app-update-dialog="true"
-    >
-      {update && update.status === 'available' ? (
-        <Stack spacing={2} sx={{ p: 3, position: 'relative' }}>
-          <IconButton
-            size="small"
-            aria-label={appUpdateCopy.close}
-            onClick={onClose}
-            sx={{ position: 'absolute', top: 12, right: 12 }}
+      maxWidth={680}
+      accentColor={messageAccentColor('app-update')}
+      closeLabel={appUpdateCopy.close}
+      eyebrow={isAvailable ? appUpdateCopy.applicationUpdate : undefined}
+      headerIcon={isAvailable ? <MessageIcon kind="app-update" size={40} /> : null}
+      title={isAvailable ? title : undefined}
+      description={isAvailable ? appUpdateCopy.dataPreservedNotice : undefined}
+      headerMeta={
+        isAvailable ? (
+          <Stack
+            direction="row"
+            spacing={1}
+            useFlexGap
+            sx={{ alignItems: 'center', flexWrap: 'wrap' }}
           >
-            <CloseIcon fontSize="small" />
-          </IconButton>
-          <AppUpdateHeader update={update} />
-          <Divider />
-          <AppUpdateNotesSection
-            releaseNotes={update.releaseNotes}
-            onOpenGitHub={openReleasesInBrowser}
-          />
-          <Divider />
+            <Chip
+              size="small"
+              color="primary"
+              variant="outlined"
+              label={versionChipLabel}
+              sx={{ fontFamily: 'var(--font-mono)' }}
+            />
+            {publishedDate ? (
+              <Typography variant="caption" color="text.secondary">
+                {publishedDate}
+              </Typography>
+            ) : null}
+          </Stack>
+        ) : undefined
+      }
+      dialogProps={{ 'data-phi-app-update-dialog': 'true' } as Record<string, string>}
+      footer={
+        isAvailable ? (
           <AppUpdateFooter
             state={activeState}
             asset={asset}
@@ -407,8 +390,15 @@ export function AppUpdateDialog({
             onInstall={() => void installUpdate()}
             onOpenGitHub={openReleasesInBrowser}
           />
-        </Stack>
+        ) : undefined
+      }
+    >
+      {isAvailable ? (
+        <AppUpdateNotesSection
+          releaseNotes={update.releaseNotes}
+          onOpenGitHub={openReleasesInBrowser}
+        />
       ) : null}
-    </Dialog>
+    </MinimalGlassDialog>
   )
 }

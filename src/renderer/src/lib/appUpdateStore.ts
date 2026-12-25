@@ -226,14 +226,20 @@ export function resetAppUpdateDownloadStateForTests(): void {
   getStore().setStateForTests(INITIAL_DOWNLOAD_STATE)
 }
 
-export function useAppUpdateDownload(): {
+const noopSubscribe = (): (() => void) => () => undefined
+
+export function useAppUpdateDownload(enabled = true): {
   downloadState: AppUpdateDownloadState
   startDownload: () => Promise<void>
   cancelDownload: () => Promise<void>
   installUpdate: () => Promise<void>
 } {
   const store = getStore()
-  const downloadState = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const downloadState = useSyncExternalStore(
+    enabled ? store.subscribe : noopSubscribe,
+    store.getSnapshot,
+    store.getSnapshot
+  )
   return {
     downloadState,
     startDownload: store.startDownload,

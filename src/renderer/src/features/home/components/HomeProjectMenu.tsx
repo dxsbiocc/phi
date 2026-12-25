@@ -19,6 +19,7 @@ import {
   MOTION_POPOVER_ENTER_MS,
   MOTION_POPOVER_EXIT_MS
 } from '../../../lib/motionTokens'
+import { preloadNewProjectDialog } from '../../../lib/app-shell/sidePanelPreload'
 import type { Project } from '../../../types'
 
 const projectChipSx = (theme: Theme): Record<string, unknown> => {
@@ -130,6 +131,9 @@ export function HomeProjectMenu({
         size="small"
         color="inherit"
         disabled={disabled}
+        onPointerEnter={preloadNewProjectDialog}
+        onFocus={preloadNewProjectDialog}
+        onPointerDown={preloadNewProjectDialog}
         onClick={(event) => setAnchor(event.currentTarget)}
         title={selectedProjectTitle}
         aria-label={selectedServerLabel ? selectedProjectTitle : undefined}
@@ -230,6 +234,8 @@ export function HomeProjectMenu({
           />
         ) : null}
         <MenuItem
+          onPointerEnter={preloadNewProjectDialog}
+          onFocus={preloadNewProjectDialog}
           onClick={() => {
             close()
             onNewProject()

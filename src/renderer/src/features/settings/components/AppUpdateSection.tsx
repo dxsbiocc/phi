@@ -296,12 +296,14 @@ function createCheckErrorResult(previous: AppUpdateCheck | null, error: unknown)
 
 /** Version and in-app update check, release notes dialog, and verified installer download. */
 export function AppUpdateSection({
+  active = true,
   initialResult = null,
   downloadStateOverride,
   initialUpdateSource = DEFAULT_APP_UPDATE_SOURCE,
   initialCustomMirrorUrl = DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
   autoCheckRequestId = 0
 }: {
+  active?: boolean
   initialResult?: AppUpdateCheck | null
   downloadStateOverride?: AppUpdateDownloadState
   initialUpdateSource?: AppUpdateSourceMode
@@ -327,6 +329,7 @@ export function AppUpdateSection({
   const [customMirrorInput, setCustomMirrorInput] = useState(initialCustomMirrorUrl)
   const [customMirrorError, setCustomMirrorError] = useState<string | null>(null)
   const [savingSource, setSavingSource] = useState(false)
+  const settingsHydratedRef = useRef(false)
 
   useEffect(() => {
     return subscribeAppUpdateCheck((next) => {
@@ -335,13 +338,15 @@ export function AppUpdateSection({
   }, [])
 
   useEffect(() => {
+    if (!active || settingsHydratedRef.current) return
     const api = typeof window === 'undefined' ? undefined : window.api
     if (typeof api?.getAppSettings !== 'function') return
-    let active = true
+    let mounted = true
     void api
       .getAppSettings()
       .then((settings) => {
-        if (!active) return
+        if (!mounted) return
+        settingsHydratedRef.current = true
         setUpdateSource(settings.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
         setCustomMirrorInput(
           settings.appUpdateCustomMirrorUrl ?? DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL
@@ -349,9 +354,9 @@ export function AppUpdateSection({
       })
       .catch(() => undefined)
     return () => {
-      active = false
+      mounted = false
     }
-  }, [])
+  }, [active])
 
   const handleSourceChange = async (nextSource: AppUpdateSourceMode): Promise<void> => {
     setUpdateSource(nextSource)

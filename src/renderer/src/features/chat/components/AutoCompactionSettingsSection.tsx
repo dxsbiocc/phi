@@ -26,12 +26,14 @@ import type {
 import { getRendererApi } from '../../../lib/rendererApi'
 
 export function AutoCompactionSettingsSection({
+  active = true,
   target,
   disabled = false,
   compacting = false,
   compactDisabled = false,
   onCompact
 }: {
+  active?: boolean
   target: ManualCompactionTarget | null
   disabled?: boolean
   compacting?: boolean
@@ -62,6 +64,7 @@ export function AutoCompactionSettingsSection({
     disabled || compacting || loading || savingKeys.has(targetKey) || !settings
 
   useEffect(() => {
+    if (!active) return undefined
     activeTargetKeyRef.current = targetKey
     const request = ++requestRef.current
     if (!sessionPath) return undefined
@@ -87,7 +90,7 @@ export function AutoCompactionSettingsSection({
       requestRef.current += 1
       activeTargetKeyRef.current = ''
     }
-  }, [targetKey, sessionPath, phiSessionId, sessionGeneration, retryKey])
+  }, [active, targetKey, sessionPath, phiSessionId, sessionGeneration, retryKey])
 
   const save = async (patch: AutoCompactionSettingsPatch): Promise<void> => {
     if (

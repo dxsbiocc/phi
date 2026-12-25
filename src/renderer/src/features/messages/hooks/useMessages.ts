@@ -94,7 +94,7 @@ const APP_UPDATE_CHECK_DELAY_MS = 3000
 /** Periodic background check for long-running sessions (respects GitHub API limits). */
 const APP_UPDATE_POLL_INTERVAL_MS = 4 * 60 * 60 * 1000
 /** Minimum interval between automatic panel-open refreshes. */
-export const APP_UPDATE_MIN_REFRESH_MS = 5 * 60 * 1000
+const APP_UPDATE_MIN_REFRESH_MS = 5 * 60 * 1000
 
 type MessagesSnapshotBase = {
   packageUpdates: readonly PackageUpdateView[]
@@ -558,14 +558,7 @@ export function hasSystemNoticeContaining(severity: SystemNoticeSeverity, needle
   return messagesStore().hasSystemNoticeContaining(severity, needle)
 }
 
-export function useHasMessages(): boolean {
-  const store = messagesStore()
-  return useSyncExternalStore(
-    store.subscribe,
-    () => store.getSnapshot().hasMessages,
-    () => false
-  )
-}
+const noopSubscribe = (): (() => void) => () => undefined
 
 /** The toolbar subscribes only to the precomputed O(1) count, not to every message list change. */
 export function useUnreadMessageCount(): number {
@@ -577,7 +570,56 @@ export function useUnreadMessageCount(): number {
   )
 }
 
-export function useMessages(): MessagesSnapshot & {
+type MessagesHeaderSnapshot = {
+  activeTab: MessageTab
+  hasUnread: boolean
+  hasRead: boolean
+}
+
+const EMPTY_HEADER_SNAPSHOT: MessagesHeaderSnapshot = {
+  activeTab: 'all',
+  hasUnread: false,
+  hasRead: false
+}
+
+let cachedHeaderSnapshot: MessagesHeaderSnapshot = EMPTY_HEADER_SNAPSHOT
+
+function currentMessagesHeaderSnapshot(): MessagesHeaderSnapshot {
+  const { activeTab, unreadCount, readCount } = messagesStore().getSnapshot()
+  const hasUnread = unreadCount > 0
+  const hasRead = readCount > 0
+  if (
+    cachedHeaderSnapshot.activeTab !== activeTab ||
+    cachedHeaderSnapshot.hasUnread !== hasUnread ||
+    cachedHeaderSnapshot.hasRead !== hasRead
+  ) {
+    cachedHeaderSnapshot = { activeTab, hasUnread, hasRead }
+  }
+  return cachedHeaderSnapshot
+}
+
+/**
+ * Narrow selector for the Messages panel slot header button so it only reconciles
+ * when the active tab or empty/non-empty read/unread state changes, and sleeps while hidden.
+ */
+export function useMessagesHeaderState(enabled = true): MessagesHeaderSnapshot & {
+  markAllRead: () => void
+  clearReadMessages: () => void
+} {
+  const store = messagesStore()
+  const snapshot = useSyncExternalStore(
+    enabled ? store.subscribe : noopSubscribe,
+    currentMessagesHeaderSnapshot,
+    () => EMPTY_HEADER_SNAPSHOT
+  )
+  return {
+    ...snapshot,
+    markAllRead: store.markAllRead,
+    clearReadMessages: store.clearReadMessages
+  }
+}
+
+export function useMessages(enabled = true): MessagesSnapshot & {
   setActiveTab: (tab: MessageTab) => void
   markRead: (messageId: string) => void
   markUnread: (messageId: string) => void
@@ -589,7 +631,11 @@ export function useMessages(): MessagesSnapshot & {
   refreshAppUpdate: (options?: { minIntervalMs?: number }) => Promise<void>
 } {
   const store = messagesStore()
-  const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
+  const snapshot = useSyncExternalStore(
+    enabled ? store.subscribe : noopSubscribe,
+    store.getSnapshot,
+    store.getSnapshot
+  )
   return {
     ...snapshot,
     setActiveTab: store.setActiveTab,

@@ -187,10 +187,10 @@ export function clearCompletedBackgroundJobs(): void {
   jobsStore().clearCompleted()
 }
 
-export function useHasClearableBackgroundJobs(): boolean {
+export function useHasClearableBackgroundJobs(enabled = true): boolean {
   const store = jobsStore()
   return useSyncExternalStore(
-    store.subscribeData,
+    enabled ? store.subscribeData : noopSubscribe,
     () => {
       const snapshot = store.getSnapshot()
       return snapshot.loaded && snapshot.jobs.recent.length > 0
@@ -351,14 +351,14 @@ function currentBackgroundJobsListSnapshot(): Omit<BackgroundJobsSnapshot, 'nowM
  * Subscribes only to job data/status changes (not the 1Hz elapsed-time clock),
  * preventing full-panel re-renders every second when viewing the jobs list.
  */
-export function useBackgroundJobsListData(): Omit<BackgroundJobsSnapshot, 'nowMs'> & {
+export function useBackgroundJobsListData(enabled = true): Omit<BackgroundJobsSnapshot, 'nowMs'> & {
   refresh: () => Promise<void>
   clearCompleted: () => void
   setError: (error: string) => void
 } {
   const store = jobsStore()
   const snapshot = useSyncExternalStore(
-    store.subscribeData,
+    enabled ? store.subscribeData : noopSubscribe,
     currentBackgroundJobsListSnapshot,
     currentBackgroundJobsListSnapshot
   )

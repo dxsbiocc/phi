@@ -492,6 +492,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
     <Dialog
       open={open}
       onClose={onClose}
+      keepMounted
       disableScrollLock
       aria-label={navigationCopy.findConversations}
       fullWidth

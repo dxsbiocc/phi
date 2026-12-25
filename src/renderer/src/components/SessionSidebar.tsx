@@ -57,6 +57,7 @@ import {
   createTrustedDialogRequestCoordinator,
   type TrustedOverlayRequest
 } from '../lib/trustedOverlayRequests'
+import { preloadNewProjectDialog } from '../lib/app-shell/sidePanelPreload'
 import { useSessionBackgroundActivity } from '../features/jobs/hooks/useBackgroundJobsData'
 import { withSessionBackgroundActivity } from '../features/jobs/lib/sessionBackgroundActivity'
 import { EMPTY_DELETING_SESSIONS, useSessionStore } from '../stores/sessionStore'
@@ -433,6 +434,9 @@ function SessionSidebarImpl({
             fullWidth
             variant="outlined"
             startIcon={<AddIcon />}
+            onPointerEnter={preloadNewProjectDialog}
+            onFocus={preloadNewProjectDialog}
+            onPointerDown={preloadNewProjectDialog}
             onClick={onNewProject}
             sx={{
               minHeight: 44,

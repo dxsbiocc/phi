@@ -3008,11 +3008,10 @@ function App(): React.JSX.Element {
     sessionStatusIsBusy(activeSession) || sessionRuntimeStateIsBusy(activeSessionRuntimeState)
   const currentSessionIsBusy = isSendingMessage || activeSessionHasWork
   const queuedPromptsPaused = sessionRuntimeStatePausesQueue(activeSessionRuntimeState)
-  const activeContextCompactionKey = JSON.stringify([
-    activePhiSessionId ?? null,
-    activeSessionPath,
-    activeSessionGeneration
-  ])
+  const activeContextCompactionKey = useMemo(
+    () => JSON.stringify([activePhiSessionId ?? null, activeSessionPath, activeSessionGeneration]),
+    [activePhiSessionId, activeSessionGeneration, activeSessionPath]
+  )
   const currentSessionIsCompacting = compactingSessions.has(activeContextCompactionKey)
   useEffect(() => {
     currentSessionIsBusyRef.current = currentSessionIsBusy || currentSessionIsCompacting
@@ -4992,6 +4991,17 @@ function App(): React.JSX.Element {
     [onCreateAnalysisNotebook]
   )
 
+  const notebookViewStateScope = useMemo(
+    () =>
+      JSON.stringify([
+        activeProjectId,
+        activeCwd,
+        activeProjectLocation,
+        activeProject?.remoteHostAlias
+      ]),
+    [activeCwd, activeProject?.remoteHostAlias, activeProjectId, activeProjectLocation]
+  )
+
   const activeAnalysisView = useMemo(
     () =>
       activeView === 'analysis' ? (
@@ -5014,12 +5024,7 @@ function App(): React.JSX.Element {
             notebookRegistry={analysisNotebookRegistry}
             notebookFile={activeAnalysisNotebook}
             notebookViewStateStore={notebookViewStateStore}
-            notebookViewStateScope={JSON.stringify([
-              activeProjectId,
-              activeCwd,
-              activeProjectLocation,
-              activeProject?.remoteHostAlias
-            ])}
+            notebookViewStateScope={notebookViewStateScope}
             workspaceFileTabs={workspaceFileTabs}
             activeWorkspaceFilePath={activeWorkspaceFilePath}
             onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
@@ -5100,6 +5105,7 @@ function App(): React.JSX.Element {
       isStartingAnalysisJupyter,
       isStartingAnalysisNotebookSession,
       notebookAiDefaultModel,
+      notebookViewStateScope,
       notebookViewStateStore,
       onCloseWorkspaceFileTab,
       onCompleteAnalysisNotebookCell,
@@ -5243,11 +5249,12 @@ function App(): React.JSX.Element {
   const renderWorkspaceSidePanelSlot = useCallback(
     (
       mode: WorkspaceSidePanelMode,
-      slotContext: { headerActions: React.ReactNode }
+      slotContext: { headerActions: React.ReactNode; visible: boolean }
     ): React.JSX.Element => {
       if (mode === 'jobs') {
         return (
           <PreloadedBackgroundJobsPanel
+            visible={slotContext.visible}
             currentSessionPath={activeSessionPath}
             onOpenSession={handleOpenSessionFromJobs}
             onOpenAgentJobSession={onOpenAgentJobSession}
@@ -5262,7 +5269,7 @@ function App(): React.JSX.Element {
         )
       }
       if (mode === 'messages') {
-        return <PreloadedMessagesPanel />
+        return <PreloadedMessagesPanel visible={slotContext.visible} />
       }
       if (mode === 'browser') {
         return (

@@ -1,6 +1,8 @@
 import { useMemo, useState } from 'react'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { phiPluginDisplayTitle } from '../features/phi-plugin/lib/phiPlugins'
+import { MessageIcon } from '../features/messages/components/MessageIcon'
+import { messageAccentColor } from '../features/messages/lib/messages'
 import { getUiLocale, useUiLanguage } from '../lib/i18n'
 import {
   Accordion,
@@ -10,15 +12,14 @@ import {
   Button,
   Chip,
   CircularProgress,
-  Dialog,
-  Divider,
-  IconButton,
   Stack,
   Typography
 } from '@mui/material'
 import type { ChipProps } from '@mui/material'
 import type { PackageChangelogEntry, PackageUpdateView } from '../../../shared/packageManagerTypes'
 import MarkdownContent from './MarkdownContent'
+import { MinimalGlassDialog } from './MinimalGlassDialog'
+import { glassInsetSurfaceSx, glassPrimaryButtonSx } from '../lib/minimalGlassStyles'
 import { PACKAGE_TRUST_DESCRIPTIONS, PACKAGE_TRUST_LABELS } from '../lib/packageTrust'
 import {
   formatPackageChangelogDate,
@@ -30,7 +31,6 @@ import { PhiIcons } from '../icons'
 import { OverlayScroll } from './OverlayScroll'
 
 const ExpandIcon = PhiIcons.action.expand
-const CloseIcon = PhiIcons.action.close
 /** Each open version scrolls its own notes; its row and the dialog stay put. */
 const VERSION_NOTES_MAX_HEIGHT = 'min(48vh, 480px)'
 const COLLAPSED_NOTE_LINES = 8
@@ -101,7 +101,11 @@ function NotesBody({
               height: '2.5em',
               pointerEvents: 'none',
               background: (theme) =>
-                `linear-gradient(to bottom, transparent, ${theme.palette.background.paper})`
+                `linear-gradient(to bottom, transparent, ${
+                  theme.palette.mode === 'dark'
+                    ? 'rgba(24, 24, 28, 0.92)'
+                    : 'rgba(255, 255, 255, 0.92)'
+                })`
             }}
           />
         ) : null}
@@ -171,7 +175,7 @@ function VersionAccordion({
       <AccordionSummary
         expandIcon={<ExpandIcon fontSize="small" />}
         sx={{
-          px: 1.5,
+          px: 1.75,
           py: 0.25,
           minHeight: 44,
           '& .MuiAccordionSummary-content': { alignItems: 'center', my: 0.5, minWidth: 0, gap: 1 }
@@ -206,7 +210,7 @@ function VersionAccordion({
           sx={{ maxHeight: VERSION_NOTES_MAX_HEIGHT }}
           contentSx={{ overscrollBehavior: 'contain' }}
         >
-          <Box sx={{ px: 1.5, pt: 1.5, pb: 1.5 }}>
+          <Box sx={{ px: 1.75, pt: 1.5, pb: 1.5 }}>
             {parsed.changes.length > 0 ? (
               <>
                 <Stack component="ul" spacing={0.75} sx={{ listStyle: 'none', m: 0, p: 0 }}>
@@ -251,10 +255,7 @@ function PackageChangelogList({
   }
 
   return (
-    <Box
-      data-phi-package-changelog="true"
-      sx={{ border: 1, borderColor: 'divider', borderRadius: 2, overflow: 'hidden' }}
-    >
+    <Box data-phi-package-changelog="true" sx={glassInsetSurfaceSx}>
       {changes.map((change, index) => (
         <VersionAccordion
           key={`${change.version}:${index}`}
@@ -289,7 +290,7 @@ export function PackageUpdateDialog({
       variant="contained"
       disabled={busy}
       onClick={() => onApply(update)}
-      sx={{ minWidth: 88, flexShrink: 0 }}
+      sx={[glassPrimaryButtonSx, { minWidth: 88, flexShrink: 0 }]}
     >
       {busy ? <CircularProgress size={14} color="inherit" /> : settingsUi.update}
     </Button>
@@ -300,90 +301,80 @@ export function PackageUpdateDialog({
       : update.type === 'plugin'
         ? phiPluginDisplayTitle({ id: update.id, title: update.title })
         : update.title
+  const accent = update ? messageAccentColor('package-update', update.type) : undefined
+
   return (
-    <Dialog open={open && update !== null} onClose={onClose} maxWidth="md" fullWidth>
-      {update ? (
-        <Stack spacing={2} sx={{ p: 3, position: 'relative' }}>
-          <IconButton
-            size="small"
-            aria-label={settingsUi.close}
-            onClick={onClose}
-            sx={{ position: 'absolute', top: 12, right: 12 }}
-          >
-            <CloseIcon fontSize="small" />
-          </IconButton>
-          <Box>
-            <Typography variant="overline" color="text.secondary">
-              {settingsUi.contentPackageUpdate}
-            </Typography>
-            {/* The update covers every listed version, so it belongs to the package title. */}
-            <Stack direction="row" spacing={2} sx={{ alignItems: 'center' }}>
-              <Typography variant="h5" sx={{ flex: 1, minWidth: 0 }}>
-                {title}
-              </Typography>
-              {updateButton}
-            </Stack>
-            <Typography variant="body2" color="text.secondary">
+    <MinimalGlassDialog
+      open={open && update !== null}
+      onClose={onClose}
+      maxWidth={680}
+      accentColor={accent}
+      closeLabel={settingsUi.close}
+      eyebrow={update ? settingsUi.contentPackageUpdate : undefined}
+      headerIcon={
+        update ? <MessageIcon kind="package-update" packageType={update.type} size={40} /> : null
+      }
+      title={update ? title : undefined}
+      description={
+        update ? (
+          <Stack spacing={0.25}>
+            <Typography
+              component="span"
+              sx={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '0.78rem',
+                color: 'text.primary',
+                opacity: 0.82
+              }}
+            >
               {update.currentVersion} → {update.newVersion}
             </Typography>
-            <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            <Typography component="span" sx={{ fontSize: '0.78rem', color: 'text.secondary' }}>
               {settingsUi.updatesAreInstalledOnlyAfterYourConfirmation}
             </Typography>
-          </Box>
-          <Divider />
-          <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start' }}>
-            <Box sx={{ flex: 1, minWidth: 0 }}>
-              <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 0.5 }}>
-                <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
-                  {settingsUi.whatsNew}
-                </Typography>
-                {update.trust !== 'imported' && (
-                  <Chip
-                    size="small"
-                    variant="outlined"
-                    label={PACKAGE_TRUST_LABELS[update.trust]}
-                    title={PACKAGE_TRUST_DESCRIPTIONS[update.trust]}
-                  />
-                )}
-                <Box sx={{ flex: 1 }} />
-                <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
-                  {settingsUi.releasesCount(changes.length)}
-                </Typography>
-              </Stack>
-              {changes.length > 0 ? (
-                <PackageChangelogList
-                  key={`${update.id}:${update.currentVersion}:${update.newVersion}`}
-                  changes={changes}
-                />
-              ) : (
-                <Stack
-                  direction="row"
-                  spacing={2}
-                  sx={{
-                    alignItems: 'center',
-                    border: 1,
-                    borderColor: 'divider',
-                    borderRadius: 2,
-                    px: 1.5,
-                    py: 1.25
-                  }}
-                >
-                  <Box sx={{ flex: 1, minWidth: 0 }}>
-                    <Typography variant="body2" color="text.secondary">
-                      {settingsUi.noReleaseNotesForThisVersion}
-                    </Typography>
-                    {update.summary ? (
-                      <Typography variant="body2" color="text.secondary">
-                        {update.summary}
-                      </Typography>
-                    ) : null}
-                  </Box>
-                </Stack>
-              )}
-            </Box>
           </Stack>
-        </Stack>
+        ) : undefined
+      }
+      headerAction={updateButton}
+    >
+      {update ? (
+        <Box sx={{ minWidth: 0 }}>
+          <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mb: 1 }}>
+            <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
+              {settingsUi.whatsNew}
+            </Typography>
+            {update.trust !== 'imported' && (
+              <Chip
+                size="small"
+                variant="outlined"
+                label={PACKAGE_TRUST_LABELS[update.trust]}
+                title={PACKAGE_TRUST_DESCRIPTIONS[update.trust]}
+              />
+            )}
+            <Box sx={{ flex: 1 }} />
+            <Typography variant="caption" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+              {settingsUi.releasesCount(changes.length)}
+            </Typography>
+          </Stack>
+          {changes.length > 0 ? (
+            <PackageChangelogList
+              key={`${update.id}:${update.currentVersion}:${update.newVersion}`}
+              changes={changes}
+            />
+          ) : (
+            <Box sx={[glassInsetSurfaceSx, { px: 2, py: 1.5 }]}>
+              <Typography variant="body2" color="text.secondary">
+                {settingsUi.noReleaseNotesForThisVersion}
+              </Typography>
+              {update.summary ? (
+                <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+                  {update.summary}
+                </Typography>
+              ) : null}
+            </Box>
+          )}
+        </Box>
       ) : null}
-    </Dialog>
+    </MinimalGlassDialog>
   )
 }

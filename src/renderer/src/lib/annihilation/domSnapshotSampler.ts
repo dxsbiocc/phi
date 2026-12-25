@@ -1,3 +1,4 @@
+import { prefersReducedMotion } from '../motionTokens'
 import {
   annihilationStore,
   createPoofBurst,
@@ -15,15 +16,15 @@ const MAX_TEXT_RECTS = 60
 
 let scratchCanvas: HTMLCanvasElement | null = null
 
-export function prefersReducedMotionEnabled(): boolean {
-  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
-    return false
-  }
-  try {
-    return window.matchMedia('(prefers-reduced-motion: reduce)').matches
-  } catch {
-    return false
-  }
+function prefersReducedMotionEnabled(): boolean {
+  return prefersReducedMotion()
+}
+
+function isDarkDocumentTheme(): boolean {
+  if (typeof document === 'undefined') return false
+  const root = document.documentElement
+  const themeAttr = root.dataset?.theme ?? root.getAttribute('data-mui-color-scheme')
+  return themeAttr === 'dark'
 }
 
 function isTransparentCssColor(color: string | null | undefined): boolean {
@@ -50,10 +51,7 @@ function resolveFallbackSurfaceColor(element: HTMLElement): string {
     cursor = cursor.parentElement
     depth += 1
   }
-  const dark =
-    typeof document !== 'undefined' &&
-    document.documentElement.getAttribute('data-mui-color-scheme') === 'dark'
-  return dark ? 'rgba(30, 41, 59, 0.72)' : 'rgba(226, 232, 240, 0.85)'
+  return isDarkDocumentTheme() ? 'rgba(30, 41, 59, 0.72)' : 'rgba(226, 232, 240, 0.85)'
 }
 
 interface SampleBounds {
@@ -336,9 +334,6 @@ export function triggerPoofAnnihilation(
     return false
   }
   if (!Number.isFinite(point.x) || !Number.isFinite(point.y)) return false
-  const darkTheme =
-    options?.darkTheme ??
-    (typeof document !== 'undefined' &&
-      document.documentElement.getAttribute('data-mui-color-scheme') !== 'light')
+  const darkTheme = options?.darkTheme ?? isDarkDocumentTheme()
   return annihilationStore.enqueue(createPoofBurst(point, { ...options, darkTheme }))
 }

@@ -187,6 +187,7 @@ function CategoryIcon({
 }
 
 function GeneralSection({
+  dialogOpen = true,
   noProjectTaskFolder,
   allowExternalFileRead,
   preventSleepDuringRuns,
@@ -204,6 +205,7 @@ function GeneralSection({
   onCompactContext,
   updateCheckRequestId
 }: {
+  dialogOpen?: boolean
   noProjectTaskFolder: string
   allowExternalFileRead: boolean
   preventSleepDuringRuns: boolean
@@ -424,6 +426,7 @@ function GeneralSection({
       <ExternalSkillsSettingsGroup />
 
       <AutoCompactionSettingsSection
+        active={dialogOpen}
         target={autoCompactionTarget ?? null}
         disabled={autoCompactionDisabled}
         compacting={contextCompacting}
@@ -431,7 +434,7 @@ function GeneralSection({
         onCompact={onCompactContext}
       />
 
-      <AppUpdateSection autoCheckRequestId={updateCheckRequestId} />
+      <AppUpdateSection active={dialogOpen} autoCheckRequestId={updateCheckRequestId} />
     </Stack>
   )
 }
@@ -566,6 +569,7 @@ const SettingsDialog = memo(function SettingsDialog({
     <Dialog
       open={open}
       onClose={onClose}
+      keepMounted
       maxWidth={false}
       slots={{ transition: SettingsBloomTransition }}
       transitionDuration={{
@@ -717,6 +721,7 @@ const SettingsDialog = memo(function SettingsDialog({
           >
             {category === 'general' && (
               <GeneralSection
+                dialogOpen={open}
                 noProjectTaskFolder={noProjectTaskFolder}
                 allowExternalFileRead={allowExternalFileRead}
                 preventSleepDuringRuns={preventSleepDuringRuns}
