@@ -421,3 +421,98 @@ test('failed upgrade rollback never deletes previously installed packages', asyn
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('applyPackageUpdates skips a transitive dependency already upgraded by an earlier package', async () => {
+  const { root, agentDir } = sandbox()
+  try {
+    const source = registry(root, 'source', 'imported', [])
+    const alphaV1 = skillEntry(source.dir, 'alpha-skill', '1.0.0')
+    const gammaV1 = skillEntry(source.dir, 'gamma-skill', '1.0.0')
+    source.packages.push(alphaV1, gammaV1)
+    await installPackages(
+      planInstall(source, { type: 'skill', id: 'alpha-skill', version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+    await installPackages(
+      planInstall(source, { type: 'skill', id: 'gamma-skill', version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+
+    // alpha@2.0.0 introduces a brand-new intermediate package beta@2.0.0 that depends on gamma@^2.0.0.
+    // orderUpdates only sees direct dependsOn edges among pending updates, so alpha runs before gamma,
+    // upgrading gamma transitively; the loop must skip gamma idempotently instead of throwing.
+    const gammaV2 = skillEntry(source.dir, 'gamma-skill', '2.0.0')
+    const betaV2 = skillEntry(source.dir, 'beta-skill', '2.0.0', {
+      dependsOn: [{ type: 'skill', id: 'gamma-skill', version: '^2.0.0' }]
+    })
+    const alphaV2 = skillEntry(source.dir, 'alpha-skill', '2.0.0', {
+      dependsOn: [{ type: 'skill', id: 'beta-skill', version: '^2.0.0' }]
+    })
+    source.packages.push(alphaV2, betaV2, gammaV2)
+
+    const pending = listPackageUpdates([source], { agentDir, appVersion: '1.0.0' })
+    assert.deepEqual(
+      pending.map((item) => item.id),
+      ['alpha-skill', 'gamma-skill']
+    )
+    const result = await applyPackageUpdates(pending, [source], {
+      agentDir,
+      appVersion: '1.0.0'
+    })
+    assert.deepEqual(
+      result.map((item) => [item.id, item.version]),
+      [
+        ['alpha-skill', '2.0.0'],
+        ['beta-skill', '2.0.0'],
+        ['gamma-skill', '2.0.0']
+      ]
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('single-package upgrade refuses a breaking dependency bump that violates another installed package', async () => {
+  const { root, agentDir } = sandbox()
+  try {
+    const source = registry(root, 'source', 'imported', [])
+    const sharedV1 = skillEntry(source.dir, 'shared-skill', '1.0.0')
+    const alphaV1 = skillEntry(source.dir, 'alpha-skill', '1.0.0', {
+      dependsOn: [{ type: 'skill', id: 'shared-skill', version: '^1.0.0' }]
+    })
+    const gammaV1 = skillEntry(source.dir, 'gamma-skill', '1.0.0', {
+      dependsOn: [{ type: 'skill', id: 'shared-skill', version: '^1.0.0' }]
+    })
+    source.packages.push(sharedV1, alphaV1, gammaV1)
+    await installPackages(
+      planInstall(source, { type: 'skill', id: 'alpha-skill', version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+    await installPackages(
+      planInstall(source, { type: 'skill', id: 'gamma-skill', version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+
+    // Upgrading alpha to 2.0.0 wants shared@^2.0.0, which breaks gamma@1.0.0 (^1.0.0).
+    const sharedV2 = skillEntry(source.dir, 'shared-skill', '2.0.0')
+    const alphaV2 = skillEntry(source.dir, 'alpha-skill', '2.0.0', {
+      dependsOn: [{ type: 'skill', id: 'shared-skill', version: '^2.0.0' }]
+    })
+    source.packages.push(sharedV2, alphaV2)
+
+    const alphaUpdate = listPackageUpdates([source], { agentDir, appVersion: '1.0.0' }).find(
+      (item) => item.id === 'alpha-skill'
+    )
+    assert.ok(alphaUpdate)
+    await assert.rejects(
+      applyPackageUpdate(alphaUpdate, [source], { agentDir, appVersion: '1.0.0' }),
+      /依赖或版本冲突/
+    )
+    assert.equal(
+      listInstalledPackages({ agentDir }).find((item) => item.id === 'shared-skill')?.version,
+      '1.0.0'
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

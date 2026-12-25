@@ -663,6 +663,10 @@ export function useUnreadMessageCount(): number {
   )
 }
 
+export function refreshPackageUpdatesNow(): Promise<void> {
+  return messagesStore().refreshPackageUpdates()
+}
+
 export function useAvailableWrapperUpdates(): {
   updates: readonly PackageUpdateView[]
   refreshPackageUpdates: () => Promise<void>

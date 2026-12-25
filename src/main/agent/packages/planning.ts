@@ -20,6 +20,8 @@ import type {
   RegistryPackageEntry
 } from './installer-types'
 import { compareText, isRecord, localArchivePath, packageKey } from './installer-utils'
+import { readPackageManifest, type PackageDependency } from './manifest'
+import { readWrapperTreeState } from './wrapper-tree'
 
 export type PlanInstallOptions = Pick<InstallerOptions, 'agentDir' | 'appVersion'> & {
   /** Allow upgrading already-installed dependencies when explicitly upgrading a root package. */
@@ -55,11 +57,15 @@ export function planInstallMany(
     key: packageKey(request),
     range: request.version ?? '*'
   }))
+  const installedDependencies = options.allowDependencyUpgrades
+    ? readInstalledDependencyConstraints(installed, agentDir)
+    : undefined
   const assignments = solveDependencies(
     registry,
     roots,
     installed,
-    Boolean(options.allowDependencyUpgrades)
+    Boolean(options.allowDependencyUpgrades),
+    installedDependencies
   )
   const rootEntries: RegistryPackageEntry[] = []
   for (const request of uniqueRequests) {
@@ -107,7 +113,8 @@ function solveDependencies(
   registry: LocalRegistry,
   roots: Array<{ key: string; range: string }>,
   installed: InstalledPackage[],
-  allowDependencyUpgrades = false
+  allowDependencyUpgrades = false,
+  installedDependencies?: ReadonlyMap<string, readonly PackageDependency[]>
 ): Map<string, RegistryPackageEntry> {
   const rootKeys = new Set(roots.map((root) => root.key))
 
@@ -142,12 +149,25 @@ function solveDependencies(
     if (!rootKeys.has(key) && existing && !allowDependencyUpgrades) {
       return undefined
     }
+    // When upgrading a shared dependency, respect version constraints declared by other
+    // already-installed packages that are not themselves being upgraded in this plan.
+    const effectiveRanges = [...ranges]
+    if (!rootKeys.has(key) && existing && installedDependencies) {
+      for (const [ownerKey, deps] of installedDependencies) {
+        if (ownerKey === key || rootKeys.has(ownerKey) || assignments.has(ownerKey)) continue
+        for (const dep of deps) {
+          if (packageKey(dep) === key && !effectiveRanges.includes(dep.version)) {
+            effectiveRanges.push(dep.version)
+          }
+        }
+      }
+    }
     const candidates = registry.packages
       .filter(
         (entry) =>
           packageKey(entry) === key &&
           (!existing || rootKeys.has(key) || semver.gt(entry.version, existing.version)) &&
-          ranges.every((range) => semver.satisfies(entry.version, range))
+          effectiveRanges.every((range) => semver.satisfies(entry.version, range))
       )
       .sort((left, right) => semver.rcompare(left.version, right.version))
     for (const candidate of candidates) {
@@ -262,6 +282,27 @@ function isInstalledVersion(installed: InstalledPackage[], entry: RegistryPackag
   return installed.some(
     (item) => item.type === entry.type && item.id === entry.id && item.version === entry.version
   )
+}
+
+function readInstalledDependencyConstraints(
+  installed: readonly InstalledPackage[],
+  agentDir: string
+): Map<string, readonly PackageDependency[]> {
+  const result = new Map<string, readonly PackageDependency[]>()
+  let wrapperTree: ReturnType<typeof readWrapperTreeState> | undefined
+  for (const item of installed) {
+    try {
+      const deps =
+        item.type === 'wrapper'
+          ? ((wrapperTree ??= readWrapperTreeState(agentDir)).packages[item.id]?.manifest
+              .dependsOn ?? [])
+          : (readPackageManifest(item.dir).dependsOn ?? [])
+      if (deps.length > 0) result.set(packageKey(item), deps)
+    } catch {
+      // Ignore unreadable legacy manifests while collecting reverse constraints.
+    }
+  }
+  return result
 }
 
 function addRequirement(requirements: Map<string, string[]>, key: string, range: string): void {

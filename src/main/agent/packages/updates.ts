@@ -103,6 +103,12 @@ export async function applyPackageUpdates(
   options: PackageUpdateInstallOptions = {}
 ): Promise<InstalledPackage[]> {
   for (const update of orderUpdates(updates, registries)) {
+    const installed = listInstalledPackages({ agentDir: options.agentDir }).find(
+      (item) => item.type === update.type && item.id === update.id
+    )
+    // Skip packages already upgraded to >= target version as a transitive dependency
+    // of an earlier update in this batch.
+    if (installed && semver.gte(installed.version, update.newVersion)) continue
     await applyPackageUpdate(update, registries, options)
   }
   return listInstalledPackages({ agentDir: options.agentDir })
