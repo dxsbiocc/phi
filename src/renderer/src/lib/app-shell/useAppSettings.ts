@@ -41,7 +41,7 @@ function initialSettings(): SettingsView {
   }
 }
 
-export interface AppSettingsControllerOptions {
+interface AppSettingsControllerOptions {
   initial: SettingsView
   api: Pick<SettingsApi, 'getAppSettings' | 'updateAppSettings'>
   readUiLanguage: () => SettingsView['uiLanguage']

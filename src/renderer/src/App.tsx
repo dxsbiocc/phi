@@ -231,13 +231,22 @@ import {
   SIDE_PANEL_MOTION_EASING
 } from './lib/app-shell/workspaceSidePanelMotion'
 import {
+  PreloadedAnalysisView,
   PreloadedBackgroundJobsPanel,
   PreloadedBrowserPanel,
   PreloadedChatView,
+  PreloadedFilePreviewPanel,
+  PreloadedFilePreviewTitleTab,
+  PreloadedMcpDetail,
   PreloadedMessagesPanel,
+  PreloadedPhiPluginsView,
+  PreloadedSessionPlanRunPanel,
   PreloadedSessionSearchPanel,
+  PreloadedSkillDetail,
+  PreloadedSubagentSessionTabPanel,
   PreloadedTerminalPanel,
   PreloadedWorkspaceSidePanel,
+  PreloadedWrapperDetail,
   scheduleIdleSidePanelPreload
 } from './lib/app-shell/sidePanelPreload'
 import { useMountOnFirstOpen } from './lib/useMountOnFirstOpen'
@@ -267,47 +276,14 @@ export type AppView =
 
 const activityBarWidth = 48
 const EMPTY_ACTIVE_PROMPTS: never[] = []
-const SubagentSessionTabPanel = lazy(() =>
-  import('./features/chat/components/SubagentSessionTabPanel').then((module) => ({
-    default: module.SubagentSessionTabPanel
-  }))
-)
-const AnalysisView = lazy(() => import('./features/analysis/AnalysisView'))
-const FilePreviewPanel = lazy(() => import('./features/file-preview/FilePreviewPanel'))
-const FilePreviewTitleTab = lazy(() =>
-  import('./features/file-preview/FilePreviewPanel').then((module) => ({
-    default: module.FilePreviewTitleTab
-  }))
-)
-const PhiPluginsView = lazy(() => import('./features/phi-plugin/PhiPluginsView'))
 const PhiPluginCatalogDialog = lazy(() =>
   import('./features/phi-plugin/components/PhiPluginCatalogDialog').then((module) => ({
     default: module.PhiPluginCatalogDialog
   }))
 )
-const SkillDetail = lazy(() =>
-  import('./features/skill/components/SkillDetail').then((module) => ({
-    default: module.SkillDetail
-  }))
-)
 const SkillCatalogDialog = lazy(() =>
   import('./features/skill/components/SkillCatalogDialog').then((module) => ({
     default: module.SkillCatalogDialog
-  }))
-)
-const McpDetail = lazy(() =>
-  import('./features/mcp/components/McpDetailPanel').then((module) => ({
-    default: module.McpDetailPanel
-  }))
-)
-const WrapperDetail = lazy(() =>
-  import('./features/wrapper/WrapperView').then((module) => ({
-    default: module.WrapperDetail
-  }))
-)
-const SessionPlanRunPanel = lazy(() =>
-  import('./features/plan/PlanRunPanel').then((module) => ({
-    default: module.SessionPlanRunPanel
   }))
 )
 const SessionExportDialog = lazy(() =>
@@ -2276,69 +2252,84 @@ function App(): React.JSX.Element {
     [ensureCompleteHistory, historyNeedsFull, sendPromptWithCompleteHistory]
   )
 
-  const onChatSubmit = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault()
-    const current = useSessionStore.getState()
-    if (
-      current.isSessionChanging ||
-      isCompactingKey(
-        JSON.stringify([
-          current.activePhiSessionId ?? null,
-          current.activeSessionPath,
-          current.activeSessionGeneration
-        ])
-      )
-    ) {
-      return
-    }
-    const submittedInput = current.draftInputs[activeDraftKey] ?? ''
-    const text = submittedInput.trim()
-    const images = inputImages
-    if (!text && images.length === 0) return
-    if (images.length && selectedModel?.supportsImages === false) {
-      showSnackbarError(new Error(appCopy.imagesUnsupported), appCopy.sendImagesFailed)
-      return
-    }
-    const target: PromptTarget = {
-      path: current.activeSessionPath,
-      phiSessionId: current.activePhiSessionId ?? undefined,
-      cwd: current.activeCwd,
-      sessionGeneration: current.activeSessionGeneration
-    }
-    if (currentSessionIsBusy || isSendingRef.current) {
-      queuePromptText(text, target, { images })
-      clearInputImages()
-      return
-    }
-    // Don't clear the draft until history is restored. A failed or superseded
-    // read must leave the typed prompt and attached images untouched.
-    const restoringHistory = historyNeedsFull(target)
-    if (restoringHistory && !(await ensureCompleteHistory(target))) return
-    if (!sameHistorySelection(target, activeHistorySelection())) return
-    if (restoringHistory) {
-      // A newer composer draft or a newly started run must not be cleared by
-      // an older Send click waiting on IPC.
-      const selected = useSessionStore.getState()
+  const onChatSubmit = useCallback(
+    async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
+      event.preventDefault()
+      const current = useSessionStore.getState()
       if (
-        (selected.draftInputs[activeDraftKey] ?? '') !== submittedInput ||
-        selected.isSessionChanging ||
-        isSendingRef.current ||
-        sessionRuntimeStateIsBusy(selected.activeSessionRuntimeState)
-      )
+        current.isSessionChanging ||
+        isCompactingKey(
+          JSON.stringify([
+            current.activePhiSessionId ?? null,
+            current.activeSessionPath,
+            current.activeSessionGeneration
+          ])
+        )
+      ) {
         return
-      setActiveInput('')
-      setDraftImagesBySession((previous) => {
-        if (previous[activeDraftKey] !== images) return previous
-        const next = { ...previous }
-        delete next[activeDraftKey]
-        return next
-      })
-    } else {
-      setActiveInput('')
-      clearInputImages()
-    }
-    await sendPromptText(text, target, { images })
-  }
+      }
+      const submittedInput = current.draftInputs[activeDraftKey] ?? ''
+      const text = submittedInput.trim()
+      const images = inputImages
+      if (!text && images.length === 0) return
+      if (images.length && selectedModel?.supportsImages === false) {
+        showSnackbarError(new Error(appCopy.imagesUnsupported), appCopy.sendImagesFailed)
+        return
+      }
+      const target: PromptTarget = {
+        path: current.activeSessionPath,
+        phiSessionId: current.activePhiSessionId ?? undefined,
+        cwd: current.activeCwd,
+        sessionGeneration: current.activeSessionGeneration
+      }
+      if (currentSessionIsBusyRef.current || isSendingRef.current) {
+        queuePromptText(text, target, { images })
+        clearInputImages()
+        return
+      }
+      // Don't clear the draft until history is restored. A failed or superseded
+      // read must leave the typed prompt and attached images untouched.
+      const restoringHistory = historyNeedsFull(target)
+      if (restoringHistory && !(await ensureCompleteHistory(target))) return
+      if (!sameHistorySelection(target, activeHistorySelection())) return
+      if (restoringHistory) {
+        // A newer composer draft or a newly started run must not be cleared by
+        // an older Send click waiting on IPC.
+        const selected = useSessionStore.getState()
+        if (
+          (selected.draftInputs[activeDraftKey] ?? '') !== submittedInput ||
+          selected.isSessionChanging ||
+          isSendingRef.current ||
+          sessionRuntimeStateIsBusy(selected.activeSessionRuntimeState)
+        )
+          return
+        setActiveInput('')
+        setDraftImagesBySession((previous) => {
+          if (previous[activeDraftKey] !== images) return previous
+          const next = { ...previous }
+          delete next[activeDraftKey]
+          return next
+        })
+      } else {
+        setActiveInput('')
+        clearInputImages()
+      }
+      await sendPromptText(text, target, { images })
+    },
+    [
+      activeDraftKey,
+      clearInputImages,
+      ensureCompleteHistory,
+      historyNeedsFull,
+      inputImages,
+      isCompactingKey,
+      queuePromptText,
+      selectedModel?.supportsImages,
+      sendPromptText,
+      setActiveInput,
+      showSnackbarError
+    ]
+  )
 
   const onReplanPrompt = useCallback(
     async (phiSessionId: string, prompt: string): Promise<boolean | 'stopped'> => {
@@ -4140,71 +4131,63 @@ function App(): React.JSX.Element {
 
   const activeWorkspaceResourceContent = activeWorkspaceResourceTab ? (
     activeWorkspaceResourceTab.kind === 'plugins' ? (
-      <Suspense fallback={null}>
-        <PhiPluginsView
-          plugin={activeResourcePhiPlugin}
-          busyPluginId={
-            activePhiPluginId && phiPluginsState.busyPluginIds.has(activePhiPluginId)
-              ? activePhiPluginId
-              : null
-          }
-          busyPluginIds={phiPluginsState.busyPluginIds}
-          error={phiPluginsState.errorForPlugin(activePhiPluginId)}
-          notice={phiPluginsState.noticeForPlugin(activePhiPluginId)}
-          onClearError={() => phiPluginsState.clearError(activePhiPluginId)}
-          onClearNotice={() => phiPluginsState.clearNotice(activePhiPluginId)}
-          onRefresh={phiPluginsState.refresh}
-          onSetEnabled={phiPluginsState.setEnabled}
-          onUninstall={onUninstallPhiPlugin}
-        />
-      </Suspense>
+      <PreloadedPhiPluginsView
+        plugin={activeResourcePhiPlugin}
+        busyPluginId={
+          activePhiPluginId && phiPluginsState.busyPluginIds.has(activePhiPluginId)
+            ? activePhiPluginId
+            : null
+        }
+        busyPluginIds={phiPluginsState.busyPluginIds}
+        error={phiPluginsState.errorForPlugin(activePhiPluginId)}
+        notice={phiPluginsState.noticeForPlugin(activePhiPluginId)}
+        onClearError={() => phiPluginsState.clearError(activePhiPluginId)}
+        onClearNotice={() => phiPluginsState.clearNotice(activePhiPluginId)}
+        onRefresh={phiPluginsState.refresh}
+        onSetEnabled={phiPluginsState.setEnabled}
+        onUninstall={onUninstallPhiPlugin}
+      />
     ) : activeWorkspaceResourceTab.kind === 'skills' ? (
-      <Suspense fallback={null}>
-        <SkillDetail
-          selectedSkill={activeResourceSkill}
-          busySkillId={busySkillId}
-          projectCwd={activeProject?.workingDirectory}
-          onSetGlobalEnabled={onSetSkillGlobalEnabled}
-          onSetProjectOverride={onSetSkillProjectOverride}
-          onNavigateToPlugin={(pluginId) => {
-            const plugin = phiPluginsState.plugins.find((item) => item.id === pluginId)
-            if (plugin) onOpenPhiPluginTab(plugin)
-            else onOpenPhiPlugins()
-          }}
-          onSetSkillDisabled={onSetSkillDisabled}
-          onDeleteSkill={onDeleteSkill}
-          onRefresh={refreshSkills}
-        />
-      </Suspense>
+      <PreloadedSkillDetail
+        selectedSkill={activeResourceSkill}
+        busySkillId={busySkillId}
+        projectCwd={activeProject?.workingDirectory}
+        onSetGlobalEnabled={onSetSkillGlobalEnabled}
+        onSetProjectOverride={onSetSkillProjectOverride}
+        onNavigateToPlugin={(pluginId) => {
+          const plugin = phiPluginsState.plugins.find((item) => item.id === pluginId)
+          if (plugin) onOpenPhiPluginTab(plugin)
+          else onOpenPhiPlugins()
+        }}
+        onSetSkillDisabled={onSetSkillDisabled}
+        onDeleteSkill={onDeleteSkill}
+        onRefresh={refreshSkills}
+      />
     ) : activeWorkspaceResourceTab.kind === 'mcp' ? (
-      <Suspense fallback={null}>
-        <McpDetail
-          selectedServer={activeResourceMcpServer}
-          onRemoveServer={onRemoveMcpServer}
-          onRefreshServers={refreshMcpServers}
-        />
-      </Suspense>
+      <PreloadedMcpDetail
+        selectedServer={activeResourceMcpServer}
+        onRemoveServer={onRemoveMcpServer}
+        onRefreshServers={refreshMcpServers}
+      />
     ) : activeWorkspaceResourceTab.kind === 'wrappers' ? (
-      <Suspense fallback={null}>
-        <WrapperDetail
-          catalog={wrapperCatalog}
-          runs={wrapperRuns}
-          selectedId={activeWorkspaceResourceTab.itemId}
-          error={wrapperError}
-          onOpenLocalPath={onOpenLocalPath}
-          onOpenRemoteResult={onOpenWrapperResult}
-          onExportReproducibility={(runId) => void exportWrapperReproducibility(runId)}
-          onCancelRun={(runId) => void cancelWrapperRun(runId)}
-          packageEnablementBusy={packageEnablementBusy}
-          onSetPackageEnabled={setPackageEnabled}
-          project={activeProject ?? undefined}
-          updatingRemoteProjectId={updatingRemoteProjectId}
-          onUpdateProjectRemoteConnection={onUpdateProjectRemoteConnection}
-          onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
-          onOpenRemoteSettings={() => openSettings('remote')}
-          onSelectWrapper={onOpenWrapperTab}
-        />
-      </Suspense>
+      <PreloadedWrapperDetail
+        catalog={wrapperCatalog}
+        runs={wrapperRuns}
+        selectedId={activeWorkspaceResourceTab.itemId}
+        error={wrapperError}
+        onOpenLocalPath={onOpenLocalPath}
+        onOpenRemoteResult={onOpenWrapperResult}
+        onExportReproducibility={(runId) => void exportWrapperReproducibility(runId)}
+        onCancelRun={(runId) => void cancelWrapperRun(runId)}
+        packageEnablementBusy={packageEnablementBusy}
+        onSetPackageEnabled={setPackageEnabled}
+        project={activeProject ?? undefined}
+        updatingRemoteProjectId={updatingRemoteProjectId}
+        onUpdateProjectRemoteConnection={onUpdateProjectRemoteConnection}
+        onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
+        onOpenRemoteSettings={() => openSettings('remote')}
+        onSelectWrapper={onOpenWrapperTab}
+      />
     ) : null
   ) : (
     <Stack spacing={1} sx={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
@@ -4410,6 +4393,43 @@ function App(): React.JSX.Element {
   const needsActiveChatView =
     isConversationDockedInSidebar ||
     (activeView === 'chat' && !showHomeWorkspace && !showProjectSessionPlaceholder)
+  const planRunActionsDisabled =
+    !activePhiSessionId ||
+    isSessionChanging ||
+    currentSessionIsBusy ||
+    currentSessionIsCompacting ||
+    isBusy ||
+    activeLegacyRemoteSession
+  const planRunAutoCollapsed = Boolean(pendingApproval || pendingUserInteraction)
+  const chatPlanRunPanel = useMemo(
+    () => (
+      <PreloadedSessionPlanRunPanel
+        api={rendererApi}
+        sessionId={activePhiSessionId ?? null}
+        cwd={activeCwd}
+        autoCollapsed={planRunAutoCollapsed}
+        onReplanPrompt={onReplanPrompt}
+        onAuditRun={onAuditPlanRun}
+        auditDisabled={planRunActionsDisabled}
+        onSteerNextRound={onAuditPlanRun}
+        steerDisabled={planRunActionsDisabled}
+        onArchiveFindings={activeProjectId ? onArchivePlanFindings : undefined}
+        onOpenStepSession={onOpenPlanStepSession}
+      />
+    ),
+    [
+      activeCwd,
+      activePhiSessionId,
+      activeProjectId,
+      onArchivePlanFindings,
+      onAuditPlanRun,
+      onOpenPlanStepSession,
+      onReplanPrompt,
+      planRunActionsDisabled,
+      planRunAutoCollapsed,
+      rendererApi
+    ]
+  )
   const activeChatView = needsActiveChatView ? (
     <RemoteProjectFileContext.Provider value={remoteProjectFileContext}>
       <Box
@@ -4508,37 +4528,7 @@ function App(): React.JSX.Element {
             onInputFilesDropped={rendererApi.onInputFilesDropped}
             onListInputDirectory={onListChatInputDirectory}
             onChatSubmit={onChatSubmit}
-            planRunPanel={
-              <Suspense fallback={null}>
-                <SessionPlanRunPanel
-                  api={rendererApi}
-                  sessionId={activePhiSessionId ?? null}
-                  cwd={activeCwd}
-                  autoCollapsed={Boolean(pendingApproval || pendingUserInteraction)}
-                  onReplanPrompt={onReplanPrompt}
-                  onAuditRun={onAuditPlanRun}
-                  auditDisabled={
-                    !activePhiSessionId ||
-                    isSessionChanging ||
-                    currentSessionIsBusy ||
-                    currentSessionIsCompacting ||
-                    isBusy ||
-                    activeLegacyRemoteSession
-                  }
-                  onSteerNextRound={onAuditPlanRun}
-                  steerDisabled={
-                    !activePhiSessionId ||
-                    isSessionChanging ||
-                    currentSessionIsBusy ||
-                    currentSessionIsCompacting ||
-                    isBusy ||
-                    activeLegacyRemoteSession
-                  }
-                  onArchiveFindings={activeProjectId ? onArchivePlanFindings : undefined}
-                  onOpenStepSession={onOpenPlanStepSession}
-                />
-              </Suspense>
-            }
+            planRunPanel={chatPlanRunPanel}
             onStopGeneration={onStopGeneration}
             onAcknowledgeActiveSession={acknowledgeActiveSessionInteraction}
             onGoSettings={onGoProviderSettings}
@@ -4825,7 +4815,7 @@ function App(): React.JSX.Element {
           </Box>
         }
       >
-        <AnalysisView
+        <PreloadedAnalysisView
           key={activeProject?.id ?? activeCwd ?? 'notebook-workspace'}
           hideLeftRail
           notebookRegistry={analysisNotebookRegistry}
@@ -4902,31 +4892,28 @@ function App(): React.JSX.Element {
   // One preview element for both workspace layouts: the tab content slot and the
   // analysis file strip render exactly the same panel.
   const workspaceFilePreviewContent = activeFilePreviewState ? (
-    <Suspense fallback={null}>
-      <FilePreviewPanel
-        key={
-          activeWrapperResultScope
-            ? `${activeWrapperResultScope.projectId}:${activeWrapperResultScope.runId}:${activeWrapperResultScope.scope}`
-            : 'project-file'
-        }
-        layout="workspace"
-        state={activeFilePreviewState}
-        onOpenFile={onOpenFilePreview}
-        onOpenDefaultPath={onOpenDefaultPreviewPath}
-        onRevealPath={onRevealPreviewPathInWorkspace}
-        onListDirectory={onListPreviewDirectory}
-        fileActions={workspaceFileActions}
-        treeRevision={workspaceSidePanelTreeRevision}
-        onDownloadFile={
-          activeFilePreviewState &&
-          filePreviewStatePath(activeFilePreviewState).startsWith('ssh://')
-            ? downloadWrapperResultFile
-            : undefined
-        }
-        downloadState={fileDownload}
-        onCancelDownload={cancelActiveWrapperResultDownload}
-      />
-    </Suspense>
+    <PreloadedFilePreviewPanel
+      key={
+        activeWrapperResultScope
+          ? `${activeWrapperResultScope.projectId}:${activeWrapperResultScope.runId}:${activeWrapperResultScope.scope}`
+          : 'project-file'
+      }
+      layout="workspace"
+      state={activeFilePreviewState}
+      onOpenFile={onOpenFilePreview}
+      onOpenDefaultPath={onOpenDefaultPreviewPath}
+      onRevealPath={onRevealPreviewPathInWorkspace}
+      onListDirectory={onListPreviewDirectory}
+      fileActions={workspaceFileActions}
+      treeRevision={workspaceSidePanelTreeRevision}
+      onDownloadFile={
+        activeFilePreviewState && filePreviewStatePath(activeFilePreviewState).startsWith('ssh://')
+          ? downloadWrapperResultFile
+          : undefined
+      }
+      downloadState={fileDownload}
+      onCancelDownload={cancelActiveWrapperResultDownload}
+    />
   ) : null
 
   const activeWorkspaceFileTabContent = isWorkspaceFileWorkspaceTab(activeWorkspaceTab)
@@ -4944,7 +4931,7 @@ function App(): React.JSX.Element {
           </Typography>
         }
       >
-        <SubagentSessionTabPanel
+        <PreloadedSubagentSessionTabPanel
           key={activeWorkspaceTab.key}
           tab={activeWorkspaceTab}
           scrollPositionStore={chatScrollPositionStore}
@@ -5148,9 +5135,7 @@ function App(): React.JSX.Element {
   const workspaceTitlebarTrailing = useMemo(
     () =>
       filePreview && !showProjectSessionPlaceholder ? (
-        <Suspense fallback={null}>
-          <FilePreviewTitleTab state={filePreview} onClose={onCloseCurrentFilePreview} />
-        </Suspense>
+        <PreloadedFilePreviewTitleTab state={filePreview} onClose={onCloseCurrentFilePreview} />
       ) : null,
     [filePreview, onCloseCurrentFilePreview, showProjectSessionPlaceholder]
   )

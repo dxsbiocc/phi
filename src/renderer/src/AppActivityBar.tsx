@@ -1,6 +1,8 @@
 import { navigationCopy } from './lib/navigationCopy'
-import { preloadSettingsDialog } from './lib/app-shell/sidePanelPreload'
-import { preloadWorkspaceSidebarMode } from './lib/app-shell/lazyWorkspaceSidebars'
+import {
+  preloadSettingsDialog,
+  preloadWorkspaceSidebarWithDetail
+} from './lib/app-shell/sidePanelPreload'
 import { useUiLanguage } from './lib/i18n'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, type MouseEvent } from 'react'
 import { Box, IconButton, Tooltip } from '@mui/material'
@@ -292,8 +294,8 @@ function WorkspaceSidebarNavButton({
         aria-pressed={active}
         color={active ? 'primary' : 'default'}
         sx={activityBarButtonSx(active)}
-        onPointerEnter={() => preloadWorkspaceSidebarMode(mode)}
-        onFocus={() => preloadWorkspaceSidebarMode(mode)}
+        onPointerEnter={() => preloadWorkspaceSidebarWithDetail(mode)}
+        onFocus={() => preloadWorkspaceSidebarWithDetail(mode)}
         onClick={(event) => {
           if (event.detail > 0) event.currentTarget.blur()
           onClick(event)

@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useLayoutEffect, useRef } from 'react'
 
 import { getAppShortcutAction } from '../appShortcuts'
 import type { RendererApi } from '../../types'
@@ -83,50 +83,17 @@ export function applyShortcut(event: KeyboardEvent, context: ShortcutContext): v
 }
 
 export function useAppCommands(deps: AppCommandDeps): void {
-  const {
-    rendererApi,
-    activeView,
-    isSettingsOpen,
-    isProviderDialogOpen,
-    isNewProjectDialogOpen,
-    closeProviderDialog,
-    setIsSettingsOpen,
-    setIsNewProjectDialogOpen,
-    navigateToView,
-    onNewChat,
-    onToggleSearch,
-    openSettings,
-    onCheckForUpdates
-  } = deps
+  const { rendererApi, navigateToView, onNewChat, openSettings, onCheckForUpdates } = deps
+  const shortcutDepsRef = useRef<ShortcutContext>(deps)
+  useLayoutEffect(() => {
+    shortcutDepsRef.current = deps
+  })
 
   useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void =>
-      applyShortcut(event, {
-        activeView,
-        isSettingsOpen,
-        isProviderDialogOpen,
-        isNewProjectDialogOpen,
-        closeProviderDialog,
-        setIsSettingsOpen,
-        setIsNewProjectDialogOpen,
-        navigateToView,
-        onNewChat,
-        onToggleSearch
-      })
+    const onKeyDown = (event: KeyboardEvent): void => applyShortcut(event, shortcutDepsRef.current)
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [
-    activeView,
-    closeProviderDialog,
-    isNewProjectDialogOpen,
-    isProviderDialogOpen,
-    isSettingsOpen,
-    navigateToView,
-    onNewChat,
-    onToggleSearch,
-    setIsNewProjectDialogOpen,
-    setIsSettingsOpen
-  ])
+  }, [])
 
   useEffect(() => {
     let active = true

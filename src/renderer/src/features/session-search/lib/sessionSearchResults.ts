@@ -1,7 +1,7 @@
 import type { SessionSummary } from '../../../types'
 import { filterSessionSummaries, normalizeSessionQuery } from './sessionFilter'
 
-export type SessionSearchResult = {
+type SessionSearchResult = {
   session: SessionSummary
   projectName: string | null
 }

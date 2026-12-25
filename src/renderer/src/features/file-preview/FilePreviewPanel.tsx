@@ -11,7 +11,7 @@ import {
 import type { FileTreeActions } from './lib/fileTreeActions'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useMemo, useState } from 'react'
 import { PhiIcons } from '../../icons'
 import type { DirectoryListing } from '../../types'
 import { FilePreviewBody } from './components/FilePreviewBody'
@@ -399,7 +399,7 @@ function FilePreviewActions({
   )
 }
 
-export default function FilePreviewPanel({
+function FilePreviewPanel({
   state,
   layout = 'sidecar',
   onOpenFile,
@@ -420,9 +420,10 @@ export default function FilePreviewPanel({
   const previewIcon = previewIconForState(state)
   const isDirectoryState = state.status === 'directory'
   const availableDownload = downloadState?.status === 'running' ? undefined : onDownloadFile
+  const actionsContextValue = useMemo(() => ({ target: actionHost, inHeader: true }), [actionHost])
 
   return (
-    <FilePreviewActionsContext.Provider value={{ target: actionHost, inHeader: true }}>
+    <FilePreviewActionsContext.Provider value={actionsContextValue}>
       <Box
         component="aside"
         aria-label={filePreviewCopy.filePreview}
@@ -520,3 +521,5 @@ export default function FilePreviewPanel({
     </FilePreviewActionsContext.Provider>
   )
 }
+
+export default memo(FilePreviewPanel)

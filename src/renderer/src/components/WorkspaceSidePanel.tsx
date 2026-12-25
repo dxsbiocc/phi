@@ -44,7 +44,7 @@ const SLOT_ACTION_SX = {
 
 const workspacePanelLabels = windowUiCopy.panels
 
-export interface WorkspaceSidePanelSlotRenderContext {
+interface WorkspaceSidePanelSlotRenderContext {
   headerActions: ReactNode
 }
 

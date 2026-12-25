@@ -280,7 +280,7 @@ function useSidebarRecycleCollapse({
   return { shellRef, panelRef }
 }
 
-export type AppWorkspaceSidebarProps = {
+type AppWorkspaceSidebarProps = {
   isSidebarOpen: boolean
   isSidebarResizing?: boolean
   translucentHome?: boolean

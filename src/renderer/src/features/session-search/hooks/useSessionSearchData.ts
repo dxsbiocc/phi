@@ -182,7 +182,7 @@ export function useSessionSearchData({
   // Workspace file search provider.
   useEffect(() => {
     const searchWorkspaceFiles = rendererApi?.searchWorkspaceFiles
-    if (!hasWorkspaceFileSearch || !searchWorkspaceFiles) return
+    if (!open || !hasWorkspaceFileSearch || !searchWorkspaceFiles) return
     if (mode !== 'files' && !(mode === 'unified' && innerQuery.trim().length >= 2)) return
     const requestId = ++fileRequestCounterRef.current
     const timer = window.setTimeout(() => {
@@ -202,7 +202,7 @@ export function useSessionSearchData({
         })
     }, FULLTEXT_DEBOUNCE_MS)
     return () => window.clearTimeout(timer)
-  }, [activeCwd, hasWorkspaceFileSearch, innerQuery, mode, rendererApi])
+  }, [activeCwd, hasWorkspaceFileSearch, innerQuery, mode, open, rendererApi])
 
   const visibleFileHits = useMemo<WorkspaceFileSearchHit[]>(() => {
     if (!hasWorkspaceFileSearch) return []

@@ -4,7 +4,7 @@ export function normalizeSessionQuery(value: string): string {
   return value.trim().normalize('NFKC').toLocaleLowerCase()
 }
 
-export function matchesSessionQuery(session: SessionSummary, normalizedQuery: string): boolean {
+function matchesSessionQuery(session: SessionSummary, normalizedQuery: string): boolean {
   if (!normalizedQuery) return true
   return [session.name, session.firstMessage].some(
     (value) => typeof value === 'string' && normalizeSessionQuery(value).includes(normalizedQuery)

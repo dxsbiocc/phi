@@ -13,7 +13,7 @@ import type { SessionSummary } from '../sessionTypes'
  * The settings category and the export target belong to the same owner because
  * their lifetime is the dialog's lifetime, not the app's.
  */
-export interface AppDialogState {
+interface AppDialogState {
   isSettingsOpen: boolean
   setIsSettingsOpen: Dispatch<SetStateAction<boolean>>
   settingsCategory: SettingsCategory

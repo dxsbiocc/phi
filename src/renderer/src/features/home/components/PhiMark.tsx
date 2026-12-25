@@ -1,5 +1,5 @@
 import { alpha, Box, useMediaQuery, useTheme, type Theme } from '@mui/material'
-import { useEffect, useId, useRef } from 'react'
+import { memo, useEffect, useId, useRef } from 'react'
 import { PHI_MARK_PATH } from '../../../../../shared/phiMark'
 import { phiMarkFrameAt } from '../lib/phiMarkMotion'
 
@@ -7,7 +7,7 @@ type MarkIds = { ink: string; wash: string; edge: string; shadow: string }
 type PaintColors = readonly [string, string, string, string, string]
 
 /** A watercolor brush paints a lowercase phi on a transparent surface. */
-export function PhiMark({ size = 76 }: { size?: number }): React.JSX.Element {
+export const PhiMark = memo(function PhiMark({ size = 76 }: { size?: number }): React.JSX.Element {
   const theme = useTheme()
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const svgRef = useRef<SVGSVGElement>(null)
@@ -45,20 +45,69 @@ export function PhiMark({ size = 76 }: { size?: number }): React.JSX.Element {
     ink.setAttribute('stroke-dasharray', String(pathLength))
 
     let startTime: number | null = null
+    let hiddenAt: number | null = null
     let frameId = 0
+    let prevDashOffset = Number.NaN
+    let prevInkOpacity = Number.NaN
+    let prevBrushOpacity = Number.NaN
+    let prevBrushDistance = Number.NaN
+
     const paint = (now: number): void => {
+      if (document.visibilityState === 'hidden') {
+        frameId = 0
+        return
+      }
       startTime ??= now
       const frame = phiMarkFrameAt(now - startTime, pathLength)
-      const tip = path.getPointAtLength(frame.brushDistance)
-      ink.setAttribute('stroke-dashoffset', String(frame.strokeDashOffset))
-      ink.setAttribute('opacity', String(frame.inkOpacity))
-      brush.setAttribute('transform', `translate(${tip.x} ${tip.y})`)
-      brush.setAttribute('opacity', String(frame.brushOpacity))
+
+      if (frame.strokeDashOffset !== prevDashOffset) {
+        prevDashOffset = frame.strokeDashOffset
+        ink.setAttribute('stroke-dashoffset', String(frame.strokeDashOffset))
+      }
+      if (frame.inkOpacity !== prevInkOpacity) {
+        prevInkOpacity = frame.inkOpacity
+        ink.setAttribute('opacity', String(frame.inkOpacity))
+      }
+      if (frame.brushOpacity !== prevBrushOpacity) {
+        prevBrushOpacity = frame.brushOpacity
+        brush.setAttribute('opacity', String(frame.brushOpacity))
+      }
+      if (frame.brushOpacity > 0 && frame.brushDistance !== prevBrushDistance) {
+        prevBrushDistance = frame.brushDistance
+        const tip = path.getPointAtLength(frame.brushDistance)
+        brush.setAttribute('transform', `translate(${tip.x} ${tip.y})`)
+      }
+
       frameId = window.requestAnimationFrame(paint)
     }
-    frameId = window.requestAnimationFrame(paint)
 
-    return () => window.cancelAnimationFrame(frameId)
+    const onVisibilityChange = (): void => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = performance.now()
+        if (frameId) {
+          window.cancelAnimationFrame(frameId)
+          frameId = 0
+        }
+        return
+      }
+      if (hiddenAt !== null && startTime !== null) {
+        startTime += performance.now() - hiddenAt
+        hiddenAt = null
+      }
+      if (!frameId) {
+        frameId = window.requestAnimationFrame(paint)
+      }
+    }
+
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    if (document.visibilityState !== 'hidden') {
+      frameId = window.requestAnimationFrame(paint)
+    }
+
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (frameId) window.cancelAnimationFrame(frameId)
+    }
   }, [reducedMotion])
 
   return (
@@ -79,7 +128,7 @@ export function PhiMark({ size = 76 }: { size?: number }): React.JSX.Element {
       </g>
     </Box>
   )
-}
+})
 
 function MarkDefinitions({
   ids,

@@ -16,7 +16,7 @@ export interface ProjectSidebarScrollTarget {
  * state, width, the active sidebar mode, and the session-tab bookkeeping that
  * decides whether the conversation tab is restored.
  */
-export interface WorkspaceSidebarState {
+interface WorkspaceSidebarState {
   isSidebarOpen: boolean
   setIsSidebarOpen: Dispatch<SetStateAction<boolean>>
   sidebarWidth: number

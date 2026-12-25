@@ -190,7 +190,7 @@ test('workspace sessions and resources share the same tab strip', () => {
   assert.doesNotMatch(tabNavigationSource, /selectTabFromChrome/)
   assert.match(
     appSource,
-    /activeWorkspaceResourceTab\.kind === 'plugins'[\s\S]{0,500}<PhiPluginsView/
+    /activeWorkspaceResourceTab\.kind === 'plugins'[\s\S]{0,500}<(?:Preloaded)?PhiPluginsView/
   )
   assert.match(
     tabNavigationSource,
@@ -207,7 +207,7 @@ test('workspace sessions and resources share the same tab strip', () => {
   assert.match(appSource, /activeWorkspaceFileTabContent/)
   assert.match(
     appSource,
-    /activeWorkspaceTab\?\.kind === 'subagent'[\s\S]{0,350}<SubagentSessionTabPanel/
+    /activeWorkspaceTab\?\.kind === 'subagent'[\s\S]{0,350}<(?:Preloaded)?SubagentSessionTabPanel/
   )
   assert.match(
     appSource,
