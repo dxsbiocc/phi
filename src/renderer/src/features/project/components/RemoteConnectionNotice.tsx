@@ -126,11 +126,7 @@ export const RemoteConnectionNotice = memo(function RemoteConnectionNotice({
           flexShrink: 0,
           mt: compact ? '2px' : 0,
           color:
-            tone === 'error'
-              ? 'error.main'
-              : tone === 'warning'
-                ? 'warning.main'
-                : 'primary.main'
+            tone === 'error' ? 'error.main' : tone === 'warning' ? 'warning.main' : 'primary.main'
         }}
       />
       <Box sx={{ flex: 1, minWidth: 0 }}>
@@ -187,4 +183,3 @@ export const RemoteConnectionNotice = memo(function RemoteConnectionNotice({
     </Box>
   )
 })
-

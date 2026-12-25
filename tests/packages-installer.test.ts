@@ -328,9 +328,7 @@ test('rejects traversal, absolute, and link tar entries before extraction', asyn
       })
       const registry = writeIndex(registryDir, [entry])
       await assert.rejects(
-        installPackages(
-          planInstall(registry, { type: 'skill', id: 'alpha-skill' }, { agentDir })
-        ),
+        installPackages(planInstall(registry, { type: 'skill', id: 'alpha-skill' }, { agentDir })),
         /路径/
       )
     } finally {

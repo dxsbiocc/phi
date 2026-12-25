@@ -290,6 +290,7 @@ function SessionSidebarImpl({
       }
     >
   } | null>(null)
+  /* eslint-disable react-hooks/refs -- Intentional render-time incremental cache to preserve per-session action callback identity. */
   const sessionRowActionsByPath = useMemo(() => {
     const prev = sessionRowActionsCacheRef.current
     const depsSame =
@@ -358,6 +359,7 @@ function SessionSidebarImpl({
     requestSessionDelete,
     togglePinSession
   ])
+  /* eslint-enable react-hooks/refs */
 
   useEffect(() => () => trustedDialogs.dispose(), [trustedDialogs])
 
@@ -378,7 +380,9 @@ function SessionSidebarImpl({
   }, [mode, onProjectScrolled, projects, scrollToProjectTarget])
 
   const expandedProjectIdsRef = useRef(expandedProjectIds)
-  expandedProjectIdsRef.current = expandedProjectIds
+  useEffect(() => {
+    expandedProjectIdsRef.current = expandedProjectIds
+  }, [expandedProjectIds])
   const toggleProjectExpanded = useCallback(
     (id: string): void => {
       const isExpanded = expandedProjectIdsRef.current.has(id)
@@ -409,6 +413,7 @@ function SessionSidebarImpl({
       }
     >
   } | null>(null)
+  /* eslint-disable react-hooks/refs -- Intentional render-time incremental cache to preserve per-project action callback identity. */
   const projectRowActionsById = useMemo(() => {
     const prev = projectRowActionsCacheRef.current
     const depsSame =
@@ -458,6 +463,7 @@ function SessionSidebarImpl({
     }
     return map
   }, [onStartProjectChat, projects, toggleProjectExpanded, trustedDialogs])
+  /* eslint-enable react-hooks/refs */
 
   const isProjectsMode = mode === 'projects'
   const isConversationsMode = mode === 'conversations'

@@ -138,7 +138,11 @@ type ProcessingGroupSummaryTextProps = {
 
 function summaryNeedsItemsTiming(props: ProcessingGroupSummaryTextProps): boolean {
   if (props.isQueuedActive) return false
-  if (!props.isProcessingActive && typeof props.durationMs === 'number' && Number.isFinite(props.durationMs)) {
+  if (
+    !props.isProcessingActive &&
+    typeof props.durationMs === 'number' &&
+    Number.isFinite(props.durationMs)
+  ) {
     return false
   }
   if (props.startedAtMs === undefined) return true
@@ -390,149 +394,149 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
           onExiting={notifyContentResize}
           onExited={handleExited}
         >
-        <TimelineRail active={isProcessingActive}>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, py: 0.5 }}>
-            {groupedItems.map((group) => {
-              if (group.kind === 'tool-group') {
+          <TimelineRail active={isProcessingActive}>
+            <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, py: 0.5 }}>
+              {groupedItems.map((group) => {
+                if (group.kind === 'tool-group') {
+                  return (
+                    <ToolGroupCard
+                      key={group.key}
+                      items={group.items}
+                      cwd={cwd}
+                      onJumpToNotebookCell={onJumpToNotebookCell}
+                      onContentResize={onContentResize}
+                    />
+                  )
+                }
+                if (group.kind === 'processing-group') {
+                  return (
+                    <ChatProcessingGroup
+                      key={group.key}
+                      items={group.items}
+                      onGoSettings={onGoSettings}
+                      onOpenBackgroundJobs={onOpenBackgroundJobs}
+                      onOpenAgentSession={onOpenAgentSession}
+                      onOpenLocalPath={onOpenLocalPath}
+                      onOpenWebUrl={onOpenWebUrl}
+                      onJumpToNotebookCell={onJumpToNotebookCell}
+                      onContentResize={onContentResize}
+                      cwd={cwd}
+                      loadPlanRun={loadPlanRun}
+                      onAuditPlanRun={onAuditPlanRun}
+                      auditPlanRunDisabled={auditPlanRunDisabled}
+                      onSteerNextRound={onSteerNextRound}
+                      steerDisabled={steerDisabled}
+                      onArchiveFindings={onArchiveFindings}
+                      onOpenPlanStepSession={onOpenPlanStepSession}
+                      isActive={false}
+                      nested
+                      settled={group.settled === true}
+                      startedAtMs={group.startedAtMs}
+                      completedAtMs={group.completedAtMs}
+                      durationMs={group.durationMs}
+                    />
+                  )
+                }
+                if (group.item.role === 'tool') {
+                  return (
+                    <ToolCallCard
+                      key={group.key}
+                      item={group.item}
+                      cwd={cwd}
+                      onJumpToNotebookCell={onJumpToNotebookCell}
+                      onContentResize={onContentResize}
+                    />
+                  )
+                }
+                if (group.item.role === 'agent_execution') {
+                  return (
+                    <AgentExecutionCard
+                      key={group.key}
+                      item={group.item}
+                      settled={settled}
+                      onOpen={handleOpenAgentSession}
+                    />
+                  )
+                }
+                if (group.item.role === 'wrapper_plan') {
+                  return <WrapperPlanCard key={group.key} item={group.item} />
+                }
+                if (group.item.role === 'workspace_changes') {
+                  return (
+                    <WorkspaceChangesCard
+                      key={group.key}
+                      item={group.item}
+                      onOpenFile={handleOpenLocalFile}
+                    />
+                  )
+                }
+                if (group.item.role === 'presented_files') {
+                  return (
+                    <PresentedFilesCard
+                      key={group.key}
+                      item={group.item}
+                      onOpenFile={handleOpenLocalFile}
+                    />
+                  )
+                }
+                if (group.item.role === 'ui_blocks') {
+                  return <UiBlocksCard key={group.key} item={group.item} />
+                }
+                if (group.item.role === 'plan_review') {
+                  return <PlanReviewCard key={group.key} item={group.item} cwd={cwd} />
+                }
+                if (group.item.role === 'plan_run') {
+                  return (
+                    <PlanRunRecord
+                      key={group.key}
+                      run={group.item.run}
+                      cwd={cwd}
+                      loadRun={loadPlanRun}
+                      onAuditRun={onAuditPlanRun}
+                      auditDisabled={auditPlanRunDisabled}
+                      onSteerNextRound={onSteerNextRound}
+                      steerDisabled={steerDisabled}
+                      onArchiveFindings={onArchiveFindings}
+                      onOpenStepSession={onOpenPlanStepSession}
+                    />
+                  )
+                }
                 return (
-                  <ToolGroupCard
+                  <ChatBubble
                     key={group.key}
-                    items={group.items}
-                    cwd={cwd}
-                    onJumpToNotebookCell={onJumpToNotebookCell}
-                    onContentResize={onContentResize}
-                  />
-                )
-              }
-              if (group.kind === 'processing-group') {
-                return (
-                  <ChatProcessingGroup
-                    key={group.key}
-                    items={group.items}
+                    message={group.item}
+                    isThinkingRunning={group.item.id === runningThinkingId}
+                    isAssistantStreaming={
+                      isActive &&
+                      group.item.role === 'assistant' &&
+                      items[items.length - 1]?.id === group.item.id
+                    }
+                    showAssistantActions={false}
                     onGoSettings={onGoSettings}
                     onOpenBackgroundJobs={onOpenBackgroundJobs}
-                    onOpenAgentSession={onOpenAgentSession}
                     onOpenLocalPath={onOpenLocalPath}
                     onOpenWebUrl={onOpenWebUrl}
-                    onJumpToNotebookCell={onJumpToNotebookCell}
                     onContentResize={onContentResize}
                     cwd={cwd}
-                    loadPlanRun={loadPlanRun}
-                    onAuditPlanRun={onAuditPlanRun}
-                    auditPlanRunDisabled={auditPlanRunDisabled}
-                    onSteerNextRound={onSteerNextRound}
-                    steerDisabled={steerDisabled}
-                    onArchiveFindings={onArchiveFindings}
-                    onOpenPlanStepSession={onOpenPlanStepSession}
-                    isActive={false}
-                    nested
-                    settled={group.settled === true}
-                    startedAtMs={group.startedAtMs}
-                    completedAtMs={group.completedAtMs}
-                    durationMs={group.durationMs}
                   />
                 )
-              }
-              if (group.item.role === 'tool') {
-                return (
-                  <ToolCallCard
-                    key={group.key}
-                    item={group.item}
-                    cwd={cwd}
-                    onJumpToNotebookCell={onJumpToNotebookCell}
-                    onContentResize={onContentResize}
-                  />
-                )
-              }
-              if (group.item.role === 'agent_execution') {
-                return (
-                  <AgentExecutionCard
-                    key={group.key}
-                    item={group.item}
-                    settled={settled}
-                    onOpen={handleOpenAgentSession}
-                  />
-                )
-              }
-              if (group.item.role === 'wrapper_plan') {
-                return <WrapperPlanCard key={group.key} item={group.item} />
-              }
-              if (group.item.role === 'workspace_changes') {
-                return (
-                  <WorkspaceChangesCard
-                    key={group.key}
-                    item={group.item}
-                    onOpenFile={handleOpenLocalFile}
-                  />
-                )
-              }
-              if (group.item.role === 'presented_files') {
-                return (
-                  <PresentedFilesCard
-                    key={group.key}
-                    item={group.item}
-                    onOpenFile={handleOpenLocalFile}
-                  />
-                )
-              }
-              if (group.item.role === 'ui_blocks') {
-                return <UiBlocksCard key={group.key} item={group.item} />
-              }
-              if (group.item.role === 'plan_review') {
-                return <PlanReviewCard key={group.key} item={group.item} cwd={cwd} />
-              }
-              if (group.item.role === 'plan_run') {
-                return (
-                  <PlanRunRecord
-                    key={group.key}
-                    run={group.item.run}
-                    cwd={cwd}
-                    loadRun={loadPlanRun}
-                    onAuditRun={onAuditPlanRun}
-                    auditDisabled={auditPlanRunDisabled}
-                    onSteerNextRound={onSteerNextRound}
-                    steerDisabled={steerDisabled}
-                    onArchiveFindings={onArchiveFindings}
-                    onOpenStepSession={onOpenPlanStepSession}
-                  />
-                )
-              }
-              return (
-                <ChatBubble
-                  key={group.key}
-                  message={group.item}
-                  isThinkingRunning={group.item.id === runningThinkingId}
-                  isAssistantStreaming={
-                    isActive &&
-                    group.item.role === 'assistant' &&
-                    items[items.length - 1]?.id === group.item.id
-                  }
-                  showAssistantActions={false}
-                  onGoSettings={onGoSettings}
-                  onOpenBackgroundJobs={onOpenBackgroundJobs}
-                  onOpenLocalPath={onOpenLocalPath}
-                  onOpenWebUrl={onOpenWebUrl}
-                  onContentResize={onContentResize}
-                  cwd={cwd}
-                />
-              )
-            })}
-          </Box>
-          <Box sx={{ display: 'flex', justifyContent: 'flex-start', pb: 0.5 }}>
-            <IconButton
-              size="small"
-              aria-label={chatCopy.collapseProcessingDetails}
-              title={chatCopy.collapseProcessingDetails}
-              onClick={toggle}
-              sx={{
-                width: 28,
-                height: 28,
-                color: 'text.secondary'
-              }}
-            >
-              <ExpandLessIcon fontSize="small" />
-            </IconButton>
-          </Box>
+              })}
+            </Box>
+            <Box sx={{ display: 'flex', justifyContent: 'flex-start', pb: 0.5 }}>
+              <IconButton
+                size="small"
+                aria-label={chatCopy.collapseProcessingDetails}
+                title={chatCopy.collapseProcessingDetails}
+                onClick={toggle}
+                sx={{
+                  width: 28,
+                  height: 28,
+                  color: 'text.secondary'
+                }}
+              >
+                <ExpandLessIcon fontSize="small" />
+              </IconButton>
+            </Box>
           </TimelineRail>
         </Collapse>
       ) : null}

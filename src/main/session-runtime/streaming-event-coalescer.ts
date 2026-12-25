@@ -95,7 +95,8 @@ function compactTextOrThinkingDeltaPayload(
   const hasPartialContent = rawPartial !== undefined && Array.isArray(rawPartial.content)
   let nextAme: Record<string, unknown>
   if (hasPartialContent) {
-    const { partial: _partial, ...restAme } = ame
+    const restAme = { ...ame }
+    delete restAme.partial
     nextAme = { ...restAme, type: deltaType, delta }
   } else if (ame.delta === delta && ame.type === deltaType) {
     nextAme = ame

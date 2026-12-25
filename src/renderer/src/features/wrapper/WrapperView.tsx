@@ -195,7 +195,7 @@ export function WrapperDetail({
     : undefined
   const updatingSelected = Boolean(
     pendingUpdate &&
-      (wrapperUpdates.updatingAll || wrapperUpdates.updatingPackageId === pendingUpdate.id)
+    (wrapperUpdates.updatingAll || wrapperUpdates.updatingPackageId === pendingUpdate.id)
   )
   const selectedRuns = useMemo(
     () => runs.filter((run) => run.wrapper.canonicalId === selectedId),

@@ -600,7 +600,8 @@ export class ModelGatewayManager {
       ) {
         const coercedReasoning = coerceRecoveryReasoningForModel(mergedOptions.reasoning, model)
         if (coercedReasoning !== mergedOptions.reasoning) {
-          const { reasoning: _dropped, ...restOptions } = mergedOptions
+          const restOptions = { ...mergedOptions }
+          delete restOptions.reasoning
           mergedOptions =
             coercedReasoning !== undefined
               ? { ...restOptions, reasoning: coercedReasoning }

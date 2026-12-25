@@ -518,12 +518,7 @@ export function resolveStreamingStructuredJsonSegments(
 function findPhiAgentResultOpenInLine(line: string): number {
   let searchFrom = 0
   while (searchFrom < line.length) {
-    const idx = hasCaseInsensitiveAsciiInRange(
-      line,
-      searchFrom,
-      line.length,
-      PHI_AGENT_RESULT_OPEN
-    )
+    const idx = hasCaseInsensitiveAsciiInRange(line, searchFrom, line.length, PHI_AGENT_RESULT_OPEN)
     if (idx === -1) return -1
     if (!isInsideInlineCodeSpan(line, idx)) return idx
     searchFrom = idx + PHI_AGENT_RESULT_OPEN.length

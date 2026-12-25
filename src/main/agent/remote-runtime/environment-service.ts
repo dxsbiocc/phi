@@ -18,7 +18,7 @@ import type {
   RemoteEnvironmentHandle,
   RemoteRuntimeWorkspace
 } from './types'
-import { untilAbort } from './abort-wait'
+import { untilAbort, withAbortableLock } from './abort-wait'
 import type { RpcAgentEnvironmentDescriptor } from '../engine/rpc/subagents/types'
 import {
   remoteBaseEnvironmentPlatform,
@@ -720,12 +720,19 @@ export class RemoteEnvironmentService {
           break
         }
         if (!inFlight.aborted && inFlight.error) throw new Error(inFlight.error)
-        if (await this.environmentReady(workspace, record, signal)) { buildDone = true; break }
+        if (await this.environmentReady(workspace, record, signal)) {
+          buildDone = true
+          break
+        }
         continue
       }
       // Register synchronously before any await so same-tick concurrent callers join this flight.
       let resolveBuild = (): void => undefined
-      const activeBuild: ActiveRemoteBuild = { promise: new Promise<void>((r) => { resolveBuild = r }) }
+      const activeBuild: ActiveRemoteBuild = {
+        promise: new Promise<void>((r) => {
+          resolveBuild = r
+        })
+      }
       this.activeBuilds.set(buildKey, activeBuild)
       try {
         if (!(await this.environmentReady(workspace, record, signal))) {
@@ -975,26 +982,6 @@ export class RemoteEnvironmentService {
     signal: AbortSignal,
     operation: () => Promise<T>
   ): Promise<T> {
-    const previous = this.locks.get(key) ?? Promise.resolve()
-    let release = (): void => undefined
-    const held = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const tail = previous.then(() => held)
-    this.locks.set(key, tail)
-    try {
-      await untilAbort(previous, signal)
-    } catch (error) {
-      release()
-      if (this.locks.get(key) === tail) this.locks.delete(key)
-      throw error
-    }
-    try {
-      signal.throwIfAborted()
-      return await operation()
-    } finally {
-      release()
-      if (this.locks.get(key) === tail) this.locks.delete(key)
-    }
+    return withAbortableLock(this.locks, key, signal, operation)
   }
 }

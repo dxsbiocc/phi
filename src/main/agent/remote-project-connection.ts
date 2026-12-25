@@ -45,17 +45,13 @@ function releasesHosts(error: unknown): boolean {
 export function isNotControllerError(error: unknown): boolean {
   let current: unknown = error
   for (let depth = 0; depth < 5 && current !== null && current !== undefined; depth += 1) {
-    if (
-      typeof current === 'object' &&
-      (current as { code?: unknown }).code === 'NOT_CONTROLLER'
-    ) {
+    if (typeof current === 'object' && (current as { code?: unknown }).code === 'NOT_CONTROLLER') {
       return true
     }
     if (current instanceof Error && /\[PHI_KERNEL:NOT_CONTROLLER\]/.test(current.message)) {
       return true
     }
-    current =
-      typeof current === 'object' ? (current as { cause?: unknown }).cause : undefined
+    current = typeof current === 'object' ? (current as { cause?: unknown }).cause : undefined
   }
   return false
 }
@@ -207,9 +203,7 @@ export class RemoteProjectConnectionTracker {
     revision: number,
     knownProject?: Project
   ): void {
-    const valid = knownProject
-      ? knownProject.location.kind === 'ssh'
-      : this.validProject(projectId)
+    const valid = knownProject ? knownProject.location.kind === 'ssh' : this.validProject(projectId)
     if (!valid || this.revisions.get(projectId) !== revision) return
     const setState = this.dependencies.setState ?? setRemoteProjectConnectionState
     setState(projectId, state)

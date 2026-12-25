@@ -89,9 +89,7 @@ export async function listBackgroundShellJobs(
   // Never evict active shell jobs when >50 historical jobs exist; keep newest-first order.
   const active = combined.filter(isActiveShellJob)
   if (active.length >= 50) return active.slice(0, 50)
-  const inactive = combined
-    .filter((job) => !isActiveShellJob(job))
-    .slice(0, 50 - active.length)
+  const inactive = combined.filter((job) => !isActiveShellJob(job)).slice(0, 50 - active.length)
   return [...active, ...inactive].sort((left, right) =>
     right.startedAt.localeCompare(left.startedAt)
   )

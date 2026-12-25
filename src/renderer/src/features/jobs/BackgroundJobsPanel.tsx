@@ -15,10 +15,7 @@ import {
   useAppUpdateDownload
 } from '../../lib/appUpdateStore'
 import { AppUpdateJobRow } from './components/AppUpdateJobRow'
-import {
-  CategoryGroupIcon,
-  CategorySummaryBadges
-} from './components/BackgroundJobCategoryHeader'
+import { CategoryGroupIcon, CategorySummaryBadges } from './components/BackgroundJobCategoryHeader'
 import { BackgroundJobDetail } from './components/BackgroundJobDetail'
 import { BackgroundJobRow } from './components/BackgroundJobRow'
 import { useBackgroundJobsData } from './hooks/useBackgroundJobsData'

@@ -368,7 +368,10 @@ test('user-initiated Reconnect reclaims superseded remote kernel host and unbloc
     assert.equal(states.get(projB.id)?.phase, 'offline')
 
     // Invariant 1: plain prompt BEFORE clicking Reconnect must NOT silently steal control.
-    await assert.rejects(() => proxyA1.prompt('继续'), /NOT_CONTROLLER|Another connection took over/)
+    await assert.rejects(
+      () => proxyA1.prompt('继续'),
+      /NOT_CONTROLLER|Another connection took over/
+    )
     assert.equal(launchCount, 1, 'prompt before Reconnect must not silently re-launch kernel')
 
     // User clicks「重连」(userInitiated: true) on project A!
@@ -426,64 +429,68 @@ test('invalidateRemoteHostSessions retires current and background sessions on th
 
   for (const key of manifests.keys()) {
     const lc = ensureLifecycle(key)
-    await lc.getOrCreate({ path: `phi-session:${key}`, cwd: '/tmp', permissionMode: 'ask' }, async () => ({
-      id: key
-    })).promise
+    await lc.getOrCreate(
+      { path: `phi-session:${key}`, cwd: '/tmp', permissionMode: 'ask' },
+      async () => ({
+        id: key
+      })
+    ).promise
   }
 
   const cleaned: string[] = []
-  const switching = createSessionSwitching<{ id: string }, { phiSessionId: string; runId: string; cancelled: boolean }>(
-    {
-      state: {
-        sessionState: {
-          sessionKey: 'phi-gpu-a',
-          cwd: gpuProjA.path,
-          permissionMode: 'ask',
-          switchTo: () => undefined
-        } as never,
-        sessionKeys: {
-          canonicalize: (key: string) => key,
-          createKey: (path?: string) => path ?? 'default',
-          phiSessionIdFor: (key: string) => key
-        } as never,
-        lifecycles: {
-          forKey: ensureLifecycle,
-          entries: () => lifecyclesMap.entries()
-        } as never,
-        promptRuns: {
-          activeRun: () => undefined,
-          activeEntries: () => [],
-          advanceGeneration: () => undefined
-        } as never,
-        permissionModes: new Map()
-      },
-      sessions: {
-        linkPhiManagedSessionKey: () => undefined,
-        resolveSessionPermissionMode: () => 'ask',
-        getCurrentSessionPayload: () => ({}) as never,
-        getNoProjectTaskFolder: () => '/tmp'
-      },
-      creation: {
-        getSelectedThinkingLevel: () => undefined,
-        ensureRemoteProjectAnchor: () => undefined
-      },
-      invalidation: {
-        loadedSkillNamesBySession: new Map(),
-        cancelBrowserRun: () => undefined,
-        cleanupBrowserRunTabs: async () => undefined,
-        cancelPendingRunWaits: () => undefined,
-        cleanupSessionRecord: async (record) => {
-          const resolved = await record?.promise.catch(() => null)
-          if (resolved) cleaned.push(resolved.id)
-        }
-      },
-      browser: { getRegistry: () => null },
-      events: { notifySessionChanged: () => undefined, writeAppLog: () => undefined },
-      stores: {
-        findPhiSessionById: (id) => manifests.get(id) as never
-      } as never
-    }
-  )
+  const switching = createSessionSwitching<
+    { id: string },
+    { phiSessionId: string; runId: string; cancelled: boolean }
+  >({
+    state: {
+      sessionState: {
+        sessionKey: 'phi-gpu-a',
+        cwd: gpuProjA.path,
+        permissionMode: 'ask',
+        switchTo: () => undefined
+      } as never,
+      sessionKeys: {
+        canonicalize: (key: string) => key,
+        createKey: (path?: string) => path ?? 'default',
+        phiSessionIdFor: (key: string) => key
+      } as never,
+      lifecycles: {
+        forKey: ensureLifecycle,
+        entries: () => lifecyclesMap.entries()
+      } as never,
+      promptRuns: {
+        activeRun: () => undefined,
+        activeEntries: () => [],
+        advanceGeneration: () => undefined
+      } as never,
+      permissionModes: new Map()
+    },
+    sessions: {
+      linkPhiManagedSessionKey: () => undefined,
+      resolveSessionPermissionMode: () => 'ask',
+      getCurrentSessionPayload: () => ({}) as never,
+      getNoProjectTaskFolder: () => '/tmp'
+    },
+    creation: {
+      getSelectedThinkingLevel: () => undefined,
+      ensureRemoteProjectAnchor: () => undefined
+    },
+    invalidation: {
+      loadedSkillNamesBySession: new Map(),
+      cancelBrowserRun: () => undefined,
+      cleanupBrowserRunTabs: async () => undefined,
+      cancelPendingRunWaits: () => undefined,
+      cleanupSessionRecord: async (record) => {
+        const resolved = await record?.promise.catch(() => null)
+        if (resolved) cleaned.push(resolved.id)
+      }
+    },
+    browser: { getRegistry: () => null },
+    events: { notifySessionChanged: () => undefined, writeAppLog: () => undefined },
+    stores: {
+      findPhiSessionById: (id) => manifests.get(id) as never
+    } as never
+  })
 
   await switching.invalidateRemoteHostSessions('ssh-config:GPU')
   // Wait one microtask for fire-and-forget cleanupSessionRecord
@@ -536,11 +543,7 @@ test('onHostConnected clears superseded banner state across all projects sharing
   tracker.noteHostConnected('ssh-config:GPU')
   assert.equal(states.get(projA.id)?.phase, 'reachable')
   assert.equal(states.get(projB.id)?.phase, 'reachable')
-  assert.equal(
-    states.get(projOther.id)?.phase,
-    'offline',
-    'other SSH host must remain offline'
-  )
+  assert.equal(states.get(projOther.id)?.phase, 'offline', 'other SSH host must remain offline')
 })
 
 test('concurrent NOT_CONTROLLER arriving mid-Reconnect is never clobbered by stale Reconnect completion', async () => {

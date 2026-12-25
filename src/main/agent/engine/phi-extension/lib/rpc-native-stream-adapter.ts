@@ -177,9 +177,8 @@ export function createNativeStreamIntegrityAdapter(
           }
           let restBytes = envelopeBytesCache.get(item)
           if (restBytes === undefined) {
-            const { partial: _partial, ...rest } = item as AssistantMessageEvent & {
-              partial?: unknown
-            }
+            const rest = { ...(item as AssistantMessageEvent & { partial?: unknown }) }
+            delete rest.partial
             restBytes = Buffer.byteLength(JSON.stringify(rest))
             envelopeBytesCache.set(item, restBytes)
           }

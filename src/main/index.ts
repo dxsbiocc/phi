@@ -180,10 +180,7 @@ import {
   type RemoteRuntimeTarget
 } from './agent/remote-runtime/workspace'
 import { createCursorH2Bridge } from './agent/cursor-h2-bridge'
-import {
-  isNotControllerError,
-  RemoteProjectConnectionTracker
-} from './agent/remote-project-connection'
+import { RemoteProjectConnectionTracker } from './agent/remote-project-connection'
 import { RemoteProjectUploadService } from './agent/remote-project-upload'
 import { remoteTransferHostKey } from './agent/transfer'
 import { loadRemoteProjectInstructions } from './agent/remote-project-instructions'
@@ -336,14 +333,12 @@ import { createRemoteNotebookRuntime } from './agent/notebook/remote-notebook-ru
 import { AnalysisNotebookOperations } from './agent/notebook/analysis-notebook-operations'
 import { AnalysisNotebookCodeGenerator } from './agent/notebook/analysis-notebook-code-generator'
 import { NotebookToolHostRouter } from './agent/notebook/notebook-tool-host-router'
-import {
-  getPhiEngine,
-  ownsRemoteRuntimeSession,
-  reclaimSupersededRemoteKernelHost
-} from './agent/engine/in-process-engine'
+import { getPhiEngine, ownsRemoteRuntimeSession } from './agent/engine/in-process-engine'
 import {
   installAppRemoteSessionRouting,
-  createAppRemoteSessionManager
+  createAppRemoteSessionManager,
+  createRemoteHostConnectionHandlers,
+  createRemoteStartupDiagnostics
 } from './agent/remote-session-routing'
 import { RemoteJupyterStartJobs } from './agent/notebook/remote-jupyter-start-jobs'
 import { resolveEffectiveProjectMemorySettings } from '../shared/projectMemoryTypes'
@@ -1149,15 +1144,13 @@ const disposeAndSwitchSession = wrapSessionSwitchWithIdleReaper(
   () => sessionState.sessionKey,
   rawDisposeAndSwitchSession
 )
+const remoteHostHandlers = createRemoteHostConnectionHandlers({
+  noteHostDisconnected: (id, error) => remoteConnectionTracker.noteHostDisconnected(id, error),
+  noteHostConnected: (hostProfileId) => remoteConnectionTracker.noteHostConnected(hostProfileId),
+  invalidateRemoteHostSessions
+})
 installAppRemoteSessionRouting({
-  startupDiagnostics: ({ phiSessionId, status, totalMs, steps }) => {
-    if (status === 'ready' && process.env.PHI_REMOTE_STARTUP_DIAGNOSTICS !== '1') return
-    writeAppLog({
-      event: 'remote_session_startup_profile',
-      sessionId: phiSessionId,
-      metadata: { status, totalMs, steps }
-    })
-  },
+  startupDiagnostics: createRemoteStartupDiagnostics(writeAppLog),
   runners: runnerRegistry,
   appPaths: () => ({
     appPath: app.getAppPath(),
@@ -1168,19 +1161,8 @@ installAppRemoteSessionRouting({
   }),
   configuredRoot: (project) => projectRemoteRuntimeRoot(project).configured,
   onPlanRunFinished: handleKernelPlanRunFinished,
-  onHostDisconnected: ({ projectIds, error }) =>
-    projectIds.forEach((id) => remoteConnectionTracker.noteHostDisconnected(id, error)),
-  onHostConnected: ({ hostKey }) => {
-    if (!hostKey.startsWith('ssh:')) return
-    const hostProfileId = hostKey.slice(4)
-    remoteConnectionTracker.noteHostConnected(hostProfileId)
-    void invalidateRemoteHostSessions(hostProfileId, {
-      onlyMatching: (result) =>
-        isNotControllerError(
-          getPhiEngine().sessions.interruption?.(result.session.runtimeSessionId)
-        )
-    }).catch(() => undefined)
-  },
+  onHostDisconnected: remoteHostHandlers.onHostDisconnected,
+  onHostConnected: remoteHostHandlers.onHostConnected,
   onResearchPlanUpdate: handleResearchPlanUpdate,
   loadDesktopTools: loadAppRemoteDesktopTools,
   onRemoteSkillSyncNotice: (sessionId, notice) =>
@@ -1681,10 +1663,7 @@ getPhiEngine().host.register('mcp.featuredApiKey', (params) => {
   return readFeaturedMcpApiKey(id)
 })
 const remoteConnectionTracker = new RemoteProjectConnectionTracker({
-  reclaimRemoteHost: async (hostProfileId) => {
-    await reclaimSupersededRemoteKernelHost(hostProfileId)
-    await invalidateRemoteHostSessions(hostProfileId)
-  }
+  reclaimRemoteHost: remoteHostHandlers.reclaimRemoteHost
 })
 const { scheduleRemoteProjectCheck } = createRemoteProjectRequests({ remoteConnectionTracker })
 const remoteProjectUploads = new RemoteProjectUploadService({

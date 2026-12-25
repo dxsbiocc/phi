@@ -719,7 +719,11 @@ test('transfers file ownership atomically from an upgraded workflow to a new sup
     })
     const initialSource = registry(registryDir, [workflowV1])
     await installPackages(
-      planInstall(initialSource, { type: 'wrapper', id: workflowV1.id, version: '1.0.0' }, { agentDir }),
+      planInstall(
+        initialSource,
+        { type: 'wrapper', id: workflowV1.id, version: '1.0.0' },
+        { agentDir }
+      ),
       { agentDir }
     )
     assert.deepEqual(readWrapperTreeState(agentDir).packages[workflowV1.id]?.paths, [
@@ -770,7 +774,11 @@ test('rejects duplicate package ids within a single wrapper batch install', asyn
       files: { 'modules/nf-core/dup/b.nf': 'b\n' }
     })
     const source = registry(registryDir, [first, second])
-    const basePlan = planInstall(source, { type: 'wrapper', id: first.id, version: '1.0.0' }, { agentDir })
+    const basePlan = planInstall(
+      source,
+      { type: 'wrapper', id: first.id, version: '1.0.0' },
+      { agentDir }
+    )
     await assert.rejects(
       installPackages(
         {

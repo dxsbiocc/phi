@@ -1,6 +1,13 @@
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
-import { type KeyboardEvent, memo, type PointerEvent, type ReactNode, useEffect, useRef } from 'react'
+import {
+  type KeyboardEvent,
+  memo,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useRef
+} from 'react'
 
 import { PhiIcons } from '../../../icons'
 import {

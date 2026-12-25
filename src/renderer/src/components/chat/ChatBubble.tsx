@@ -136,12 +136,7 @@ export const ChatBubble = memo(function ChatBubble({
 }: ChatBubbleProps): ReactNode {
   useUiLanguage()
   if (message.approval) {
-    return (
-      <ApprovalTimelineCard
-        approval={message.approval}
-        onContentResize={onContentResize}
-      />
-    )
+    return <ApprovalTimelineCard approval={message.approval} onContentResize={onContentResize} />
   }
 
   if (message.contextCompaction) {

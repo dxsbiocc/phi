@@ -8,7 +8,12 @@ import type { Project } from './projects'
 import type { SessionRunnerRegistry } from './session/session-runner-registry'
 import { createRuntimeSessionManager, type RuntimeSessionManager } from './runtime/runtime-adapter'
 import { phiOnlySessionPath } from './session/sessions'
-import { installKernelSessionRouting } from './engine/in-process-engine'
+import {
+  getPhiEngine,
+  installKernelSessionRouting,
+  reclaimSupersededRemoteKernelHost
+} from './engine/in-process-engine'
+import { isNotControllerError } from './remote-project-connection'
 import type { DesktopMcpAdapter } from './engine/rpc/desktop-mcp-types'
 import type { RemoteStartupDiagnosticSink } from './engine/rpc/remote-startup-diagnostics'
 import { resolveRemoteWorkspaceHostBinding } from './remote-workspace-boundary'
@@ -143,5 +148,53 @@ export function installAppRemoteSessionRouting(
     removePolicyListeners()
     removeKernel()
     void kernelInstall.close()
+  }
+}
+
+export function createRemoteStartupDiagnostics(
+  writeLog: (entry: { event: string; sessionId: string; metadata: Record<string, unknown> }) => void
+): NonNullable<AppRemoteSessionRoutingOptions['startupDiagnostics']> {
+  return ({ phiSessionId, status, totalMs, steps }) => {
+    if (status === 'ready' && process.env.PHI_REMOTE_STARTUP_DIAGNOSTICS !== '1') return
+    writeLog({
+      event: 'remote_session_startup_profile',
+      sessionId: phiSessionId,
+      metadata: { status, totalMs, steps }
+    })
+  }
+}
+
+export function createRemoteHostConnectionHandlers(options: {
+  noteHostDisconnected: (projectId: string, error?: Error) => void
+  noteHostConnected: (hostProfileId: string) => void
+  invalidateRemoteHostSessions: (
+    hostProfileId: string,
+    filter?: { onlyMatching?: (result: { session: { runtimeSessionId: string } }) => boolean }
+  ) => Promise<unknown>
+}): {
+  onHostDisconnected: NonNullable<AppRemoteSessionRoutingOptions['onHostDisconnected']>
+  onHostConnected: NonNullable<AppRemoteSessionRoutingOptions['onHostConnected']>
+  reclaimRemoteHost: (hostProfileId: string) => Promise<void>
+} {
+  return {
+    onHostDisconnected: ({ projectIds, error }) =>
+      projectIds.forEach((id) => options.noteHostDisconnected(id, error)),
+    onHostConnected: ({ hostKey }) => {
+      if (!hostKey.startsWith('ssh:')) return
+      const hostProfileId = hostKey.slice(4)
+      options.noteHostConnected(hostProfileId)
+      void options
+        .invalidateRemoteHostSessions(hostProfileId, {
+          onlyMatching: (result) =>
+            isNotControllerError(
+              getPhiEngine().sessions.interruption?.(result.session.runtimeSessionId)
+            )
+        })
+        .catch(() => undefined)
+    },
+    reclaimRemoteHost: async (hostProfileId) => {
+      await reclaimSupersededRemoteKernelHost(hostProfileId)
+      await options.invalidateRemoteHostSessions(hostProfileId)
+    }
   }
 }

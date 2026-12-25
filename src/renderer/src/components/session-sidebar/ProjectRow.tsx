@@ -105,7 +105,7 @@ const PROJECT_TOOLTIP_SLOT_PROPS = {
   }
 } as const
 
-function buildProjectRowButtonSx(projectContextOpen: boolean) {
+function buildProjectRowButtonSx(projectContextOpen: boolean): Record<string, unknown> {
   return {
     ...plainSidebarRowSx,
     WebkitAppRegion: 'no-drag',
@@ -130,8 +130,7 @@ function buildProjectRowButtonSx(projectContextOpen: boolean) {
     minHeight: 40,
     px: 1,
     py: 0.25,
-    transition:
-      'background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease',
+    transition: 'background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease',
     // plainSidebarRowSx forces a transparent resting background, so the
     // lift only reads once hover paints the surface.
     '&:hover, &.Mui-focusVisible, &:has(.project-actions :focus-visible)': {

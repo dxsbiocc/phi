@@ -210,3 +210,18 @@ export function interruptHostBindings(
   }
   return [...projectIds]
 }
+
+export async function reclaimSupersededKernelHost<TEntry extends { host: { key: string } }>(
+  hosts: Map<string, KernelExecutionHost>,
+  idleHostCloser: IdleHostCloser,
+  earlyEvents: Map<string, TEntry[]>,
+  hostKey: string
+): Promise<boolean> {
+  const host = hosts.get(hostKey)
+  if (!host?.isSuperseded) return false
+  idleHostCloser.cancel(hostKey)
+  hosts.delete(hostKey)
+  clearHostEarlyEvents(earlyEvents, hostKey)
+  await host.close().catch(() => undefined)
+  return true
+}
