@@ -812,4 +812,81 @@ test('aggregates multiple wrapper updates into one release-level notification', 
     wrapperUpdatesGroupMessageId(wrapperUpdates),
     wrapperUpdatesGroupMessageId(nextRelease)
   )
+
+  // Multi-hyphen pre-release comparison must not truncate after the first hyphen.
+  const multiHyphenPre = [
+    update({ id: 'a', type: 'wrapper', newVersion: '1.1.0-beta-1' }),
+    update({ id: 'b', type: 'wrapper', newVersion: '1.1.0-beta-2' })
+  ]
+  assert.equal(wrapperUpdatesGroupMessageId(multiHyphenPre), 'package-group:wrapper@1.1.0-beta-2')
+})
+
+test('MessagesStore dismiss, undo, clear-read, and resurface work for aggregated wrapper updates without hiding availableWrapperUpdates', async () => {
+  const storage = new MemoryStorage()
+  const originalWindow = (globalThis as { window?: unknown }).window
+  let currentUpdates: PackageUpdateView[] = [
+    update({ id: 'module-a', type: 'wrapper', newVersion: '1.1.0' }),
+    update({ id: 'module-b', type: 'wrapper', newVersion: '1.1.0' })
+  ]
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: storage,
+    setTimeout: () => 0,
+    setInterval: () => 0,
+    api: {
+      listPackageUpdates: async () => currentUpdates
+    }
+  }
+  resetAppUpdateCheckStateForTests()
+
+  try {
+    const store = new MessagesStore()
+    await store.refreshPackageUpdates()
+    const groupId = wrapperUpdatesGroupMessageId(currentUpdates)
+    assert.equal(store.getSnapshot().packageUpdates.length, 2)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 2)
+
+    // Redundant identical refresh must not notify listeners.
+    let emits = 0
+    const unsub = store.subscribe(() => {
+      emits += 1
+    })
+    await store.refreshPackageUpdates()
+    assert.equal(emits, 0)
+    unsub()
+
+    // Dismissing the aggregated notification hides it from Messages but keeps availableWrapperUpdates intact.
+    const groupedMsg = buildMessages({
+      updates: store.getSnapshot().packageUpdates,
+      appUpdate: null
+    })[0]!
+    store.removeMessage(groupId)
+    assert.equal(store.getSnapshot().packageUpdates.length, 0)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 2)
+    await store.refreshPackageUpdates()
+    assert.equal(store.getSnapshot().packageUpdates.length, 0)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 2)
+
+    // Undo restores the aggregated notification and clears dismissed state.
+    assert.equal(store.restoreMessage({ message: groupedMsg, wasRead: false, index: 0 }), true)
+    assert.equal(store.getSnapshot().packageUpdates.length, 2)
+
+    // Mark read + clearReadMessages removes and dismisses the aggregated wrapper group.
+    store.markRead(groupId)
+    store.clearReadMessages()
+    assert.equal(store.getSnapshot().packageUpdates.length, 0)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 2)
+
+    // A newer release version resurfaces the notification automatically.
+    currentUpdates = [update({ id: 'module-a', type: 'wrapper', newVersion: '1.2.0' })]
+    await store.refreshPackageUpdates()
+    assert.equal(store.getSnapshot().packageUpdates.length, 1)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 1)
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      ;(globalThis as { window?: unknown }).window = originalWindow
+    }
+    resetAppUpdateCheckStateForTests()
+  }
 })

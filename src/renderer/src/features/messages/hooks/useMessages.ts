@@ -21,6 +21,7 @@ import {
   appUpdateMessageId,
   messageIdsForContent,
   packageUpdateMessageId,
+  wrapperUpdatesGroupMessageId,
   type Message,
   type MessageTab,
   type SystemNoticeItem,
@@ -41,6 +42,27 @@ function sameStringSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean 
   if (a.size !== b.size) return false
   for (const item of a) {
     if (!b.has(item)) return false
+  }
+  return true
+}
+
+function samePackageUpdateList(
+  a: readonly PackageUpdateView[],
+  b: readonly PackageUpdateView[]
+): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    const left = a[i]
+    const right = b[i]
+    if (
+      left.type !== right.type ||
+      left.id !== right.id ||
+      left.currentVersion !== right.currentVersion ||
+      left.newVersion !== right.newVersion ||
+      left.title !== right.title
+    ) {
+      return false
+    }
   }
   return true
 }
@@ -98,6 +120,8 @@ export const APP_UPDATE_MIN_REFRESH_MS = 5 * 60 * 1000
 
 type MessagesSnapshotBase = {
   packageUpdates: readonly PackageUpdateView[]
+  /** All pending wrapper updates before notification dismissal, for WrapperSidebar/WrapperDetail. */
+  availableWrapperUpdates: readonly PackageUpdateView[]
   appUpdate: AppUpdateCheck | null
   systemNotices: readonly SystemNoticeItem[]
   readIds: ReadonlySet<string>
@@ -121,6 +145,7 @@ function buildMessagesSnapshot(base: MessagesSnapshotBase): MessagesSnapshot {
 
 const EMPTY_SNAPSHOT: MessagesSnapshot = buildMessagesSnapshot({
   packageUpdates: [],
+  availableWrapperUpdates: [],
   appUpdate: null,
   systemNotices: [],
   readIds: new Set(),
@@ -158,6 +183,8 @@ export class MessagesStore {
     }
     this.state = buildMessagesSnapshot({
       packageUpdates: patch.packageUpdates ?? this.state.packageUpdates,
+      availableWrapperUpdates:
+        patch.availableWrapperUpdates ?? this.state.availableWrapperUpdates,
       appUpdate: patch.appUpdate !== undefined ? patch.appUpdate : this.state.appUpdate,
       systemNotices: patch.systemNotices ?? this.state.systemNotices,
       readIds: patch.readIds ?? this.state.readIds,
@@ -218,9 +245,20 @@ export class MessagesStore {
     if (currentReadIds.size === 0) return
 
     const remainingNotices = this.state.systemNotices.filter((item) => !currentReadIds.has(item.id))
+    const wrapperUpdates = this.state.packageUpdates.filter((item) => item.type === 'wrapper')
+    const wrapperGroupId =
+      wrapperUpdates.length > 0 ? wrapperUpdatesGroupMessageId(wrapperUpdates) : null
+    const clearWrapperGroup = Boolean(wrapperGroupId && currentReadIds.has(wrapperGroupId))
     const remainingPackageUpdates: PackageUpdateView[] = []
     let dismissedChanged = false
+    if (clearWrapperGroup && wrapperGroupId) {
+      dismissedChanged = this.rememberDismissed(wrapperGroupId) || dismissedChanged
+    }
     for (const update of this.state.packageUpdates) {
+      if (update.type === 'wrapper') {
+        if (!clearWrapperGroup) remainingPackageUpdates.push(update)
+        continue
+      }
       const id = packageUpdateMessageId(update)
       if (currentReadIds.has(id)) {
         dismissedChanged = this.rememberDismissed(id) || dismissedChanged
@@ -323,9 +361,12 @@ export class MessagesStore {
       return
     }
 
-    const remainingPackageUpdates = this.state.packageUpdates.filter(
-      (update) => packageUpdateMessageId(update) !== messageId
-    )
+    const wrapperUpdates = this.state.packageUpdates.filter((item) => item.type === 'wrapper')
+    const isWrapperGroupTarget =
+      wrapperUpdates.length > 0 && wrapperUpdatesGroupMessageId(wrapperUpdates) === messageId
+    const remainingPackageUpdates = isWrapperGroupTarget
+      ? this.state.packageUpdates.filter((update) => update.type !== 'wrapper')
+      : this.state.packageUpdates.filter((update) => packageUpdateMessageId(update) !== messageId)
     const removedPackage = remainingPackageUpdates.length !== this.state.packageUpdates.length
     const appVersion =
       this.state.appUpdate?.status === 'available' ? this.state.appUpdate.latestVersion : undefined
@@ -371,6 +412,15 @@ export class MessagesStore {
       const systemNotices = list.slice(0, MAX_SYSTEM_NOTICES)
       writePersistedSystemNotices(systemNotices)
       return { systemNotices }
+    }
+    if (message.kind === 'package-update' && message.packageUpdates?.length) {
+      const groupId = wrapperUpdatesGroupMessageId(message.packageUpdates)
+      if (this.state.packageUpdates.some((item) => item.type === 'wrapper')) return null
+      if (this.dismissedIds.delete(groupId)) writeMessageDismissedIds(this.dismissedIds)
+      const packageUpdates = [...this.state.packageUpdates]
+      const insertAt = Math.min(Math.max(0, index ?? packageUpdates.length), packageUpdates.length)
+      packageUpdates.splice(insertAt, 0, ...message.packageUpdates)
+      return { packageUpdates }
     }
     if (message.kind === 'package-update' && message.packageUpdate) {
       const id = packageUpdateMessageId(message.packageUpdate)
@@ -498,12 +548,46 @@ export class MessagesStore {
   }
 
   private readonly setPackageUpdates = (packageUpdates: readonly PackageUpdateView[]): void => {
-    const incomingIds = new Set(packageUpdates.map(packageUpdateMessageId))
-    this.pruneDismissed((existing) => existing.startsWith('package:') && !incomingIds.has(existing))
-    const visibleUpdates = packageUpdates.filter(
-      (update) => !this.dismissedIds.has(packageUpdateMessageId(update))
+    const incomingIds = new Set<string>()
+    const incomingWrapperUpdates: PackageUpdateView[] = []
+    for (const update of packageUpdates) {
+      if (update.type === 'wrapper') {
+        incomingWrapperUpdates.push(update)
+      } else {
+        incomingIds.add(packageUpdateMessageId(update))
+      }
+    }
+    const wrapperGroupId =
+      incomingWrapperUpdates.length > 0
+        ? wrapperUpdatesGroupMessageId(incomingWrapperUpdates)
+        : null
+    if (wrapperGroupId) incomingIds.add(wrapperGroupId)
+
+    this.pruneDismissed(
+      (existing) =>
+        (existing.startsWith('package:') || existing.startsWith('package-group:')) &&
+        !incomingIds.has(existing)
     )
-    this.commitState({ packageUpdates: visibleUpdates, loaded: true })
+    const wrapperGroupDismissed = Boolean(wrapperGroupId && this.dismissedIds.has(wrapperGroupId))
+    const visibleUpdates = packageUpdates.filter((update) =>
+      update.type === 'wrapper'
+        ? !wrapperGroupDismissed
+        : !this.dismissedIds.has(packageUpdateMessageId(update))
+    )
+    const availableWrapperUpdates = samePackageUpdateList(
+      this.state.availableWrapperUpdates,
+      incomingWrapperUpdates
+    )
+      ? this.state.availableWrapperUpdates
+      : incomingWrapperUpdates
+    if (
+      this.state.loaded &&
+      availableWrapperUpdates === this.state.availableWrapperUpdates &&
+      samePackageUpdateList(this.state.packageUpdates, visibleUpdates)
+    ) {
+      return
+    }
+    this.commitState({ packageUpdates: visibleUpdates, availableWrapperUpdates, loaded: true })
   }
 
   private readonly setLoaded = (): void => {
@@ -570,6 +654,22 @@ export function useUnreadMessageCount(): number {
     () => store.getSnapshot().unreadCount,
     () => 0
   )
+}
+
+export function useAvailableWrapperUpdates(): {
+  updates: readonly PackageUpdateView[]
+  refreshPackageUpdates: () => Promise<void>
+} {
+  const store = messagesStore()
+  const updates = useSyncExternalStore(
+    store.subscribe,
+    () => store.getSnapshot().availableWrapperUpdates,
+    () => EMPTY_SNAPSHOT.availableWrapperUpdates
+  )
+  return {
+    updates,
+    refreshPackageUpdates: store.refreshPackageUpdates
+  }
 }
 
 export function useMessages(): MessagesSnapshot & {

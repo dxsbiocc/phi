@@ -47,9 +47,14 @@ export interface MessageDayGroup {
   items: Message[]
 }
 
+function splitSemverParts(version: string): [string, string] {
+  const dash = version.indexOf('-')
+  return dash === -1 ? [version, ''] : [version.slice(0, dash), version.slice(dash + 1)]
+}
+
 function compareDotVersion(left: string, right: string): number {
-  const [leftCore, leftPre] = left.split('-', 2)
-  const [rightCore, rightPre] = right.split('-', 2)
+  const [leftCore, leftPre] = splitSemverParts(left)
+  const [rightCore, rightPre] = splitSemverParts(right)
   const a = leftCore.split('.').map((part) => Number.parseInt(part, 10))
   const b = rightCore.split('.').map((part) => Number.parseInt(part, 10))
   const len = Math.max(a.length, b.length)
@@ -66,7 +71,14 @@ function compareDotVersion(left: string, right: string): number {
 }
 
 function latestWrapperUpdateVersion(updates: readonly PackageUpdateView[]): string {
-  return [...new Set(updates.map((item) => item.newVersion))].sort(compareDotVersion).at(-1) ?? ''
+  let best = ''
+  for (const item of updates) {
+    if (!item.newVersion) continue
+    if (!best || compareDotVersion(item.newVersion, best) > 0) {
+      best = item.newVersion
+    }
+  }
+  return best
 }
 
 /** A newer package version produces a new id, so the message returns as unread. */

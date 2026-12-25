@@ -2,11 +2,11 @@ import { useCallback, useMemo, useSyncExternalStore } from 'react'
 
 import type { PackageUpdateView } from '../../../../../shared/packageManagerTypes'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
-import { useMessages } from '../../messages/hooks/useMessages'
+import { useAvailableWrapperUpdates } from '../../messages/hooks/useMessages'
 import { wrapperCopy } from '../lib/wrapperCopy'
 
 export interface UseWrapperUpdatesResult {
-  updates: PackageUpdateView[]
+  updates: readonly PackageUpdateView[]
   updatesById: ReadonlyMap<string, PackageUpdateView>
   updatingPackageId: string | null
   updatingAll: boolean
@@ -54,16 +54,11 @@ export function useWrapperUpdates(
   onRefresh?: () => Promise<void> | void,
   onNotify?: (message: string, severity?: SnackbarSeverity) => void
 ): UseWrapperUpdatesResult {
-  const { packageUpdates, refreshPackageUpdates } = useMessages()
+  const { updates, refreshPackageUpdates } = useAvailableWrapperUpdates()
   const { updatingPackageId, updatingAll } = useSyncExternalStore(
     subscribeMutationState,
     getMutationState,
     getMutationState
-  )
-
-  const updates = useMemo(
-    () => packageUpdates.filter((item) => item.type === 'wrapper'),
-    [packageUpdates]
   )
 
   const updatesById = useMemo(

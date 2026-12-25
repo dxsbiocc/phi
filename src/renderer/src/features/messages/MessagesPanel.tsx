@@ -381,6 +381,7 @@ function useMessagesPanelController(
     systemNotices,
     loaded,
     readIds,
+    unreadCount,
     activeTab,
     setActiveTab,
     markRead: storeMarkRead,
@@ -441,7 +442,9 @@ function useMessagesPanelController(
     const target = messages.find((item) => item.id === messageId)
     const wasRead = readIds.has(messageId)
     const noticeIndex = systemNotices.findIndex((item) => item.id === messageId)
-    const pkgIndex = packageUpdates.findIndex((item) => packageUpdateMessageId(item) === messageId)
+    const pkgIndex = target?.packageUpdates?.length
+      ? packageUpdates.findIndex((item) => item.type === 'wrapper')
+      : packageUpdates.findIndex((item) => packageUpdateMessageId(item) === messageId)
     const index = noticeIndex >= 0 ? noticeIndex : Math.max(0, pkgIndex)
     storeRemoveMessage(messageId)
     if (target) {
@@ -491,8 +494,8 @@ function useMessagesPanelController(
     readIds,
     messages,
     visibleMessages: filterMessagesByTab(messages, readIds, activeTab),
-    unreadCount: filterMessagesByTab(messages, readIds, 'unread').length,
-    readCount: filterMessagesByTab(messages, readIds, 'read').length,
+    unreadCount,
+    readCount: Math.max(0, messages.length - unreadCount),
     lastDismissed,
     announcement,
     selectedUpdate,
