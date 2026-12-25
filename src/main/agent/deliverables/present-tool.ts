@@ -42,7 +42,11 @@ export function buildPresentFilesTool(
                 type: 'string',
                 description: 'Existing workspace-relative or absolute file path.'
               },
-              description: { type: 'string', description: 'Short description shown to the user.' }
+              description: {
+                type: 'string',
+                maxLength: 160,
+                description: 'Short description shown to the user (at most 160 characters).'
+              }
             }
           }
         }

@@ -597,6 +597,7 @@ export function sessionResources(params: PhiSessionCreateParams): JsonValue {
     ['contextFiles', params.contextFiles ?? params.remoteProject?.contextFiles],
     ['mcpServers', params.mcpServers],
     ['desktopMcp', params.desktopMcp],
+    ['mcpEgressAuthorized', params.remoteProject && params.desktopMcp ? true : undefined],
     ['environment', params.environment],
     ['executionHost', params.remoteProject ? 'ssh' : undefined],
     ['noTools', params.noTools]

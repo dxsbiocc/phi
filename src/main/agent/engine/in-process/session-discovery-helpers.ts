@@ -199,7 +199,11 @@ export function filterDesktopMcpToolsForHost<T extends { readonly name: string }
   const normalizeAlias = (value: string): string => value.trim().toLowerCase().replaceAll('_', '-')
   const egressAuthorized = record.mcpEgressAuthorized === true
   const filtered = tools.filter((tool) => {
-    const serverName = tool.name.startsWith('mcp__') ? tool.name.split('__')[1] : undefined
+    const rawLabel = (tool as { label?: unknown }).label
+    const label = typeof rawLabel === 'string' ? rawLabel : undefined
+    const serverName = tool.name.startsWith('mcp__')
+      ? parseMcpToolName(tool.name, label).server
+      : undefined
     const serverNorm = serverName ? normalizeAlias(serverName) : undefined
     const toolNorm = normalizeAlias(tool.name)
     const pkg = catalogPackages.find(

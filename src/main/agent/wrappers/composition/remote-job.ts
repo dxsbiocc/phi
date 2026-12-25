@@ -670,11 +670,29 @@ async function writeLaunchFilesAndStart(
       ? [overridesRoot]
       : []
     const singularityBundleMount = options.profile === 'singularity' ? [layout.bundleDir] : []
-    const effectiveReadOnlyMounts = [
+    const candidateReadOnlyMounts = [
       ...(options.readOnlyBindMounts ?? []),
       ...singularityBundleMount,
       ...overrideMount
     ]
+    let effectiveReadOnlyMounts = candidateReadOnlyMounts
+    if (options.profile === 'singularity' && candidateReadOnlyMounts.length > 0) {
+      const checkScript = candidateReadOnlyMounts
+        .map((dir, i) => `if [ -e ${shellQuote(dir)} ]; then printf '%s\\n' ${i}; fi`)
+        .join('; ')
+      const checkResult = await state.session
+        .exec(`sh -c ${shellQuote(checkScript)}`)
+        .catch(() => undefined)
+      if (checkResult && checkResult.code === 0) {
+        const present = new Set(
+          checkResult.stdout
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+        )
+        effectiveReadOnlyMounts = candidateReadOnlyMounts.filter((_, i) => present.has(String(i)))
+      }
+    }
     const configuredCacheRoot = target.hpc?.remoteCacheRoot?.trim()
     const safeRemoteCacheRoot =
       configuredCacheRoot &&

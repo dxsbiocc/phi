@@ -1780,3 +1780,66 @@ test('kernel-protocol strict schema and encodeFrame/parseFrame accept buildCapab
     )
   }
 })
+
+test('remote SSH desktopMcp authorizes desktop_remote_safe egress and preserves single-underscore MCP tools', async () => {
+  const { sessionResources } = await import('../src/main/agent/engine/kernel-session-support')
+  const { filterDesktopMcpToolsForHost } = await import(
+    '../src/main/agent/engine/in-process/session-discovery-helpers'
+  )
+
+  const remoteResources = sessionResources({
+    cwd: '/local/anchor',
+    agentDir: '/tmp/agent',
+    sessionManager: { kind: 'memory' },
+    desktopMcp: { bindingId: 'sess-ssh-1' },
+    remoteProject: {
+      projectId: 'proj-1',
+      phiSessionId: 'sess-ssh-1',
+      hostProfileId: 'ssh-config:yzhang',
+      location: {
+        kind: 'ssh',
+        hostProfileId: 'ssh-config:yzhang',
+        remoteRoot: '/cluster/work',
+        canonicalRoot: '/cluster/work'
+      }
+    }
+  } as Parameters<typeof sessionResources>[0]) as Record<string, unknown>
+  assert.equal(remoteResources.executionHost, 'ssh')
+  assert.equal(remoteResources.mcpEgressAuthorized, true)
+
+  const localResources = sessionResources({
+    cwd: '/local/work',
+    agentDir: '/tmp/agent',
+    sessionManager: { kind: 'memory' },
+    desktopMcp: { bindingId: 'sess-local-1' }
+  } as Parameters<typeof sessionResources>[0]) as Record<string, unknown>
+  assert.equal(localResources.mcpEgressAuthorized, undefined)
+
+  const tools = [
+    {
+      name: 'mcp__omics_sniffer_search_datasets',
+      label: 'MCP: omics-sniffer / search_datasets',
+      executionLocality: 'desktop_remote_safe' as const
+    },
+    {
+      name: 'mcp__local_fs_read_file',
+      label: 'MCP: local-fs / read_file',
+      executionLocality: 'desktop_host_bound' as const
+    }
+  ]
+  filterDesktopMcpToolsForHost(tools, remoteResources)
+  assert.deepEqual(
+    tools.map((tool) => tool.name),
+    ['mcp__omics_sniffer_search_datasets']
+  )
+
+  const unauthorizedTools = [
+    {
+      name: 'mcp__omics_sniffer_search_datasets',
+      label: 'MCP: omics-sniffer / search_datasets',
+      executionLocality: 'desktop_remote_safe' as const
+    }
+  ]
+  filterDesktopMcpToolsForHost(unauthorizedTools, { executionHost: 'ssh' })
+  assert.deepEqual(unauthorizedTools, [])
+})

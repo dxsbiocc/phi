@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 
@@ -237,7 +237,7 @@ export function startWrapperComposition(
       args.push('-c', dockerConfigPath)
     }
     if (profile === 'singularity' && options.readOnlyBindMounts?.length) {
-      const mounts = uniqueBindMounts(options.readOnlyBindMounts)
+      const mounts = uniqueBindMounts(options.readOnlyBindMounts).filter((dir) => existsSync(dir))
       if (mounts.length > 0) {
         const bindFlags = mounts
           .map((dir) => {

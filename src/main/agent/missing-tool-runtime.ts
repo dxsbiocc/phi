@@ -869,6 +869,17 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
           search: async (tool) => {
             signal?.throwIfAborted()
             const saved = readHostRemoteEnvironmentPaths(hostProfileId, deps.agentDir)
+            const failedSavedNextflow =
+              tool === 'nextflow' &&
+              saved.nextflow &&
+              report.checks.some(
+                (check) =>
+                  (check.id === 'nextflow' || check.id === 'java') &&
+                  check.status === 'error' &&
+                  check.message?.includes(saved.nextflow!)
+              )
+                ? saved.nextflow
+                : undefined
             const groups = await withRemoteExecution(
               input.resolved,
               (execution) =>
@@ -878,14 +889,17 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
                       tool: name,
                       cwd: input.resolved.target.workspaceRoot,
                       execution,
-                      savedPath: saved[tool],
+                      savedPath: failedSavedNextflow ? undefined : saved[tool],
                       ...(runtimeRoot ? { phiRuntimeRoots: [runtimeRoot] } : {})
                     })
                   )
                 ),
               signal
             )
-            return promptCandidates(groups.flat())
+            const candidates = failedSavedNextflow
+              ? groups.flat().filter((candidate) => candidate.path !== failedSavedNextflow)
+              : groups.flat()
+            return promptCandidates(candidates)
           },
           prompt: (promptInput) =>
             raceWithAbort(deps.prompt(promptInput, signal ? { signal } : undefined), signal),
