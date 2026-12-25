@@ -207,10 +207,21 @@ function isTurnTailFileItem(
   return message.role === 'presented_files' || message.role === 'workspace_changes'
 }
 
+const MAX_TIMESTAMP_CACHE_ENTRIES = 2_048
+const parsedTimestampCache = new Map<string, number | null>()
+
 export function timestampMs(value?: string): number | null {
   if (!value) return null
-  const timestamp = Date.parse(value)
-  return Number.isFinite(timestamp) ? timestamp : null
+  const cached = parsedTimestampCache.get(value)
+  if (cached !== undefined) return cached
+  const parsed = Date.parse(value)
+  const result = Number.isFinite(parsed) ? parsed : null
+  if (parsedTimestampCache.size >= MAX_TIMESTAMP_CACHE_ENTRIES) {
+    const oldestKey = parsedTimestampCache.keys().next().value
+    if (oldestKey !== undefined) parsedTimestampCache.delete(oldestKey)
+  }
+  parsedTimestampCache.set(value, result)
+  return result
 }
 
 function itemStartedAtMs(item: ChatItem): number | null {

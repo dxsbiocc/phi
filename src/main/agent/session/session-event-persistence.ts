@@ -255,10 +255,6 @@ const UNEXPECTED_LENGTH_TRUNCATION_MESSAGE =
 const UNEXPECTED_THINKING_LOOP_MESSAGE =
   '模型陷入重复或超长思考循环，已中断当前轮次；请继续或调整提示后重试。'
 
-function assistantMessageWasInterruptedByThinkingLoop(message: unknown): boolean {
-  return isThinkingLoopInterruptedMessage(message)
-}
-
 function setRecordedFailure(
   run: SessionEventPersistenceRun,
   message: string,
@@ -338,7 +334,7 @@ function reconcileSettledAssistantFailure(
     }
     return
   }
-  if (stopReason === 'stop' && assistantMessageWasInterruptedByThinkingLoop(assistantMessage)) {
+  if (stopReason === 'stop' && isThinkingLoopInterruptedMessage(assistantMessage)) {
     if (canRecordOrUpdateRecoverable) {
       setRecordedFailure(run, UNEXPECTED_THINKING_LOOP_MESSAGE, undefined, true)
     }

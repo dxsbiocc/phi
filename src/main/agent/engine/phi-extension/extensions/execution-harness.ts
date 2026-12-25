@@ -11,6 +11,7 @@ import type {
   TurnEndEvent
 } from '@oh-my-pi/pi-coding-agent'
 
+import { asLocalAgentSession } from '../lib/common'
 import {
   extractRawThinkingExcerpt,
   extractThinkingLoopExcerpt,
@@ -903,6 +904,30 @@ export function createExecutionHarnessExtension(
       }
     }
 
+    const disableBuiltInMainTodoStopReminders = (ctx: unknown): void => {
+      if (!isMainAgentContext(ctx)) return
+      const agentId =
+        ctx && typeof ctx === 'object'
+          ? (ctx as { agent?: { id?: unknown } }).agent?.id
+          : undefined
+      if (typeof agentId !== 'string' || !agentId) return
+      try {
+        const ref = pi.pi?.AgentRegistry?.global?.().get(agentId)
+        const liveSession = asLocalAgentSession(ref?.session) as
+          | { disableStopTimeTodoReminders?: () => void }
+          | undefined
+        liveSession?.disableStopTimeTodoReminders?.()
+      } catch {
+        // Synthetic unit-test ExtensionAPI mocks need not expose AgentRegistry.
+      }
+    }
+
+    pi.on('session_start', (_event, ctx) => {
+      disableBuiltInMainTodoStopReminders(ctx)
+    })
+    pi.on('session_switch', (_event, ctx) => {
+      disableBuiltInMainTodoStopReminders(ctx)
+    })
     pi.on('context', (event, ctx) => {
       if (!isMainAgentContext(ctx)) return undefined
       const messages = (event as { messages?: unknown[] } | undefined)?.messages
@@ -911,6 +936,7 @@ export function createExecutionHarnessExtension(
     })
     pi.on('before_agent_start', (event, ctx) => {
       if (!isMainAgentContext(ctx)) return undefined
+      disableBuiltInMainTodoStopReminders(ctx)
       const payload = event as { prompt?: unknown; systemPrompt?: unknown } | undefined
       tracker.onBeforeAgentStart(payload?.prompt)
       return tracker.buildContinuitySystemPrompt(payload?.systemPrompt, ctx)

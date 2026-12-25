@@ -72,6 +72,11 @@ export function configureSessionModelStreams(input: {
       ) as typeof options
     )
   }
+  // Phi's main-session execution harness owns incomplete-todo continuations (respecting
+  // explicit user approval denials, plan/ask wait tools, and 1->2->stop thinking-loop
+  // escalation); disable OMP's pre-session_stop TodoTracker reminders to prevent double-nudging
+  // or hijacking thinking-loop / user-denied stops.
+  ;(session as { disableStopTimeTodoReminders?: () => void }).disableStopTimeTodoReminders?.()
   session.agent.streamFn = createThinkingLoopGuardStreamFn(samplingAwareStreamFn)
 
   return stopModelAccessSync

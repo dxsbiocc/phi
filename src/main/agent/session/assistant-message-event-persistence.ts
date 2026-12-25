@@ -14,6 +14,24 @@ function authoritativeThinkingText(part: Record<string, unknown>): string | unde
   return undefined
 }
 
+function authoritativeThinkingDurationMs(part: unknown): number | undefined {
+  if (!isRecord(part)) return undefined
+  const raw = part.duration
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : undefined
+}
+
+function resolveThinkingDurationMs(
+  run: SessionEventPersistenceRun,
+  streamedIndex: number | undefined,
+  endedAtMs: number,
+  fallbackDurationMs?: number
+): number | undefined {
+  const startedAtMs =
+    streamedIndex !== undefined ? run.thinkingBlockStartedAtMs.get(streamedIndex) : undefined
+  if (startedAtMs !== undefined) return Math.max(0, endedAtMs - startedAtMs)
+  return fallbackDurationMs
+}
+
 interface MatchedThinkingBlocks {
   readonly partToStreamedIndex: Map<number, number>
   readonly orphanStreamedIndices: number[]
@@ -63,7 +81,7 @@ function matchThinkingBlocks(
 function collectCompletedThinkingBlocks(
   run: SessionEventPersistenceRun,
   message: unknown
-): Array<{ streamedIndex?: number; content: string }> {
+): Array<{ streamedIndex?: number; content: string; fallbackDurationMs?: number }> {
   const record = isRecord(message) ? message : undefined
   const contentParts =
     record?.role === 'assistant' && Array.isArray(record.content) ? record.content : []
@@ -72,6 +90,7 @@ function collectCompletedThinkingBlocks(
     orderIndex: number
     streamedIndex?: number
     content: string
+    fallbackDurationMs?: number
     orphan: boolean
   }> = []
   for (let partIndex = 0; partIndex < contentParts.length; partIndex += 1) {
@@ -82,7 +101,13 @@ function collectCompletedThinkingBlocks(
       authoritativeThinkingText(part) ??
       (streamedIndex !== undefined ? run.thinkingBlocks.get(streamedIndex) : undefined)
     if (typeof content === 'string' && content) {
-      blocks.push({ orderIndex: partIndex, streamedIndex, content, orphan: false })
+      blocks.push({
+        orderIndex: partIndex,
+        streamedIndex,
+        content,
+        fallbackDurationMs: authoritativeThinkingDurationMs(part),
+        orphan: false
+      })
     }
   }
   for (const streamedIndex of matched.orphanStreamedIndices) {
@@ -106,18 +131,20 @@ export function persistCompletedThinkingBlocks(
   const thinkingBlocks = collectCompletedThinkingBlocks(run, summary.message)
   const thinkingEndedAtMs = summaryTimestampMs(summary)
   run.thinkingBlocks.clear()
-  for (const { streamedIndex, content } of thinkingBlocks) {
+  for (const { streamedIndex, content, fallbackDurationMs } of thinkingBlocks) {
     if (!content) continue
-    const startedAtMs =
-      streamedIndex !== undefined ? run.thinkingBlockStartedAtMs.get(streamedIndex) : undefined
+    const durationMs = resolveThinkingDurationMs(
+      run,
+      streamedIndex,
+      thinkingEndedAtMs,
+      fallbackDurationMs
+    )
     deps.storage.appendSessionEvent(run.phiSessionId, {
       type: 'assistant_thinking_completed',
       runId: run.runId,
       content,
       ...deps.shared.createdAtFromSummary(summary),
-      ...(startedAtMs !== undefined
-        ? { durationMs: Math.max(0, thinkingEndedAtMs - startedAtMs) }
-        : {})
+      ...(durationMs !== undefined ? { durationMs } : {})
     })
   }
   run.thinkingBlockStartedAtMs.clear()
@@ -213,16 +240,18 @@ function persistAssistantContentPart(
         ? run.thinkingBlocks.get(streamedThinkingIndex)
         : undefined)
     if (typeof content === 'string' && content) {
-      const startedAtMs =
-        streamedThinkingIndex !== undefined
-          ? run.thinkingBlockStartedAtMs.get(streamedThinkingIndex)
-          : undefined
+      const durationMs = resolveThinkingDurationMs(
+        run,
+        streamedThinkingIndex,
+        endedAtMs,
+        authoritativeThinkingDurationMs(part)
+      )
       deps.storage.appendSessionEvent(run.phiSessionId, {
         type: 'assistant_thinking_completed',
         runId: run.runId,
         content,
         ...deps.shared.createdAtFromSummary(summary),
-        ...(startedAtMs !== undefined ? { durationMs: Math.max(0, endedAtMs - startedAtMs) } : {})
+        ...(durationMs !== undefined ? { durationMs } : {})
       })
     }
     return false

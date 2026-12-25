@@ -212,8 +212,10 @@ function createStreamingDeltaBlock(
   if (isThinking) {
     thinkingBlockIds = new Map(state.thinkingBlockIds)
     thinkingBlockIds.set(contentIndex, targetId)
-    thinkingStartedAtMs = new Map(state.thinkingStartedAtMs)
-    thinkingStartedAtMs.set(contentIndex, eventTimestampMs(event))
+    if (!state.thinkingStartedAtMs.has(contentIndex)) {
+      thinkingStartedAtMs = new Map(state.thinkingStartedAtMs)
+      thinkingStartedAtMs.set(contentIndex, eventTimestampMs(event))
+    }
     next.push({
       id: targetId,
       role: 'thinking',
@@ -328,6 +330,13 @@ function reduceAssistantDeltaFastPath(
   const ame = event.assistantMessageEvent
   if (ame?.type === 'toolcall_delta') {
     return reduceToolCallDeltaFastPath(state, ame, editMessages, markContentChange)
+  }
+  if (ame?.type === 'thinking_start') {
+    const contentIndex = ame.contentIndex ?? 0
+    if (state.thinkingStartedAtMs.has(contentIndex)) return state
+    const thinkingStartedAtMs = new Map(state.thinkingStartedAtMs)
+    thinkingStartedAtMs.set(contentIndex, eventTimestampMs(event))
+    return { ...state, thinkingStartedAtMs }
   }
   if (ame?.type !== 'text_delta' && ame?.type !== 'thinking_delta') return null
 
@@ -495,6 +504,16 @@ function reduceSegmentedDeltaBatch(
       nextTail ??= tail.slice()
       nextTail[edit.index] = edit.item
       firstChangedIndex = Math.min(firstChangedIndex, tailStart + edit.index)
+      continue
+    }
+    if (ame?.type === 'thinking_start') {
+      const contentIndex = ame.contentIndex ?? 0
+      if (!blockState.thinkingStartedAtMs.has(contentIndex)) {
+        const thinkingStartedAtMs = new Map(blockState.thinkingStartedAtMs)
+        thinkingStartedAtMs.set(contentIndex, eventTimestampMs(event))
+        blockState = { ...blockState, thinkingStartedAtMs }
+        blockStateChanged = true
+      }
       continue
     }
     if (ame?.type !== 'text_delta' && ame?.type !== 'thinking_delta') return null
@@ -858,6 +877,8 @@ function reduceAgentEvent(
       event,
       textBlockIds,
       thinkingBlockIds,
+      thinkingStartedAtMs,
+      endTimestampMs: thinkingStartedAtMs.size > 0 ? eventTimestampMs(event) : undefined,
       nextId,
       isError,
       recovered

@@ -15,13 +15,27 @@ export function object(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 function boundedTree(value: unknown): void {
-  const stack: Array<[unknown, number]> = [[value, 0]]
+  const entries: unknown[] = [value]
+  const depths: number[] = [0]
   let nodes = 0
-  while (stack.length) {
-    const [entry, depth] = stack.pop()!
+  while (entries.length > 0) {
+    const entry = entries.pop()!
+    const depth = depths.pop()!
     integrity(++nodes <= 100000 && depth <= 64)
-    if (Array.isArray(entry)) for (const child of entry) stack.push([child, depth + 1])
-    else if (object(entry)) for (const child of Object.values(entry)) stack.push([child, depth + 1])
+    const nextDepth = depth + 1
+    if (Array.isArray(entry)) {
+      for (let i = 0; i < entry.length; i += 1) {
+        entries.push(entry[i])
+        depths.push(nextDepth)
+      }
+    } else if (object(entry)) {
+      for (const key in entry) {
+        if (Object.hasOwn(entry, key)) {
+          entries.push(entry[key])
+          depths.push(nextDepth)
+        }
+      }
+    }
   }
 }
 export function validateNativeContent(
@@ -86,7 +100,6 @@ const eventTypes = new Set([
 /** Per-request SSE observer. It never owns or rewrites the bytes passed to the SDK. */
 export class NativeSseCapture {
   private readonly decoder = new TextDecoder('utf-8', { fatal: true })
-  private readonly encoder = new TextEncoder()
   private line = ''
   private data: string[] = []
   private bytes = 0
@@ -153,21 +166,46 @@ export class NativeSseCapture {
   }
   private text(value: string): void {
     if (!value) return
+    let cursor = 0
     if (this.pendingCr) {
       this.pendingCr = false
-      const joinedLf = value.startsWith('\n')
-      this.newline(joinedLf ? 2 : 1)
-      if (joinedLf) value = value.slice(1)
+      if (value.charCodeAt(0) === 10) {
+        this.newline(2)
+        cursor = 1
+      } else {
+        this.newline(1)
+      }
     }
-    const parts = value.split(/(\r\n|\r|\n)/u)
-    for (let index = 0; index < parts.length; index++) {
-      const part = parts[index]
-      if (part === '\r' && index === parts.length - 2 && parts[index + 1] === '')
-        this.pendingCr = true
-      else if (part === '\r' || part === '\n' || part === '\r\n') this.newline(part.length)
-      else {
-        this.addBytes(this.encoder.encode(part).byteLength)
-        this.line += part
+    const len = value.length
+    while (cursor < len) {
+      let nl = cursor
+      while (nl < len) {
+        const c = value.charCodeAt(nl)
+        if (c === 10 || c === 13) break
+        nl += 1
+      }
+      if (nl > cursor) {
+        const seg = cursor === 0 && nl === len ? value : value.slice(cursor, nl)
+        this.addBytes(Buffer.byteLength(seg, 'utf8'))
+        this.line += seg
+      }
+      if (nl >= len) break
+      const ch = value.charCodeAt(nl)
+      if (ch === 13) {
+        if (nl + 1 >= len) {
+          this.pendingCr = true
+          break
+        }
+        if (value.charCodeAt(nl + 1) === 10) {
+          this.newline(2)
+          cursor = nl + 2
+        } else {
+          this.newline(1)
+          cursor = nl + 1
+        }
+      } else {
+        this.newline(1)
+        cursor = nl + 1
       }
     }
   }

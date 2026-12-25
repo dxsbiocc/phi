@@ -141,8 +141,37 @@ type ProcessingGroupSummaryTextProps = {
   durationMs?: number
 }
 
+function summaryNeedsItemsTiming(props: ProcessingGroupSummaryTextProps): boolean {
+  if (props.isQueuedActive) return false
+  if (!props.isProcessingActive && typeof props.durationMs === 'number' && Number.isFinite(props.durationMs)) {
+    return false
+  }
+  if (props.startedAtMs === undefined) return true
+  return !props.isProcessingActive && props.completedAtMs === undefined
+}
+
+function processingSummaryPropsEqual(
+  prev: ProcessingGroupSummaryTextProps,
+  next: ProcessingGroupSummaryTextProps
+): boolean {
+  if (
+    prev.isProcessingActive !== next.isProcessingActive ||
+    prev.isQueuedActive !== next.isQueuedActive ||
+    prev.queuePosition !== next.queuePosition ||
+    prev.failed !== next.failed ||
+    prev.fallbackStartedAtMs !== next.fallbackStartedAtMs ||
+    prev.startedAtMs !== next.startedAtMs ||
+    prev.completedAtMs !== next.completedAtMs ||
+    prev.durationMs !== next.durationMs
+  ) {
+    return false
+  }
+  return !summaryNeedsItemsTiming(next) || sameItemsByReference(prev.items, next.items)
+}
+
 // Isolate the 1Hz wall-clock subscription to the summary label so an active
-// processing fold and all of its expanded child cards do not re-render every second.
+// processing fold and all of its expanded child cards do not re-render every second,
+// and skip re-rendering on streaming item mutations when turn-level timing is known.
 const ProcessingGroupSummaryText = memo(function ProcessingGroupSummaryText({
   items,
   isProcessingActive,
@@ -175,7 +204,7 @@ const ProcessingGroupSummaryText = memo(function ProcessingGroupSummaryText({
       {summary}
     </Typography>
   )
-})
+}, processingSummaryPropsEqual)
 
 export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   items,
@@ -209,6 +238,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   const firstId = items[0]?.id
   const persistKey = firstId ? `${nested ? 'proc-nested' : 'proc'}:${firstId}` : undefined
   const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
+  const [isExiting, setIsExiting] = useState(false)
   // Adjusting state while rendering (not in an effect) opens the fold in the same pass that
   // receives the request, so the card is mounted by the time the list goes looking for it.
   const [handledFocusNonce, setHandledFocusNonce] = useState(0)
@@ -223,9 +253,16 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   const [fallbackStartedAtMs] = useState(() => Date.now())
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
   const toggle = useCallback((): void => {
-    setExpanded((value) => !value)
+    setExpanded((value) => {
+      if (value) setIsExiting(true)
+      return !value
+    })
     notifyContentResize()
   }, [notifyContentResize, setExpanded])
+  const handleExited = useCallback((): void => {
+    setIsExiting(false)
+    notifyContentResize()
+  }, [notifyContentResize])
   const handleOpenAgentSession = useCallback(
     (item: AgentExecutionItem): void => {
       onOpenAgentSession?.(item)
@@ -236,14 +273,18 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
     () => (onOpenLocalPath ? (path: string): void => onOpenLocalPath(path, 'file') : undefined),
     [onOpenLocalPath]
   )
-  const groupedItems = useMemo(() => groupProcessingItems(items), [items])
+  const isCollapsible = items.length > 0
+  const shouldRenderBody = isCollapsible && (expanded || isExiting)
+  const groupedItems = useMemo(
+    () => (shouldRenderBody ? groupProcessingItems(items) : []),
+    [items, shouldRenderBody]
+  )
   const runningThinkingId = isActive && items.at(-1)?.role === 'thinking' ? items.at(-1)?.id : null
   const status = useMemo(
     () => processingGroupStatus(items, isActive, { settled }),
     [items, isActive, settled]
   )
   const isQueuedActive = isActive && queued
-  const isCollapsible = groupedItems.length > 0
   const isProcessingActive = status === 'running'
   // The turn lifecycle decides failure. An error card inside the fold (for example a denied
   // approval) is a per-tool-call result and must not relabel a completed run as interrupted.
@@ -343,16 +384,17 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
           />
         ) : null}
       </Box>
-      <Collapse
-        in={isCollapsible && expanded}
-        unmountOnExit
-        onEnter={notifyContentResize}
-        onEntering={notifyContentResize}
-        onEntered={notifyContentResize}
-        onExit={notifyContentResize}
-        onExiting={notifyContentResize}
-        onExited={notifyContentResize}
-      >
+      {shouldRenderBody ? (
+        <Collapse
+          in={expanded}
+          unmountOnExit
+          onEnter={notifyContentResize}
+          onEntering={notifyContentResize}
+          onEntered={notifyContentResize}
+          onExit={notifyContentResize}
+          onExiting={notifyContentResize}
+          onExited={handleExited}
+        >
         <TimelineRail active={isProcessingActive}>
           <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, py: 0.5 }}>
             {groupedItems.map((group) => {
@@ -496,8 +538,9 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
               <ExpandLessIcon fontSize="small" />
             </IconButton>
           </Box>
-        </TimelineRail>
-      </Collapse>
+          </TimelineRail>
+        </Collapse>
+      ) : null}
     </Box>
   )
 }, processingGroupPropsEqual)

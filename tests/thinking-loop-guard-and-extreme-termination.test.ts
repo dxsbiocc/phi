@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { serialize } from 'node:v8'
 import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
 import {
   PHI_THINKING_LOOP_INTERRUPTED_FIELD,
@@ -13,6 +14,7 @@ import {
   ThinkingLoopDetector,
   buildCompactedThinkingOnLoop,
   coerceRecoveryReasoningForModel,
+  compactMessageThinkingOnLoop,
   contextHasThinkingRecoveryClampMarker,
   downgradeReasoningForRecovery,
   extractRawThinkingExcerpt,
@@ -37,6 +39,7 @@ import type {
   SessionEventPersistenceDeps,
   SessionEventPersistenceRun
 } from '../src/main/agent/session/session-event-persistence'
+import { StreamingEventCoalescer } from '../src/main/session-runtime/streaming-event-coalescer'
 import {
   listSavedCustomProviderConfigs,
   resolveCustomModelSampling,
@@ -49,6 +52,15 @@ import {
 import { chatItemFromPhiTimelineEvent } from '../src/renderer/src/features/chat/lib/chatTimelineNotices'
 import { reconcileAssistantMessageContent } from '../src/renderer/src/features/chat/lib/assistantMessageReconciliation'
 import { findEquivalentErrorMessageIndex } from '../src/renderer/src/lib/chatErrorDeduplication'
+import {
+  createAgentEventReducerState,
+  reduceAgentEventBatch
+} from '../src/renderer/src/lib/agentEventReducer'
+import { splitPhiProtocolSegments } from '../src/renderer/src/lib/phiProtocolTags'
+import {
+  resolveStreamingThinkingSegments,
+  splitStreamingThinkingChunks
+} from '../src/renderer/src/components/chat/ThinkingBlock'
 
 test('ThinkingLoopDetector does not trigger on diverse non-repetitive thinking', () => {
   const detector = new ThinkingLoopDetector({
@@ -2317,3 +2329,628 @@ bunTest(
     }
   }
 )
+
+bunTest(
+  'real AgentSession with active incomplete todo items preserves 1-2-stop thinking-loop escalation and user-denial stop without OMP TodoTracker hijack',
+  async () => {
+    const {
+      createAgentSession,
+      DefaultResourceLoader,
+      SettingsManager,
+      makeSessionManager
+    } = await import('../src/main/agent/engine/in-process/session-factory')
+    const { createReadOnlyAuthStorage } = await import('../src/kernel/model-access/auth-storage')
+    const { MemoryAuthCredentialStore } = await import(
+      '../src/kernel/model-access/memory-credential-store'
+    )
+    const { ModelRegistry } = await import('../src/kernel/omp/model-access')
+    const { configureSessionModelStreams } = await import(
+      '../src/main/agent/engine/in-process/session-stream-setup'
+    )
+
+    const tempDir = mkdtempSync(join(tmpdir(), 'phi-real-agentsession-todo-'))
+    try {
+      const settings = SettingsManager.inMemory()
+      const store = new MemoryAuthCredentialStore()
+      store.replaceSnapshot([
+        {
+          id: 1,
+          provider: 'local-mlx',
+          credential: { type: 'api_key', key: 'test-key' },
+          identityKey: null
+        }
+      ])
+      const { authStorage } = createReadOnlyAuthStorage(store, { sourceLabel: 'test' })
+      const reg = new ModelRegistry(authStorage, undefined, {
+        ignoreLocalModelConfig: true,
+        settings
+      })
+      reg.registerProvider('local-mlx', {
+        baseUrl: 'http://127.0.0.1:19999/v1',
+        api: 'openai-completions',
+        apiKey: 'test-key',
+        models: [
+          {
+            id: 'Qwen4-35B-A3B-MLX',
+            name: 'Qwen4 35B A3B MLX',
+            reasoning: true,
+            input: ['text'],
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+            contextWindow: 128_000,
+            maxTokens: 8_192
+          }
+        ]
+      })
+      const model = reg.find('local-mlx', 'Qwen4-35B-A3B-MLX')!
+
+      let denyBashApproval = false
+      const sessionRef: { current?: Awaited<ReturnType<typeof createAgentSession>>['session'] } = {}
+      const loader = new DefaultResourceLoader({
+        cwd: tempDir,
+        agentDir: tempDir,
+        settingsManager: settings,
+        noExtensions: true,
+        noSkills: true,
+        noPromptTemplates: true,
+        noThemes: true,
+        noContextFiles: true,
+        extensionFactories: [
+          (pi) => {
+            pi.on('tool_call', (ev) => {
+              if (denyBashApproval && ev.toolName === 'bash') {
+                return {
+                  block: true,
+                  reason:
+                    '用户拒绝了该操作。不要重试，也不要改用其他工具或方式完成同一操作；请停下来询问用户希望如何继续。'
+                }
+              }
+              return undefined
+            })
+          },
+          createExecutionHarnessExtension({
+            getTodoPhases: () => sessionRef.current?.getTodoPhases?.()
+          })
+        ]
+      })
+      await loader.reload()
+
+      const sessionManager = await makeSessionManager({ kind: 'memory' }, tempDir, tempDir)
+      const { session } = await createAgentSession({
+        cwd: tempDir,
+        agentDir: tempDir,
+        settings,
+        authStorage,
+        modelRegistry: reg,
+        model,
+        thinkingLevel: 'high',
+        sessionManager,
+        resourceLoader: loader,
+        enableMCP: false,
+        enableLsp: false,
+        toolNames: ['todo', 'bash']
+      })
+      sessionRef.current = session
+
+      const observedEventTypes: string[] = []
+      session.subscribe((ev) => {
+        observedEventTypes.push(ev.type)
+      })
+
+      const runPromptUntilAgentEnd = async (promptText: string): Promise<void> => {
+        const settled = new Promise<void>((resolveDone) => {
+          const unsub = session.subscribe((ev) => {
+            if (ev.type === 'agent_end') {
+              unsub()
+              resolveDone()
+            }
+          })
+        })
+        await session.prompt(promptText)
+        await settled
+      }
+
+      try {
+        type SessionStreamFn = typeof session.agent.streamFn
+        const messagePlainText = (entry: unknown): string => {
+          if (!entry || typeof entry !== 'object') return ''
+          const content = (entry as { content?: unknown }).content
+          if (typeof content === 'string') return content
+          if (!Array.isArray(content)) return ''
+          return content
+            .map((part) =>
+              part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+                ? (part as { text: string }).text
+                : ''
+            )
+            .join('\n')
+        }
+
+        // Case 1: Turn 1 creates open todo tasks, then Turn 2..4 enter pure-thinking loop.
+        // OMP TodoTracker MUST NOT hijack Turn 2 ahead of Phi's 1->2->stop thinking-loop harness.
+        let callCount = 0
+        const reasonings: Array<unknown> = []
+        const tailTexts: string[] = []
+
+        session.agent.streamFn = ((m, ctx, opts) => {
+          const turn = ++callCount
+          reasonings.push((opts as Record<string, unknown> | undefined)?.reasoning)
+          tailTexts.push(messagePlainText(ctx.messages.at(-1)))
+
+          if (turn === 1) {
+            const todoCall = {
+              type: 'toolCall' as const,
+              id: 'call-todo-1',
+              name: 'todo',
+              arguments: {
+                op: 'init',
+                phase: 'QTL Pipeline',
+                items: ['Prepare environment', 'Run ctcisQTL']
+              }
+            }
+            const msg = {
+              role: 'assistant' as const,
+              content: [todoCall],
+              api: m.api,
+              provider: m.provider,
+              model: m.id,
+              usage: {
+                input: 100,
+                output: 80,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 180,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+              },
+              stopReason: 'toolUse' as const,
+              timestamp: Date.now()
+            }
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { type: 'toolcall_start', contentIndex: 0, partial: msg }
+                yield { type: 'toolcall_end', contentIndex: 0, toolCall: todoCall, partial: msg }
+                yield { type: 'done', reason: 'toolUse', message: msg }
+              },
+              async result() {
+                return msg
+              }
+            } as unknown as ReturnType<SessionStreamFn>
+          }
+
+          const partial = {
+            role: 'assistant' as const,
+            content: [{ type: 'thinking' as const, thinking: '' }],
+            api: m.api,
+            provider: m.provider,
+            model: m.id,
+            usage: {
+              input: 100,
+              output: 500,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 600,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+            },
+            stopReason: 'stop' as const,
+            timestamp: Date.now()
+          }
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: 'thinking_start', contentIndex: 0, partial }
+              for (let i = 0; i < 1_400; i += 1) {
+                yield {
+                  type: 'thinking_delta',
+                  contentIndex: 0,
+                  delta: `Turn ${turn} step ${i}: deliberating open todo locus_${i * 89}...\n`,
+                  partial
+                }
+              }
+            },
+            async result() {
+              return partial
+            }
+          } as unknown as ReturnType<SessionStreamFn>
+        }) as SessionStreamFn
+        configureSessionModelStreams({ session, agentDir: tempDir })
+
+        await runPromptUntilAgentEnd('Plan and execute cis-mQTL workflow')
+        assert.ok(
+          (session.getTodoPhases?.()?.length ?? 0) > 0,
+          'todo tool must have populated incomplete phases on the live session'
+        )
+        assert.equal(
+          observedEventTypes.includes('todo_reminder'),
+          false,
+          'built-in OMP TodoTracker reminder must be disabled on main sessions'
+        )
+        assert.equal(
+          callCount,
+          4,
+          '1 todo turn + exact 3 thinking turns (high -> high -> low -> stop)'
+        )
+        assert.deepEqual(reasonings, ['high', 'high', 'high', 'low'])
+        assert.ok(tailTexts[2]?.includes('<phi_execution_harness>'))
+        assert.ok(!tailTexts[2]?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+        assert.ok(tailTexts[3]?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+
+        // Case 2: Open todos exist, user denies bash approval on Turn 1, Turn 2 obeys user denial with closing text.
+        // Session MUST settle cleanly without OMP TodoTracker restarting the agent against user refusal.
+        denyBashApproval = true
+        callCount = 0
+
+        session.agent.streamFn = ((m) => {
+          const turn = ++callCount
+          if (turn === 1) {
+            const todoViewCall = {
+              type: 'toolCall' as const,
+              id: 'call-todo-view',
+              name: 'todo',
+              arguments: { op: 'view' }
+            }
+            const bashCall = {
+              type: 'toolCall' as const,
+              id: 'call-bash-denied',
+              name: 'bash',
+              arguments: { command: 'echo test' }
+            }
+            const msg = {
+              role: 'assistant' as const,
+              content: [todoViewCall, bashCall],
+              api: m.api,
+              provider: m.provider,
+              model: m.id,
+              usage: {
+                input: 100,
+                output: 40,
+                cacheRead: 0,
+                cacheWrite: 0,
+                totalTokens: 140,
+                cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+              },
+              stopReason: 'toolUse' as const,
+              timestamp: Date.now()
+            }
+            return {
+              async *[Symbol.asyncIterator]() {
+                yield { type: 'toolcall_start', contentIndex: 0, partial: msg }
+                yield { type: 'toolcall_end', contentIndex: 0, toolCall: todoViewCall, partial: msg }
+                yield { type: 'toolcall_start', contentIndex: 1, partial: msg }
+                yield { type: 'toolcall_end', contentIndex: 1, toolCall: bashCall, partial: msg }
+                yield { type: 'done', reason: 'toolUse', message: msg }
+              },
+              async result() {
+                return msg
+              }
+            } as unknown as ReturnType<SessionStreamFn>
+          }
+
+          const closingText = '已按您的拒绝停止执行命令，请问希望如何继续？'
+          const msg = {
+            role: 'assistant' as const,
+            content: [{ type: 'text' as const, text: closingText }],
+            api: m.api,
+            provider: m.provider,
+            model: m.id,
+            usage: {
+              input: 120,
+              output: 30,
+              cacheRead: 0,
+              cacheWrite: 0,
+              totalTokens: 150,
+              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+            },
+            stopReason: 'stop' as const,
+            timestamp: Date.now()
+          }
+          return {
+            async *[Symbol.asyncIterator]() {
+              yield { type: 'text_start', contentIndex: 0, partial: msg }
+              yield { type: 'text_delta', contentIndex: 0, delta: closingText, partial: msg }
+              yield { type: 'text_end', contentIndex: 0, content: closingText, partial: msg }
+              yield { type: 'done', reason: 'stop', message: msg }
+            },
+            async result() {
+              return msg
+            }
+          } as unknown as ReturnType<SessionStreamFn>
+        }) as SessionStreamFn
+        configureSessionModelStreams({ session, agentDir: tempDir })
+
+        await runPromptUntilAgentEnd('Continue running the shell step')
+        assert.equal(
+          callCount,
+          2,
+          'denied bash call + 1 closing reply must settle immediately even when incomplete todos remain'
+        )
+        assert.equal(observedEventTypes.includes('todo_reminder'), false)
+      } finally {
+        await session.dispose()
+      }
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
+  }
+)
+
+test('StreamingEventCoalescer compacts O(N) accumulated message.content and partial.content on thinking_delta and text_delta (>80x IPC byte reduction)', () => {
+  let clock = 0
+  const emitted: Record<string, unknown>[] = []
+  let rawSerializedBytes = 0
+  let compactedSerializedBytes = 0
+
+  const coalescer = new StreamingEventCoalescer({
+    intervalMs: 24,
+    now: () => clock,
+    onEmit: (payload) => {
+      emitted.push(payload)
+      compactedSerializedBytes += serialize(payload).byteLength
+    }
+  })
+
+  const chunk = 'Step deliberating cis-mQTL allele locus_42 and matrix covariate\n'
+  let accumulated = ''
+  for (let i = 0; i < 900; i += 1) {
+    accumulated += chunk
+    const content = [{ type: 'thinking', thinking: accumulated }]
+    const rawPayload = {
+      type: 'message_update',
+      phiSessionId: 'phi-ipc-test',
+      sessionGeneration: 1,
+      runId: 'run-ipc-test',
+      createdAt: `2026-12-25T00:00:${String(Math.floor(i / 60)).padStart(2, '0')}.000Z`,
+      message: {
+        role: 'assistant',
+        content,
+        timestamp: 1_700_000_000_000 + i
+      },
+      assistantMessageEvent: {
+        type: 'thinking_delta',
+        contentIndex: 0,
+        delta: chunk,
+        partial: {
+          role: 'assistant',
+          content,
+          timestamp: 1_700_000_000_000 + i
+        }
+      }
+    }
+    rawSerializedBytes += serialize(rawPayload).byteLength
+    clock += 25 // Force every frame to emit so reduction measures pure per-frame compaction
+    coalescer.publish(rawPayload, 'phi-ipc-test')
+  }
+  coalescer.flush()
+
+  assert.equal(emitted.length, 900)
+  const reconstructed = emitted
+    .map((p) => ((p.assistantMessageEvent as { delta?: string }).delta ?? ''))
+    .join('')
+  assert.equal(reconstructed, accumulated)
+
+  for (const frame of [emitted[0]!, emitted[450]!, emitted[899]!]) {
+    const msg = frame.message as { role?: string; content?: unknown[]; timestamp?: number }
+    const ame = frame.assistantMessageEvent as { partial?: unknown; type?: string; contentIndex?: number }
+    assert.equal(msg.role, 'assistant')
+    assert.deepEqual(msg.content, [], 'accumulated message.content must be stripped from delta IPC frame')
+    assert.equal(typeof msg.timestamp, 'number')
+    assert.equal(ame.partial, undefined, 'accumulated partial snapshot must be stripped from delta IPC frame')
+    assert.equal(ame.type, 'thinking_delta')
+    assert.equal(ame.contentIndex, 0)
+  }
+
+  assert.ok(
+    rawSerializedBytes / compactedSerializedBytes > 80,
+    `expected >80x structured-clone IPC byte reduction, got ${(rawSerializedBytes / compactedSerializedBytes).toFixed(1)}x (${rawSerializedBytes} -> ${compactedSerializedBytes})`
+  )
+})
+
+test('live agentEventReducer and persistence maintain exact durationMs parity across thinking_start prefill, 0-delta duration interrupts, and REPLAY_GAP part.duration fallbacks', () => {
+  const appended: Array<Record<string, unknown>> = []
+  const deps: SessionEventPersistenceDeps = {
+    storage: {
+      appendSessionEvent: (_sessionId, event) => {
+        const stored = {
+          ...event,
+          eventId: `ev-${appended.length + 1}`,
+          sessionId: 'phi-dur',
+          createdAt: typeof event.createdAt === 'string' ? event.createdAt : '2026-12-25T00:00:00.000Z'
+        }
+        appended.push(stored)
+        return stored as ReturnType<SessionEventPersistenceDeps['storage']['appendSessionEvent']>
+      },
+      persistToolOutput: () => ({ outputPreview: '', outputBytes: 0, truncated: false }),
+      toolOutputInlineLimit: 20_000
+    },
+    shared: {
+      createdAtFromSummary: (s) =>
+        typeof s.createdAt === 'string' ? { createdAt: s.createdAt } : {},
+      extractAssistantText: () => '',
+      persistSdkCompactionNotice: () => null,
+      persistSdkShakeEvent: () => null,
+      redactStructuredValue: (v) => v
+    }
+  }
+  const makeRun = (): SessionEventPersistenceRun => ({
+    phiSessionId: 'phi-dur',
+    runId: 'run-dur',
+    thinkingBlocks: new Map(),
+    thinkingBlockStartedAtMs: new Map(),
+    compactionReasons: new Map(),
+    agentToolCallIds: new Set(),
+    sdkToolCallIds: new Set(),
+    browserSdkToolCallIds: new Set(),
+    persistedToolCallIds: new Set(),
+    pendingProviderToolCalls: new Map()
+  })
+
+  // Case 1: thinking_start at t=0s -> silent 95s reasoning -> summary thinking_delta at t=95.0s -> message_end at t=95.1s
+  const run1 = makeRun()
+  const events1 = [
+    {
+      type: 'message_start',
+      createdAt: '2026-12-25T00:00:00.000Z',
+      message: { role: 'assistant', content: [] }
+    },
+    {
+      type: 'message_update',
+      createdAt: '2026-12-25T00:00:00.000Z',
+      message: { role: 'assistant', content: [] },
+      assistantMessageEvent: { type: 'thinking_start', contentIndex: 0 }
+    },
+    {
+      type: 'message_update',
+      createdAt: '2026-12-25T00:01:35.000Z',
+      message: { role: 'assistant', content: [] },
+      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Summary after silent reasoning.' }
+    },
+    {
+      type: 'message_end',
+      createdAt: '2026-12-25T00:01:35.100Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        content: [
+          { type: 'thinking', thinking: 'Summary after silent reasoning.' },
+          { type: 'text', text: 'Done.' }
+        ]
+      }
+    }
+  ]
+  for (const ev of events1) {
+    persistSessionEvent(run1, ev as Parameters<typeof persistSessionEvent>[1], deps)
+  }
+  const uiState1 = reduceAgentEventBatch(
+    createAgentEventReducerState(),
+    events1 as Parameters<typeof reduceAgentEventBatch>[1]
+  )
+  const uiThinking1 = uiState1.messages.find((item) => item.role === 'thinking')
+  const persistedThinking1 = appended.find((ev) => ev.type === 'assistant_thinking_completed')
+  assert.equal(persistedThinking1?.durationMs, 95_100)
+  assert.equal(
+    uiThinking1 && 'durationMs' in uiThinking1 ? uiThinking1.durationMs : undefined,
+    95_100,
+    'live UI must anchor durationMs to thinking_start, matching persisted messages.jsonl'
+  )
+
+  // Case 2: 0-delta silent thinking_start interrupted after 120s (or REPLAY_GAP message_end carrying part.duration)
+  appended.length = 0
+  const run2 = makeRun()
+  const silentEndOnly = [
+    {
+      type: 'message_end',
+      createdAt: '2026-12-25T00:02:00.000Z',
+      message: {
+        role: 'assistant',
+        stopReason: 'stop',
+        [PHI_THINKING_LOOP_INTERRUPTED_FIELD]: true,
+        content: [
+          {
+            type: 'thinking',
+            thinking: '[... truncated after 0 chars (excessive thinking duration (120s)) ...]',
+            duration: 120_000
+          }
+        ]
+      }
+    }
+  ]
+  for (const ev of silentEndOnly) {
+    persistSessionEvent(run2, ev as Parameters<typeof persistSessionEvent>[1], deps)
+  }
+  const uiState2 = reduceAgentEventBatch(
+    createAgentEventReducerState(),
+    silentEndOnly as Parameters<typeof reduceAgentEventBatch>[1]
+  )
+  const uiThinking2 = uiState2.messages.find((item) => item.role === 'thinking')
+  const persistedThinking2 = appended.find((ev) => ev.type === 'assistant_thinking_completed')
+  assert.equal(persistedThinking2?.durationMs, 120_000)
+  assert.equal(
+    uiThinking2 && 'durationMs' in uiThinking2 ? uiThinking2.durationMs : undefined,
+    120_000,
+    'reconciled missing thinking block must preserve authoritative part.duration'
+  )
+})
+
+test('resolveStreamingThinkingSegments, splitStreamingThinkingChunks, coerceRecoveryReasoningForModel, and compactMessageThinkingOnLoop preserve exactness across adversarial boundaries', () => {
+  // 1. Case-normalized effort coercion
+  assert.equal(
+    coerceRecoveryReasoningForModel(' HIGH ', {
+      reasoning: true,
+      thinking: { efforts: ['Medium', 'High'] }
+    }),
+    'high'
+  )
+  assert.equal(
+    coerceRecoveryReasoningForModel(' LOW ', {
+      reasoning: true,
+      thinking: { efforts: ['Medium', 'High'] }
+    }),
+    'medium'
+  )
+
+  // 2. Zero-join multi-block fallback compaction
+  const multiBlockCompacted = compactMessageThinkingOnLoop(
+    {
+      role: 'assistant',
+      content: [
+        { type: 'thinking', thinking: `HEAD_ANCHOR_${'a'.repeat(1_500)}` },
+        { type: 'thinking', thinking: `${'b'.repeat(1_500)}_TAIL_ANCHOR` }
+      ]
+    },
+    (totalChars) => ({ reason: 'pure_thinking_max_tokens', totalChars }),
+    { preservedHeadChars: 120, preservedTailChars: 120 }
+  )
+  assert.equal(multiBlockCompacted.detection.totalChars, 1_512 + 1 + 1_512)
+  assert.match(multiBlockCompacted.compacted, /^HEAD_ANCHOR_a+/)
+  assert.match(multiBlockCompacted.compacted, /output token limit reached during reasoning/)
+  assert.match(multiBlockCompacted.compacted, /b+_TAIL_ANCHOR$/)
+
+  // 3. Incremental UI protocol & chunking parity with full-pass parser across inline code, fences, tags, surrogates, and compacted replacement
+  const deltas = [
+    'Inspecting `<phi_capabilities>` and `<phi_execution_harness>` constraints.\n',
+    ...Array.from({ length: 45 }, (_, idx) => `Line ${idx}: evaluating matrix QR decomposition and managed R libPath ${idx * 37}...\n`),
+    '<phi_task_candidates generation="v2">\n{"candidates":[{"id":"skill:r-qtl"}]}\n</phi_task_candidates>\n',
+    '```xml\n<phi_capabilities>\nliteral fenced tag\n</phi_capabilities>\n```\n',
+    `Unbroken Emoji Tail ${'🧬'.repeat(2_200)}`
+  ]
+
+  let acc = ''
+  let protoCache: ReturnType<typeof resolveStreamingThinkingSegments> | null = null
+  let chunkCache: ReturnType<typeof splitStreamingThinkingChunks> | null = null
+  let frozeFirstChunk: string | undefined
+
+  for (const d of deltas) {
+    acc += d
+    protoCache = resolveStreamingThinkingSegments(acc, true, protoCache)
+    assert.deepEqual(
+      protoCache.segments,
+      splitPhiProtocolSegments(acc, { settled: false }),
+      'incremental streaming protocol cache must match full-pass splitPhiProtocolSegments'
+    )
+    const firstText =
+      protoCache.segments[0]?.kind === 'text' ? protoCache.segments[0].text : ''
+    if (firstText) {
+      const nextChunks = splitStreamingThinkingChunks(firstText, chunkCache, 512, 1024, chunkCache !== null)
+      if (nextChunks.frozenChunks.length > 0) {
+        if (frozeFirstChunk === undefined) {
+          frozeFirstChunk = nextChunks.frozenChunks[0]
+        } else {
+          assert.equal(
+            nextChunks.frozenChunks[0],
+            frozeFirstChunk,
+            'frozen prefix chunk reference must remain stable across subsequent appends'
+          )
+        }
+      }
+      // Verify no lone UTF-16 surrogates in any chunk (including unbroken emoji hard-cuts)
+      for (const ch of nextChunks.chunks) {
+        assert.equal(ch, ch.toWellFormed(), 'hard-cut thinking chunk must never split surrogate pairs')
+      }
+      chunkCache = nextChunks
+    }
+  }
+
+  // Settlement transition (`isRunning = false`) and compacted replacement (`message_end`)
+  const settled = resolveStreamingThinkingSegments(acc, false, protoCache)
+  assert.deepEqual(settled.segments, splitPhiProtocolSegments(acc, { settled: true }))
+  const compactedReplacement = 'HEAD\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\nTAIL'
+  const resetChunks = splitStreamingThinkingChunks(compactedReplacement, chunkCache, 512, 1024, false)
+  assert.deepEqual(resetChunks.chunks, [compactedReplacement])
+})

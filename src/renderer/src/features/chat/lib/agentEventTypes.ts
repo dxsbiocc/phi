@@ -23,6 +23,7 @@ export interface AgentMessage {
     type?: string
     text?: string
     thinking?: string
+    duration?: number
     id?: string
     name?: string
     arguments?: unknown

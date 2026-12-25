@@ -120,7 +120,10 @@ function resolveModelSupportedEfforts(model: unknown): readonly string[] | undef
   if (!record.thinking || typeof record.thinking !== 'object') return undefined
   const efforts = (record.thinking as { efforts?: unknown }).efforts
   if (!Array.isArray(efforts)) return undefined
-  return efforts.filter((item): item is string => typeof item === 'string')
+  return efforts
+    .filter((item): item is string => typeof item === 'string')
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => item.length > 0)
 }
 
 /**
@@ -192,11 +195,12 @@ export function coerceRecoveryReasoningForModel(
   model: unknown
 ): string | undefined {
   if (typeof reasoning !== 'string') return undefined
-  const supportedEfforts = resolveModelSupportedEfforts(model)
-  if (supportedEfforts === undefined) return reasoning
-  if (supportedEfforts.length === 0) return undefined
   const normalized = reasoning.trim().toLowerCase()
-  if (supportedEfforts.includes(normalized)) return reasoning
+  if (!normalized) return undefined
+  const supportedEfforts = resolveModelSupportedEfforts(model)
+  if (supportedEfforts === undefined) return normalized
+  if (supportedEfforts.length === 0) return undefined
+  if (supportedEfforts.includes(normalized)) return normalized
   for (let i = 0; i < EFFORT_LADDER.length; i += 1) {
     const candidate = EFFORT_LADDER[i]
     if (supportedEfforts.includes(candidate)) return candidate
@@ -586,6 +590,27 @@ export function buildCompactedThinkingOnLoop(
   options?: Pick<ThinkingLoopDetectorOptions, 'preservedHeadChars' | 'preservedTailChars'>
 ): string {
   return formatCompactedThinkingFromChunks([thinking], detection, options)
+}
+
+/**
+ * Compacts all thinking blocks on an AssistantMessage directly in O(head + tail)
+ * without joining multi-block reasoning text into an intermediate full-size string.
+ */
+export function compactMessageThinkingOnLoop(
+  message: unknown,
+  buildDetection: (totalChars: number) => ThinkingLoopDetection,
+  options?: Pick<ThinkingLoopDetectorOptions, 'preservedHeadChars' | 'preservedTailChars'>
+): { readonly detection: ThinkingLoopDetection; readonly compacted: string } {
+  const blocks = collectThinkingBlocks(message)
+  let totalChars = 0
+  for (let i = 0; i < blocks.length; i += 1) {
+    totalChars += blocks[i].length + (i > 0 ? 1 : 0)
+  }
+  const detection = buildDetection(totalChars)
+  return {
+    detection,
+    compacted: formatCompactedThinkingFromChunks(blocks, detection, options)
+  }
 }
 
 interface WindowSegmentEntry {

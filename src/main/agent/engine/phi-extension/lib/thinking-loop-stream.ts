@@ -5,7 +5,7 @@ import {
   PHI_THINKING_LOOP_INTERRUPTED_FIELD,
   RECOVERY_CLAMP_THINKING_LOOP_OPTIONS,
   ThinkingLoopDetector,
-  buildCompactedThinkingOnLoop,
+  compactMessageThinkingOnLoop,
   contextHasThinkingRecoveryClampMarker,
   downgradeReasoningForRecovery,
   isStrictNoThinkingRecoveryDowngradeEnv,
@@ -23,18 +23,6 @@ export interface ThinkingLoopStreamOptions extends ThinkingLoopDetectorOptions {
    * recovery turns still clamp thinking duration/chars but never alter `reasoning`.
    */
   readonly allowRecoveryDowngrade?: boolean
-}
-
-function extractMessageThinkingText(message: AssistantMessage | undefined): string {
-  if (!message || !Array.isArray(message.content)) return ''
-  const parts: string[] = []
-  for (let i = 0; i < message.content.length; i += 1) {
-    const block = message.content[i]
-    if (block && block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking) {
-      parts.push(block.thinking)
-    }
-  }
-  return parts.join('\n')
 }
 
 function isPureThinkingLengthStopWithoutWindowExhaustion(
@@ -370,30 +358,36 @@ export function createThinkingLoopGuardStreamFn(
             !callerSignal?.aborted &&
             isPureThinkingLengthStopWithoutWindowExhaustion(event, model, hasActionableOutput)
           ) {
-            const fallbackThinking =
-              detector.totalChars > 0 ? undefined : extractMessageThinkingText(event.message)
-            const totalChars =
-              detector.totalChars > 0 ? detector.totalChars : (fallbackThinking?.length ?? 0)
-            const detection: ThinkingLoopDetection = {
-              reason: 'pure_thinking_max_tokens',
-              totalChars,
-              ...(detector.elapsedMs !== undefined ? { elapsedMs: detector.elapsedMs } : {})
+            const elapsed = detector.elapsedMs
+            let detection: ThinkingLoopDetection
+            let compacted: string
+            if (detector.totalChars > 0) {
+              detection = {
+                reason: 'pure_thinking_max_tokens',
+                totalChars: detector.totalChars,
+                ...(elapsed !== undefined ? { elapsedMs: elapsed } : {})
+              }
+              compacted = detector.buildCompactedExcerpt(detection, effectiveDetectorOptions)
+            } else {
+              const fallback = compactMessageThinkingOnLoop(
+                event.message,
+                (totalChars) => ({
+                  reason: 'pure_thinking_max_tokens',
+                  totalChars,
+                  ...(elapsed !== undefined ? { elapsedMs: elapsed } : {})
+                }),
+                effectiveDetectorOptions
+              )
+              detection = fallback.detection
+              compacted = fallback.compacted
             }
-            const compacted =
-              detector.totalChars > 0
-                ? detector.buildCompactedExcerpt(detection, effectiveDetectorOptions)
-                : buildCompactedThinkingOnLoop(
-                    fallbackThinking ?? '',
-                    detection,
-                    effectiveDetectorOptions
-                  )
             const finalMessage = buildInterruptedAssistantMessage(
               event.message ?? latestPartial,
               model,
               compacted,
               detection,
               recoveryMeta,
-              detector.elapsedMs
+              elapsed
             )
             interrupted = true
             clearDurationTimer()

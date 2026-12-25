@@ -6,6 +6,7 @@ import { completedAtField, createdAtField } from './agentEventTiming'
 interface AuthoritativeTextPart {
   readonly partIndex: number
   readonly text: string
+  readonly durationMs?: number
 }
 
 interface ExtractedMessageParts {
@@ -20,6 +21,8 @@ export interface ReconcileAssistantMessageParams {
   readonly event: AgentEventSummary
   readonly textBlockIds: ReadonlyMap<number, string>
   readonly thinkingBlockIds: ReadonlyMap<number, string>
+  readonly thinkingStartedAtMs?: ReadonlyMap<number, number>
+  readonly endTimestampMs?: number
   readonly nextId: number
   readonly isError: boolean
   readonly recovered: boolean
@@ -41,6 +44,12 @@ function thinkingTextFromPart(part: { thinking?: unknown; text?: unknown }): str
   return typeof part.text === 'string' ? part.text : ''
 }
 
+function thinkingDurationMsFromPart(part: { duration?: unknown }): number | undefined {
+  return typeof part.duration === 'number' && Number.isFinite(part.duration) && part.duration >= 0
+    ? Math.round(part.duration)
+    : undefined
+}
+
 function extractAuthoritativeParts(
   contentParts: NonNullable<NonNullable<AgentEventSummary['message']>['content']>
 ): ExtractedMessageParts {
@@ -52,7 +61,12 @@ function extractAuthoritativeParts(
     const part = contentParts[partIndex]
     if (!part || typeof part !== 'object') continue
     if (part.type === 'thinking') {
-      thinkingParts.push({ partIndex, text: thinkingTextFromPart(part) })
+      const durationMs = thinkingDurationMsFromPart(part)
+      thinkingParts.push({
+        partIndex,
+        text: thinkingTextFromPart(part),
+        ...(durationMs !== undefined ? { durationMs } : {})
+      })
     } else if (part.type === 'text') {
       textParts.push({ partIndex, text: typeof part.text === 'string' ? part.text : '' })
     } else if (part.type === 'toolCall' && typeof part.id === 'string' && part.id.length > 0) {
@@ -106,7 +120,7 @@ function updateMatchedBlocks(
   authoritative: readonly AuthoritativeTextPart[],
   matched: ReadonlyMap<number, string>
 ): void {
-  for (const { partIndex, text } of authoritative) {
+  for (const { partIndex, text, durationMs } of authoritative) {
     if (text.length === 0) continue
     const itemId = matched.get(partIndex)
     if (!itemId) continue
@@ -114,10 +128,22 @@ function updateMatchedBlocks(
     const idx = findMessageIndexReverse(messages, itemId)
     if (idx < 0) continue
     const current = messages[idx]
-    if ((current.role !== 'thinking' && current.role !== 'assistant') || current.content === text) {
+    if (current.role !== 'thinking' && current.role !== 'assistant') {
       continue
     }
-    edit()[idx] = { ...current, content: text }
+    const needsDuration =
+      current.role === 'thinking' &&
+      durationMs !== undefined &&
+      (current.durationMs === undefined || current.durationMs === 0) &&
+      current.durationMs !== durationMs
+    if (current.content === text && !needsDuration) {
+      continue
+    }
+    edit()[idx] = {
+      ...current,
+      content: text,
+      ...(needsDuration ? { durationMs } : {})
+    }
   }
 }
 
@@ -158,8 +184,10 @@ interface MissingBlockContext {
   readonly edit: () => ChatItem[]
   readonly event: AgentEventSummary
   readonly contentLength: number
-  readonly thinkingByIndex: ReadonlyMap<number, string>
+  readonly thinkingByIndex: ReadonlyMap<number, AuthoritativeTextPart>
   readonly textByIndex: ReadonlyMap<number, string>
+  readonly thinkingStartedAtMs?: ReadonlyMap<number, number>
+  readonly endTimestampMs?: number
   readonly matchedThinking: ReadonlyMap<number, string>
   readonly matchedText: ReadonlyMap<number, string>
   readonly anchorIdByPartIndex: ReadonlyMap<number, string>
@@ -172,15 +200,21 @@ function missingBlockItemForPart(
   partIndex: number,
   nextId: number
 ): ChatItem | null {
-  const thinkingText = ctx.thinkingByIndex.get(partIndex)
-  if (thinkingText !== undefined && !ctx.matchedThinking.has(partIndex)) {
-    if (!thinkingText) return null
+  const thinkingPart = ctx.thinkingByIndex.get(partIndex)
+  if (thinkingPart !== undefined && !ctx.matchedThinking.has(partIndex)) {
+    if (!thinkingPart.text) return null
+    const startedAt = ctx.thinkingStartedAtMs?.get(partIndex)
+    const durationMs =
+      startedAt !== undefined && ctx.endTimestampMs !== undefined
+        ? Math.max(0, ctx.endTimestampMs - startedAt)
+        : thinkingPart.durationMs
     return {
       id: createBlockId('thinking', partIndex, nextId),
       role: 'thinking',
-      content: thinkingText,
+      content: thinkingPart.text,
       ...createdAtField(ctx.event.createdAt),
-      ...completedAtField(ctx.event.createdAt)
+      ...completedAtField(ctx.event.createdAt),
+      ...(durationMs !== undefined ? { durationMs } : {})
     }
   }
   const text = ctx.textByIndex.get(partIndex)
@@ -259,8 +293,10 @@ export function reconcileAssistantMessageContent(params: ReconcileAssistantMessa
       edit,
       event,
       contentLength: contentParts.length,
-      thinkingByIndex: new Map(thinkingParts.map((entry) => [entry.partIndex, entry.text])),
+      thinkingByIndex: new Map(thinkingParts.map((entry) => [entry.partIndex, entry])),
       textByIndex: new Map(textParts.map((entry) => [entry.partIndex, entry.text])),
+      thinkingStartedAtMs: params.thinkingStartedAtMs,
+      endTimestampMs: params.endTimestampMs,
       matchedThinking,
       matchedText,
       anchorIdByPartIndex,

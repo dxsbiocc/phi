@@ -51,91 +51,76 @@ export const HIDDEN_PHI_PROTOCOL_TAGS = new Set([
   'phi_user_persona'
 ])
 
-type LineSpan = { start: number; end: number; lineEnd: number }
 type CharRange = { start: number; end: number }
 
-const OPEN_TAG_PATTERN = /<(phi_[a-z][a-z0-9_]*)(\s+[^<>]*?)?(\/?)>/gi
 const STREAMING_PARTIAL_OPEN_RE = /^<phi(?:_[a-z0-9_]*)?(?:\s+[^<>]*)?$/i
 
-function scanLineSpans(text: string): LineSpan[] {
-  const lines: LineSpan[] = []
-  let start = 0
-  for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-    if (ch !== '\n' && ch !== '\r') continue
-    const end = i
-    if (ch === '\r' && text[i + 1] === '\n') i++
-    lines.push({ start, end, lineEnd: i + 1 })
-    start = i + 1
-  }
-  if (start < text.length) {
-    lines.push({ start, end: text.length, lineEnd: text.length })
-  }
-  return lines
-}
-
-function hasFenceIndent(text: string, line: LineSpan): boolean {
-  let spaces = 0
-  for (let i = line.start; i < line.end; i++) {
-    const ch = text[i]
-    if (ch === ' ') {
-      spaces++
-      if (spaces > 3) return false
-    } else if (ch === '\t') {
-      return false
-    } else {
-      return true
-    }
-  }
-  return false
-}
-
-function parseFenceOpen(trimmedStart: string): { char: '`' | '~'; length: number } | null {
-  const first = trimmedStart[0]
-  if (first !== '`' && first !== '~') return null
-  let length = 0
-  while (length < trimmedStart.length && trimmedStart[length] === first) length++
-  if (length < 3) return null
-  const info = trimmedStart.slice(length).trim()
-  if (first === '`' && info.includes('`')) return null
-  return { char: first, length }
-}
-
-function isFenceClose(trimmed: string, fenceChar: '`' | '~', minLength: number): boolean {
-  if (trimmed.length < minLength) return false
-  for (let i = 0; i < trimmed.length; i++) {
-    if (trimmed[i] !== fenceChar) return false
-  }
-  return true
-}
-
+/**
+ * Single-pass, zero-allocation CommonMark fenced-code range scanner.
+ * Avoids allocating per-line span objects or `.slice().trimStart()` substrings on
+ * 60KB+ streaming documents when 99.9% of lines do not start with ``` or ~~~.
+ */
 function scanFencedCodeRanges(text: string): CharRange[] {
-  const lines = scanLineSpans(text)
+  if (!text.includes('```') && !text.includes('~~~')) return []
   const ranges: CharRange[] = []
-  let i = 0
-  while (i < lines.length) {
-    if (!hasFenceIndent(text, lines[i])) {
-      i++
-      continue
+  const len = text.length
+  let lineStart = 0
+  let openFence: { charCode: number; length: number; start: number } | null = null
+
+  while (lineStart < len) {
+    const nlIdx = text.indexOf('\n', lineStart)
+    const rawLineEnd = nlIdx === -1 ? len : nlIdx
+    const lineEnd =
+      rawLineEnd > lineStart && text.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd
+    const nextLineStart = nlIdx === -1 ? len : nlIdx + 1
+
+    let p = lineStart
+    let spaces = 0
+    while (p < lineEnd && text.charCodeAt(p) === 32 && spaces <= 3) {
+      p += 1
+      spaces += 1
     }
-    const fence = parseFenceOpen(text.slice(lines[i].start, lines[i].end).trimStart())
-    if (!fence) {
-      i++
-      continue
-    }
-    let closeIdx = -1
-    for (let j = i + 1; j < lines.length; j++) {
-      if (!hasFenceIndent(text, lines[j])) continue
-      if (isFenceClose(text.slice(lines[j].start, lines[j].end).trim(), fence.char, fence.length)) {
-        closeIdx = j
-        break
+    if (spaces <= 3 && p < lineEnd) {
+      const ch = text.charCodeAt(p)
+      if (ch === 96 /* ` */ || ch === 126 /* ~ */) {
+        let run = 1
+        while (p + run < lineEnd && text.charCodeAt(p + run) === ch) run += 1
+        if (run >= 3) {
+          if (openFence === null) {
+            let validOpen = true
+            if (ch === 96) {
+              for (let k = p + run; k < lineEnd; k += 1) {
+                if (text.charCodeAt(k) === 96) {
+                  validOpen = false
+                  break
+                }
+              }
+            }
+            if (validOpen) {
+              openFence = { charCode: ch, length: run, start: lineStart }
+            }
+          } else if (ch === openFence.charCode && run >= openFence.length) {
+            let onlyTrailingWs = true
+            for (let k = p + run; k < lineEnd; k += 1) {
+              const c = text.charCodeAt(k)
+              if (c !== 32 && c !== 9) {
+                onlyTrailingWs = false
+                break
+              }
+            }
+            if (onlyTrailingWs) {
+              ranges.push({ start: openFence.start, end: nextLineStart })
+              openFence = null
+            }
+          }
+        }
       }
     }
-    ranges.push({
-      start: lines[i].start,
-      end: closeIdx === -1 ? text.length : lines[closeIdx].lineEnd
-    })
-    i = closeIdx === -1 ? lines.length : closeIdx + 1
+    lineStart = nextLineStart
+  }
+
+  if (openFence !== null) {
+    ranges.push({ start: openFence.start, end: len })
   }
   return ranges
 }
@@ -223,9 +208,45 @@ function findBalancedClosingTag(
 }
 
 function trimBlankBoundaryLines(raw: string): string {
+  const len = raw.length
+  if (len === 0) return ''
   if (!raw.includes('\n') && !raw.includes('\r')) return raw.trim()
-  const trimmed = raw.replace(/^(?:[ \t]*\r?\n)+/, '').replace(/(?:\r?\n[ \t]*)+$/, '')
-  return trimmed.trim() ? trimmed : ''
+
+  let start = 0
+  while (start < len) {
+    let p = start
+    while (p < len && (raw.charCodeAt(p) === 32 || raw.charCodeAt(p) === 9)) p += 1
+    if (p < len && raw.charCodeAt(p) === 13) p += 1
+    if (p < len && raw.charCodeAt(p) === 10) {
+      start = p + 1
+      continue
+    }
+    break
+  }
+
+  let end = len
+  while (end > start) {
+    let p = end
+    while (p > start && (raw.charCodeAt(p - 1) === 32 || raw.charCodeAt(p - 1) === 9)) p -= 1
+    if (p > start && raw.charCodeAt(p - 1) === 10) {
+      p -= 1
+      if (p > start && raw.charCodeAt(p - 1) === 13) p -= 1
+      end = p
+      continue
+    }
+    break
+  }
+
+  let hasNonWs = false
+  for (let i = start; i < end; i += 1) {
+    const c = raw.charCodeAt(i)
+    if (c !== 32 && c !== 9 && c !== 10 && c !== 13) {
+      hasNonWs = true
+      break
+    }
+  }
+  if (!hasNonWs) return ''
+  return start === 0 && end === len ? raw : raw.slice(start, end)
 }
 
 function appendTextSegment(segments: PhiProtocolSegment[], raw: string, inlineJoin = false): void {
@@ -244,9 +265,8 @@ function trimStreamingPartialTail(
   cursor: number,
   fences: readonly CharRange[]
 ): { sliceEnd: number; trimmed: boolean } {
-  const tail = text.slice(cursor)
-  const lastNl = tail.lastIndexOf('\n')
-  const lineOffset = cursor + (lastNl === -1 ? 0 : lastNl + 1)
+  const lastNl = text.lastIndexOf('\n')
+  const lineOffset = lastNl < cursor ? cursor : lastNl + 1
   if (fenceEndAtOffset(fences, lineOffset) !== -1) {
     return { sliceEnd: text.length, trimmed: false }
   }
@@ -256,6 +276,42 @@ function trimStreamingPartialTail(
   }
   return { sliceEnd: lineOffset, trimmed: true }
 }
+
+function hasAsciiCaseInsensitivePhiPrefix(text: string): boolean {
+  let idx = text.indexOf('<')
+  const limit = text.length - 4
+  while (idx !== -1 && idx <= limit) {
+    const c1 = text.charCodeAt(idx + 1) | 32
+    if (
+      c1 === 112 /* p */ &&
+      (text.charCodeAt(idx + 2) | 32) === 104 /* h */ &&
+      (text.charCodeAt(idx + 3) | 32) === 105 /* i */
+    ) {
+      return true
+    }
+    idx = text.indexOf('<', idx + 1)
+  }
+  return false
+}
+
+function nextAsciiCaseInsensitivePhiOpenCandidate(text: string, fromIndex: number): number {
+  let idx = text.indexOf('<', fromIndex)
+  const limit = text.length - 6 // minimum `<phi_x>`
+  while (idx !== -1 && idx <= limit) {
+    if (
+      (text.charCodeAt(idx + 1) | 32) === 112 /* p */ &&
+      (text.charCodeAt(idx + 2) | 32) === 104 /* h */ &&
+      (text.charCodeAt(idx + 3) | 32) === 105 /* i */ &&
+      text.charCodeAt(idx + 4) === 95 /* _ */
+    ) {
+      return idx
+    }
+    idx = text.indexOf('<', idx + 1)
+  }
+  return -1
+}
+
+const STICKY_OPEN_TAG_RE = /<(phi_[a-z][a-z0-9_]*)(\s+[^<>]*?)?(\/?)>/iy
 
 /**
  * Splits text into visible `text` segments and inspectable `protocol` segments,
@@ -267,28 +323,39 @@ export function splitPhiProtocolSegments(
 ): PhiProtocolSegment[] {
   if (!text) return []
   const settled = options?.settled !== false
-  if (!/<phi/i.test(text)) {
+  if (!hasAsciiCaseInsensitivePhiPrefix(text)) {
     return [{ kind: 'text', text }]
   }
 
-  const fences = scanFencedCodeRanges(text)
+  let fences: CharRange[] | null = null
+  const getFences = (): readonly CharRange[] => (fences ??= scanFencedCodeRanges(text))
   const segments: PhiProtocolSegment[] = []
-  const openRe = new RegExp(OPEN_TAG_PATTERN.source, 'gi')
   let cursor = 0
+  let searchFrom = 0
   let foundAny = false
   let lastWasInlineHidden = false
 
-  let match: RegExpExecArray | null
-  while ((match = openRe.exec(text)) !== null) {
-    const openStart = match.index
-    const fenceEnd = fenceEndAtOffset(fences, openStart)
+  while (searchFrom < text.length) {
+    const candidateIdx = nextAsciiCaseInsensitivePhiOpenCandidate(text, searchFrom)
+    if (candidateIdx === -1) break
+    const fenceEnd = fenceEndAtOffset(getFences(), candidateIdx)
     if (fenceEnd !== -1) {
-      openRe.lastIndex = fenceEnd
+      searchFrom = fenceEnd
       continue
     }
+    STICKY_OPEN_TAG_RE.lastIndex = candidateIdx
+    const match = STICKY_OPEN_TAG_RE.exec(text)
+    if (!match) {
+      searchFrom = candidateIdx + 1
+      continue
+    }
+    const openStart = candidateIdx
 
     const tag = match[1].toLowerCase()
-    if (PASSTHROUGH_TAGS.has(tag) || isInsideInlineCodeSpan(text, openStart)) continue
+    if (PASSTHROUGH_TAGS.has(tag) || isInsideInlineCodeSpan(text, openStart)) {
+      searchFrom = openStart + match[0].length
+      continue
+    }
 
     const openEnd = openStart + match[0].length
     const selfClosing = match[3] === '/'
@@ -297,11 +364,14 @@ export function splitPhiProtocolSegments(
 
     const close = selfClosing
       ? { closeStart: openEnd, closeEnd: openEnd }
-      : findBalancedClosingTag(text, tag, openEnd, fences)
+      : findBalancedClosingTag(text, tag, openEnd, getFences())
 
     if (!close) {
       const suppressUnclosed = isLineLeading && (!settled || HIDDEN_PHI_PROTOCOL_TAGS.has(tag))
-      if (!suppressUnclosed) continue
+      if (!suppressUnclosed) {
+        searchFrom = openEnd
+        continue
+      }
       appendTextSegment(segments, text.slice(cursor, openStart), lastWasInlineHidden)
       foundAny = true
       cursor = text.length
@@ -325,12 +395,12 @@ export function splitPhiProtocolSegments(
     lastWasInlineHidden =
       hidden && !isLineLeading && !text.slice(openStart, close.closeEnd).includes('\n')
     cursor = close.closeEnd
-    openRe.lastIndex = cursor
+    searchFrom = cursor
   }
 
   let endOffset = text.length
   if (!settled && cursor < text.length) {
-    const partial = trimStreamingPartialTail(text, cursor, fences)
+    const partial = trimStreamingPartialTail(text, cursor, getFences())
     if (partial.trimmed) {
       endOffset = partial.sliceEnd
       foundAny = true

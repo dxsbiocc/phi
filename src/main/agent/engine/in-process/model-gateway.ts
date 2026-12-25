@@ -20,7 +20,8 @@ import { resolveCustomModelSampling } from '../../custom-providers'
 import { mergeCustomModelSamplingOptions } from '../../../../shared/customProviderTypes'
 import {
   coerceRecoveryReasoningForModel,
-  contextHasThinkingRecoveryClampMarker
+  contextHasThinkingRecoveryClampMarker,
+  stripSyntheticRedactedThinkingFromMessages
 } from '../phi-extension/lib/thinking-loop-guard'
 import { GatewayInputError, readGatewayJson, validateGatewayPayload } from './model-gateway-request'
 import {
@@ -574,6 +575,16 @@ export class ModelGatewayManager {
       // Already admitted streams keep their captured model until their own completion/stop.
       if (!isModelEnabled(readModelAvailability(state.context.agentDir), model.provider, model.id))
         return failure(403)
+      // Defense-in-depth: strip any synthetic empty `redactedThinking` sentinel blocks if a
+      // side-stream or non-projected request replays an interrupted assistant turn.
+      const contextMessages = Array.isArray(payload.context.messages)
+        ? payload.context.messages.slice()
+        : undefined
+      const strippedSyntheticBlocks =
+        contextMessages !== undefined && stripSyntheticRedactedThinkingFromMessages(contextMessages)
+      const effectiveContext = strippedSyntheticBlocks
+        ? { ...payload.context, messages: contextMessages }
+        : payload.context
       const savedSampling = resolveCustomModelSampling(
         model.provider,
         model.id,
@@ -585,7 +596,7 @@ export class ModelGatewayManager {
       if (
         mergedOptions &&
         typeof mergedOptions.reasoning === 'string' &&
-        contextHasThinkingRecoveryClampMarker(payload.context)
+        contextHasThinkingRecoveryClampMarker(effectiveContext)
       ) {
         const coercedReasoning = coerceRecoveryReasoningForModel(mergedOptions.reasoning, model)
         if (coercedReasoning !== mergedOptions.reasoning) {
@@ -597,8 +608,12 @@ export class ModelGatewayManager {
         }
       }
       const effectivePayload =
-        mergedOptions !== (payload.options as unknown)
-          ? { ...payload, options: mergedOptions }
+        mergedOptions !== (payload.options as unknown) || effectiveContext !== payload.context
+          ? {
+              ...payload,
+              ...(effectiveContext !== payload.context ? { context: effectiveContext } : {}),
+              ...(mergedOptions !== (payload.options as unknown) ? { options: mergedOptions } : {})
+            }
           : payload
       const scope: RequestScope = {
         model,
