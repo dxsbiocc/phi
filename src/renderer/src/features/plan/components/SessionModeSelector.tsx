@@ -1,4 +1,8 @@
 import {
+  SCROLL_UNROLL_TIMEOUT,
+  ScrollUnrollUpTransition
+} from '../../../components/ScrollUnrollTransition'
+import {
   alpha,
   Button,
   IconButton,
@@ -11,7 +15,7 @@ import {
   useTheme,
   type Theme
 } from '@mui/material'
-import { useId, useState } from 'react'
+import { memo, useId, useState } from 'react'
 
 import type {
   SessionMode,
@@ -350,11 +354,24 @@ function ModePopoverSelector<TMode extends string>({
 }): React.JSX.Element {
   useUiLanguage()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const [open, setOpen] = useState(false)
+  const [menuBottom, setMenuBottom] = useState<number | null>(null)
   const popoverId = useId()
   const selected = options.find((option) => option.mode === mode) ?? options[0]!
   const ariaLabel = chooseLabel(selected.label)
-  const close = (): void => setAnchor(null)
+  const close = (): void => setOpen(false)
+  const handleOpen = (event: React.MouseEvent<HTMLElement>): void => {
+    if (open) {
+      setOpen(false)
+      return
+    }
+    const rect = event.currentTarget.getBoundingClientRect()
+    setMenuBottom(Math.max(16, Math.floor(window.innerHeight - rect.top) + 6))
+    setAnchor(event.currentTarget)
+    setOpen(true)
+  }
   const Trigger = compact ? CompactModeTrigger : ModeTrigger
+  const mounted = !disabled && (open || anchor !== null)
   return (
     <>
       <Trigger
@@ -363,33 +380,51 @@ function ModePopoverSelector<TMode extends string>({
         popoverId={popoverId}
         ariaLabel={ariaLabel}
         triggerTestId={triggerTestId}
-        onOpen={(event) => setAnchor(event.currentTarget)}
+        onOpen={handleOpen}
       />
-      <Popover
-        id={popoverId}
-        open={Boolean(anchor)}
-        anchorEl={anchor}
-        onClose={close}
-        anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
-        transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-        slotProps={{ paper: { sx: { width: 'max-content', maxWidth: 'calc(100vw - 32px)' } } }}
-      >
-        <ModeMenu
-          options={options}
-          mode={selected.mode}
-          menuLabel={menuLabel}
-          itemTestIdPrefix={itemTestIdPrefix}
-          onSelect={(nextMode) => {
-            onSelectMode(nextMode)
-            close()
+      {mounted ? (
+        <Popover
+          id={popoverId}
+          open={open && Boolean(anchor)}
+          anchorEl={anchor}
+          onClose={close}
+          slots={{ transition: ScrollUnrollUpTransition }}
+          transitionDuration={SCROLL_UNROLL_TIMEOUT}
+          anchorOrigin={{ vertical: 'top', horizontal: 'left' }}
+          transformOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+          slotProps={{
+            transition: {
+              onExited: () => setAnchor(null)
+            },
+            paper: {
+              sx: {
+                top: 'auto !important',
+                bottom: menuBottom ?? 16,
+                width: 'max-content',
+                maxWidth: 'calc(100vw - 32px)',
+                overflow: 'hidden',
+                borderRadius: '12px'
+              }
+            }
           }}
-        />
-      </Popover>
+        >
+          <ModeMenu
+            options={options}
+            mode={selected.mode}
+            menuLabel={menuLabel}
+            itemTestIdPrefix={itemTestIdPrefix}
+            onSelect={(nextMode) => {
+              onSelectMode(nextMode)
+              close()
+            }}
+          />
+        </Popover>
+      ) : null}
     </>
   )
 }
 
-export function PermissionModeSelector({
+export const PermissionModeSelector = memo(function PermissionModeSelector({
   mode,
   disabled = false,
   compact = false,
@@ -414,9 +449,9 @@ export function PermissionModeSelector({
       onSelectMode={onSelectMode}
     />
   )
-}
+})
 
-export function WorkModeSelector({
+export const WorkModeSelector = memo(function WorkModeSelector({
   mode,
   disabled = false,
   compact = false,
@@ -441,9 +476,9 @@ export function WorkModeSelector({
       onSelectMode={onSelectMode}
     />
   )
-}
+})
 
-export function SessionModeSelector({
+export const SessionModeSelector = memo(function SessionModeSelector({
   mode,
   disabled = false,
   compact = false,
@@ -468,4 +503,4 @@ export function SessionModeSelector({
       onSelectMode={onSelectMode}
     />
   )
-}
+})

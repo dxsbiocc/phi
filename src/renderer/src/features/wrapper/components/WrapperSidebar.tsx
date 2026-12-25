@@ -182,6 +182,8 @@ function WrapperTierGroupAccordion({
   selectedId,
   visibleCount,
   expanded,
+  sidebarVisible,
+  groupIndex,
   expandedBodyMaxHeight,
   onExpandedChange,
   onSelect,
@@ -195,6 +197,8 @@ function WrapperTierGroupAccordion({
   selectedId: string | null
   visibleCount: number
   expanded: boolean
+  sidebarVisible: boolean
+  groupIndex: number
   expandedBodyMaxHeight: number
   onExpandedChange: (tier: string, expanded: boolean) => void
   onSelect: (entry: WrapperCompositionCatalogItem) => void
@@ -234,6 +238,10 @@ function WrapperTierGroupAccordion({
       count={packages.length}
       expandedBodyMaxHeight={expandedBodyMaxHeight}
       detailsRef={detailsRef}
+      animatedList
+      animatedListResetKey={sidebarVisible ? 'open' : 'hidden'}
+      animatedListDisabled={!sidebarVisible}
+      animatedListGroupIndex={groupIndex}
     >
       {packages.length === 0 ? (
         <Box sx={{ px: 2, py: 1.5 }}>
@@ -486,7 +494,7 @@ export function WrapperSidebar({
             </Typography>
           </Box>
         ) : (
-          groups.map((group) => (
+          groups.map((group, groupIndex) => (
             <WrapperTierGroupAccordion
               key={group.tier}
               tier={group.tier}
@@ -494,6 +502,8 @@ export function WrapperSidebar({
               selectedId={selectedId}
               visibleCount={visibleCounts[group.tier] ?? DEFAULT_VISIBLE_ENTRY_COUNT}
               expanded={group.tier === visibleTier}
+              sidebarVisible={visible}
+              groupIndex={groupIndex}
               expandedBodyMaxHeight={expandedBodyMaxHeight}
               onExpandedChange={handleExpandedChange}
               onSelect={onSelect}

@@ -53,6 +53,11 @@ import { FileTreeActionMenu } from './FileTreeActionMenu'
 import { FileTreeRootRow } from './FileTreeRootRow'
 import { FileTreeRow } from './FileTreeRow'
 import { FileTreeEmptyRow, FileTreeErrorRow, FileTreeTruncatedRow } from './FileTreeStatusRows'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../../../lib/useAnimatedList'
 
 const SearchIcon = PhiIcons.action.search
 
@@ -112,7 +117,7 @@ function FileTreeVirtualRowShell({
   )
 
   return (
-    <Box ref={onRowRef} sx={{ minWidth: 0, maxWidth: '100%' }}>
+    <Box ref={onRowRef} data-phi-animated-row="true" sx={{ minWidth: 0, maxWidth: '100%' }}>
       {children}
     </Box>
   )
@@ -424,6 +429,8 @@ export function ProjectFileTree({
   )
 
   const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null)
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null)
+  const listTrackRef = useRef<HTMLDivElement | null>(null)
   const virtualListRef = useRef<HTMLDivElement | null>(null)
   const sharedRowObserverRef = useRef<ResizeObserver | null>(null)
   const observedRowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map())
@@ -477,10 +484,13 @@ export function ProjectFileTree({
     (rowId: string, element: Element, measuredHeight?: number): void => {
       if (!element.isConnected) return
       const estimate = normalizedFileTreeVirtualRowHeight(fileTreeVirtualEstimatedRowHeight)
+      const layoutHeight = element instanceof HTMLElement ? element.offsetHeight : 0
       const rawHeight =
         measuredHeight !== undefined && measuredHeight > 0
           ? measuredHeight
-          : element.getBoundingClientRect().height
+          : layoutHeight > 0
+            ? layoutHeight
+            : element.getBoundingClientRect().height
       const height = Math.max(estimate, normalizedFileTreeVirtualRowHeight(rawHeight))
       if (pendingRowHeightsRef.current[rowId] === height) return
       pendingRowHeightsRef.current[rowId] = height
@@ -566,8 +576,13 @@ export function ProjectFileTree({
   }, [virtualRowOrder])
 
   const handleFileTreeContainerRef = useCallback((node: HTMLDivElement | null): void => {
+    scrollViewportRef.current = node
     setScrollContainer(node)
   }, [])
+  useAnimatedList(scrollViewportRef, {
+    contentRef: listTrackRef,
+    resetKey: treeScope
+  })
 
   const updateVirtualViewport = useCallback(
     (node = scrollContainer): void => {
@@ -863,56 +878,63 @@ export function ProjectFileTree({
       {subHeader}
       <Box
         ref={handleFileTreeContainerRef}
+        data-phi-animated-list="true"
+        style={ANIMATED_LIST_VIEWPORT_STYLE}
         onScroll={handleFileTreeScroll}
         sx={{
+          position: 'relative',
           flex: 1,
           minHeight: 0,
           minWidth: 0,
           overflow: 'auto',
+          ...ANIMATED_LIST_VIEWPORT_SX,
           px: 0.75,
           pt: isStandalone ? 0.75 : 0.25,
           pb: 0.75
         }}
       >
-        <Box
-          onContextMenu={(event) => actions.onContextMenu(rootEntry, event)}
-          onKeyDown={(event) => actions.onKeyDown(rootEntry, event)}
-        >
-          <FileTreeRootRow
-            rootPath={rootPath}
-            rootName={rootName}
-            rootDisplayPath={rootDisplayPath}
-            isExpanded={rootExpanded}
-            isActive={rootSelection.isActiveLocation}
-            visualState={rootSelection.visualState}
-            isLoading={
-              !remoteConnectionUnavailable &&
-              rootExpanded &&
-              (!rootState || rootState.status === 'loading')
-            }
-            localDropTargetPath={onDropLocalPaths ? rootPath : undefined}
-            onToggle={() => {
-              onSelectDirectory?.(rootPath)
-              toggleDirectory(rootPath)
-            }}
-          />
-        </Box>
-        <Box ref={virtualListRef}>
-          {virtualCells.beforeHeight > 0 ? (
-            <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />
-          ) : null}
-          {virtualCells.items.map(({ item }) => (
-            <FileTreeVirtualRowShell
-              key={item.row.id}
-              rowId={item.row.id}
-              onMeasure={measureVirtualRow}
-            >
-              {renderFileTreeRow(item.row)}
-            </FileTreeVirtualRowShell>
-          ))}
-          {virtualCells.afterHeight > 0 ? (
-            <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />
-          ) : null}
+        <Box ref={listTrackRef}>
+          <Box
+            data-phi-animated-row="true"
+            onContextMenu={(event) => actions.onContextMenu(rootEntry, event)}
+            onKeyDown={(event) => actions.onKeyDown(rootEntry, event)}
+          >
+            <FileTreeRootRow
+              rootPath={rootPath}
+              rootName={rootName}
+              rootDisplayPath={rootDisplayPath}
+              isExpanded={rootExpanded}
+              isActive={rootSelection.isActiveLocation}
+              visualState={rootSelection.visualState}
+              isLoading={
+                !remoteConnectionUnavailable &&
+                rootExpanded &&
+                (!rootState || rootState.status === 'loading')
+              }
+              localDropTargetPath={onDropLocalPaths ? rootPath : undefined}
+              onToggle={() => {
+                onSelectDirectory?.(rootPath)
+                toggleDirectory(rootPath)
+              }}
+            />
+          </Box>
+          <Box ref={virtualListRef}>
+            {virtualCells.beforeHeight > 0 ? (
+              <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />
+            ) : null}
+            {virtualCells.items.map(({ item }) => (
+              <FileTreeVirtualRowShell
+                key={item.row.id}
+                rowId={item.row.id}
+                onMeasure={measureVirtualRow}
+              >
+                {renderFileTreeRow(item.row)}
+              </FileTreeVirtualRowShell>
+            ))}
+            {virtualCells.afterHeight > 0 ? (
+              <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />
+            ) : null}
+          </Box>
         </Box>
       </Box>
       <FileTreeActionMenu {...actions.menuProps} />

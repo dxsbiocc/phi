@@ -106,22 +106,13 @@ export function displayItemVisualState(item: BackgroundJobDisplayItem): Backgrou
   return 'completed'
 }
 
-const STATE_SORT_PRIORITY: Record<BackgroundJobVisualState, number> = {
-  running: 0,
-  error: 1,
-  completed: 2,
-  cancelled: 3
-}
-
 function compareCategoryItems(
   left: BackgroundJobDisplayItem,
   right: BackgroundJobDisplayItem
 ): number {
-  const priorityDiff =
-    STATE_SORT_PRIORITY[displayItemVisualState(left)] -
-    STATE_SORT_PRIORITY[displayItemVisualState(right)]
-  if (priorityDiff !== 0) return priorityDiff
-  return right.timestamp.localeCompare(left.timestamp)
+  const timeDiff = right.timestamp.localeCompare(left.timestamp)
+  if (timeDiff !== 0) return timeDiff
+  return left.key.localeCompare(right.key)
 }
 
 function isAppUpdateActiveStage(stage: AppUpdateDownloadState['stage'] | undefined): boolean {
@@ -130,8 +121,8 @@ function isAppUpdateActiveStage(stage: AppUpdateDownloadState['stage'] | undefin
 
 /**
  * Groups display items by task category (Subagents / Workflows & Wrappers / Bash & Scripts /
- * Notebook & Jupyter / System & Updates), sorts each group by running -> error ->
- * completed/cancelled then recency, and omits empty groups.
+ * Notebook & Jupyter / System & Updates), sorts each group strictly by recency (newest first),
+ * and omits empty groups.
  */
 function countCategoryItems(
   bucket: readonly BackgroundJobDisplayItem[],

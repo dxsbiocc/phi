@@ -10,7 +10,7 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { useCallback, useMemo, type ReactNode, type Ref } from 'react'
+import { memo, useCallback, useMemo, type ReactNode, type Ref } from 'react'
 import { ResourceIcon } from '../ResourceIcon'
 import { PhiIcons } from '../../icons'
 import { resourceCatalogCopy, resourceUi } from '../../lib/resourceUi'
@@ -279,7 +279,7 @@ export function InputAddPanel({
   )
 }
 
-export function InputAddControl({
+export const InputAddControl = memo(function InputAddControl({
   open,
   disabled = false,
   controls,
@@ -318,4 +318,4 @@ export function InputAddControl({
       </span>
     </Tooltip>
   )
-}
+})

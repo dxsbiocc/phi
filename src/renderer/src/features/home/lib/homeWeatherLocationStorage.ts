@@ -1,7 +1,6 @@
 import type { HomeWeatherLocationPreference } from '../../../../../shared/homeWeatherTypes'
 
 const LOCATION_PREF_STORAGE_KEY = 'phi:home-weather-location:v1'
-const MISMATCH_DISMISSED_STORAGE_KEY = 'phi:home-weather-mismatch-dismissed:v1'
 
 function isFiniteCoordinate(value: unknown, min: number, max: number): value is number {
   return typeof value === 'number' && Number.isFinite(value) && value >= min && value <= max
@@ -69,27 +68,5 @@ export function writeStoredWeatherLocationPreference(pref: HomeWeatherLocationPr
     }
   } catch {
     // Ignore storage quota or privacy-mode failures.
-  }
-}
-
-export function readDismissedMismatchKey(): string | null {
-  if (typeof window === 'undefined' || !window.localStorage) return null
-  try {
-    return window.localStorage.getItem(MISMATCH_DISMISSED_STORAGE_KEY)
-  } catch {
-    return null
-  }
-}
-
-export function writeDismissedMismatchKey(key: string | null): void {
-  if (typeof window === 'undefined' || !window.localStorage) return
-  try {
-    if (!key) {
-      window.localStorage.removeItem(MISMATCH_DISMISSED_STORAGE_KEY)
-    } else {
-      window.localStorage.setItem(MISMATCH_DISMISSED_STORAGE_KEY, key)
-    }
-  } catch {
-    // Ignore storage failures.
   }
 }

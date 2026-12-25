@@ -18,8 +18,11 @@ import type {
   HomeWeatherLocationPreference,
   HomeWeatherSystemLocationResult
 } from '../../../../../shared/homeWeatherTypes'
+import {
+  SCROLL_UNROLL_TIMEOUT,
+  ScrollUnrollDownTransition
+} from '../../../components/ScrollUnrollTransition'
 import { useUiLanguage } from '../../../lib/i18n'
-import { MOTION_POPOVER_ENTER_MS, MOTION_POPOVER_EXIT_MS } from '../../../lib/motionTokens'
 import {
   requestSystemWeatherLocation,
   searchWeatherCities,
@@ -77,14 +80,6 @@ function SearchGlyph(): React.JSX.Element {
   )
 }
 
-function DismissCrossIcon(): React.JSX.Element {
-  return (
-    <svg width="10" height="10" viewBox="0 0 12 12" fill="none" aria-hidden="true">
-      <path d="M3 3l6 6M9 3 3 9" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-    </svg>
-  )
-}
-
 const POPOVER_PAPER_SX: SxProps<Theme> = {
   mt: 1,
   width: 312,
@@ -116,112 +111,6 @@ const MODE_BADGE_SX: SxProps<Theme> = {
     theme.palette.mode === 'dark'
       ? alpha(theme.palette.common.white, 0.08)
       : alpha(theme.palette.common.black, 0.05)
-}
-
-const MISMATCH_BUBBLE_WRAP_SX: SxProps<Theme> = {
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 0.25,
-  maxWidth: '100%',
-  borderRadius: 999,
-  border: 1,
-  borderColor: (theme) =>
-    alpha(theme.palette.warning.main, theme.palette.mode === 'dark' ? 0.4 : 0.35),
-  bgcolor: (theme) =>
-    alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.56 : 0.78),
-  backdropFilter: 'blur(14px) saturate(135%)',
-  pl: 1.15,
-  pr: 0.45,
-  py: 0.28,
-  transition: 'border-color 160ms ease, background-color 160ms ease',
-  '&:hover': {
-    borderColor: (theme) => alpha(theme.palette.warning.main, 0.7),
-    bgcolor: (theme) =>
-      alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.78 : 0.94)
-  }
-}
-
-const MISMATCH_ACTION_SX: SxProps<Theme> = {
-  appearance: 'none',
-  border: 0,
-  background: 'transparent',
-  font: 'inherit',
-  p: 0,
-  display: 'inline-flex',
-  alignItems: 'center',
-  gap: 0.65,
-  color: 'text.primary',
-  cursor: 'pointer',
-  minWidth: 0,
-  '&:focus-visible': {
-    outline: '2px solid',
-    outlineColor: 'warning.main',
-    outlineOffset: 2,
-    borderRadius: 999
-  }
-}
-
-const MISMATCH_DISMISS_SX: SxProps<Theme> = {
-  appearance: 'none',
-  border: 0,
-  background: 'transparent',
-  p: 0.35,
-  display: 'inline-flex',
-  alignItems: 'center',
-  justifyContent: 'center',
-  borderRadius: 999,
-  color: 'text.secondary',
-  cursor: 'pointer',
-  '&:hover': { color: 'text.primary' }
-}
-
-export function LocationMismatchBubble({
-  detectedLabel,
-  onOpenPicker,
-  onDismiss
-}: {
-  detectedLabel?: string
-  onOpenPicker: (anchor: HTMLElement) => void
-  onDismiss: () => void
-}): React.JSX.Element {
-  return (
-    <Box
-      data-phi-home-location-mismatch="true"
-      title={homeCopy.locationMismatchTooltip}
-      sx={MISMATCH_BUBBLE_WRAP_SX}
-    >
-      <Box
-        component="button"
-        type="button"
-        onClick={(event) => onOpenPicker(event.currentTarget)}
-        sx={MISMATCH_ACTION_SX}
-      >
-        <Box
-          component="span"
-          aria-hidden="true"
-          sx={{
-            width: 6,
-            height: 6,
-            borderRadius: '50%',
-            bgcolor: 'warning.main',
-            flexShrink: 0
-          }}
-        />
-        <Typography component="span" variant="caption" noWrap sx={{ fontSize: '0.72rem' }}>
-          {homeCopy.locationMismatchBubble(detectedLabel)}
-        </Typography>
-      </Box>
-      <Box
-        component="button"
-        type="button"
-        aria-label={homeCopy.dismissLocationMismatch}
-        onClick={onDismiss}
-        sx={MISMATCH_DISMISS_SX}
-      >
-        <DismissCrossIcon />
-      </Box>
-    </Box>
-  )
 }
 
 function useCitySearch(
@@ -377,10 +266,12 @@ function LocationPopoverActions({
 }
 
 function LocationSearchInput({
+  inputRef,
   mode,
   query,
   onChange
 }: {
+  inputRef: React.RefObject<HTMLInputElement | null>
   mode: HomeWeatherLocationPreference['mode']
   query: string
   onChange: (value: string) => void
@@ -396,9 +287,9 @@ function LocationSearchInput({
         </Box>
       </Stack>
       <TextField
+        inputRef={inputRef}
         size="small"
         fullWidth
-        autoFocus
         value={query}
         onChange={(event) => onChange(event.target.value)}
         placeholder={homeCopy.locationSearchPlaceholder}
@@ -466,27 +357,32 @@ function useSystemLocationRequest(
 }
 
 export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopover({
+  open,
   anchorEl,
-  onClose
+  onClose,
+  onExited
 }: {
+  open: boolean
   anchorEl: HTMLElement | null
   onClose: () => void
+  onExited: () => void
 }): React.JSX.Element {
   const language = useUiLanguage()
   const preference = useHomeWeatherLocationPreference()
-  const open = Boolean(anchorEl)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = useState('')
   const { results, searching, hasSearched } = useCitySearch(open, query, language)
 
-  const finishClose = (): void => {
-    setQuery('')
-    onClose()
-  }
-  const systemLoc = useSystemLocationRequest(open, finishClose)
+  const systemLoc = useSystemLocationRequest(open, onClose)
 
   const handleClose = (): void => {
     systemLoc.reset()
-    finishClose()
+    onClose()
+  }
+
+  const handleExited = (): void => {
+    setQuery('')
+    onExited()
   }
 
   const handlePickCandidate = (candidate: HomeWeatherCityCandidate): void => {
@@ -503,16 +399,31 @@ export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopov
 
   return (
     <Popover
-      open={open}
+      open={open && Boolean(anchorEl)}
       anchorEl={anchorEl}
       onClose={handleClose}
+      disableAutoFocus
+      slots={{ transition: ScrollUnrollDownTransition }}
+      transitionDuration={SCROLL_UNROLL_TIMEOUT}
       anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
       transformOrigin={{ vertical: 'top', horizontal: 'center' }}
-      transitionDuration={{ enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }}
-      slotProps={{ paper: { sx: POPOVER_PAPER_SX } }}
+      slotProps={{
+        transition: {
+          onEntered: () => {
+            searchInputRef.current?.focus({ preventScroll: true })
+          },
+          onExited: handleExited
+        },
+        paper: { sx: POPOVER_PAPER_SX }
+      }}
     >
       <Stack spacing={1.25} data-phi-home-location-popover="true">
-        <LocationSearchInput mode={preference.mode} query={query} onChange={setQuery} />
+        <LocationSearchInput
+          inputRef={searchInputRef}
+          mode={preference.mode}
+          query={query}
+          onChange={setQuery}
+        />
         <CitySearchResults
           results={results}
           searching={searching}

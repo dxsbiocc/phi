@@ -183,7 +183,7 @@ export function SkillSidebar({
             </Typography>
           </Stack>
         ) : sections.length > 0 ? (
-          sections.map((section) => (
+          sections.map((section, sectionIndex) => (
             <SidebarAccordionGroup
               key={section.category}
               expanded={section.category === expandedCategory}
@@ -191,6 +191,10 @@ export function SkillSidebar({
               title={section.label}
               count={section.skills.length}
               expandedBodyMaxHeight={expandedBodyMaxHeight}
+              animatedList
+              animatedListResetKey={visible ? 'open' : 'hidden'}
+              animatedListDisabled={!visible}
+              animatedListGroupIndex={sectionIndex}
               leading={
                 <Box
                   component="span"

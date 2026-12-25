@@ -57,6 +57,7 @@ export function CatalogResourceRow({
 
   return (
     <Box
+      data-phi-animated-row="true"
       data-phi-catalog-row={id}
       data-phi-catalog-resource={resource}
       data-phi-catalog-pending={updating || undefined}

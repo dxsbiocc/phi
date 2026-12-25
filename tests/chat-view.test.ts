@@ -9,7 +9,11 @@ import ChatView, { ThinkingBlock } from '../src/renderer/src/features/chat/ChatV
 import AgentExecutionCard from '../src/renderer/src/components/AgentExecutionCard'
 import { ChatProcessingGroup } from '../src/renderer/src/components/chat/ChatProcessingGroup'
 import { ProviderModelIcon } from '../src/renderer/src/components/chat/ProviderModelIcon'
-import { composerSurfaceSx } from '../src/renderer/src/components/chat/composerControlStyles'
+import {
+  composerSurfaceSx,
+  resolveAutoCompactComposerWidth,
+  resolveAutoCompactComposerWidth
+} from '../src/renderer/src/components/chat/composerControlStyles'
 import ToolCallCard from '../src/renderer/src/components/ToolCallCard'
 import ToolGroupCard from '../src/renderer/src/components/ToolGroupCard'
 import {
@@ -2890,4 +2894,30 @@ test('interrupted processing fold shows an inline warning icon and omits the dup
   assert.match(failedMarkup, /data-phi-processing-status-icon="interrupted"/)
   assert.match(failedMarkup, /已中断，总共用时 4 秒/)
   assert.match(failedMarkup, /data-notice-level="error"/)
+})
+
+test('composer toolbar never wraps onto two lines and collapses labels to icon-only when compressed', () => {
+  const composerSource = readFileSync('src/renderer/src/components/chat/ChatComposer.tsx', 'utf8')
+  const editorSource = readFileSync(
+    'src/renderer/src/components/chat/ComposerCodeMirrorEditor.tsx',
+    'utf8'
+  )
+  const homeComposerSource = readFileSync(
+    'src/renderer/src/features/home/components/HomePromptComposer.tsx',
+    'utf8'
+  )
+
+  assert.doesNotMatch(composerSource, /flexWrap:\s*'wrap'/)
+  assert.match(composerSource, /flexWrap:\s*'nowrap'/)
+  assert.match(editorSource, /'\.cm-placeholder':[\s\S]*?whiteSpace:\s*'nowrap'/)
+  assert.match(homeComposerSource, /compactPlaceholder=\{homeCopy\.compactPromptPlaceholder\}/)
+
+  // Normal 540px Home column keeps full text labels; compressed widths collapse to icon-only with hysteresis.
+  assert.equal(resolveAutoCompactComposerWidth(0, false), false)
+  assert.equal(resolveAutoCompactComposerWidth(540, false), false)
+  assert.equal(resolveAutoCompactComposerWidth(330, false), true)
+  assert.equal(resolveAutoCompactComposerWidth(500, true), true)
+  assert.equal(resolveAutoCompactComposerWidth(510, true), false)
+  assert.equal(resolveAutoCompactComposerWidth(510, false, true), true)
+  assert.equal(resolveAutoCompactComposerWidth(540, true, true), false)
 })

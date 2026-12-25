@@ -3,6 +3,11 @@ import { Box, Typography } from '@mui/material'
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 
 import { OverlayScroll } from '../../components/OverlayScroll'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../../lib/useAnimatedList'
 import { useAppUpdateDownload } from '../../lib/appUpdateStore'
 import { useUiLanguage } from '../../lib/i18n'
 import { workspacePanelText } from '../../layout'
@@ -75,10 +80,28 @@ function MessagesPanelBody({
 }): React.JSX.Element {
   const reduceMotion = useReducedMotion() ?? false
   const switchTransition = reduceMotion ? INSTANT_TRANSITION : BODY_SWITCH_TRANSITION
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null)
+  const scrollContentRef = useRef<HTMLDivElement | null>(null)
+  useAnimatedList(scrollViewportRef, {
+    contentRef: scrollContentRef,
+    resetKey: activeTab,
+    enabled: visible && visibleMessages.length > 0
+  })
 
   return (
-    <OverlayScroll sx={{ flex: 1 }}>
-      <Box role="tabpanel" id="messages-tabpanel" aria-labelledby={`messages-tab-${activeTab}`}>
+    <OverlayScroll
+      data-phi-animated-list="true"
+      viewportRef={scrollViewportRef}
+      viewportStyle={ANIMATED_LIST_VIEWPORT_STYLE}
+      contentSx={ANIMATED_LIST_VIEWPORT_SX}
+      sx={{ flex: 1 }}
+    >
+      <Box
+        ref={scrollContentRef}
+        role="tabpanel"
+        id="messages-tabpanel"
+        aria-labelledby={`messages-tab-${activeTab}`}
+      >
         <AnimatePresence mode="wait" initial={false}>
           {!loaded && totalCount === 0 ? (
             <motion.div

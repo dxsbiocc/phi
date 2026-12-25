@@ -16,7 +16,7 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { SparklesIcon } from '@hugeicons/core-free-icons'
 import { PhiIcons } from '../../icons'
@@ -24,11 +24,13 @@ import type { ModelOption, ThinkingLevel } from '../../types'
 import { pickDefaultModelOption } from '../../useModelSelection'
 import { ThinkingLevelSlider } from './ComposerThinkingSlider'
 import { resolveThinkingSelection, thinkingLevelAccent } from './composerThinkingLevel'
+import { SCROLL_UNROLL_TIMEOUT, ScrollUnrollUpTransition } from '../ScrollUnrollTransition'
 import { ProviderModelIcon } from './ProviderModelIcon'
 import { COMPOSER_ICON_SIZE, compactComposerIconButtonSx } from './composerControlStyles'
 
 const BoltIcon = PhiIcons.action.quick
 const ExpandIcon = PhiIcons.action.expand
+const EMPTY_GROUPED_MODELS: Array<[string, ModelOption[]]> = []
 
 function modelMatchesQuery(option: ModelOption, query: string): boolean {
   return `${option.name} ${option.providerId} ${option.modelId}`.toLowerCase().includes(query)
@@ -178,6 +180,8 @@ export function ModelSelectorControl({
 }): ReactNode {
   useUiLanguage()
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null)
+  const [open, setOpen] = useState(false)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [query, setQuery] = useState('')
   const [expandedProviderId, setExpandedProviderId] = useState<string | null>(null)
   const [menuMaxHeight, setMenuMaxHeight] = useState<number | null>(null)
@@ -190,7 +194,10 @@ export function ModelSelectorControl({
     ? (effectiveModel?.providerId ?? null)
     : (models[0]?.providerId ?? null)
 
+  const popoverMounted = !disabled && (open || anchorEl !== null)
+
   const grouped = useMemo(() => {
+    if (!popoverMounted) return EMPTY_GROUPED_MODELS
     const normalizedQuery = query.trim().toLowerCase()
     const filtered = normalizedQuery
       ? models.filter((option) => modelMatchesQuery(option, normalizedQuery))
@@ -203,14 +210,20 @@ export function ModelSelectorControl({
       byProvider.set(option.providerId, group)
     }
     return [...byProvider.entries()]
-  }, [models, query])
+  }, [models, popoverMounted, query])
 
   const handleOpen = (event: React.MouseEvent<HTMLElement>): void => {
+    if (open) {
+      setOpen(false)
+      return
+    }
+    setQuery('')
     setExpandedProviderId(defaultProviderId)
     const anchorRect = event.currentTarget.getBoundingClientRect()
     setMenuMaxHeight(Math.max(0, Math.floor(anchorRect.top - 16)))
     setMenuBottom(Math.max(0, Math.floor(window.innerHeight - anchorRect.top)))
     setAnchorEl(event.currentTarget)
+    setOpen(true)
   }
 
   const handleQueryChange = (value: string): void => {
@@ -224,6 +237,10 @@ export function ModelSelectorControl({
   }
 
   const handleClose = (): void => {
+    setOpen(false)
+  }
+
+  const handleExited = (): void => {
     setAnchorEl(null)
     setQuery('')
     setExpandedProviderId(null)
@@ -320,6 +337,8 @@ export function ModelSelectorControl({
               color: noModelsConfigured ? 'error.main' : 'text.secondary',
               fontSize: '0.85rem',
               minHeight: 32,
+              minWidth: 0,
+              flexShrink: 1,
               maxWidth: noModelsConfigured ? 200 : showThinking ? 240 : 160,
               justifyContent: 'flex-start',
               px: 1,
@@ -387,87 +406,102 @@ export function ModelSelectorControl({
         )}
       </Tooltip>
       {/* Search and provider groups stay inside the Popover's Paper. */}
-      <Popover
-        id={popoverId}
-        open={!disabled && Boolean(anchorEl)}
-        anchorEl={anchorEl}
-        onClose={handleClose}
-        anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-        transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-        elevation={8}
-        marginThreshold={showThinking ? 0 : undefined}
-        slotProps={{
-          paper: {
-            sx: showThinking
-              ? {
-                  width: 280,
-                  top: 'auto !important',
-                  bottom: menuBottom ?? 0,
-                  maxHeight: menuMaxHeight ?? undefined,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  overflow: 'hidden'
-                }
-              : models.length === 0
+      {popoverMounted ? (
+        <Popover
+          id={popoverId}
+          open={open && Boolean(anchorEl)}
+          anchorEl={anchorEl}
+          onClose={handleClose}
+          slots={{ transition: ScrollUnrollUpTransition }}
+          transitionDuration={SCROLL_UNROLL_TIMEOUT}
+          anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
+          transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
+          elevation={8}
+          marginThreshold={showThinking ? 0 : undefined}
+          disableAutoFocus
+          slotProps={{
+            transition: {
+              onEntered: () => {
+                searchInputRef.current?.focus({ preventScroll: true })
+              },
+              onExited: handleExited
+            },
+            paper: {
+              sx: showThinking
                 ? {
                     width: 280,
+                    top: 'auto !important',
+                    bottom: menuBottom ?? 0,
+                    maxHeight: menuMaxHeight ?? undefined,
                     display: 'flex',
                     flexDirection: 'column',
                     overflow: 'hidden'
                   }
-                : {
-                    width: 280,
-                    height: 'min(360px, calc(100vh - 32px))',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    overflow: 'hidden'
-                  }
-          }
-        }}
-      >
-        {models.length > 0 ? (
-          <Box sx={{ p: 1, pb: 0.5, flexShrink: 0 }}>
-            <TextField
-              autoFocus
-              fullWidth
-              size="small"
-              placeholder={chatCopy.searchModels}
-              value={query}
-              onChange={(event) => handleQueryChange(event.target.value)}
-            />
-          </Box>
-        ) : null}
-        <Box
-          sx={{
-            overflowY: 'auto',
-            flex: showThinking || models.length === 0 ? '1 1 auto' : 1,
-            minHeight: 0
+                : models.length === 0
+                  ? {
+                      width: 280,
+                      top: 'auto !important',
+                      bottom: menuBottom ?? 16,
+                      display: 'flex',
+                      flexDirection: 'column',
+                      overflow: 'hidden'
+                    }
+                  : {
+                      width: 280,
+                      top: 'auto !important',
+                      bottom: menuBottom ?? 16,
+                      maxHeight: 'min(360px, calc(100vh - 32px))',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      overflow: 'hidden'
+                    }
+            }
           }}
         >
-          <ModelSelectorMenuList
-            models={models}
-            grouped={grouped}
-            selectedModel={effectiveModel}
-            expandedProviderId={expandedProviderId}
-            onToggleProvider={(providerId, expanded) =>
-              setExpandedProviderId(expanded ? providerId : null)
-            }
-            onChooseModel={(option) => {
-              onSelectModel(option)
-              if (!showThinking) handleClose()
+          {models.length > 0 ? (
+            <Box sx={{ p: 1, pb: 0.5, flexShrink: 0 }}>
+              <TextField
+                inputRef={searchInputRef}
+                fullWidth
+                size="small"
+                placeholder={chatCopy.searchModels}
+                value={query}
+                onChange={(event) => handleQueryChange(event.target.value)}
+              />
+            </Box>
+          ) : null}
+          <Box
+            sx={{
+              overflowY: 'auto',
+              flex: showThinking || models.length === 0 ? '1 1 auto' : 1,
+              minHeight: 0
             }}
-          />
-        </Box>
-        {showThinking && onSelectThinkingLevel ? (
-          <ThinkingLevelSlider
-            thinkingLevel={thinkingLevel}
-            supportedLevels={effectiveThinkingLevels}
-            disabled={disabled}
-            onSelectThinkingLevel={onSelectThinkingLevel}
-            onPreviewThinkingLevel={onPreviewThinkingLevel}
-          />
-        ) : null}
-      </Popover>
+          >
+            <ModelSelectorMenuList
+              models={models}
+              grouped={grouped}
+              selectedModel={effectiveModel}
+              expandedProviderId={expandedProviderId}
+              onToggleProvider={(providerId, expanded) =>
+                setExpandedProviderId(expanded ? providerId : null)
+              }
+              onChooseModel={(option) => {
+                onSelectModel(option)
+                if (!showThinking) handleClose()
+              }}
+            />
+          </Box>
+          {showThinking && onSelectThinkingLevel ? (
+            <ThinkingLevelSlider
+              thinkingLevel={thinkingLevel}
+              supportedLevels={effectiveThinkingLevels}
+              disabled={disabled}
+              onSelectThinkingLevel={onSelectThinkingLevel}
+              onPreviewThinkingLevel={onPreviewThinkingLevel}
+            />
+          ) : null}
+        </Popover>
+      ) : null}
     </>
   )
 }

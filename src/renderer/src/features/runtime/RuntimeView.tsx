@@ -1,7 +1,13 @@
+import { useRef } from 'react'
 import { runtimeUi } from './lib/runtimeUi'
 import { groupRuntimeStatuses } from './lib/runtimeGroups'
 import { RuntimeServerBadge } from './components/RuntimeServerBadge'
 import { useUiLanguage } from '../../lib/i18n'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../../lib/useAnimatedList'
 import {
   Accordion,
   AccordionDetails,
@@ -215,6 +221,7 @@ function RuntimeSidebarSection({
     >
       <AccordionSummary
         expandIcon={<PhiIcons.action.expand sx={{ fontSize: 18 }} />}
+        data-phi-animated-row="true"
         data-phi-runtime-summary="true"
         sx={{
           width: 'calc(100% - 12px)',
@@ -354,6 +361,7 @@ function RuntimeSidebarSection({
         <List disablePadding>
           <>
             <Box
+              data-phi-animated-row="true"
               data-phi-runtime-notebook-header="true"
               sx={{
                 pl: 1,
@@ -396,6 +404,7 @@ function RuntimeSidebarSection({
                 return (
                   <ListItemButton
                     key={`${session.projectCwd}:${session.notebookPath}`}
+                    data-phi-animated-row="true"
                     data-phi-runtime-sidebar-kernel="true"
                     disabled={!sessionIsCurrent}
                     onClick={
@@ -514,6 +523,7 @@ function RuntimeSidebarSection({
               })
             ) : (
               <Box
+                data-phi-animated-row="true"
                 data-phi-runtime-sidebar-empty-kernels="true"
                 sx={{ px: 2, py: 2, color: 'text.secondary' }}
               >
@@ -529,6 +539,12 @@ function RuntimeSidebarSection({
 
 export function RuntimeSidebar(props: RuntimeSidebarProps): React.JSX.Element {
   useUiLanguage()
+  const listRef = useRef<HTMLDivElement | null>(null)
+  const listTrackRef = useRef<HTMLDivElement | null>(null)
+  useAnimatedList(listRef, {
+    contentRef: listTrackRef,
+    resetKey: props.projectCwd
+  })
   const groups = groupRuntimeStatuses({
     projectCwd: props.projectCwd,
     runtimeStatus: props.runtimeStatus,
@@ -548,35 +564,49 @@ export function RuntimeSidebar(props: RuntimeSidebarProps): React.JSX.Element {
           {runtimeUi.jupyter}
         </Typography>
       </Box>
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto' }}>
-        {groups.map((group, groupIndex) => (
-          <Box
-            key={group.key}
-            role="group"
-            aria-label={group.label}
-            data-phi-runtime-group-kind={group.kind}
-            data-phi-runtime-group-label={group.label}
-            sx={{ flexShrink: 0 }}
-          >
-            {group.entries.map((entry, entryIndex) => (
-              <Box key={entry.projectCwd}>
-                <RuntimeSidebarSection
-                  {...props}
-                  projectCwd={entry.projectCwd}
-                  runtimeStatus={entry.runtimeStatus}
-                  groupLabel={group.label}
-                  groupKind={group.kind}
-                  isLoading={entry.current ? props.isLoading : false}
-                  isCurrent={entry.current}
-                  onOpenStartLog={props.onOpenStartLog}
-                />
-                {entryIndex < group.entries.length - 1 || groupIndex < groups.length - 1 ? (
-                  <Divider data-phi-runtime-service-divider sx={{ mx: 1.5, my: 1.25 }} />
-                ) : null}
-              </Box>
-            ))}
-          </Box>
-        ))}
+      <Box
+        ref={listRef}
+        data-phi-animated-list="true"
+        style={ANIMATED_LIST_VIEWPORT_STYLE}
+        sx={{
+          position: 'relative',
+          flex: 1,
+          minHeight: 0,
+          overflowX: 'hidden',
+          overflowY: 'auto',
+          ...ANIMATED_LIST_VIEWPORT_SX
+        }}
+      >
+        <Box ref={listTrackRef}>
+          {groups.map((group, groupIndex) => (
+            <Box
+              key={group.key}
+              role="group"
+              aria-label={group.label}
+              data-phi-runtime-group-kind={group.kind}
+              data-phi-runtime-group-label={group.label}
+              sx={{ flexShrink: 0 }}
+            >
+              {group.entries.map((entry, entryIndex) => (
+                <Box key={entry.projectCwd}>
+                  <RuntimeSidebarSection
+                    {...props}
+                    projectCwd={entry.projectCwd}
+                    runtimeStatus={entry.runtimeStatus}
+                    groupLabel={group.label}
+                    groupKind={group.kind}
+                    isLoading={entry.current ? props.isLoading : false}
+                    isCurrent={entry.current}
+                    onOpenStartLog={props.onOpenStartLog}
+                  />
+                  {entryIndex < group.entries.length - 1 || groupIndex < groups.length - 1 ? (
+                    <Divider data-phi-runtime-service-divider sx={{ mx: 1.5, my: 1.25 }} />
+                  ) : null}
+                </Box>
+              ))}
+            </Box>
+          ))}
+        </Box>
       </Box>
     </Box>
   )

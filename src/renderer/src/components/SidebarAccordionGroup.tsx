@@ -1,8 +1,18 @@
 import { Accordion, AccordionDetails, AccordionSummary, Box, Typography } from '@mui/material'
-import type { ReactNode, Ref } from 'react'
+import { useForkRef } from '@mui/material/utils'
+import { useEffect, useRef, type ReactNode, type Ref } from 'react'
 import { PhiIcons } from '../icons'
+import { prefersReducedMotion } from '../lib/motionTokens'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../lib/useAnimatedList'
 
 const ExpandIcon = PhiIcons.action.expand
+const HEADER_POP_EASE = 'cubic-bezier(0.34, 1.4, 0.64, 1)'
+const HEADER_POP_DURATION_MS = 420
+const HEADER_POP_STAGGER_MS = 55
 
 // Fixed header height — several sidebars compute the expanded body's
 // max-height as "list height minus every header", so this must stay exact
@@ -36,6 +46,10 @@ export function SidebarAccordionGroup({
   titleExtras,
   expandedBodyMaxHeight,
   detailsRef,
+  animatedList = false,
+  animatedListResetKey,
+  animatedListDisabled = false,
+  animatedListGroupIndex = 0,
   children
 }: {
   expanded: boolean
@@ -49,8 +63,47 @@ export function SidebarAccordionGroup({
   /** When set, the expanded body caps at this height and scrolls itself. */
   expandedBodyMaxHeight?: number
   detailsRef?: Ref<HTMLDivElement>
+  /** Enables scroll-driven spring reveal & edge fades when the body scrolls itself. */
+  animatedList?: boolean
+  /** Changing this key replays the entrance stagger for the scrollable body. */
+  animatedListResetKey?: string | number
+  /** Pauses scroll-reveal updates while the parent sidebar is hidden. */
+  animatedListDisabled?: boolean
+  /** Group order used to stagger accordion headers when bodies scroll independently. */
+  animatedListGroupIndex?: number
   children: ReactNode
 }): React.JSX.Element {
+  const summaryRef = useRef<HTMLDivElement | null>(null)
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null)
+  const contentTrackRef = useRef<HTMLDivElement | null>(null)
+  const selfScrollAnimated = animatedList && expandedBodyMaxHeight !== undefined
+  const setMergedDetailsRef = useForkRef(scrollViewportRef, detailsRef)
+
+  useAnimatedList(scrollViewportRef, {
+    contentRef: contentTrackRef,
+    resetKey: `${expanded ? 'open' : 'closed'}:${animatedListResetKey ?? ''}`,
+    enabled: selfScrollAnimated && expanded && !animatedListDisabled
+  })
+
+  useEffect(() => {
+    if (!selfScrollAnimated || animatedListDisabled || prefersReducedMotion()) return undefined
+    const summaryEl = summaryRef.current
+    if (!summaryEl || typeof summaryEl.animate !== 'function') return undefined
+    const animation = summaryEl.animate(
+      [
+        { opacity: 0, transform: 'translate3d(0, 14px, 0) scale(0.92)' },
+        { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1)' }
+      ],
+      {
+        duration: HEADER_POP_DURATION_MS,
+        delay: Math.min(animatedListGroupIndex, 8) * HEADER_POP_STAGGER_MS,
+        easing: HEADER_POP_EASE,
+        fill: 'backwards'
+      }
+    )
+    return () => animation.cancel()
+  }, [animatedListDisabled, animatedListGroupIndex, animatedListResetKey, selfScrollAnimated])
+
   return (
     <Accordion
       expanded={expanded}
@@ -69,6 +122,8 @@ export function SidebarAccordionGroup({
       }}
     >
       <AccordionSummary
+        ref={summaryRef}
+        data-phi-animated-row={!selfScrollAnimated ? 'true' : undefined}
         expandIcon={<ExpandIcon fontSize="small" />}
         sx={{
           height: SIDEBAR_GROUP_HEADER_HEIGHT,
@@ -109,16 +164,20 @@ export function SidebarAccordionGroup({
         </Typography>
       </AccordionSummary>
       <AccordionDetails
-        ref={detailsRef}
+        ref={setMergedDetailsRef}
+        data-phi-animated-list={selfScrollAnimated ? 'true' : undefined}
+        style={selfScrollAnimated ? ANIMATED_LIST_VIEWPORT_STYLE : undefined}
         sx={{
+          position: 'relative',
           p: 0,
           WebkitAppRegion: 'no-drag',
+          ...(selfScrollAnimated ? ANIMATED_LIST_VIEWPORT_SX : undefined),
           ...(expanded && expandedBodyMaxHeight !== undefined
             ? { maxHeight: expandedBodyMaxHeight, overflowY: 'auto' }
             : {})
         }}
       >
-        {children}
+        {selfScrollAnimated ? <Box ref={contentTrackRef}>{children}</Box> : children}
       </AccordionDetails>
     </Accordion>
   )

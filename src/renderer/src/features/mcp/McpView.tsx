@@ -7,10 +7,16 @@ import {
   useEffect,
   useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type MouseEvent,
   type ReactNode
 } from 'react'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../../lib/useAnimatedList'
 import { Box, Chip, List, Tooltip, Typography } from '@mui/material'
 import type { McpServerSummary } from '../../types'
 import { mcpConnectorCategories } from '../../../../shared/mcpConnectorCatalog'
@@ -247,6 +253,13 @@ export function McpSidebar({
       : expandedCategory === '' && !normalizedQuery
         ? null
         : (groups[0]?.category ?? null)
+  const listRef = useRef<HTMLUListElement | null>(null)
+  const listTrackRef = useRef<HTMLDivElement | null>(null)
+  useAnimatedList(listRef, {
+    contentRef: listTrackRef,
+    resetKey: visible ? 'open' : 'hidden',
+    enabled: visible
+  })
 
   return (
     <CatalogSidebar
@@ -265,96 +278,108 @@ export function McpSidebar({
       }
     >
       <List
+        ref={listRef}
+        data-phi-animated-list="true"
+        style={ANIMATED_LIST_VIEWPORT_STYLE}
         disablePadding
         sx={{
+          position: 'relative',
+          overflowX: 'hidden',
           overflowY: 'auto',
+          ...ANIMATED_LIST_VIEWPORT_SX,
           flex: 1,
           minHeight: 0,
           py: 1,
           WebkitAppRegion: 'no-drag'
         }}
       >
-        {groups.length === 0 ? (
-          <Box sx={{ px: 1.5, py: 2 }}>
-            <Typography variant="body2" color="text.secondary">
-              {normalizedQuery ? connectorCopy.noConfiguredMatches : connectorCopy.noConfigured}
-            </Typography>
-          </Box>
-        ) : (
-          groups.map((group) => (
-            <SidebarAccordionGroup
-              key={resourceCategoryLabel(group.category)}
-              expanded={visibleCategory === group.category}
-              onExpandedChange={(isExpanded) =>
-                setExpandedCategory(isExpanded ? group.category : '')
-              }
-              title={
-                <Box
-                  component="span"
-                  aria-label={`${resourceCategoryLabel(group.category)} · ${group.entries.length}`}
-                >
-                  {resourceCategoryLabel(group.category)}
-                </Box>
-              }
-              count={group.entries.length}
-            >
-              {group.entries.map((server) => {
-                const label = server.title ?? server.name
-                const active = server.enabled !== false
-                const isSelected = selectedServer?.id === server.id
-                return (
-                  <CatalogResourceRow
-                    key={server.id}
-                    id={server.id}
-                    resource="connectors"
-                    label={label}
-                    enabled={active}
-                    selected={isSelected}
-                    onSelect={() => {
-                      setExpandedCategory(group.category)
-                      onSelectServer(server)
-                    }}
-                    onEnabledChange={
-                      isRemoteProjectMcpServer(server)
-                        ? undefined
-                        : (enabled) => setConnectorEnabled(server, enabled)
-                    }
-                    icon={<ConnectorIcon icon={server.icon} size={32} />}
+        <Box ref={listTrackRef}>
+          {groups.length === 0 ? (
+            <Box sx={{ px: 1.5, py: 2 }}>
+              <Typography variant="body2" color="text.secondary">
+                {normalizedQuery ? connectorCopy.noConfiguredMatches : connectorCopy.noConfigured}
+              </Typography>
+            </Box>
+          ) : (
+            groups.map((group) => (
+              <SidebarAccordionGroup
+                key={resourceCategoryLabel(group.category)}
+                expanded={visibleCategory === group.category}
+                onExpandedChange={(isExpanded) =>
+                  setExpandedCategory(isExpanded ? group.category : '')
+                }
+                title={
+                  <Box
+                    component="span"
+                    aria-label={`${resourceCategoryLabel(group.category)} · ${group.entries.length}`}
                   >
-                    <Tooltip
-                      title={connectorCopy.configuredTooltip(label, active)}
-                      enterDelay={450}
+                    {resourceCategoryLabel(group.category)}
+                  </Box>
+                }
+                count={group.entries.length}
+              >
+                {group.entries.map((server) => {
+                  const label = server.title ?? server.name
+                  const active = server.enabled !== false
+                  const isSelected = selectedServer?.id === server.id
+                  return (
+                    <CatalogResourceRow
+                      key={server.id}
+                      id={server.id}
+                      resource="connectors"
+                      label={label}
+                      enabled={active}
+                      selected={isSelected}
+                      onSelect={() => {
+                        setExpandedCategory(group.category)
+                        onSelectServer(server)
+                      }}
+                      onEnabledChange={
+                        isRemoteProjectMcpServer(server)
+                          ? undefined
+                          : (enabled) => setConnectorEnabled(server, enabled)
+                      }
+                      icon={<ConnectorIcon icon={server.icon} size={32} />}
                     >
-                      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
-                        <Typography
-                          component="span"
-                          noWrap
-                          sx={{
-                            display: 'block',
-                            minWidth: 0,
-                            flex: 1,
-                            fontSize: '0.875rem',
-                            fontWeight: isSelected ? 600 : 500,
-                            color: isSelected
-                              ? 'primary.main'
-                              : active
-                                ? 'text.primary'
-                                : 'text.secondary'
-                          }}
-                        >
-                          {label}
-                        </Typography>
-                        {server.userStdio ? (
-                          <Chip size="small" variant="outlined" label={connectorCopy.customLocal} />
-                        ) : null}
-                      </Box>
-                    </Tooltip>
-                  </CatalogResourceRow>
-                )
-              })}
-            </SidebarAccordionGroup>
-          ))
-        )}
+                      <Tooltip
+                        title={connectorCopy.configuredTooltip(label, active)}
+                        enterDelay={450}
+                      >
+                        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
+                          <Typography
+                            component="span"
+                            noWrap
+                            sx={{
+                              display: 'block',
+                              minWidth: 0,
+                              flex: 1,
+                              fontSize: '0.875rem',
+                              fontWeight: isSelected ? 600 : 500,
+                              color: isSelected
+                                ? 'primary.main'
+                                : active
+                                  ? 'text.primary'
+                                  : 'text.secondary'
+                            }}
+                          >
+                            {label}
+                          </Typography>
+                          {server.userStdio ? (
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              label={connectorCopy.customLocal}
+                            />
+                          ) : null}
+                        </Box>
+                      </Tooltip>
+                    </CatalogResourceRow>
+                  )
+                })}
+              </SidebarAccordionGroup>
+            ))
+          )}
+        </Box>
       </List>
       {visible && onRefreshServers && (
         <McpConnectorCatalogDialog

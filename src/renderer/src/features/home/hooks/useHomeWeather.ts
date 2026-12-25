@@ -9,9 +9,7 @@ import type {
 } from '../../../../../shared/homeWeatherTypes'
 import { computeHomeCelestialState, type HomeCelestialState } from '../lib/homeCelestial'
 import {
-  readDismissedMismatchKey,
   readStoredWeatherLocationPreference,
-  writeDismissedMismatchKey,
   writeStoredWeatherLocationPreference
 } from '../lib/homeWeatherLocationStorage'
 
@@ -45,9 +43,6 @@ let visibilityListenerAttached = false
 const locationPrefListeners = new Set<() => void>()
 let currentLocationPreference: HomeWeatherLocationPreference | null = null
 
-const dismissedMismatchListeners = new Set<() => void>()
-let currentDismissedMismatchKey: string | null | undefined = undefined
-
 /** Single-entry shared cache so all Home leaf consumers reuse 1 celestial computation per minute. */
 let cachedCelestialKey = ''
 let cachedCelestialValue: HomeCelestialState | null = null
@@ -67,24 +62,6 @@ function getActiveLocationPreference(): HomeWeatherLocationPreference {
 function emitLocationPreferenceChange(next: HomeWeatherLocationPreference): void {
   currentLocationPreference = next
   for (const listener of locationPrefListeners) listener()
-}
-
-function getDismissedMismatchSnapshot(): string | null {
-  if (currentDismissedMismatchKey === undefined) {
-    currentDismissedMismatchKey = readDismissedMismatchKey()
-  }
-  return currentDismissedMismatchKey
-}
-
-function emitDismissedMismatchChange(next: string | null): void {
-  if (currentDismissedMismatchKey === next) return
-  currentDismissedMismatchKey = next
-  for (const listener of dismissedMismatchListeners) listener()
-}
-
-export function dismissHomeWeatherMismatchKey(key: string | null): void {
-  writeDismissedMismatchKey(key)
-  emitDismissedMismatchChange(key)
 }
 
 function readCachedWeather(nowMs = Date.now()): HomeWeatherSnapshot | null {
@@ -154,7 +131,6 @@ export function setHomeWeatherLocationPreference(
   preference: HomeWeatherLocationPreference
 ): Promise<HomeWeatherSnapshot | null> {
   writeStoredWeatherLocationPreference(preference)
-  dismissHomeWeatherMismatchKey(null)
   emitLocationPreferenceChange(preference)
   cachedWeatherEntry = null
   return fetchHomeWeatherOnce(true)
@@ -319,13 +295,6 @@ function subscribeLocationPreference(listener: () => void): () => void {
   }
 }
 
-function subscribeDismissedMismatch(listener: () => void): () => void {
-  dismissedMismatchListeners.add(listener)
-  return () => {
-    dismissedMismatchListeners.delete(listener)
-  }
-}
-
 function getWeatherSnapshot(): HomeWeatherSnapshot | null {
   return readCachedWeather() ?? currentWeatherSnapshot
 }
@@ -400,10 +369,6 @@ export function useHomeWeatherLocationPreference(): HomeWeatherLocationPreferenc
     getActiveLocationPreference,
     getActiveLocationPreference
   )
-}
-
-export function useHomeWeatherDismissedMismatchKey(): string | null {
-  return useSyncExternalStore(subscribeDismissedMismatch, getDismissedMismatchSnapshot, () => null)
 }
 
 const noopSubscribe = (): (() => void) => () => undefined

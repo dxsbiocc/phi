@@ -1,12 +1,16 @@
 import type { BackgroundAgentJob } from '../../../../shared/backgroundJobTypes'
 import { jobsCopy } from './lib/jobsCopy'
 import { OverlayScroll } from '../../components/OverlayScroll'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../../lib/useAnimatedList'
 import { useUiLanguage } from '../../lib/i18n'
 import { formatUserFacingError } from '../../lib/userFacingError'
-import { AnimatedList, AnimatedListItem } from './components/AnimatedList'
 import { Box, Tooltip, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
-import { memo, useEffect, useMemo, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import { PhiIcons } from '../../icons'
 import { workspacePanelText } from '../../layout'
@@ -297,6 +301,8 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
   const [expandedOverrides, setExpandedOverrides] = useState<
     Partial<Record<BackgroundJobCategoryId, { expanded: boolean; defaultAtOverride: boolean }>>
   >({})
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null)
+  const scrollContentRef = useRef<HTMLDivElement | null>(null)
   const all = useMemo(() => [...jobs.active, ...jobs.recent], [jobs.active, jobs.recent])
   const display = useMemo<BackgroundJobDisplayItem[]>(
     () =>
@@ -318,6 +324,11 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
   )
 
   const selected = resolveSelectedBackgroundJob(selectedKey, all, data.notebookAiJobs)
+  useAnimatedList(scrollViewportRef, {
+    contentRef: scrollContentRef,
+    resetKey: selected ? 'detail' : 'list',
+    enabled: visible && !selected
+  })
 
   useEffect(() => {
     if (!requestedConnectorJobId || !loaded) return
@@ -446,8 +457,8 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
     }
   }
 
-  const renderRow = (item: UnifiedBackgroundJob, index: number): React.JSX.Element => (
-    <AnimatedListItem key={item.key} enterDelayMs={Math.min(index, 4) * 65}>
+  const renderRow = (item: UnifiedBackgroundJob): React.JSX.Element => (
+    <Box key={item.key} data-phi-animated-row="true">
       <BackgroundJobRow
         item={item}
         busy={busyKeys.has(item.key)}
@@ -456,22 +467,22 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
         onStop={stopJob}
         {...(canRetry(item) ? { onRetry: retryJob } : {})}
       />
-    </AnimatedListItem>
+    </Box>
   )
 
-  const renderDisplayRow = (
-    entry: BackgroundJobDisplayItem,
-    index: number
-  ): React.JSX.Element | null => (entry.kind === 'job' ? renderRow(entry.job, index) : null)
+  const renderDisplayRow = (entry: BackgroundJobDisplayItem): React.JSX.Element | null =>
+    entry.kind === 'job' ? renderRow(entry.job) : null
 
   const appUpdateRow = (
-    <AppUpdateJobRow
-      downloadState={appUpdateDownloadState}
-      onOpenDetails={requestOpenAppUpdateDialog}
-      onCancel={() => void cancelAppUpdateDownload()}
-      onInstall={() => void installAppUpdate()}
-      onRetry={() => void retryAppUpdateDownload()}
-    />
+    <Box data-phi-animated-row="true">
+      <AppUpdateJobRow
+        downloadState={appUpdateDownloadState}
+        onOpenDetails={requestOpenAppUpdateDialog}
+        onCancel={() => void cancelAppUpdateDownload()}
+        onInstall={() => void installAppUpdate()}
+        onRetry={() => void retryAppUpdateDownload()}
+      />
+    </Box>
   )
 
   return (
@@ -515,8 +526,11 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
       ) : (
         <OverlayScroll
           data-phi-background-jobs-groups="true"
+          data-phi-animated-list="true"
+          viewportRef={scrollViewportRef}
+          viewportStyle={ANIMATED_LIST_VIEWPORT_STYLE}
           sx={{ flex: 1 }}
-          contentSx={{ pt: 1, pb: 1 }}
+          contentSx={{ pt: 1, pb: 1, ...ANIMATED_LIST_VIEWPORT_SX }}
         >
           <PinnedAppUpdateSlot
             loaded={loaded}
@@ -543,7 +557,10 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
             </Typography>
           )}
           {loaded && sections.length > 0 && (
-            <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+            <Box
+              ref={scrollContentRef}
+              sx={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}
+            >
               {sections.map((section, index) => {
                 const override = expandedOverrides[section.id]
                 // Ignore stale manual overrides once a category transitions from idle
@@ -590,11 +607,7 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
                     }
                   >
                     {section.includeAppUpdate && appUpdateRow}
-                    {section.items.length > 0 && (
-                      <AnimatedList animateInitial={false}>
-                        {section.items.map(renderDisplayRow)}
-                      </AnimatedList>
-                    )}
+                    {section.items.length > 0 && section.items.map(renderDisplayRow)}
                   </BackgroundJobGroup>
                 )
               })}

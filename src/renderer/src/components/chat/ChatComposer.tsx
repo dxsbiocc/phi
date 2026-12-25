@@ -1,9 +1,11 @@
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Divider, IconButton, Paper } from '@mui/material'
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -21,6 +23,7 @@ import {
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
 import type {
   DirectoryListing,
+  FileTreeEntry,
   ModelOption,
   PromptAgentSummary,
   SkillSummary,
@@ -32,16 +35,22 @@ import { PromptBarSparkles } from './PromptBarSparkles'
 import { ModelSelectorControl } from './ChatComposerControls'
 import { resolveThinkingSelection } from './composerThinkingLevel'
 import { FileReferenceCards } from './FileReferenceCards'
+import { SCROLL_UNROLL_TIMEOUT, ScrollUnrollUpTransition } from '../ScrollUnrollTransition'
 import { InputAddControl, InputAddPanel } from './InputAddMenu'
-import { InputFileReferenceMenu } from './InputFileReferenceMenu'
-import { InputInvocationReferenceMenu } from './InputInvocationReferenceMenu'
+import { InputFileReferenceMenu, type InputFileReferenceMenuState } from './InputFileReferenceMenu'
+import {
+  InputInvocationReferenceMenu,
+  type InputInvocationReferenceCandidate,
+  type InputInvocationReferenceMenuState
+} from './InputInvocationReferenceMenu'
 import { useComposerInteractions, type ComposerFileDropCallback } from './useComposerInteractions'
 import {
   COMPOSER_ICON_SIZE,
   COMPOSER_STOP_MARK_SIZE,
   COMPACT_COMPOSER_CONTROL_SIZE,
   REGULAR_COMPOSER_ACTION_SIZE,
-  composerSurfaceSx
+  composerSurfaceSx,
+  resolveAutoCompactComposerWidth
 } from './composerControlStyles'
 
 function useComposerAddMenu(
@@ -96,7 +105,9 @@ function useComposerAddMenu(
   return { open: open && !disabled, panelId, panelRef, buttonRef, toggle, close }
 }
 
-function ComposerSubmitButton({
+const MemoizedModelSelectorControl = memo(ModelSelectorControl)
+
+const ComposerSubmitButton = memo(function ComposerSubmitButton({
   showStop,
   compact,
   sendDisabled,
@@ -161,7 +172,139 @@ function ComposerSubmitButton({
       )}
     </IconButton>
   )
-}
+})
+
+const ComposerOverlayMenus = memo(function ComposerOverlayMenus({
+  activeFileMenuState,
+  fileHighlightedIndex,
+  onFileHighlight,
+  onFileSelect,
+  activeInvocationMenuState,
+  invocationHighlightedIndex,
+  onInvocationHighlight,
+  onInvocationSelect,
+  addMenuOpen,
+  addPanelId,
+  addPanelRef,
+  skills,
+  promptAgents,
+  resources,
+  cwd,
+  onPickFiles,
+  onTriggerFileMention,
+  onInsertReference,
+  onTrustChanged,
+  onCloseAddMenu
+}: {
+  activeFileMenuState: InputFileReferenceMenuState | null
+  fileHighlightedIndex: number
+  onFileHighlight: (index: number) => void
+  onFileSelect: (entry: FileTreeEntry) => void
+  activeInvocationMenuState: InputInvocationReferenceMenuState | null
+  invocationHighlightedIndex: number
+  onInvocationHighlight: (index: number) => void
+  onInvocationSelect: (candidate: InputInvocationReferenceCandidate) => void
+  addMenuOpen: boolean
+  addPanelId: string
+  addPanelRef: RefObject<HTMLDivElement | null>
+  skills: SkillSummary[]
+  promptAgents: PromptAgentSummary[]
+  resources: readonly ChatResourceMention[]
+  cwd: string
+  onPickFiles?: () => Promise<string[]>
+  onTriggerFileMention?: () => void
+  onInsertReference: (reference: string) => void
+  onTrustChanged?: () => Promise<void>
+  onCloseAddMenu: () => void
+}): React.JSX.Element {
+  const [retainedFileMenuState, setRetainedFileMenuState] = useState(activeFileMenuState)
+  if (activeFileMenuState && activeFileMenuState !== retainedFileMenuState) {
+    setRetainedFileMenuState(activeFileMenuState)
+  }
+  const [retainedInvocationMenuState, setRetainedInvocationMenuState] =
+    useState(activeInvocationMenuState)
+  if (activeInvocationMenuState && activeInvocationMenuState !== retainedInvocationMenuState) {
+    setRetainedInvocationMenuState(activeInvocationMenuState)
+  }
+  const renderedFileMenuState = activeFileMenuState ?? retainedFileMenuState
+  const renderedInvocationMenuState = activeInvocationMenuState ?? retainedInvocationMenuState
+
+  return (
+    <Box
+      data-phi-composer-overlay="true"
+      sx={{
+        position: 'absolute',
+        left: 0,
+        right: 0,
+        bottom: '100%',
+        zIndex: (theme) => theme.zIndex.modal - 1,
+        pointerEvents: 'none',
+        '& > *': { pointerEvents: 'auto' }
+      }}
+    >
+      <ScrollUnrollUpTransition
+        in={Boolean(activeFileMenuState)}
+        timeout={SCROLL_UNROLL_TIMEOUT}
+        mountOnEnter
+        unmountOnExit
+        onExited={() => setRetainedFileMenuState(null)}
+      >
+        <Box sx={{ width: '100%' }}>
+          {renderedFileMenuState ? (
+            <InputFileReferenceMenu
+              state={renderedFileMenuState}
+              highlightedIndex={fileHighlightedIndex}
+              onHighlight={onFileHighlight}
+              onSelect={onFileSelect}
+            />
+          ) : null}
+        </Box>
+      </ScrollUnrollUpTransition>
+      <ScrollUnrollUpTransition
+        in={Boolean(activeInvocationMenuState)}
+        timeout={SCROLL_UNROLL_TIMEOUT}
+        mountOnEnter
+        unmountOnExit
+        onExited={() => setRetainedInvocationMenuState(null)}
+      >
+        <Box sx={{ width: '100%' }}>
+          {renderedInvocationMenuState ? (
+            <InputInvocationReferenceMenu
+              state={renderedInvocationMenuState}
+              cwd={cwd}
+              highlightedIndex={invocationHighlightedIndex}
+              onHighlight={onInvocationHighlight}
+              onSelect={onInvocationSelect}
+              onTrustChanged={onTrustChanged}
+            />
+          ) : null}
+        </Box>
+      </ScrollUnrollUpTransition>
+      <ScrollUnrollUpTransition
+        in={addMenuOpen}
+        timeout={SCROLL_UNROLL_TIMEOUT}
+        mountOnEnter
+        unmountOnExit
+      >
+        <Box sx={{ width: '100%' }}>
+          <InputAddPanel
+            panelId={addPanelId}
+            panelRef={addPanelRef}
+            skills={skills}
+            promptAgents={promptAgents}
+            resources={resources}
+            cwd={cwd}
+            onPickFiles={onPickFiles}
+            onTriggerFileMention={onTriggerFileMention}
+            onInsertReference={onInsertReference}
+            onTrustChanged={onTrustChanged}
+            onClose={onCloseAddMenu}
+          />
+        </Box>
+      </ScrollUnrollUpTransition>
+    </Box>
+  )
+})
 
 export type ChatComposerProps = {
   inputRef: RefObject<ComposerTextEditorHandle | null>
@@ -172,6 +315,7 @@ export type ChatComposerProps = {
   onRemoveImage?: (index: number) => void
   resources?: readonly ChatResourceMention[]
   placeholder: string
+  compactPlaceholder?: string
   placeholderKind?: string
   ariaLabel: string
   editorDisabled?: boolean
@@ -223,6 +367,7 @@ export function ChatComposer({
   onRemoveImage,
   resources = [],
   placeholder,
+  compactPlaceholder,
   placeholderKind,
   ariaLabel,
   editorDisabled = false,
@@ -265,6 +410,36 @@ export function ChatComposer({
   stopTitle = ''
 }: ChatComposerProps): React.JSX.Element {
   useUiLanguage()
+  const hasAccessory = Boolean(accessory)
+  const paperRef = useRef<HTMLDivElement | null>(null)
+  const [autoCompact, setAutoCompact] = useState(false)
+  useLayoutEffect(() => {
+    if (compact) return undefined
+    const paper = paperRef.current
+    if (!paper) return undefined
+    const syncWidth = (width: number): void => {
+      if (width > 0) {
+        setAutoCompact((prev) => resolveAutoCompactComposerWidth(width, prev, hasAccessory))
+      }
+    }
+    syncWidth(paper.offsetWidth)
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      const borderWidth = entry.borderBoxSize?.[0]?.inlineSize
+      const measuredWidth =
+        typeof borderWidth === 'number' && borderWidth > 0
+          ? borderWidth
+          : paper.offsetWidth || entry.contentRect.width
+      syncWidth(measuredWidth)
+    })
+    observer.observe(paper)
+    return () => observer.disconnect()
+  }, [compact, hasAccessory])
+  const effectiveCompact = compact || autoCompact
+  const effectivePlaceholder =
+    effectiveCompact && compactPlaceholder ? compactPlaceholder : placeholder
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const thinkingCommitRef = useRef(0)
   const [previewThinkingLevel, setPreviewThinkingLevel] = useState<{
@@ -287,14 +462,27 @@ export function ChatComposer({
     !noModelsConfigured &&
     !effortSelection.modelDisabled &&
     effortSelection.currentIndex === effortSelection.maxIndex
-  const commitThinkingLevel = async (level: ThinkingLevel): Promise<void> => {
-    const request = ++thinkingCommitRef.current
-    try {
-      await onSelectThinkingLevel(level)
-    } finally {
-      if (request === thinkingCommitRef.current) setPreviewThinkingLevel(null)
-    }
-  }
+  const commitThinkingLevel = useCallback(
+    async (level: ThinkingLevel): Promise<void> => {
+      const request = ++thinkingCommitRef.current
+      try {
+        await onSelectThinkingLevel(level)
+      } finally {
+        if (request === thinkingCommitRef.current) setPreviewThinkingLevel(null)
+      }
+    },
+    [onSelectThinkingLevel]
+  )
+  const handlePreviewThinkingLevel = useCallback(
+    (level: ThinkingLevel): void => {
+      setPreviewThinkingLevel((prev) =>
+        prev?.level === level && prev.baseLevel === thinkingLevel && prev.modelKey === modelKey
+          ? prev
+          : { level, baseLevel: thinkingLevel, modelKey }
+      )
+    },
+    [modelKey, thinkingLevel]
+  )
   const addMenu = useComposerAddMenu(surfaceRef, editorDisabled, onOpenAddMenu)
   const {
     pasteError,
@@ -332,56 +520,49 @@ export function ChatComposer({
     onKeyDown: handleKeyDownWithImageGuard
   })
 
+  const triggerFileMention = useCallback((): void => {
+    const editor = inputRef.current
+    if (!editor) return
+    const start = editor.selectionStart
+    const end = editor.selectionEnd
+    const needsSpace = start > 0 && !/\s/.test(editor.value[start - 1] ?? '')
+    const insert = needsSpace ? ' @' : '@'
+    editor.replaceRange(start, end, insert)
+    const cursor = start + insert.length
+    editor.setSelectionRange(cursor, cursor)
+    editor.focus({ preventScroll: true })
+  }, [inputRef])
+
+  const activeFileMenuState = !editorDisabled ? interactions.fileReferenceMenu.menuState : null
+  const activeInvocationMenuState =
+    !editorDisabled && !activeFileMenuState ? interactions.invocationReferenceMenu.menuState : null
+
   return (
-    <Box ref={surfaceRef} sx={{ display: 'contents' }}>
-      {!editorDisabled && interactions.fileReferenceMenu.menuState ? (
-        <InputFileReferenceMenu
-          state={interactions.fileReferenceMenu.menuState}
-          highlightedIndex={interactions.fileReferenceMenu.highlightedIndex}
-          onHighlight={interactions.fileReferenceMenu.onHighlight}
-          onSelect={interactions.fileReferenceMenu.onSelect}
-        />
-      ) : !editorDisabled && interactions.invocationReferenceMenu.menuState ? (
-        <InputInvocationReferenceMenu
-          state={interactions.invocationReferenceMenu.menuState}
-          cwd={cwd}
-          highlightedIndex={interactions.invocationReferenceMenu.highlightedIndex}
-          onHighlight={interactions.invocationReferenceMenu.onHighlight}
-          onSelect={interactions.invocationReferenceMenu.onSelect}
-          onTrustChanged={onRefreshPromptAgents}
-        />
-      ) : null}
-      {addMenu.open && !editorDisabled ? (
-        <InputAddPanel
-          panelId={addMenu.panelId}
-          panelRef={addMenu.panelRef}
-          skills={skills}
-          promptAgents={promptAgents}
-          resources={resources}
-          cwd={cwd}
-          onPickFiles={onPickFiles}
-          onTriggerFileMention={
-            !onPickFiles && onListInputDirectory
-              ? () => {
-                  const editor = inputRef.current
-                  if (!editor) return
-                  const start = editor.selectionStart
-                  const end = editor.selectionEnd
-                  const needsSpace = start > 0 && !/\s/.test(editor.value[start - 1] ?? '')
-                  const insert = needsSpace ? ' @' : '@'
-                  editor.replaceRange(start, end, insert)
-                  const cursor = start + insert.length
-                  editor.setSelectionRange(cursor, cursor)
-                  editor.focus({ preventScroll: true })
-                }
-              : undefined
-          }
-          onInsertReference={interactions.insertReference}
-          onTrustChanged={onRefreshPromptAgents}
-          onClose={addMenu.close}
-        />
-      ) : null}
+    <Box ref={surfaceRef} sx={{ position: 'relative', width: '100%' }}>
+      <ComposerOverlayMenus
+        activeFileMenuState={activeFileMenuState}
+        fileHighlightedIndex={interactions.fileReferenceMenu.highlightedIndex}
+        onFileHighlight={interactions.fileReferenceMenu.onHighlight}
+        onFileSelect={interactions.fileReferenceMenu.onSelect}
+        activeInvocationMenuState={activeInvocationMenuState}
+        invocationHighlightedIndex={interactions.invocationReferenceMenu.highlightedIndex}
+        onInvocationHighlight={interactions.invocationReferenceMenu.onHighlight}
+        onInvocationSelect={interactions.invocationReferenceMenu.onSelect}
+        addMenuOpen={addMenu.open && !editorDisabled}
+        addPanelId={addMenu.panelId}
+        addPanelRef={addMenu.panelRef}
+        skills={skills}
+        promptAgents={promptAgents}
+        resources={resources}
+        cwd={cwd}
+        onPickFiles={onPickFiles}
+        onTriggerFileMention={!onPickFiles && onListInputDirectory ? triggerFileMention : undefined}
+        onInsertReference={interactions.insertReference}
+        onTrustChanged={onRefreshPromptAgents}
+        onCloseAddMenu={addMenu.close}
+      />
       <Paper
+        ref={paperRef}
         variant="outlined"
         onMouseDownCapture={editorDisabled ? undefined : interactions.focusInputFromComposerSurface}
         onDragEnter={allowFileDrop ? interactions.dragHandlers.onDragEnter : undefined}
@@ -393,7 +574,7 @@ export function ChatComposer({
         data-phi-highest-effort={highestEffort ? 'true' : undefined}
         data-phi-file-drop-target={allowFileDrop ? 'chat-composer' : undefined}
         sx={composerSurfaceSx({
-          compact,
+          compact: effectiveCompact,
           dragActive: allowFileDrop && interactions.isDragActive,
           highestEffort,
           disabled: editorDisabled
@@ -405,7 +586,7 @@ export function ChatComposer({
             data-phi-composer-header="true"
             data-phi-composer-surface-ignore="true"
             sx={{
-              mx: compact ? -1.25 : -2,
+              mx: effectiveCompact ? -1.25 : -2,
               mt: -1.5,
               mb: 1.25
             }}
@@ -436,7 +617,7 @@ export function ChatComposer({
             disabled={editorDisabled}
             ariaLabel={ariaLabel}
             onOpenWebUrl={onOpenWebUrl}
-            placeholder={placeholder}
+            placeholder={effectivePlaceholder}
             placeholderKind={placeholderKind}
             onChange={interactions.handleEditorChange}
             onCursorChange={interactions.handleCursorChange}
@@ -446,11 +627,11 @@ export function ChatComposer({
         <Box
           sx={{
             display: 'flex',
-            flexWrap: 'wrap',
+            flexWrap: 'nowrap',
             alignItems: 'center',
             justifyContent: 'space-between',
-            columnGap: 1,
-            rowGap: 0.5,
+            columnGap: effectiveCompact ? 0.5 : 1,
+            minWidth: 0,
             mt: 1
           }}
         >
@@ -466,46 +647,46 @@ export function ChatComposer({
               mode={permissionMode}
               disabled={disablePermissionModeSelect}
               onSelectMode={onSelectPermissionMode}
-              compact={compact}
+              compact={effectiveCompact}
             />
             <Divider
               orientation="vertical"
               flexItem
-              sx={{ my: 0.75, mx: compact ? 0.125 : 0.25, borderColor: 'divider' }}
+              sx={{ my: 0.75, mx: effectiveCompact ? 0.125 : 0.25, borderColor: 'divider' }}
             />
             <WorkModeSelector
               mode={workMode}
               disabled={disableWorkModeSelect}
               onSelectMode={onSelectWorkMode}
-              compact={compact}
+              compact={effectiveCompact}
             />
           </Box>
           <Box
             sx={{
               display: 'flex',
               alignItems: 'center',
-              gap: compact ? 0.25 : 1,
+              gap: effectiveCompact ? 0.25 : 1,
               minWidth: 0,
+              flexShrink: 1,
+              overflow: 'hidden',
               ml: 'auto'
             }}
           >
-            <ModelSelectorControl
+            <MemoizedModelSelectorControl
               models={models}
               selectedModel={effectiveModel}
               onSelectModel={onSelectModel}
               disabled={disableModelControls}
-              compact={compact}
+              compact={effectiveCompact}
               thinkingLevel={thinkingLevel}
               supportedThinkingLevels={effectiveModel?.thinkingLevels ?? null}
               onSelectThinkingLevel={commitThinkingLevel}
-              onPreviewThinkingLevel={(level) =>
-                setPreviewThinkingLevel({ level, baseLevel: thinkingLevel, modelKey })
-              }
+              onPreviewThinkingLevel={handlePreviewThinkingLevel}
             />
             {accessory}
             <ComposerSubmitButton
               showStop={showStop}
-              compact={compact}
+              compact={effectiveCompact}
               sendDisabled={sendDisabled || isReadingPastedImage}
               sendLabel={sendLabel}
               stopLabel={stopLabel}

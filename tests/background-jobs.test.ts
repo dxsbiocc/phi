@@ -1161,7 +1161,7 @@ test('agent task sanitization strips host execution context and internal phi tag
   assert.match(wrapMarkup, /MultiQC/)
 })
 
-test('categorizeBackgroundJobs groups by task type, sorts running -> error -> completed, and sets default expansion', () => {
+test('categorizeBackgroundJobs groups by task type, sorts newest first by timestamp, and sets default expansion', () => {
   const runningAgent: BackgroundAgentJob = {
     ...agent,
     agentSessionId: 'rt-1',
@@ -1232,10 +1232,10 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   assert.equal(subagents.errorCount, 1)
   assert.equal(subagents.completedCount, 1)
   assert.equal(subagents.defaultExpanded, true)
-  // Running first, then error, then completed despite newer timestamps
+  // Strictly sorted by timestamp descending (newest first), regardless of status
   assert.deepEqual(
     subagents.items.map((item) => item.key),
-    ['agent:rt-1:agent-run-1', 'agent:rt-1:agent-run-2', 'agent:rt-1:agent-run-3']
+    ['agent:rt-1:agent-run-3', 'agent:rt-1:agent-run-2', 'agent:rt-1:agent-run-1']
   )
 
   // Purely completed workflows group defaults to collapsed
@@ -1268,9 +1268,9 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   assert.equal(backgroundJobCategoryTitle('system'), '系统与环境')
 
   // Distinct visual state attributes render on BackgroundJobRow
-  const runningHtml = render(
+  const completedHtml = render(
     createElement(BackgroundJobRow, {
-      item: subagents.items[0].kind === 'job' ? subagents.items[0].job : jobs.active[0],
+      item: subagents.items[0].kind === 'job' ? subagents.items[0].job : jobs.recent[0],
       busy: false,
       onOpen: () => undefined,
       onStop: () => undefined
@@ -1278,15 +1278,15 @@ test('categorizeBackgroundJobs groups by task type, sorts running -> error -> co
   )
   const failedHtml = render(
     createElement(BackgroundJobRow, {
-      item: subagents.items[1].kind === 'job' ? subagents.items[1].job : jobs.recent[0],
+      item: subagents.items[1].kind === 'job' ? subagents.items[1].job : jobs.recent[1],
       busy: false,
       onOpen: () => undefined,
       onStop: () => undefined
     })
   )
-  const completedHtml = render(
+  const runningHtml = render(
     createElement(BackgroundJobRow, {
-      item: subagents.items[2].kind === 'job' ? subagents.items[2].job : jobs.recent[1],
+      item: subagents.items[2].kind === 'job' ? subagents.items[2].job : jobs.active[0],
       busy: false,
       onOpen: () => undefined,
       onStop: () => undefined

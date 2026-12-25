@@ -425,20 +425,19 @@ const MessageItemCard = memo(function MessageItemCard({
 
   return (
     <motion.li
-      initial={reduceMotion ? false : { opacity: 0, y: -4 }}
-      animate={{ opacity: 1, y: 0 }}
+      initial={false}
       exit={
         reduceMotion
           ? { opacity: 0, transition: INSTANT_TRANSITION }
           : { opacity: 0, x: 12, transition: { duration: 0.14, ease: CARD_EASE } }
       }
-      transition={reduceMotion ? INSTANT_TRANSITION : { duration: 0.16, ease: CARD_EASE }}
       style={LIST_ITEM_STYLE}
     >
       <Box
         role="button"
         tabIndex={0}
         aria-label={read ? openLabel : `${messagesCopy.unreadMessage} · ${openLabel}`}
+        data-phi-animated-row="true"
         data-phi-message={message.id}
         data-phi-message-read={read}
         onClick={(event) => {
@@ -498,7 +497,7 @@ function MessageDayGroup({
 }): React.JSX.Element {
   return (
     <Box component="section" data-phi-message-group={groupKey} sx={GROUP_SECTION_SX}>
-      <Box component="h4" sx={GROUP_HEADING_SX}>
+      <Box component="h4" data-phi-animated-row="true" sx={GROUP_HEADING_SX}>
         <span>{label}</span>
         <Box
           component="span"

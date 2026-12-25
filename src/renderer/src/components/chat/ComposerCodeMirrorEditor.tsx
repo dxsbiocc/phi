@@ -219,7 +219,15 @@ function createComposerTheme(theme: Theme): Extension {
       caretColor: 'transparent'
     },
     '.cm-line': { padding: '0', lineHeight: '26px' },
-    '.cm-placeholder': { color: theme.palette.text.secondary },
+    '.cm-placeholder': {
+      color: theme.palette.text.secondary,
+      display: 'inline-block',
+      maxWidth: '100%',
+      overflow: 'hidden',
+      textOverflow: 'ellipsis',
+      whiteSpace: 'nowrap',
+      verticalAlign: 'top'
+    },
     '.cm-cursor': {
       borderLeftWidth: '1.5px',
       borderLeftStyle: 'solid',

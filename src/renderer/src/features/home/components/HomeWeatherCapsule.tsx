@@ -1,17 +1,12 @@
 import { memo, useEffect, useRef, useState } from 'react'
-import { Box, Typography } from '@mui/material'
+import { Box, Tooltip, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import type {
   HomeWeatherCondition,
   HomeWeatherSnapshot
 } from '../../../../../shared/homeWeatherTypes'
 import { useUiLanguage } from '../../../lib/i18n'
-import {
-  dismissHomeWeatherMismatchKey,
-  useHomeCelestialState,
-  useHomeWeather,
-  useHomeWeatherDismissedMismatchKey
-} from '../hooks/useHomeWeather'
+import { useHomeCelestialState, useHomeWeather } from '../hooks/useHomeWeather'
 import {
   formatLunarPhaseLabel,
   formatWeatherConditionLabel,
@@ -25,11 +20,7 @@ import {
   resolveTemperatureUnit,
   type TemperatureUnit
 } from '../lib/homeWeatherUnits'
-import {
-  HomeWeatherLocationPopover,
-  LocationMismatchBubble,
-  LocationPinGlyph
-} from './HomeWeatherLocationPopover'
+import { HomeWeatherLocationPopover, LocationPinGlyph } from './HomeWeatherLocationPopover'
 
 const CLOUD_PATH =
   'M4.2 10.2h7.4a2.6 2.6 0 0 0 .3-5.18A3.8 3.8 0 0 0 4.6 4.1 2.9 2.9 0 0 0 4.2 10.2Z'
@@ -279,16 +270,37 @@ const LOCATION_BUTTON_SX: SxProps<Theme> = {
   }
 }
 
+const LOCATION_BUTTON_WARNING_SX: SxProps<Theme> = {
+  ...LOCATION_BUTTON_SX,
+  borderColor: (theme) =>
+    alpha(theme.palette.warning.main, theme.palette.mode === 'dark' ? 0.56 : 0.5),
+  bgcolor: (theme) =>
+    alpha(theme.palette.warning.main, theme.palette.mode === 'dark' ? 0.16 : 0.12),
+  color: (theme) => (theme.palette.mode === 'dark' ? '#fbbf24' : '#d97706'),
+  '&:hover': {
+    borderColor: (theme) =>
+      alpha(theme.palette.warning.main, theme.palette.mode === 'dark' ? 0.85 : 0.78),
+    bgcolor: (theme) =>
+      alpha(theme.palette.warning.main, theme.palette.mode === 'dark' ? 0.26 : 0.2),
+    color: (theme) => (theme.palette.mode === 'dark' ? '#fde68a' : '#b45309')
+  },
+  '&:focus-visible': {
+    outline: '2px solid',
+    outlineColor: 'warning.main',
+    outlineOffset: 2
+  }
+}
+
 function resolveCapsuleSurfaceSx(interactive: boolean, isDisabled: boolean): SxProps<Theme> {
   if (isDisabled) return CAPSULE_DISABLED_SX
   return interactive ? CAPSULE_CLICKABLE_SX : CAPSULE_BASE_SX
 }
 
 const WEATHER_BAR_SX = {
+  position: 'relative',
   display: 'flex',
   flexDirection: 'column',
   alignItems: 'center',
-  gap: 0.75,
   mb: 1.5
 } as const
 const CAPSULE_ROW_SX = {
@@ -351,11 +363,6 @@ function CapsuleSegments({
       {interactive ? <ForecastLaunchArrow /> : null}
     </>
   )
-}
-
-function resolveMismatchKey(weather: HomeWeatherSnapshot | null): string | null {
-  if (weather?.status !== 'location_mismatch') return null
-  return `${weather.detectedCity ?? ''}|${weather.detectedCountryCode ?? ''}`
 }
 
 function CapsuleActionPill({
@@ -459,18 +466,16 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
   useUiLanguage()
   const { submitting, submit } = useForecastSubmit(onAskForecast)
   const [locationAnchor, setLocationAnchor] = useState<HTMLElement | null>(null)
-  const dismissedKey = useHomeWeatherDismissedMismatchKey()
+  const [locationOpen, setLocationOpen] = useState(false)
   const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale, timeZone })
   const interactive = typeof onAskForecast === 'function'
   const isDisabled = disabled || submitting
   const copy = buildCapsuleCopy(celestial, weather, unit, interactive)
-  const mismatchKey = resolveMismatchKey(weather)
-  const showMismatch = enableLocationPicker && mismatchKey !== null && dismissedKey !== mismatchKey
-
-  const handleDismissMismatch = (): void => {
-    if (mismatchKey === null) return
-    dismissHomeWeatherMismatchKey(mismatchKey)
-  }
+  const hasMismatch = enableLocationPicker && weather?.status === 'location_mismatch'
+  const locationTooltip = hasMismatch
+    ? homeCopy.locationMismatchBubble(weather?.detectedCity || weather?.detectedCountryCode)
+    : homeCopy.locationSwitchTooltip
+  const locationPopoverMounted = enableLocationPicker && (locationOpen || locationAnchor !== null)
 
   return (
     <Box data-phi-home-weather-bar="true" data-phi-home-weather-unit={unit} sx={WEATHER_BAR_SX}>
@@ -486,30 +491,34 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
           onClick={() => submit(buildWeatherForecastPrompt(celestial, weather, unit), disabled)}
         />
         {enableLocationPicker ? (
-          <Box
-            component="button"
-            type="button"
-            data-phi-home-weather-location-trigger="true"
-            title={homeCopy.locationSwitchTooltip}
-            aria-label={homeCopy.locationSwitchTooltip}
-            onClick={(event) => setLocationAnchor(event.currentTarget)}
-            sx={LOCATION_BUTTON_SX}
-          >
-            <LocationPinGlyph size={12} />
-          </Box>
+          <Tooltip title={locationTooltip} arrow placement="top">
+            <Box
+              component="button"
+              type="button"
+              data-phi-home-weather-location-trigger="true"
+              data-phi-home-location-mismatch={hasMismatch ? 'true' : undefined}
+              aria-label={locationTooltip}
+              onClick={(event) => {
+                if (locationOpen) {
+                  setLocationOpen(false)
+                  return
+                }
+                setLocationAnchor(event.currentTarget)
+                setLocationOpen(true)
+              }}
+              sx={hasMismatch ? LOCATION_BUTTON_WARNING_SX : LOCATION_BUTTON_SX}
+            >
+              <LocationPinGlyph size={12} />
+            </Box>
+          </Tooltip>
         ) : null}
       </Box>
-      {showMismatch ? (
-        <LocationMismatchBubble
-          detectedLabel={weather?.detectedCity || weather?.detectedCountryCode}
-          onOpenPicker={setLocationAnchor}
-          onDismiss={handleDismissMismatch}
-        />
-      ) : null}
-      {enableLocationPicker ? (
+      {locationPopoverMounted ? (
         <HomeWeatherLocationPopover
+          open={locationOpen}
           anchorEl={locationAnchor}
-          onClose={() => setLocationAnchor(null)}
+          onClose={() => setLocationOpen(false)}
+          onExited={() => setLocationAnchor(null)}
         />
       ) : null}
     </Box>

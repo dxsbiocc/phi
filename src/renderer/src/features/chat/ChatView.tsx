@@ -799,6 +799,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
         onRemoveImage={onRemoveImage}
         resources={messageResources}
         placeholder={inputPlaceholder}
+        compactPlaceholder={suggestedNextAction ?? chatCopy.message}
         placeholderKind={suggestedNextAction ? 'suggested-next-action' : 'default'}
         ariaLabel={chatCopy.messageInput}
         editorDisabled={inputDisabled}

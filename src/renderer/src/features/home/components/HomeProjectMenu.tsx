@@ -1,11 +1,20 @@
+import {
+  SCROLL_UNROLL_TIMEOUT,
+  ScrollUnrollDownTransition
+} from '../../../components/ScrollUnrollTransition'
+import { MOTION_EASE_OUT, MOTION_POPOVER_ENTER_MS } from '../../../lib/motionTokens'
+import {
+  ANIMATED_LIST_VIEWPORT_STYLE,
+  ANIMATED_LIST_VIEWPORT_SX,
+  useAnimatedList
+} from '../../../lib/useAnimatedList'
 import { homeCopy } from '../lib/homeCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useState } from 'react'
+import { memo, useRef, useState } from 'react'
 import {
   Box,
   Button,
   Divider,
-  Grow,
   ListItemIcon,
   ListItemText,
   Menu,
@@ -14,11 +23,6 @@ import {
 } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
 import { PhiIcons } from '../../../icons'
-import {
-  MOTION_EASE_OUT,
-  MOTION_POPOVER_ENTER_MS,
-  MOTION_POPOVER_EXIT_MS
-} from '../../../lib/motionTokens'
 import { preloadNewProjectDialog } from '../../../lib/app-shell/sidePanelPreload'
 import type { Project } from '../../../types'
 
@@ -77,7 +81,12 @@ function ProjectChoice({
   const serverLabel = projectServerLabel(project)
 
   return (
-    <MenuItem selected={selected} onClick={onSelect} sx={{ fontSize: '0.8125rem' }}>
+    <MenuItem
+      data-phi-animated-row="true"
+      selected={selected}
+      onClick={onSelect}
+      sx={{ fontSize: '0.8125rem' }}
+    >
       <ListItemIcon sx={{ minWidth: 32, color: 'text.secondary' }}>
         <ProjectIcon size={18} aria-hidden="true" />
       </ListItemIcon>
@@ -97,7 +106,89 @@ function ProjectChoice({
   )
 }
 
-export function HomeProjectMenu({
+function ProjectMenuListContent({
+  active,
+  projects,
+  selectedProject,
+  onSelectProject,
+  onNewProject,
+  onClose
+}: {
+  active: boolean
+  projects: Project[]
+  selectedProject: Project | null
+  onSelectProject: (projectId: string | null) => void
+  onNewProject: () => void
+  onClose: () => void
+}): React.JSX.Element {
+  const viewportRef = useRef<HTMLDivElement | null>(null)
+  const contentRef = useRef<HTMLDivElement | null>(null)
+  useAnimatedList(viewportRef, {
+    contentRef,
+    resetKey: projects.length,
+    animation: 'fade',
+    fadeSize: 28,
+    disabled: !active
+  })
+
+  return (
+    <Box
+      ref={viewportRef}
+      data-phi-animated-list="true"
+      style={ANIMATED_LIST_VIEWPORT_STYLE}
+      sx={{
+        position: 'relative',
+        maxHeight: 'min(360px, calc(100vh - 32px))',
+        overflowX: 'hidden',
+        overflowY: 'auto',
+        scrollbarWidth: 'none',
+        '&::-webkit-scrollbar': { display: 'none' },
+        ...ANIMATED_LIST_VIEWPORT_SX
+      }}
+    >
+      <Box ref={contentRef}>
+        {projects.map((project) => (
+          <ProjectChoice
+            key={project.id}
+            project={project}
+            selected={project.id === selectedProject?.id}
+            onSelect={() => {
+              onSelectProject(project.id)
+              onClose()
+            }}
+          />
+        ))}
+        {projects.length > 0 ? (
+          <Divider
+            sx={{
+              my: 0.5,
+              borderColor: (theme) =>
+                theme.palette.mode === 'dark'
+                  ? alpha(theme.palette.common.white, 0.1)
+                  : alpha(theme.palette.common.black, 0.08)
+            }}
+          />
+        ) : null}
+        <MenuItem
+          data-phi-animated-row="true"
+          onPointerEnter={preloadNewProjectDialog}
+          onFocus={preloadNewProjectDialog}
+          onClick={() => {
+            onClose()
+            onNewProject()
+          }}
+        >
+          <ListItemIcon sx={{ minWidth: 28 }}>
+            <PhiIcons.action.add size={16} />
+          </ListItemIcon>
+          <ListItemText primary={homeCopy.newProject} slotProps={menuLabelSlot} />
+        </MenuItem>
+      </Box>
+    </Box>
+  )
+}
+
+export const HomeProjectMenu = memo(function HomeProjectMenu({
   projects,
   selectedProject,
   disabled,
@@ -112,8 +203,17 @@ export function HomeProjectMenu({
 }): React.JSX.Element {
   useUiLanguage()
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
-  const open = Boolean(anchor)
-  const close = (): void => setAnchor(null)
+  const [open, setOpen] = useState(false)
+  const close = (): void => setOpen(false)
+  const handleToggle = (event: React.MouseEvent<HTMLElement>): void => {
+    if (open) {
+      setOpen(false)
+      return
+    }
+    setAnchor(event.currentTarget)
+    setOpen(true)
+  }
+  const menuMounted = !disabled && (open || anchor !== null)
   const SelectedProjectIcon =
     selectedProject?.location.kind === 'ssh'
       ? PhiIcons.settings.remoteExecution
@@ -134,7 +234,7 @@ export function HomeProjectMenu({
         onPointerEnter={preloadNewProjectDialog}
         onFocus={preloadNewProjectDialog}
         onPointerDown={preloadNewProjectDialog}
-        onClick={(event) => setAnchor(event.currentTarget)}
+        onClick={handleToggle}
         title={selectedProjectTitle}
         aria-label={selectedServerLabel ? selectedProjectTitle : undefined}
         startIcon={<SelectedProjectIcon sx={{ fontSize: 16 }} />}
@@ -157,96 +257,74 @@ export function HomeProjectMenu({
           {selectedProject?.name ?? homeCopy.chooseProject}
         </Box>
       </Button>
-      <Menu
-        anchorEl={anchor}
-        open={open}
-        onClose={close}
-        slots={{ transition: Grow }}
-        transitionDuration={{ enter: MOTION_POPOVER_ENTER_MS, exit: MOTION_POPOVER_EXIT_MS }}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-        transformOrigin={{ vertical: 'top', horizontal: 'left' }}
-        slotProps={{
-          paper: {
-            sx: (theme: Theme) => {
-              const dark = theme.palette.mode === 'dark'
-              return {
-                '&&': {
-                  mt: 1,
-                  width: 256,
-                  maxWidth: 'calc(100vw - 24px)',
-                  borderRadius: 2.5,
-                  border: 1,
-                  borderColor: dark
-                    ? alpha(theme.palette.common.white, 0.14)
-                    : alpha(theme.palette.common.black, 0.09),
-                  backgroundImage: 'none',
-                  backgroundColor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.46),
-                  backdropFilter: 'blur(26px) saturate(165%)',
-                  WebkitBackdropFilter: 'blur(26px) saturate(165%)',
-                  boxShadow: dark
-                    ? '0 18px 48px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-                    : '0 16px 38px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
-                  transformOrigin: 'top left !important'
-                },
-                '& .MuiMenuItem-root': {
-                  mx: 0.75,
-                  my: 0.25,
-                  borderRadius: 1.5,
-                  transition: 'background-color 140ms ease'
-                },
-                '& .MuiMenuItem-root:hover': {
-                  bgcolor: dark
-                    ? alpha(theme.palette.common.white, 0.09)
-                    : alpha(theme.palette.common.black, 0.05)
-                },
-                '& .MuiMenuItem-root.Mui-selected': {
-                  bgcolor: alpha(theme.palette.primary.main, dark ? 0.2 : 0.12)
-                },
-                '& .MuiMenuItem-root.Mui-selected:hover': {
-                  bgcolor: alpha(theme.palette.primary.main, dark ? 0.28 : 0.18)
+      {menuMounted ? (
+        <Menu
+          anchorEl={anchor}
+          open={open && Boolean(anchor)}
+          onClose={close}
+          slots={{ transition: ScrollUnrollDownTransition }}
+          transitionDuration={SCROLL_UNROLL_TIMEOUT}
+          anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
+          transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+          slotProps={{
+            transition: {
+              onExited: () => setAnchor(null)
+            },
+            paper: {
+              sx: (theme: Theme) => {
+                const dark = theme.palette.mode === 'dark'
+                return {
+                  '&&': {
+                    mt: 1,
+                    width: 256,
+                    maxWidth: 'calc(100vw - 24px)',
+                    borderRadius: 2.5,
+                    border: 1,
+                    borderColor: dark
+                      ? alpha(theme.palette.common.white, 0.14)
+                      : alpha(theme.palette.common.black, 0.09),
+                    backgroundImage: 'none',
+                    backgroundColor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.46),
+                    backdropFilter: 'blur(26px) saturate(165%)',
+                    WebkitBackdropFilter: 'blur(26px) saturate(165%)',
+                    boxShadow: dark
+                      ? '0 18px 48px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+                      : '0 16px 38px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
+                    transformOrigin: '50% 0%'
+                  },
+                  '& .MuiMenuItem-root': {
+                    mx: 0.75,
+                    my: 0.25,
+                    borderRadius: 1.5,
+                    transition: 'background-color 140ms ease'
+                  },
+                  '& .MuiMenuItem-root:hover': {
+                    bgcolor: dark
+                      ? alpha(theme.palette.common.white, 0.09)
+                      : alpha(theme.palette.common.black, 0.05)
+                  },
+                  '& .MuiMenuItem-root.Mui-selected': {
+                    bgcolor: alpha(theme.palette.primary.main, dark ? 0.2 : 0.12)
+                  },
+                  '& .MuiMenuItem-root.Mui-selected:hover': {
+                    bgcolor: alpha(theme.palette.primary.main, dark ? 0.28 : 0.18)
+                  }
                 }
               }
-            }
-          },
-          list: { sx: { py: 0.5 } }
-        }}
-      >
-        {projects.map((project) => (
-          <ProjectChoice
-            key={project.id}
-            project={project}
-            selected={project.id === selectedProject?.id}
-            onSelect={() => {
-              onSelectProject(project.id)
-              close()
-            }}
-          />
-        ))}
-        {projects.length > 0 ? (
-          <Divider
-            sx={{
-              my: 0.5,
-              borderColor: (theme) =>
-                theme.palette.mode === 'dark'
-                  ? alpha(theme.palette.common.white, 0.1)
-                  : alpha(theme.palette.common.black, 0.08)
-            }}
-          />
-        ) : null}
-        <MenuItem
-          onPointerEnter={preloadNewProjectDialog}
-          onFocus={preloadNewProjectDialog}
-          onClick={() => {
-            close()
-            onNewProject()
+            },
+            list: { sx: { py: 0.5 } }
           }}
         >
-          <ListItemIcon sx={{ minWidth: 28 }}>
-            <PhiIcons.action.add size={16} />
-          </ListItemIcon>
-          <ListItemText primary={homeCopy.newProject} slotProps={menuLabelSlot} />
-        </MenuItem>
-      </Menu>
+          <ProjectMenuListContent
+            active={open}
+            projects={projects}
+            selectedProject={selectedProject}
+            onSelectProject={onSelectProject}
+            onNewProject={onNewProject}
+            onClose={close}
+          />
+        </Menu>
+      ) : null}
     </>
   )
-}
+})

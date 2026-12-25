@@ -75,3 +75,19 @@ export const compactComposerIconButtonSx = {
   p: 0,
   flexShrink: 0
 } as const
+
+export const COMPOSER_COMPACT_ENTER_WIDTH = 492
+export const COMPOSER_COMPACT_EXIT_WIDTH = 508
+export const COMPOSER_ACCESSORY_WIDTH_ALLOWANCE = 24
+
+export function resolveAutoCompactComposerWidth(
+  borderBoxWidth: number,
+  previousCompact: boolean,
+  hasAccessory = false
+): boolean {
+  if (!(borderBoxWidth > 0)) return previousCompact
+  const allowance = hasAccessory ? COMPOSER_ACCESSORY_WIDTH_ALLOWANCE : 0
+  const threshold =
+    (previousCompact ? COMPOSER_COMPACT_EXIT_WIDTH : COMPOSER_COMPACT_ENTER_WIDTH) + allowance
+  return borderBoxWidth < threshold
+}
