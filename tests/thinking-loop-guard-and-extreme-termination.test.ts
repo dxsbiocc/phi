@@ -12,6 +12,7 @@ import {
   RECOVERY_CLAMP_THINKING_LOOP_OPTIONS,
   ThinkingLoopDetector,
   buildCompactedThinkingOnLoop,
+  contextHasThinkingRecoveryClampMarker,
   extractThinkingLoopExcerpt,
   getThinkingLoopInterruption,
   getThinkingRecoveryMeta,
@@ -1080,14 +1081,14 @@ bunTest(
     assert.ok(stop1?.additionalContext && !stop1.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
     assert.ok(stop1?.additionalContext?.includes('Turn 1: debating Option A vs Option B'))
 
-    // Turn 2: 1st recovery (soft steer) -> still reasoning='high', hits pure-thinking length again
+    // Turn 2: 1st recovery (soft steer delivered as OMP role='developer') -> still reasoning='high'
     handlers.get('before_agent_start')?.({ prompt: stop1?.additionalContext }, mainCtx)
     const opts2 = { reasoning: 'high' }
     const msg2 = await runStream(
       [
         { role: 'user', content: 'Run cis-mQTL with omicwas' },
         { role: 'assistant', content: msg1.content },
-        { role: 'user', content: stop1?.additionalContext }
+        { role: 'developer', content: [{ type: 'text', text: stop1?.additionalContext }] }
       ],
       opts2
     )
@@ -1096,16 +1097,17 @@ bunTest(
     assert.equal(stop2?.continue, true)
     assert.ok(stop2?.additionalContext?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
 
-    // Turn 3: 2nd recovery (one-shot clamp) -> reasoning downgraded to 'low' WITHOUT mutating opts3
+    // Turn 3: 2nd recovery (one-shot clamp delivered via OMP role='developer' + trailing reminder) -> reasoning downgraded to 'low' WITHOUT mutating opts3
     handlers.get('before_agent_start')?.({ prompt: stop2?.additionalContext }, mainCtx)
     const opts3 = { reasoning: 'high' }
     const msg3 = await runStream(
       [
         { role: 'user', content: 'Run cis-mQTL with omicwas' },
         { role: 'assistant', content: msg1.content },
-        { role: 'user', content: stop1?.additionalContext },
+        { role: 'developer', content: [{ type: 'text', text: stop1?.additionalContext }] },
         { role: 'assistant', content: msg2.content },
-        { role: 'user', content: stop2?.additionalContext }
+        { role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] },
+        { role: 'developer', content: [{ type: 'text', text: '<system-reminder>keep concise</system-reminder>' }] }
       ],
       opts3
     )
@@ -1122,7 +1124,7 @@ bunTest(
     const opts4 = { reasoning: 'high' }
     const msg4 = await runStream(
       [
-        { role: 'user', content: stop2?.additionalContext },
+        { role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] },
         { role: 'assistant', content: msg3.content },
         { role: 'user', content: 'Now run downstream QC' }
       ],
@@ -1133,7 +1135,7 @@ bunTest(
 
     // Turn 5: even when a local MLX server ignores reasoning='low', the 6,000-char clamp aborts runaway thinking
     const msg5 = await runStream(
-      [{ role: 'user', content: stop2?.additionalContext }],
+      [{ role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] }],
       { reasoning: 'high' }
     )
     assert.equal(isThinkingLoopInterruptedMessage(msg5), true)
@@ -1148,3 +1150,199 @@ bunTest(
     rmSync(tempDir, { recursive: true, force: true })
   }
 })
+
+test('contextHasThinkingRecoveryClampMarker matches OMP developer continuations, ignores bare user paste, and never leaks past assistant turns', () => {
+  const harnessMsg = `<phi_execution_harness>\n${PHI_THINKING_RECOVERY_CLAMP_TAG}\nStop deliberating.\n</phi_execution_harness>`
+
+  // Real OMP convertToLlm output: role='developer' with text block array + trailing reminder
+  assert.equal(
+    contextHasThinkingRecoveryClampMarker({
+      messages: [
+        { role: 'assistant', content: [{ type: 'thinking', thinking: 'loop' }] },
+        { role: 'developer', content: [{ type: 'text', text: harnessMsg }] },
+        { role: 'developer', content: [{ type: 'text', text: '<system-reminder>extra</system-reminder>' }] }
+      ]
+    }),
+    true
+  )
+
+  // Bare user pasting the marker outside <phi_execution_harness> must not trigger clamp
+  assert.equal(
+    contextHasThinkingRecoveryClampMarker({
+      messages: [{ role: 'user', content: `Why did Phi emit ${PHI_THINKING_RECOVERY_CLAMP_TAG}?` }]
+    }),
+    false
+  )
+
+  // Once a new assistant turn occurs after the clamp message, marker no longer applies
+  assert.equal(
+    contextHasThinkingRecoveryClampMarker({
+      messages: [
+        { role: 'developer', content: [{ type: 'text', text: harnessMsg }] },
+        { role: 'assistant', content: [{ type: 'text', text: 'Done.' }] },
+        { role: 'user', content: 'Next question' }
+      ]
+    }),
+    false
+  )
+})
+
+test('execution-harness tracks consecutive pure-thinking failures independently of prior truncated_turn continuations', () => {
+  type HarnessHandler = (
+    event: Record<string, unknown>,
+    ctx?: Record<string, unknown>
+  ) => { continue?: boolean; additionalContext?: string } | undefined
+
+  const makeHarness = (allowRecoveryDowngrade?: boolean): Map<string, HarnessHandler> => {
+    const handlers = new Map<string, HarnessHandler>()
+    const pi = {
+      on: (name: string, fn: HarnessHandler): void => {
+        handlers.set(name, fn)
+      },
+      getActiveTools: (): string[] => []
+    }
+    createExecutionHarnessExtension(
+      allowRecoveryDowngrade !== undefined ? { allowRecoveryDowngrade } : {}
+    )(pi as unknown as Parameters<ReturnType<typeof createExecutionHarnessExtension>>[0])
+    return handlers
+  }
+
+  const mainCtx = { agent: { kind: 'main' } }
+
+  // Default mode: truncated_turn (with text) followed by 1st pure-thinking failure must still get soft retry (no clamp tag)
+  const h1 = makeHarness()
+  h1.get('before_agent_start')?.({ prompt: 'Run task' }, mainCtx)
+  const stopTrunc = h1.get('session_stop')?.(
+    {
+      last_assistant_message: {
+        role: 'assistant',
+        stopReason: 'length',
+        content: [{ type: 'text', text: 'Partial visible text...' }]
+      }
+    },
+    mainCtx
+  )
+  assert.equal(stopTrunc?.continue, true)
+  const stopThink1 = h1.get('session_stop')?.(
+    {
+      last_assistant_message: {
+        role: 'assistant',
+        stopReason: 'length',
+        content: [{ type: 'thinking', thinking: 'First pure thinking loop' }]
+      }
+    },
+    mainCtx
+  )
+  assert.equal(stopThink1?.continue, true)
+  assert.ok(
+    stopThink1?.additionalContext &&
+      !stopThink1.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG),
+    '1st pure-thinking failure after truncated_turn must not skip soft retry'
+  )
+
+  // Strict eval mode: truncated_turn followed by 1st pure-thinking failure must still get its 1 soft retry
+  const h2 = makeHarness(false)
+  h2.get('before_agent_start')?.({ prompt: 'Run benchmark' }, mainCtx)
+  assert.equal(
+    h2.get('session_stop')?.(
+      {
+        last_assistant_message: {
+          role: 'assistant',
+          stopReason: 'length',
+          content: [{ type: 'text', text: 'Partial text' }]
+        }
+      },
+      mainCtx
+    )?.continue,
+    true
+  )
+  const strictThink1 = h2.get('session_stop')?.(
+    {
+      last_assistant_message: {
+        role: 'assistant',
+        stopReason: 'length',
+        content: [{ type: 'thinking', thinking: 'First pure thinking' }]
+      }
+    },
+    mainCtx
+  )
+  assert.equal(strictThink1?.continue, true)
+  assert.ok(!strictThink1?.additionalContext?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+})
+
+test('ThinkingLoopDetector catches arbitrary-period 300-char repetitive loops without false negatives', () => {
+  const detector = new ThinkingLoopDetector()
+  const uniqueBlock300 = Array.from({ length: 15 }, (_, i) => `step_${i}_delta_${(i * 17) % 97}`)
+    .join(' ')
+    .slice(0, 300)
+  let hit: ReturnType<ThinkingLoopDetector['feed']>
+  for (let i = 0; i < 80; i += 1) {
+    hit = detector.feed(`${uniqueBlock300} `)
+    if (hit) break
+  }
+  assert.ok(hit, '300-char periodic loop must be detected')
+  assert.equal(hit.reason, 'repetitive_loop')
+})
+
+bunTest(
+  'createThinkingLoopGuardStreamFn releases iterator and resolves downstream even if upstream ignores AbortSignal',
+  async () => {
+    const { createThinkingLoopGuardStreamFn } = await import(
+      '../src/main/agent/engine/phi-extension/lib/thinking-loop-stream'
+    )
+    let iteratorReturnCalled = false
+    const hangingUpstream: Parameters<typeof createThinkingLoopGuardStreamFn>[0] = () => {
+      let emittedFirst = false
+      return {
+        [Symbol.asyncIterator]() {
+          return {
+            async next() {
+              if (!emittedFirst) {
+                emittedFirst = true
+                return {
+                  done: false,
+                  value: {
+                    type: 'thinking_delta',
+                    contentIndex: 0,
+                    delta: 'Started thinking and then stalled...'
+                  }
+                }
+              }
+              // Simulate a stalled upstream that ignores AbortSignal forever
+              return await new Promise<IteratorResult<never>>(() => {})
+            },
+            async return() {
+              iteratorReturnCalled = true
+              return { done: true, value: undefined }
+            }
+          }
+        },
+        async result() {
+          return await new Promise(() => {})
+        }
+      } as unknown as ReturnType<Parameters<typeof createThinkingLoopGuardStreamFn>[0]>
+    }
+
+    const wrapped = createThinkingLoopGuardStreamFn(hangingUpstream, {
+      maxPureThinkingMs: 50,
+      maxPureThinkingChars: 500_000,
+      minCharsForRepetitionCheck: 500_000
+    })
+
+    const model = {
+      id: 'stalled-local',
+      provider: 'local-mlx',
+      api: 'openai-completions'
+    } as Parameters<typeof wrapped>[0]
+    const stream = wrapped(
+      model,
+      { messages: [{ role: 'user', content: 'hi' }] } as Parameters<typeof wrapped>[1],
+      {}
+    )
+
+    const result = await stream.result()
+    assert.equal(isThinkingLoopInterruptedMessage(result), true)
+    assert.equal(getThinkingLoopInterruption(result)?.detection.reason, 'excessive_thinking_duration')
+    assert.equal(iteratorReturnCalled, true, 'iterator.return() must be invoked immediately on watchdog abort')
+  }
+)

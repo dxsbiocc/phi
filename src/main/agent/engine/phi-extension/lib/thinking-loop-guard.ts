@@ -146,18 +146,33 @@ function extractMessageContentText(content: unknown): string {
 }
 
 /**
- * Checks ONLY the final message in `context.messages` so one-shot recovery clamping
- * can never leak onto subsequent normal turns or mutate session-level thinkingLevel.
+ * Checks trailing non-assistant messages (after the latest assistant turn) so
+ * one-shot recovery clamping works with both OMP's `role: 'developer'`
+ * (`session-stop-continuation`) and `role: 'user'` / `role: 'custom'` adapters,
+ * even when another developer reminder follows, while never leaking past the
+ * next assistant message or mutating session-level thinkingLevel.
  */
 export function contextHasThinkingRecoveryClampMarker(context: unknown): boolean {
   if (!context || typeof context !== 'object') return false
   const messages = (context as { messages?: unknown }).messages
   if (!Array.isArray(messages) || messages.length === 0) return false
-  const last = messages[messages.length - 1]
-  if (!last || typeof last !== 'object') return false
-  const record = last as { role?: unknown; content?: unknown }
-  if (record.role !== 'user') return false
-  return extractMessageContentText(record.content).includes(PHI_THINKING_RECOVERY_CLAMP_TAG)
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const entry = messages[i]
+    if (!entry || typeof entry !== 'object') continue
+    const record = entry as { role?: unknown; content?: unknown }
+    if (record.role === 'assistant') break
+    if (record.role !== 'developer' && record.role !== 'user' && record.role !== 'custom') {
+      continue
+    }
+    const text = extractMessageContentText(record.content)
+    if (
+      text.includes(PHI_THINKING_RECOVERY_CLAMP_TAG) &&
+      text.includes('<phi_execution_harness>')
+    ) {
+      return true
+    }
+  }
+  return false
 }
 
 const SEGMENT_SPLIT_RE = /[\n.!?。！？]+/u
@@ -207,17 +222,10 @@ export function isThinkingLoopInterruptedMessage(message: unknown): boolean {
   return (message as Record<string, unknown>)[PHI_THINKING_LOOP_INTERRUPTED_FIELD] === true
 }
 
-/**
- * Returns the bounded thinking excerpt for an interrupted message, preferring
- * in-process WeakMap metadata and falling back to the compacted thinking block
- * if the message was cloned across boundaries.
- */
-export function extractThinkingLoopExcerpt(message: unknown): string | undefined {
-  const meta = getThinkingLoopInterruption(message)
-  if (meta) return meta.excerpt
-  if (!isThinkingLoopInterruptedMessage(message)) return undefined
+function collectThinkingBlockText(message: unknown): string {
+  if (!message || typeof message !== 'object') return ''
   const content = (message as { content?: unknown }).content
-  if (!Array.isArray(content)) return undefined
+  if (!Array.isArray(content)) return ''
   const parts: string[] = []
   for (const block of content) {
     if (
@@ -229,7 +237,19 @@ export function extractThinkingLoopExcerpt(message: unknown): string | undefined
       parts.push((block as { thinking: string }).thinking)
     }
   }
-  const combined = parts.join('\n').trim()
+  return parts.join('\n').trim()
+}
+
+/**
+ * Returns the bounded thinking excerpt for an interrupted message, preferring
+ * in-process WeakMap metadata and falling back to the compacted thinking block
+ * if the message was cloned across boundaries.
+ */
+export function extractThinkingLoopExcerpt(message: unknown): string | undefined {
+  const meta = getThinkingLoopInterruption(message)
+  if (meta) return meta.excerpt
+  if (!isThinkingLoopInterruptedMessage(message)) return undefined
+  const combined = collectThinkingBlockText(message)
   return combined || undefined
 }
 
@@ -242,21 +262,7 @@ export function extractRawThinkingExcerpt(
   message: unknown,
   options?: Pick<ThinkingLoopDetectorOptions, 'preservedHeadChars' | 'preservedTailChars'>
 ): string | undefined {
-  if (!message || typeof message !== 'object') return undefined
-  const content = (message as { content?: unknown }).content
-  if (!Array.isArray(content)) return undefined
-  const parts: string[] = []
-  for (const block of content) {
-    if (
-      block &&
-      typeof block === 'object' &&
-      (block as { type?: unknown }).type === 'thinking' &&
-      typeof (block as { thinking?: unknown }).thinking === 'string'
-    ) {
-      parts.push((block as { thinking: string }).thinking)
-    }
-  }
-  const combined = parts.join('\n').trim()
+  const combined = collectThinkingBlockText(message)
   if (!combined) return undefined
   const headChars = options?.preservedHeadChars ?? DEFAULT_THINKING_LOOP_OPTIONS.preservedHeadChars
   const tailChars = options?.preservedTailChars ?? DEFAULT_THINKING_LOOP_OPTIONS.preservedTailChars
@@ -290,7 +296,8 @@ export function buildCompactedThinkingOnLoop(
 export class ThinkingLoopDetector {
   private readonly cfg: Required<Omit<ThinkingLoopDetectorOptions, 'now'>>
   private readonly now: () => number
-  private buffer = ''
+  private chunks: string[] = []
+  private totalLength = 0
   private nextCheckAt: number
   private startedAtMs: number | undefined
   private triggered: ThinkingLoopDetection | undefined
@@ -305,12 +312,20 @@ export class ThinkingLoopDetector {
     this.nextCheckAt = this.cfg.minCharsForRepetitionCheck
   }
 
+  private materializeBuffer(): string {
+    if (this.chunks.length === 0) return ''
+    if (this.chunks.length === 1) return this.chunks[0]
+    const merged = this.chunks.join('')
+    this.chunks = [merged]
+    return merged
+  }
+
   get totalChars(): number {
-    return this.buffer.length
+    return this.totalLength
   }
 
   get text(): string {
-    return this.buffer
+    return this.materializeBuffer()
   }
 
   get detection(): ThinkingLoopDetection | undefined {
@@ -328,7 +343,7 @@ export class ThinkingLoopDetector {
     if (elapsedMs >= this.cfg.maxPureThinkingMs) {
       this.triggered = {
         reason: 'excessive_thinking_duration',
-        totalChars: this.buffer.length,
+        totalChars: this.totalLength,
         elapsedMs
       }
       return this.triggered
@@ -341,8 +356,9 @@ export class ThinkingLoopDetector {
     if (this.startedAtMs === undefined) {
       this.startedAtMs = this.now()
     }
-    this.buffer += delta
-    const total = this.buffer.length
+    this.chunks.push(delta)
+    this.totalLength += delta.length
+    const total = this.totalLength
 
     const elapsedHit = this.checkElapsed()
     if (elapsedHit) return elapsedHit
@@ -358,43 +374,50 @@ export class ThinkingLoopDetector {
     if (total < this.nextCheckAt) return undefined
     this.nextCheckAt = total + this.cfg.checkIntervalChars
 
-    const tail =
-      total > this.cfg.windowChars ? this.buffer.slice(total - this.cfg.windowChars) : this.buffer
+    const full = this.materializeBuffer()
+    const tail = total > this.cfg.windowChars ? full.slice(total - this.cfg.windowChars) : full
 
-    // 1. Language/punctuation-agnostic compression ratio check (catches paraphrase & unpunctuated loops)
-    const rawBytes = Buffer.byteLength(tail, 'utf8')
-    if (rawBytes >= this.cfg.minTailBytesForCompressionCheck) {
-      const compressedBytes = deflateSync(tail, { level: 1 }).length
-      const compressionRatio = compressedBytes / rawBytes
-      if (compressionRatio < this.cfg.maxCompressionRatio) {
-        this.triggered = {
-          reason: 'repetitive_loop',
-          totalChars: total,
-          compressionRatio
+    // 1. Language/punctuation-agnostic compression ratio check (single UTF-8 encode reused by zlib)
+    if (tail.length * 3 >= this.cfg.minTailBytesForCompressionCheck) {
+      const tailBuf = Buffer.from(tail, 'utf8')
+      const rawBytes = tailBuf.length
+      if (rawBytes >= this.cfg.minTailBytesForCompressionCheck) {
+        const compressedBytes = deflateSync(tailBuf, { level: 1 }).length
+        const compressionRatio = compressedBytes / rawBytes
+        if (compressionRatio < this.cfg.maxCompressionRatio) {
+          this.triggered = {
+            reason: 'repetitive_loop',
+            totalChars: total,
+            compressionRatio
+          }
+          return this.triggered
         }
-        return this.triggered
       }
     }
 
-    // 2. Normalized sentence/line repetition check
-    const segments = tail
-      .split(SEGMENT_SPLIT_RE)
-      .map((part) => part.trim().toLowerCase().replace(WHITESPACE_RE, ' '))
-      .filter((part) => part.length >= this.cfg.minSegmentChars)
-
-    if (segments.length < this.cfg.minSegmentsInWindow) return undefined
-
+    // 2. Normalized sentence/line repetition check (single-pass with length pruning)
+    const rawParts = tail.split(SEGMENT_SPLIT_RE)
     const counts = new Map<string, number>()
+    let segmentCount = 0
     let topCount = 0
-    for (const seg of segments) {
+    const minSegChars = this.cfg.minSegmentChars
+    for (let i = 0; i < rawParts.length; i += 1) {
+      const raw = rawParts[i]
+      if (raw.length < minSegChars) continue
+      const seg = raw.trim().toLowerCase().replace(WHITESPACE_RE, ' ')
+      if (seg.length < minSegChars) continue
+      segmentCount += 1
       const next = (counts.get(seg) ?? 0) + 1
       counts.set(seg, next)
       if (next > topCount) topCount = next
     }
-    const uniqueRatio = counts.size / segments.length
+
+    if (segmentCount < this.cfg.minSegmentsInWindow) return undefined
+
+    const uniqueRatio = counts.size / segmentCount
     if (
       topCount >= this.cfg.maxSegmentRepeats ||
-      (segments.length >= this.cfg.minSegmentsForRatioCheck &&
+      (segmentCount >= this.cfg.minSegmentsForRatioCheck &&
         uniqueRatio < this.cfg.minUniqueSegmentRatio)
     ) {
       this.triggered = {

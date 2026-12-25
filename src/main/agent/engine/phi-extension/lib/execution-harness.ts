@@ -172,6 +172,12 @@ export interface PrematureStopInput {
   incompleteTodoCount?: number
   incompleteTodoSamples?: readonly string[]
   consecutiveContinuations: number
+  /**
+   * Consecutive pure-thinking failures (separate from `truncated_turn` / `incomplete_todos`
+   * continuations so a prior text truncation never skips the 1st soft thinking-loop retry).
+   * Falls back to `consecutiveContinuations` when omitted.
+   */
+  consecutiveThinkingFailures?: number
   totalContinuations: number
   signalAborted: boolean
 }
@@ -388,7 +394,8 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
     const maxContinuations = allowRecoveryDowngrade
       ? MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS
       : 1
-    if (input.consecutiveContinuations >= maxContinuations) {
+    const thinkingFailures = input.consecutiveThinkingFailures ?? input.consecutiveContinuations
+    if (thinkingFailures >= maxContinuations) {
       return { continue: false }
     }
     const excerpt = input.thinkingLoopExcerpt?.trim()
@@ -396,7 +403,7 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
       ? `\n\nKey reasoning excerpt before interruption:\n"""\n${excerpt.slice(0, 2_000)}\n"""`
       : ''
 
-    if (input.consecutiveContinuations === 0) {
+    if (thinkingFailures === 0) {
       const reasonLine = isPureThinkingLengthStop
         ? 'The previous turn exhausted the model output length limit (`length` / `max_tokens`) during internal reasoning without producing any visible response or tool call.'
         : 'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.'

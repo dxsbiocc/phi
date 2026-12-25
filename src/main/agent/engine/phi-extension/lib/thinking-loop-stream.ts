@@ -180,6 +180,17 @@ export function createThinkingLoopGuardStreamFn(
         }
       }
 
+      const releaseUpstreamResources = (): void => {
+        clearDurationTimer()
+        callerSignal?.removeEventListener('abort', onCallerAbort)
+        const iter = iterator
+        iterator = undefined
+        if (iter?.return) {
+          void Promise.resolve(iter.return()).catch(() => undefined)
+        }
+        out.forwardLocalWorkFrom(undefined)
+      }
+
       const triggerInterruption = (detection: ThinkingLoopDetection): void => {
         if (interrupted || callerSignal?.aborted) return
         interrupted = true
@@ -211,6 +222,7 @@ export function createThinkingLoopGuardStreamFn(
           reason: 'stop',
           message: finalMessage
         })
+        releaseUpstreamResources()
       }
 
       const armDurationTimerIfNeeded = (): void => {
@@ -256,7 +268,10 @@ export function createThinkingLoopGuardStreamFn(
             latestPartial = event.partial
           }
 
-          if (event.type === 'text_delta' && event.delta.trim().length > 0) {
+          if (
+            (event.type === 'text_delta' && event.delta.trim().length > 0) ||
+            (event.type === 'text_end' && event.content.trim().length > 0)
+          ) {
             hasActionableOutput = true
             clearDurationTimer()
           } else if (
@@ -306,12 +321,7 @@ export function createThinkingLoopGuardStreamFn(
           out.fail(error)
         }
       } finally {
-        clearDurationTimer()
-        callerSignal?.removeEventListener('abort', onCallerAbort)
-        if (iterator?.return) {
-          void Promise.resolve(iterator.return()).catch(() => undefined)
-        }
-        out.forwardLocalWorkFrom(undefined)
+        releaseUpstreamResources()
       }
     })()
 

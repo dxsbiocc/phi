@@ -233,6 +233,7 @@ class HarnessTracker {
   private wrapperDriftBashCalls = 0
   private wrapperDriftNoticeSent = false
   private consecutiveContinuations = 0
+  private consecutiveThinkingFailures = 0
   private totalContinuations = 0
   private readonly loopGuard = new ToolLoopGuard()
   private readonly pollingBreaker = new PollingCircuitBreaker()
@@ -299,6 +300,7 @@ class HarnessTracker {
     this.wrapperDriftBashCalls = 0
     this.wrapperDriftNoticeSent = false
     this.consecutiveContinuations = 0
+    this.consecutiveThinkingFailures = 0
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
@@ -352,6 +354,7 @@ class HarnessTracker {
     }
     if (kind === 'background_or_system_wakeup') {
       this.consecutiveContinuations = 0
+      this.consecutiveThinkingFailures = 0
       this.lastToolTurnHadWaitTool = false
       this.lastToolTurnStartedBackground = false
     }
@@ -483,6 +486,7 @@ class HarnessTracker {
     }
     if (this.toolCallsInTurn > 0) {
       this.consecutiveContinuations = 0
+      this.consecutiveThinkingFailures = 0
       this.lastToolTurnHadWaitTool = this.hasWaitToolInCurrentTurn()
       this.lastToolTurnStartedBackground = this.backgroundStartedInCurrentTurn
     }
@@ -829,10 +833,12 @@ class HarnessTracker {
       incompleteTodoCount: incompleteTodos.length,
       incompleteTodoSamples: incompleteTodos.slice(0, 5),
       consecutiveContinuations: this.consecutiveContinuations,
+      consecutiveThinkingFailures: this.consecutiveThinkingFailures,
       totalContinuations: this.totalContinuations,
       signalAborted: Boolean(event.signal?.aborted)
     })
     if (!decision.continue) {
+      this.consecutiveThinkingFailures = 0
       const stopReasonAllowsGuard =
         extracted.stopReason === undefined || extracted.stopReason === 'stop'
       const canRunConstraintGuard =
@@ -850,6 +856,8 @@ class HarnessTracker {
       return this.evaluateMethodConstraintsOnStop(ctx, withinContinuationBudget)
     }
     this.consecutiveContinuations += 1
+    this.consecutiveThinkingFailures =
+      decision.kind === 'thinking_loop' ? this.consecutiveThinkingFailures + 1 : 0
     this.totalContinuations += 1
     return { continue: true, additionalContext: decision.additionalContext }
   }
