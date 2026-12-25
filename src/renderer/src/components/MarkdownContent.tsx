@@ -88,6 +88,25 @@ export type { LocalPathKind } from '../lib/markdownLocalPathReferences'
  */
 const MarkdownBlockTextContext = createContext<string | null>(null)
 
+const MARKDOWN_ROOT_BASE_SX = {
+  fontSize: '0.95rem',
+  lineHeight: 1.7,
+  minWidth: 0,
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
+  wordBreak: 'break-word',
+  '& > :first-of-type': { mt: 0 },
+  '& > :last-child': { mb: 0 }
+} as const
+const MARKDOWN_BLOCK_ROOT_SX = {
+  ...MARKDOWN_ROOT_BASE_SX,
+  textAlign: 'left'
+} as const
+const MARKDOWN_INLINE_ROOT_SX = {
+  ...MARKDOWN_ROOT_BASE_SX,
+  display: 'inline'
+} as const
+
 const STANDALONE_PUNCTUATION_EDGE = /^[\s\p{P}]+/u
 const STANDALONE_PUNCTUATION_END = /[\s\p{P}]+$/u
 
@@ -924,18 +943,7 @@ function MarkdownContentImpl({
   return (
     <Box
       component={inline ? 'span' : 'div'}
-      sx={{
-        display: inline ? 'inline' : undefined,
-        fontSize: '0.95rem',
-        lineHeight: 1.7,
-        minWidth: 0,
-        maxWidth: '100%',
-        textAlign: inline ? undefined : 'left',
-        overflowWrap: 'anywhere',
-        wordBreak: 'break-word',
-        '& > :first-of-type': { mt: 0 },
-        '& > :last-child': { mb: 0 }
-      }}
+      sx={inline ? MARKDOWN_INLINE_ROOT_SX : MARKDOWN_BLOCK_ROOT_SX}
     >
       {blocks.map((block, index) => (
         <MemoizedMarkdownBlock

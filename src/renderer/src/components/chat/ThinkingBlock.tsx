@@ -52,6 +52,14 @@ const THINKING_TOGGLE_BASE_SX = {
   '&:hover': { color: 'text.primary' },
   '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
 } as const
+const THINKING_TOGGLE_RUNNING_SX = {
+  ...THINKING_TOGGLE_BASE_SX,
+  color: 'primary.main'
+} as const
+const THINKING_TOGGLE_IDLE_SX = {
+  ...THINKING_TOGGLE_BASE_SX,
+  color: 'text.secondary'
+} as const
 
 function formatThinkingDuration(durationMs?: number): string {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs)) return chatCopy.thinking
@@ -177,7 +185,7 @@ const ThinkingTextChunk = memo(function ThinkingTextChunk({
   )
 })
 
-function ThinkingTextSegment({
+const ThinkingTextSegment = memo(function ThinkingTextSegment({
   text,
   isRunning
 }: {
@@ -211,7 +219,7 @@ function ThinkingTextSegment({
       ))}
     </Box>
   )
-}
+})
 
 const ThinkingToggleHeader = memo(function ThinkingToggleHeader({
   expanded,
@@ -234,10 +242,7 @@ const ThinkingToggleHeader = memo(function ThinkingToggleHeader({
       aria-label={label}
       aria-expanded={expanded}
       data-phi-thinking-status={isRunning ? 'running' : 'complete'}
-      sx={{
-        ...THINKING_TOGGLE_BASE_SX,
-        color: isRunning ? 'primary.main' : 'text.secondary'
-      }}
+      sx={isRunning ? THINKING_TOGGLE_RUNNING_SX : THINKING_TOGGLE_IDLE_SX}
     >
       <ThinkingIcon active={isRunning} label={iconLabel} />
       <Typography component="span" variant="body2" noWrap sx={{ flex: '0 1 auto', minWidth: 0 }}>
@@ -256,7 +261,7 @@ const ThinkingToggleHeader = memo(function ThinkingToggleHeader({
   )
 })
 
-export function ThinkingBlock({
+export const ThinkingBlock = memo(function ThinkingBlock({
   persistKey,
   content,
   durationMs,
@@ -272,6 +277,8 @@ export function ThinkingBlock({
   useUiLanguage()
   const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   const [isExiting, setIsExiting] = useState(false)
+  const expandedRef = useRef(expanded)
+  expandedRef.current = expanded
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
@@ -288,10 +295,9 @@ export function ThinkingBlock({
     return resolved.segments
   }, [content, isRunning, shouldRenderBody])
   const toggle = useCallback((): void => {
-    setExpanded((value) => {
-      if (value) setIsExiting(true)
-      return !value
-    })
+    const wasExpanded = expandedRef.current
+    if (wasExpanded) setIsExiting(true)
+    setExpanded(!wasExpanded)
     notifyContentResize()
   }, [notifyContentResize, setExpanded])
   const handleExited = useCallback((): void => {
@@ -301,18 +307,28 @@ export function ThinkingBlock({
   const label = isRunning ? chatCopy.thinkingInProgress : formatThinkingDuration(durationMs)
   const iconLabel = chatCopy.thinking
 
-  const handleScroll = (): void => {
+  const handleScroll = useCallback((): void => {
     const el = scrollRef.current
     if (!el) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     stickToBottomRef.current = distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD
-  }
+  }, [])
 
   useEffect(() => {
-    if (!expanded || !isRunning) return
+    if (!expanded || !isRunning) return undefined
     const el = scrollRef.current
-    if (!el || !stickToBottomRef.current) return
-    el.scrollTop = el.scrollHeight
+    if (!el || !stickToBottomRef.current) return undefined
+    if (typeof window === 'undefined' || typeof window.requestAnimationFrame !== 'function') {
+      el.scrollTop = el.scrollHeight
+      return undefined
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const current = scrollRef.current
+      if (current && stickToBottomRef.current) {
+        current.scrollTop = current.scrollHeight
+      }
+    })
+    return () => window.cancelAnimationFrame(frame)
   }, [content, expanded, isRunning])
 
   return (
@@ -372,7 +388,7 @@ export function ThinkingBlock({
       ) : null}
     </Box>
   )
-}
+})
 
 function ThinkingIcon({
   size = 16,

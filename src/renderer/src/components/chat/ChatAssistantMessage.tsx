@@ -8,7 +8,7 @@ import {
 } from '../../lib/phiProtocolTags'
 import { stripSuggestedNextActionFromText } from '../../lib/suggestedNextAction'
 import { Box, IconButton } from '@mui/material'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PhiIcons } from '../../icons'
 import {
   resolveStreamingStructuredJsonSegments,
@@ -78,7 +78,7 @@ function buildAssistantRenderSegments(
   return out
 }
 
-export function ChatAssistantMessage({
+export const ChatAssistantMessage = memo(function ChatAssistantMessage({
   message,
   forkUserMessageId,
   onFork,
@@ -129,18 +129,24 @@ export function ChatAssistantMessage({
   }, [displayContent, isStreaming])
   const singleSegment = segments.length === 1 ? segments[0] : null
 
-  const copyMessage = async (): Promise<void> => {
+  const handleCopyClick = useCallback((): void => {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return
-    try {
-      const textToCopy = stripPhiProtocolBlocks(displayContent) || displayContent
-      await navigator.clipboard.writeText(textToCopy)
-      setCopied(true)
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
-      copiedTimerRef.current = setTimeout(() => setCopied(false), 1200)
-    } catch {
-      setCopied(false)
-    }
-  }
+    const textToCopy = stripPhiProtocolBlocks(displayContent) || displayContent
+    void navigator.clipboard.writeText(textToCopy).then(
+      () => {
+        setCopied(true)
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = setTimeout(() => setCopied(false), 1200)
+      },
+      () => {
+        setCopied(false)
+      }
+    )
+  }, [displayContent])
+
+  const handleForkClick = useCallback((): void => {
+    if (onFork && forkUserMessageId) onFork(forkUserMessageId)
+  }, [forkUserMessageId, onFork])
 
   if (segments.length === 0) return null
 
@@ -213,7 +219,7 @@ export function ChatAssistantMessage({
             size="small"
             aria-label={copied ? chatCopy.messageCopied : chatCopy.copyMessage}
             title={copied ? chatCopy.messageCopied : chatCopy.copyMessage}
-            onClick={() => void copyMessage()}
+            onClick={handleCopyClick}
             sx={{ width: 28, height: 28, color: 'text.secondary' }}
           >
             {copied ? <CopiedIcon size={14} /> : <CopyIcon size={14} />}
@@ -225,7 +231,7 @@ export function ChatAssistantMessage({
               data-testid="gui-e2e-fork-message"
               aria-label={chatCopy.forkConversationFromThisMessage}
               title={chatCopy.forkConversationFromThisMessage}
-              onClick={() => onFork(forkUserMessageId)}
+              onClick={handleForkClick}
               sx={{ width: 28, height: 28, color: 'text.secondary' }}
             >
               <ForkIcon size={14} />
@@ -235,4 +241,4 @@ export function ChatAssistantMessage({
       )}
     </Box>
   )
-}
+})

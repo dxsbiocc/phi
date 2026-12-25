@@ -17,6 +17,7 @@ import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryT
 import { PlanReviewCard } from '../../features/plan/components/PlanReviewCard'
 import { PlanRunRecord } from '../../features/plan/PlanRunPanel'
 import { PhiIcons } from '../../icons'
+import { sameReferenceItems } from '../../lib/chatListMemo'
 import {
   groupProcessingItems,
   processingGroupStatus,
@@ -36,15 +37,6 @@ import {
 const ChevronRightIcon = PhiIcons.action.back
 const ExpandLessIcon = PhiIcons.action.collapse
 const WarningIcon = PhiIcons.state.warning
-
-function sameItemsByReference<T>(a: T[], b: T[]): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
 
 /** Asks the conversation to show one item: the fold holding it opens, the list scrolls to it. */
 export type ChatFocusRequest = { itemId: string; nonce: number }
@@ -109,7 +101,7 @@ function processingGroupPropsEqual(
   next: ChatProcessingGroupProps
 ): boolean {
   return (
-    sameItemsByReference(prev.items, next.items) &&
+    sameReferenceItems(prev.items, next.items) &&
     prev.focusRequest === next.focusRequest &&
     prev.onGoSettings === next.onGoSettings &&
     prev.onOpenBackgroundJobs === next.onOpenBackgroundJobs &&
@@ -169,7 +161,7 @@ function processingSummaryPropsEqual(
   ) {
     return false
   }
-  return !summaryNeedsItemsTiming(next) || sameItemsByReference(prev.items, next.items)
+  return !summaryNeedsItemsTiming(next) || sameReferenceItems(prev.items, next.items)
 }
 
 // Isolate the 1Hz wall-clock subscription to the summary label so an active
