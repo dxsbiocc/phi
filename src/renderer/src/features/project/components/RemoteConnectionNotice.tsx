@@ -1,4 +1,10 @@
-import { projectCopy } from '../lib/projectCopy'
+import { memo } from 'react'
+import {
+  formatRemoteConnectionMessage,
+  isRemoteConnectionBlocked,
+  isRemoteSettingsRelevant,
+  remoteConnectionCopy
+} from '../../../lib/remoteConnectionPresentation'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, Button, CircularProgress, Stack, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
@@ -45,27 +51,7 @@ function ConnectingNotice({
   )
 }
 
-function connectionMessage(
-  connection: RemoteProjectConnectionState | undefined,
-  connecting: boolean
-): string {
-  const progress = connection?.startupProgress
-  if (!progress) {
-    return connecting
-      ? projectCopy.connectingToServer
-      : (connection?.message ?? projectCopy.connectionNotChecked)
-  }
-  if (!progress.totalBytes || progress.totalBytes <= 0) {
-    return projectCopy.downloadingRemoteRuntimeWithoutTotal(progress.attempt)
-  }
-  const percent = Math.min(
-    100,
-    Math.max(0, Math.floor((progress.bytesReceived / progress.totalBytes) * 100))
-  )
-  return projectCopy.downloadingRemoteRuntime(percent, progress.attempt)
-}
-
-export function RemoteConnectionNotice({
+export const RemoteConnectionNotice = memo(function RemoteConnectionNotice({
   hostAlias,
   connection,
   onRetry,
@@ -82,17 +68,10 @@ export function RemoteConnectionNotice({
   const phase = connection?.phase ?? 'unchecked'
   if (phase === 'reachable') return null
   const connecting = phase === 'connecting'
-  const blocked =
-    phase === 'identity_failed' ||
-    phase === 'authentication_failed' ||
-    phase === 'permission_failed' ||
-    phase === 'configuration_failed'
-  const settingsRelevant =
-    phase === 'identity_failed' ||
-    phase === 'authentication_failed' ||
-    phase === 'configuration_failed'
+  const blocked = isRemoteConnectionBlocked(phase)
+  const settingsRelevant = isRemoteSettingsRelevant(phase)
   const showCooldownGuidance = Boolean(connection?.suggestion?.includes('测试连接可立即重试'))
-  const message = connectionMessage(connection, connecting)
+  const message = formatRemoteConnectionMessage(connection, connecting)
   if (connecting)
     return <ConnectingNotice hostAlias={hostAlias} message={message} compact={compact} />
 
@@ -175,7 +154,7 @@ export function RemoteConnectionNotice({
             variant="caption"
             sx={{ display: 'block', color: 'text.secondary', lineHeight: 1.5 }}
           >
-            {projectCopy.historyAndDraftsRemainAvailableVerifyUncertainFileChangesOr}
+            {remoteConnectionCopy.historyAndDraftsRemainAvailableVerifyUncertainFileChangesOr}
           </Typography>
         ) : null}
       </Box>
@@ -184,37 +163,9 @@ export function RemoteConnectionNotice({
         spacing={0.75}
         sx={{ flexShrink: 0, alignItems: 'center' }}
       >
-        {compact ? (
-          <LabeledIconButton label={projectCopy.reconnect} size="small" onClick={onRetry}>
-            <PhiIcons.action.refresh size={15} aria-hidden />
-          </LabeledIconButton>
-        ) : (
-          <Button
-            size="small"
-            variant="outlined"
-            color="inherit"
-            aria-label={projectCopy.reconnect}
-            startIcon={<PhiIcons.action.refresh size={14} aria-hidden />}
-            onClick={onRetry}
-            sx={(theme) => ({
-              borderRadius: 1.25,
-              px: 1.25,
-              py: 0.375,
-              minHeight: 28,
-              fontSize: '0.75rem',
-              fontWeight: 500,
-              color: 'text.primary',
-              borderColor: alpha(theme.palette.text.primary, 0.16),
-              bgcolor: alpha(theme.palette.background.paper, isDarkMode(theme) ? 0.55 : 0.85),
-              '&:hover': {
-                borderColor: alpha(theme.palette.text.primary, 0.3),
-                bgcolor: theme.palette.background.paper
-              }
-            })}
-          >
-            {projectCopy.reconnect}
-          </Button>
-        )}
+        <LabeledIconButton label={remoteConnectionCopy.reconnect} size="small" onClick={onRetry}>
+          <PhiIcons.action.refresh size={15} aria-hidden />
+        </LabeledIconButton>
         {settingsRelevant && onOpenRemoteSettings ? (
           <Button
             size="small"
@@ -229,14 +180,11 @@ export function RemoteConnectionNotice({
               '&:hover': { color: 'text.primary' }
             }}
           >
-            {projectCopy.settingsRemote}
+            {remoteConnectionCopy.settingsRemote}
           </Button>
         ) : null}
       </Stack>
     </Box>
   )
-}
+})
 
-function isDarkMode(theme: { palette: { mode: string } }): boolean {
-  return theme.palette.mode === 'dark'
-}

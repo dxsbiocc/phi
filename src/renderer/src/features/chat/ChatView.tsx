@@ -46,7 +46,10 @@ import {
   suggestedNextActionPlaceholderFromMessages,
   suggestedNextActionToAccept
 } from '../../lib/suggestedNextAction'
-import { ChatComposerNotifications } from './components/ChatComposerNotifications'
+import {
+  ChatComposerNotifications,
+  type RemoteConnectionBannerProps
+} from './components/ChatComposerNotifications'
 import { PromptQueuePanel, type PromptQueueItem } from './components/PromptQueuePanel'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import type {
@@ -70,6 +73,7 @@ type ViewProps = {
   /** Omit for the active session; child-run views supply their own timeline. */
   messages?: ChatTranscriptSource
   recoveryNotice?: ReactNode
+  remoteConnection?: RemoteConnectionBannerProps | null
   legacyRemoteSession?: boolean
   onCreateSessionInProject?: () => void
   /** Direct composer value for child-run tabs or standalone tests; omit when `draftKey` subscribes to the store. */
@@ -176,10 +180,13 @@ type ViewProps = {
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
 }
 
+const EMPTY_COMPOSER_MESSAGES: ChatTranscriptSource = []
+
 function ChatView({
   sessionId,
   messages: providedMessages,
   recoveryNotice,
+  remoteConnection = null,
   legacyRemoteSession = false,
   onCreateSessionInProject,
   input: providedInput,
@@ -314,6 +321,10 @@ function ChatView({
   )
   const showComposerNotifications =
     !isGenerating && canSend && !input.trim() && images.length === 0 && !inputDisabled
+  const composerQueuedRun = useMemo(
+    () => (isQueued ? { runId: currentRunId, position: queuePosition, maxConcurrentRuns } : null),
+    [currentRunId, isQueued, maxConcurrentRuns, queuePosition]
+  )
   const prefillComposerPrompt = useCallback(
     (prompt: string): void => {
       onInputChange(prompt)
@@ -565,15 +576,12 @@ function ChatView({
               </Box>
             ) : null}
             <ChatComposerNotifications
-              messages={messages}
+              messages={showComposerNotifications ? messages : EMPTY_COMPOSER_MESSAGES}
               sessionScopeKey={sessionId ?? scrollResetKey ?? ''}
-              contextUsage={contextUsage.usage}
+              contextUsage={showComposerNotifications ? contextUsage.usage : null}
               contextCompacting={contextCompacting}
-              queuedRun={
-                isQueued
-                  ? { runId: currentRunId, position: queuePosition, maxConcurrentRuns }
-                  : null
-              }
+              queuedRun={composerQueuedRun}
+              remoteConnection={remoteConnection}
               enabled={showComposerNotifications}
               onPrefillPrompt={prefillComposerPrompt}
               onCompactContext={onCompactContext}

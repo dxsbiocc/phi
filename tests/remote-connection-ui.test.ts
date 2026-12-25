@@ -5,8 +5,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 
+import { ChatComposerNotifications } from '../src/renderer/src/features/chat/components/ChatComposerNotifications'
 import { RemoteConnectionNotice } from '../src/renderer/src/features/project/components/RemoteConnectionNotice'
 import { shouldRetryRemoteReads } from '../src/renderer/src/features/project/lib/remoteConnectionUi'
+import { formatRemoteConnectionDetail } from '../src/renderer/src/lib/remoteConnectionPresentation'
 import { applyRemoteProjectConnectionChange } from '../src/renderer/src/useProjects'
 import type { Project } from '../src/renderer/src/types'
 
@@ -114,4 +116,76 @@ test('remote connection events update only their SSH project, then retry only re
   assert.equal(shouldRetryRemoteReads('identity_failed', 'reachable'), true)
   assert.equal(shouldRetryRemoteReads(null, 'reachable'), false)
   assert.equal(shouldRetryRemoteReads('offline', 'connecting'), false)
+})
+
+test('composer notifications dock renders remote connection status above composer and stacks with other items', () => {
+  setUiLanguage('zh-CN')
+  const renderDock = (
+    phase: 'offline' | 'identity_failed' | 'connecting' | 'reachable',
+    queuedRun?: { runId: string; position: number } | null
+  ): string =>
+    renderToStaticMarkup(
+      createElement(
+        ThemeProvider,
+        { theme: createTheme() },
+        createElement(ChatComposerNotifications, {
+          messages: [],
+          sessionScopeKey: 'session-remote',
+          enabled: false,
+          queuedRun: queuedRun ?? null,
+          remoteConnection: {
+            hostAlias: 'GPU',
+            connection: {
+              phase,
+              message: phase === 'offline' ? '远程内核已被另一个连接接管' : '服务器主机密钥变化',
+              suggestion: '点击重连以重新接管远程执行主机。'
+            },
+            onRetry: () => undefined,
+            onOpenRemoteSettings: () => undefined
+          },
+          onPrefillPrompt: () => undefined
+        })
+      )
+    )
+
+  const offlineHtml = renderDock('offline')
+  assert.match(offlineHtml, /data-remote-connection-phase="offline"/)
+  assert.match(offlineHtml, /GPU · 远程内核已被另一个连接接管/)
+  assert.match(offlineHtml, /aria-label="重连"/)
+  assert.match(offlineHtml, /aria-label="关闭远程连接提示"/)
+
+  const blockedHtml = renderDock('identity_failed')
+  assert.match(blockedHtml, /data-remote-connection-phase="identity_failed"/)
+  assert.match(blockedHtml, /设置 → 远程/)
+
+  const connectingHtml = renderDock('connecting')
+  assert.match(connectingHtml, /role="progressbar"/)
+  assert.doesNotMatch(connectingHtml, /关闭远程连接提示/)
+
+  assert.equal(renderDock('reachable'), '')
+
+  const stackedHtml = renderDock('offline', { runId: 'run-1', position: 1 })
+  assert.match(stackedHtml, /展开全部/)
+  assert.match(stackedHtml, /GPU · 远程内核已被另一个连接接管/)
+  assert.match(stackedHtml, /排队中/)
+
+  // Icon-only reconnect button has aria-label without visible button text
+  assert.doesNotMatch(offlineHtml, /aria-label="重连"[^>]*>[^<]*重连/)
+  // CJK detail joins cleanly without stray Latin space after full-width period
+  assert.equal(
+    formatRemoteConnectionDetail(
+      { phase: 'offline', suggestion: '请重新连接。' },
+      'offline'
+    ),
+    '请重新连接。对话历史和草稿仍可查看；写入或命令结果未知时先在服务器核对。'
+  )
+  setUiLanguage('en')
+  assert.equal(
+    formatRemoteConnectionDetail(
+      { phase: 'offline', suggestion: 'Reconnect to continue.' },
+      'offline'
+    ),
+    'Reconnect to continue. History and drafts remain available. Verify uncertain file changes or command results on the server first.'
+  )
+  setUiLanguage('zh-CN')
 })

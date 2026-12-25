@@ -1,8 +1,20 @@
-import { useCallback, useMemo, useState } from 'react'
+import { Button, CircularProgress } from '@mui/material'
+import { alpha } from '@mui/material/styles'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
+import type { RemoteProjectConnectionState } from '../../../../../shared/projectLocation'
+import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../icons'
 import { defineCopy, useUiLanguage } from '../../../lib/i18n'
+import {
+  formatRemoteConnectionDetail,
+  formatRemoteConnectionMessage,
+  formatRemoteConnectionTitle,
+  isRemoteConnectionBlocked,
+  isRemoteSettingsRelevant,
+  remoteConnectionCopy
+} from '../../../lib/remoteConnectionPresentation'
 import type { ChatTranscriptSource } from '../lib/chatTranscriptSource'
 import {
   detectComposerSuggestions,
@@ -103,12 +115,20 @@ export interface QueuedRunNotice {
   readonly maxConcurrentRuns?: number
 }
 
+export interface RemoteConnectionBannerProps {
+  readonly hostAlias?: string
+  readonly connection: RemoteProjectConnectionState
+  readonly onRetry: () => void
+  readonly onOpenRemoteSettings?: () => void
+}
+
 export interface ChatComposerNotificationsProps {
   messages: ChatTranscriptSource
   sessionScopeKey: string
   contextUsage?: ContextUsageSnapshot | null
   contextCompacting?: boolean
   queuedRun?: QueuedRunNotice | null
+  remoteConnection?: RemoteConnectionBannerProps | null
   enabled: boolean
   onPrefillPrompt: (prompt: string) => void
   onCompactContext?: () => void
@@ -235,27 +255,129 @@ function buildQueuedRunItem(args: {
   }
 }
 
-export function ChatComposerNotifications({
+function buildRemoteConnectionItem(args: {
+  remoteConnection: RemoteConnectionBannerProps
+  sessionScopeKey: string
+  dismissedRemoteKey: string | null
+  onDismiss: (key: string) => void
+}): ComposerNotificationItem | null {
+  const { hostAlias, connection, onRetry, onOpenRemoteSettings } = args.remoteConnection
+  const phase = connection.phase
+  if (phase === 'unchecked' || phase === 'reachable') return null
+  const connecting = phase === 'connecting'
+  const message = formatRemoteConnectionMessage(connection, connecting)
+  const title = formatRemoteConnectionTitle(hostAlias, message)
+
+  if (connecting) {
+    return {
+      id: `${args.sessionScopeKey}:remote:connecting`,
+      title,
+      tone: 'info',
+      role: 'status',
+      ariaLive: 'polite',
+      dataAttributes: { 'data-remote-connection-phase': phase },
+      icon: <CircularProgress size={16} color="inherit" />
+    }
+  }
+
+  const incidentKey = `${args.sessionScopeKey}:remote:${phase}:${message}:${connection.checkedAt ?? ''}`
+  if (args.dismissedRemoteKey === incidentKey) return null
+
+  const blocked = isRemoteConnectionBlocked(phase)
+  const settingsRelevant = isRemoteSettingsRelevant(phase)
+  const body = formatRemoteConnectionDetail(connection, phase)
+  const StatusIcon = blocked ? PhiIcons.state.blocked : PhiIcons.state.warning
+
+  return {
+    id: incidentKey,
+    title,
+    ...(body ? { body } : {}),
+    tone: blocked ? 'error' : 'warning',
+    role: blocked ? 'alert' : 'status',
+    ariaLive: blocked ? 'assertive' : 'polite',
+    dataAttributes: { 'data-remote-connection-phase': phase },
+    icon: <StatusIcon sx={{ fontSize: 18 }} />,
+    dismissLabel: remoteConnectionCopy.dismissRemoteNotice,
+    actions: (
+      <>
+        <LabeledIconButton
+          label={remoteConnectionCopy.reconnect}
+          size="small"
+          onClick={onRetry}
+          sx={(theme) => ({
+            width: 26,
+            height: 26,
+            p: 0,
+            color: 'text.secondary',
+            transition: 'background-color 150ms ease, color 150ms ease',
+            '&:hover': {
+              color: 'text.primary',
+              bgcolor: alpha(theme.palette.text.primary, 0.08)
+            }
+          })}
+        >
+          <PhiIcons.action.refresh size={15} aria-hidden />
+        </LabeledIconButton>
+        {settingsRelevant && onOpenRemoteSettings ? (
+          <Button
+            size="small"
+            variant="text"
+            color="inherit"
+            onClick={onOpenRemoteSettings}
+            sx={{
+              fontSize: '0.74rem',
+              color: 'text.secondary',
+              minHeight: 26,
+              px: 0.75,
+              '&:hover': { color: 'text.primary' }
+            }}
+          >
+            {remoteConnectionCopy.settingsRemote}
+          </Button>
+        ) : null}
+      </>
+    ),
+    onDismiss: () => args.onDismiss(incidentKey)
+  }
+}
+
+export const ChatComposerNotifications = memo(function ChatComposerNotifications({
   messages,
   sessionScopeKey,
   contextUsage = null,
   contextCompacting = false,
   queuedRun = null,
+  remoteConnection = null,
   enabled,
   onPrefillPrompt,
   onCompactContext,
   onOpenSettings
 }: ChatComposerNotificationsProps): React.JSX.Element | null {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
 
   const [dismissedKeys, setDismissedKeys] = useState<Set<string>>(() =>
     readDismissedComposerNotificationKeys()
   )
   const [dismissedQueuedRunKeys, setDismissedQueuedRunKeys] = useState<Set<string>>(() => new Set())
   const [dismissedFallbackScope, setDismissedFallbackScope] = useState<string | null>(null)
-  if (!queuedRun && dismissedFallbackScope !== null) {
-    setDismissedFallbackScope(null)
-  }
+  const [dismissedRemoteKey, setDismissedRemoteKey] = useState<string | null>(null)
+
+  const remotePhase = remoteConnection?.connection.phase
+  useEffect(() => {
+    if (!queuedRun && dismissedFallbackScope !== null) {
+      setDismissedFallbackScope(null)
+    }
+  }, [dismissedFallbackScope, queuedRun])
+
+  useEffect(() => {
+    if (
+      dismissedRemoteKey !== null &&
+      (!remoteConnection || remotePhase === 'connecting' || remotePhase === 'reachable')
+    ) {
+      setDismissedRemoteKey(null)
+    }
+  }, [dismissedRemoteKey, remoteConnection, remotePhase])
+
   const dismissKey = useCallback((key: string) => {
     setDismissedKeys(persistDismissedComposerNotificationKey(key))
   }, [])
@@ -265,6 +387,9 @@ export function ChatComposerNotifications({
     } else {
       setDismissedFallbackScope(scopeKey)
     }
+  }, [])
+  const dismissRemote = useCallback((key: string) => {
+    setDismissedRemoteKey(key)
   }, [])
 
   const ctxPercent = contextUsage?.percent
@@ -285,29 +410,59 @@ export function ChatComposerNotifications({
     [contextCompacting, ctxPercent, ctxTokens, ctxWindow, enabled, messages]
   )
 
-  const items: ComposerNotificationItem[] = []
-  if (queuedRun) {
-    const queuedItem = buildQueuedRunItem({
-      queuedRun,
-      sessionScopeKey,
-      dismissedQueuedRunKeys,
-      dismissedFallbackScope,
-      onOpenSettings,
-      onDismiss: dismissQueued
-    })
-    if (queuedItem) items.push(queuedItem)
-  }
-
-  if (enabled) {
-    for (const entry of suggestions) {
-      const scopedId = `${sessionScopeKey}:${entry.id}`
-      if (dismissedKeys.has(scopedId)) continue
-      items.push(
-        buildNotificationItem(entry, scopedId, dismissKey, onPrefillPrompt, onCompactContext)
-      )
+  const items = useMemo<ComposerNotificationItem[]>(() => {
+    void uiLanguage
+    const next: ComposerNotificationItem[] = []
+    if (remoteConnection) {
+      const remoteItem = buildRemoteConnectionItem({
+        remoteConnection,
+        sessionScopeKey,
+        dismissedRemoteKey,
+        onDismiss: dismissRemote
+      })
+      if (remoteItem) next.push(remoteItem)
     }
-  }
+    if (queuedRun) {
+      const queuedItem = buildQueuedRunItem({
+        queuedRun,
+        sessionScopeKey,
+        dismissedQueuedRunKeys,
+        dismissedFallbackScope,
+        onOpenSettings,
+        onDismiss: dismissQueued
+      })
+      if (queuedItem) next.push(queuedItem)
+    }
+
+    if (enabled) {
+      for (const entry of suggestions) {
+        const scopedId = `${sessionScopeKey}:${entry.id}`
+        if (dismissedKeys.has(scopedId)) continue
+        next.push(
+          buildNotificationItem(entry, scopedId, dismissKey, onPrefillPrompt, onCompactContext)
+        )
+      }
+    }
+    return next
+  }, [
+    dismissKey,
+    dismissQueued,
+    dismissRemote,
+    dismissedFallbackScope,
+    dismissedKeys,
+    dismissedQueuedRunKeys,
+    dismissedRemoteKey,
+    enabled,
+    onCompactContext,
+    onOpenSettings,
+    onPrefillPrompt,
+    queuedRun,
+    remoteConnection,
+    sessionScopeKey,
+    suggestions,
+    uiLanguage
+  ])
 
   if (items.length === 0) return null
   return <ComposerNotificationStack items={items} />
-}
+})

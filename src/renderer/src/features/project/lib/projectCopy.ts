@@ -29,16 +29,6 @@ export const projectCopy = defineCopy(
     workingDirectory: 'Working directory',
     useTheButtonOnTheRightToChooseAFolder: 'Use the button on the right to choose a folder',
     chooseFolder: 'Choose folder',
-    connectingToServer: 'Connecting to server',
-    downloadingRemoteRuntime: (percent: number, attempt: number) =>
-      `Downloading remote runtime ${percent}% · attempt ${attempt}`,
-    downloadingRemoteRuntimeWithoutTotal: (attempt: number) =>
-      `Downloading remote runtime · attempt ${attempt}`,
-    connectionNotChecked: 'Connection not checked',
-    reconnect: 'Reconnect',
-    settingsRemote: 'Settings → Remote',
-    historyAndDraftsRemainAvailableVerifyUncertainFileChangesOr:
-      'History and drafts remain available. Verify uncertain file changes or command results on the server first.',
     projectDirectoryOnServer: 'Project directory on server',
     enterAnAbsoluteServerPathStartingWith: 'Enter an absolute server path starting with /.',
     enterAnAbsolutePathOrChooseOneInTheDirectory:
@@ -88,16 +78,6 @@ export const projectCopy = defineCopy(
     workingDirectory: '工作目录',
     useTheButtonOnTheRightToChooseAFolder: '点击右侧按钮选择文件夹',
     chooseFolder: '选择文件夹',
-    connectingToServer: '正在连接服务器',
-    downloadingRemoteRuntime: (percent: number, attempt: number) =>
-      `正在下载远程运行时 ${percent}% · 第 ${attempt} 次尝试`,
-    downloadingRemoteRuntimeWithoutTotal: (attempt: number) =>
-      `正在下载远程运行时 · 第 ${attempt} 次尝试`,
-    connectionNotChecked: '连接尚未检查',
-    reconnect: '重连',
-    settingsRemote: '设置 → 远程',
-    historyAndDraftsRemainAvailableVerifyUncertainFileChangesOr:
-      '对话历史和草稿仍可查看；写入或命令结果未知时先在服务器核对。',
     projectDirectoryOnServer: '服务器上的项目目录',
     enterAnAbsoluteServerPathStartingWith: '请输入以 / 开头的服务器绝对路径。',
     enterAnAbsolutePathOrChooseOneInTheDirectory: '可直接输入绝对路径，或在下方目录树中选择。',

@@ -183,7 +183,6 @@ import {
   normalizeRemoteInputDirectoryListing,
   resolveRemoteInputDirectoryPath
 } from './lib/remoteInputDirectory'
-import { RemoteConnectionNotice } from './features/project/components/RemoteConnectionNotice'
 import { useRemoteConnectionRetry } from './features/project/hooks/useRemoteConnectionRetry'
 import { shouldRetryRemoteReads } from './features/project/lib/remoteConnectionUi'
 import {
@@ -4367,6 +4366,26 @@ function App(): React.JSX.Element {
   const handleOpenRemoteSettings = useCallback((): void => {
     openSettings('remote')
   }, [openSettings])
+  const activeRemoteConnectionNotice = useMemo(
+    () =>
+      activeProjectLocation?.kind === 'ssh' &&
+      activeRemoteConnection &&
+      !['unchecked', 'reachable'].includes(activeRemoteConnection.phase)
+        ? {
+            hostAlias: activeProject?.remoteHostAlias,
+            connection: activeRemoteConnection,
+            onRetry: onRetryRemoteConnection,
+            onOpenRemoteSettings: handleOpenRemoteSettings
+          }
+        : null,
+    [
+      activeProject?.remoteHostAlias,
+      activeProjectLocation?.kind,
+      activeRemoteConnection,
+      handleOpenRemoteSettings,
+      onRetryRemoteConnection
+    ]
+  )
   const needsActiveChatView =
     isConversationDockedInSidebar ||
     (activeView === 'chat' && !showHomeWorkspace && !showProjectSessionPlaceholder)
@@ -4381,16 +4400,6 @@ function App(): React.JSX.Element {
           position: 'relative'
         }}
       >
-        {activeProjectLocation?.kind === 'ssh' &&
-        activeRemoteConnection &&
-        !['unchecked', 'reachable'].includes(activeRemoteConnection.phase) ? (
-          <RemoteConnectionNotice
-            hostAlias={activeProject?.remoteHostAlias}
-            connection={activeRemoteConnection}
-            onRetry={onRetryRemoteConnection}
-            onOpenRemoteSettings={handleOpenRemoteSettings}
-          />
-        ) : null}
         <Suspense
           fallback={
             <Box
@@ -4406,6 +4415,7 @@ function App(): React.JSX.Element {
         >
           <ChatView
             sessionId={isSessionChanging ? undefined : (activePhiSessionId ?? undefined)}
+            remoteConnection={activeRemoteConnectionNotice}
             onOpenAgentSession={onOpenAgentSession}
             legacyRemoteSession={activeLegacyRemoteSession}
             onCreateSessionInProject={handleCreateSessionInProject}

@@ -24,17 +24,8 @@ const ENV_RECOVERY_TOOLS = new Set([
   'wrapper_run',
   'skill_run'
 ])
-const ENV_FAILURE_PATTERNS = [
-  /\bModuleNotFoundError\b/i,
-  /\bNo module named\b/i,
-  /\bImportError\b/i,
-  /\bthere is no package called\b/i,
-  /\bcommand not found\b/i,
-  /\bPackagesNotFoundError\b/i,
-  /\bCould not find a version that satisfies\b/i,
-  /\bRscript: not found\b/i,
-  /\bconda: not found\b/i
-]
+const ENV_FAILURE_PATTERN =
+  /\b(?:ModuleNotFoundError|No module named|ImportError|there is no package called|command not found|PackagesNotFoundError|Could not find a version that satisfies|Rscript: not found|conda: not found)\b/i
 
 export type ComposerSuggestion =
   | {
@@ -151,6 +142,8 @@ function extractPathFromArgsObject(record: Record<string, unknown>): string | nu
 }
 
 function parseArgsJsonPath(raw: string): string | null {
+  // Fast pre-filter: skip JSON.parse for >99% of write/edit calls that do not touch `.phi/`.
+  if (!raw.includes('.phi')) return null
   try {
     const parsed: unknown = JSON.parse(raw)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null
@@ -165,7 +158,7 @@ function extractToolTargetPath(tool: ToolCallItem): string | null {
     const fromJson = parseArgsJsonPath(tool.argsJson)
     if (fromJson) return fromJson
   }
-  return tool.argsPreview || null
+  return tool.argsPreview && tool.argsPreview.includes('.phi') ? tool.argsPreview : null
 }
 
 function isCapabilityFileEdit(tool: ToolCallItem): boolean {
@@ -175,8 +168,8 @@ function isCapabilityFileEdit(tool: ToolCallItem): boolean {
 }
 
 function isEnvironmentFailureTool(tool: ToolCallItem): boolean {
-  if (tool.status !== 'error') return false
-  return ENV_FAILURE_PATTERNS.some((pattern) => pattern.test(tool.output))
+  if (tool.status !== 'error' || !tool.output) return false
+  return ENV_FAILURE_PATTERN.test(tool.output)
 }
 
 function detectCapabilityEditSuggestion(turn: LatestTurnSummary): ComposerSuggestion | null {
@@ -187,12 +180,16 @@ function detectCapabilityEditSuggestion(turn: LatestTurnSummary): ComposerSugges
       lastValidatedIndex = i
     }
   }
-  const unvalidatedEdits = turn.tools.slice(lastValidatedIndex + 1).filter(isCapabilityFileEdit)
-  if (unvalidatedEdits.length === 0) return null
+  let editedCount = 0
+  for (let i = lastValidatedIndex + 1; i < turn.tools.length; i += 1) {
+    const tool = turn.tools[i]
+    if (tool && isCapabilityFileEdit(tool)) editedCount += 1
+  }
+  if (editedCount === 0) return null
   return {
     kind: 'unvalidated_capability_edit',
     id: `cap-validate:${turn.turnKey}`,
-    editedCount: unvalidatedEdits.length
+    editedCount
   }
 }
 
@@ -212,10 +209,12 @@ function detectEnvironmentFailureSuggestion(
   }
   if (failedCount === 0) return null
 
-  const recoveredAfterLastEnvError = turn.tools
-    .slice(lastEnvErrorIndex + 1)
-    .some((tool) => tool.status === 'done' && ENV_RECOVERY_TOOLS.has(tool.toolName))
-  if (recoveredAfterLastEnvError) return null
+  for (let i = lastEnvErrorIndex + 1; i < turn.tools.length; i += 1) {
+    const tool = turn.tools[i]
+    if (tool && tool.status === 'done' && ENV_RECOVERY_TOOLS.has(tool.toolName)) {
+      return null
+    }
+  }
 
   return {
     kind: 'environment_failure',

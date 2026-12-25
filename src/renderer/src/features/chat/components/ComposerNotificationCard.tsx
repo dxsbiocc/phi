@@ -1,6 +1,6 @@
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef } from 'react'
+import { type KeyboardEvent, memo, type PointerEvent, type ReactNode, useEffect, useRef } from 'react'
 
 import { PhiIcons } from '../../../icons'
 import {
@@ -15,24 +15,29 @@ import {
 
 const CloseIcon = PhiIcons.action.close
 
-export type ComposerNotificationTone = 'primary' | 'info' | 'warning' | 'success'
+export type ComposerNotificationTone = 'primary' | 'info' | 'warning' | 'success' | 'error'
 
 export interface ComposerNotificationItem {
   readonly id: string
   readonly title: string
-  readonly body: string
+  readonly body?: string
   readonly badge?: string
   readonly tone?: ComposerNotificationTone
   readonly icon: ReactNode
+  readonly actions?: ReactNode
+  readonly role?: 'button' | 'region' | 'status' | 'alert'
+  readonly ariaLive?: 'polite' | 'assertive'
+  readonly dataAttributes?: Record<string, string>
   readonly dismissLabel?: string
   readonly onAction?: () => void
-  readonly onDismiss: () => void
+  readonly onDismiss?: () => void
 }
 
 function resolveToneColor(theme: Theme, tone: ComposerNotificationTone = 'primary'): string {
   if (tone === 'info') return theme.palette.info.main
   if (tone === 'warning') return theme.palette.warning.main
   if (tone === 'success') return theme.palette.success.main
+  if (tone === 'error') return theme.palette.error.main
   return theme.palette.primary.main
 }
 
@@ -153,21 +158,43 @@ function NotificationCardBody({
           </Typography>
           {item.badge && <NotificationBadge label={item.badge} tone={item.tone} />}
         </Box>
-        <Typography
-          variant="caption"
-          sx={{
-            display: 'block',
-            mt: 0.25,
-            fontSize: '0.78rem',
-            lineHeight: 1.4,
-            color: 'text.secondary',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap'
-          }}
-        >
-          {item.body}
-        </Typography>
+        {item.body ? (
+          muted ? (
+            <Typography
+              variant="caption"
+              sx={{
+                display: 'block',
+                mt: 0.25,
+                fontSize: '0.78rem',
+                lineHeight: 1.4,
+                color: 'text.secondary',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap'
+              }}
+            >
+              {item.body}
+            </Typography>
+          ) : (
+            <Tooltip title={item.body} enterDelay={500}>
+              <Typography
+                variant="caption"
+                sx={{
+                  display: 'block',
+                  mt: 0.25,
+                  fontSize: '0.78rem',
+                  lineHeight: 1.4,
+                  color: 'text.secondary',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap'
+                }}
+              >
+                {item.body}
+              </Typography>
+            </Tooltip>
+          )
+        ) : null}
       </Box>
     </Box>
   )
@@ -231,7 +258,7 @@ interface CardInteractionBindings {
 function usePendingDismissFlush(
   id: string,
   onDismissComplete: (id: string) => void,
-  onDismiss: () => void
+  onDismiss?: () => void
 ): {
   exitTimerRef: React.RefObject<number | null>
   flushDismiss: () => void
@@ -248,7 +275,7 @@ function usePendingDismissFlush(
     completedRef.current = true
     const { id: currentId, onDismissComplete: done, onDismiss: dismiss } = callbacksRef.current
     done(currentId)
-    dismiss()
+    dismiss?.()
   }
 
   useEffect(() => {
@@ -279,7 +306,7 @@ function useSwipePointerHandlers(args: {
   const onPointerDown = (event: PointerEvent<HTMLDivElement>): void => {
     if (!args.canSwipe || args.isDismissed() || dragRef.current) return
     if (event.pointerType === 'mouse' && event.button !== 0) return
-    if ((event.target as HTMLElement).closest('button')) return
+    if ((event.target as Element | null)?.closest?.('button')) return
     args.setSuppressClick(false)
     dragRef.current = {
       pointerId: event.pointerId,
@@ -335,7 +362,7 @@ function useNotificationCardInteractions(args: {
   interactive: boolean
   canSwipe: boolean
   onAction?: () => void
-  onDismiss: () => void
+  onDismiss?: () => void
   onDismissStart: (id: string) => void
   onDismissComplete: (id: string) => void
 }): CardInteractionBindings {
@@ -380,7 +407,10 @@ function useNotificationCardInteractions(args: {
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
     if (!args.interactive || dismissedRef.current || event.target !== event.currentTarget) return
-    if (event.key === 'Delete' || event.key === 'Backspace' || event.key === 'Escape') {
+    if (
+      args.onDismiss &&
+      (event.key === 'Delete' || event.key === 'Backspace' || event.key === 'Escape')
+    ) {
       event.preventDefault()
       triggerDismiss(1)
     } else if (event.key === 'Enter' || event.key === ' ') {
@@ -402,7 +432,7 @@ export interface ComposerNotificationCardProps {
   onDismissComplete: (id: string) => void
 }
 
-export function ComposerNotificationCard({
+export const ComposerNotificationCard = memo(function ComposerNotificationCard({
   item,
   defaultDismissLabel,
   muted,
@@ -434,9 +464,11 @@ export function ComposerNotificationCard({
   return (
     <Box
       ref={cardRef}
-      role={item.onAction ? 'button' : 'region'}
-      tabIndex={interactive ? 0 : -1}
-      aria-label={`${item.title}. ${item.body}`}
+      role={item.role ?? (item.onAction ? 'button' : 'region')}
+      aria-live={item.ariaLive}
+      tabIndex={interactive && (item.onAction || item.onDismiss) ? 0 : -1}
+      aria-label={item.body ? `${item.title}. ${item.body}` : item.title}
+      {...item.dataAttributes}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -447,13 +479,21 @@ export function ComposerNotificationCard({
       sx={(theme) => cardSurfaceSx(theme, item.tone, Boolean(item.onAction))}
     >
       <NotificationCardBody item={item} muted={muted} />
-      {!muted && (
+      {!muted && item.actions ? (
+        <Box
+          onClick={(event) => event.stopPropagation()}
+          sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.75 }}
+        >
+          {item.actions}
+        </Box>
+      ) : null}
+      {!muted && item.onDismiss ? (
         <NotificationDismissButton
           label={item.dismissLabel ?? defaultDismissLabel}
           interactive={interactive}
           onClick={() => triggerDismiss(1)}
         />
-      )}
+      ) : null}
     </Box>
   )
-}
+})
