@@ -48,8 +48,31 @@ export interface MessageDayGroup {
 }
 
 function splitSemverParts(version: string): [string, string] {
-  const dash = version.indexOf('-')
-  return dash === -1 ? [version, ''] : [version.slice(0, dash), version.slice(dash + 1)]
+  const withoutBuild = version.split('+', 1)[0] ?? version
+  const dash = withoutBuild.indexOf('-')
+  return dash === -1
+    ? [withoutBuild, '']
+    : [withoutBuild.slice(0, dash), withoutBuild.slice(dash + 1)]
+}
+
+function comparePrerelease(left: string, right: string): number {
+  const leftParts = left.split('.')
+  const rightParts = right.split('.')
+  const len = Math.max(leftParts.length, rightParts.length)
+  for (let i = 0; i < len; i++) {
+    const a = leftParts[i]
+    const b = rightParts[i]
+    if (a === undefined) return -1
+    if (b === undefined) return 1
+    if (a === b) continue
+    const aNum = /^\d+$/.test(a)
+    const bNum = /^\d+$/.test(b)
+    if (aNum && bNum) return Number(a) - Number(b)
+    if (aNum) return -1
+    if (bNum) return 1
+    return a < b ? -1 : 1
+  }
+  return 0
 }
 
 function compareDotVersion(left: string, right: string): number {
@@ -66,8 +89,8 @@ function compareDotVersion(left: string, right: string): number {
   // SemVer: a release version has higher precedence than a pre-release of the same core version.
   if (!leftPre && rightPre) return 1
   if (leftPre && !rightPre) return -1
-  if (leftPre && rightPre) return leftPre.localeCompare(rightPre, undefined, { numeric: true })
-  return left.localeCompare(right)
+  if (leftPre && rightPre) return comparePrerelease(leftPre, rightPre)
+  return 0
 }
 
 function latestWrapperUpdateVersion(updates: readonly PackageUpdateView[]): string {
@@ -383,7 +406,7 @@ export function buildMessages({
   if (wrapperUpdates.length > 0) {
     const latestVersion = latestWrapperUpdateVersion(wrapperUpdates)
     messages.push({
-      id: `package-group:wrapper@${latestVersion}`,
+      id: wrapperUpdatesGroupMessageId(wrapperUpdates),
       kind: 'package-update',
       title: messagesCopy.wrapperUpdatesTitle(wrapperUpdates.length),
       subtitle: latestVersion

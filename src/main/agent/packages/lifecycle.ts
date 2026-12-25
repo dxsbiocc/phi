@@ -73,9 +73,12 @@ export async function installPackages(
     throw new Error('Retiring wrapper packages requires a wrapper-only install plan')
   }
   cleanupStalePackageStaging({ agentDir, now: options.now })
+  const installedBefore = new Set(
+    listInstalledPackages({ agentDir }).map((item) => `${item.type}:${item.id}`)
+  )
   const stages: StagedPackage[] = []
   const installationLeases: EnvironmentLease[] = []
-  const installedNow: Array<{ type: PackageType; id: string }> = []
+  const newlyInstalled: Array<{ type: PackageType; id: string }> = []
   let retireWrapperPackageIds = options.retireWrapperPackageIds
   try {
     for (const entry of plan.packages) {
@@ -104,14 +107,20 @@ export async function installPackages(
         index = end
         installStagedWrapperPackages(wrappers, agentDir, retireWrapperPackageIds)
         retireWrapperPackageIds = undefined
-        installedNow.push(...wrappers.map((item) => ({ type: item.entry.type, id: item.entry.id })))
+        for (const item of wrappers) {
+          if (!installedBefore.has(`${item.entry.type}:${item.entry.id}`)) {
+            newlyInstalled.push({ type: item.entry.type, id: item.entry.id })
+          }
+        }
         continue
       }
       await commitStagedPackage(staged, {
         ...options,
         agentDir
       })
-      installedNow.push({ type: staged.entry.type, id: staged.entry.id })
+      if (!installedBefore.has(`${staged.entry.type}:${staged.entry.id}`)) {
+        newlyInstalled.push({ type: staged.entry.type, id: staged.entry.id })
+      }
       index += 1
     }
     if (
@@ -125,7 +134,9 @@ export async function installPackages(
     refreshCapabilityIndexInstalledSegment(agentDir)
     return listInstalledPackages({ agentDir })
   } catch (error) {
-    for (const item of installedNow.reverse()) {
+    // Only roll back packages newly introduced in this transaction; never delete
+    // previously installed packages that were upgraded in place.
+    for (const item of newlyInstalled.reverse()) {
       try {
         removeInstalledPackage(item.type, item.id, { ...options, agentDir })
       } catch {
@@ -151,6 +162,7 @@ export async function upgradePackage(
   if (!current) throw new Error(`软件包 ${request.type}:${request.id} 尚未安装，无法升级`)
   const plan = planInstall(registry, request, {
     agentDir,
+    allowDependencyUpgrades: true,
     ...(options.appVersion ? { appVersion: options.appVersion } : {})
   })
   if (!semver.gt(plan.root.version, current.version)) {

@@ -186,12 +186,17 @@ export function installStagedWrapperPackages(
       manifest: WrapperPackageManifest
       paths: string[]
     }> = []
+    const stagedIds = new Set<string>()
     for (const staged of stages) {
       if (staged.entry.type !== 'wrapper') {
         throw new Error(
           `expected a wrapper package, received ${staged.entry.type}:${staged.entry.id}`
         )
       }
+      if (stagedIds.has(staged.entry.id)) {
+        throw new Error(`duplicate wrapper package in install batch: ${staged.entry.id}`)
+      }
+      stagedIds.add(staged.entry.id)
       const manifest = readPackageManifest(staged.dir)
       if (manifest.type !== 'wrapper') {
         throw new Error(`expected a wrapper package manifest, received ${manifest.type}`)

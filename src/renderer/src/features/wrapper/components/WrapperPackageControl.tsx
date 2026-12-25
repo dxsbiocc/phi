@@ -2,7 +2,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { wrapperCopy } from '../lib/wrapperCopy'
 import { useEffect, useRef, useState } from 'react'
-import { Alert, Chip, FormControlLabel, Stack, Switch, Tooltip, Typography } from '@mui/material'
+import { Chip, FormControlLabel, Switch, Tooltip, Typography } from '@mui/material'
 import { FiCheck, FiCopy } from 'react-icons/fi'
 
 import type { WrapperCompositionCatalogItem } from '../../../../../shared/wrapperCompositionManifestTypes'
@@ -100,27 +100,5 @@ export function WrapperPackageToggle({
         </Typography>
       }
     />
-  )
-}
-
-/** Package ownership and enablement stay separate from the large wrapper detail view. */
-export function WrapperPackageControl({
-  wrapper,
-  busy = false,
-  onSetEnabled
-}: WrapperPackageControlProps): React.JSX.Element {
-  useUiLanguage()
-  if (!wrapper.packageId) {
-    return <Chip size="small" variant="outlined" label={wrapperCopy.userDefined} />
-  }
-
-  return (
-    <Stack spacing={1.25}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-        <WrapperPackageBadge wrapper={wrapper} />
-        <WrapperPackageToggle wrapper={wrapper} busy={busy} onSetEnabled={onSetEnabled} />
-      </Stack>
-      {wrapper.hiddenReason ? <Alert severity="warning">{wrapper.hiddenReason}</Alert> : null}
-    </Stack>
   )
 }

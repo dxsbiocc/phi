@@ -414,12 +414,19 @@ export class MessagesStore {
       return { systemNotices }
     }
     if (message.kind === 'package-update' && message.packageUpdates?.length) {
-      const groupId = wrapperUpdatesGroupMessageId(message.packageUpdates)
       if (this.state.packageUpdates.some((item) => item.type === 'wrapper')) return null
-      if (this.dismissedIds.delete(groupId)) writeMessageDismissedIds(this.dismissedIds)
+      const liveWrapperUpdates =
+        this.state.availableWrapperUpdates.length > 0
+          ? this.state.availableWrapperUpdates
+          : message.packageUpdates
+      const groupId = wrapperUpdatesGroupMessageId(message.packageUpdates)
+      const liveGroupId = wrapperUpdatesGroupMessageId(liveWrapperUpdates)
+      const removedGroup = this.dismissedIds.delete(groupId)
+      const removedLive = this.dismissedIds.delete(liveGroupId)
+      if (removedGroup || removedLive) writeMessageDismissedIds(this.dismissedIds)
       const packageUpdates = [...this.state.packageUpdates]
       const insertAt = Math.min(Math.max(0, index ?? packageUpdates.length), packageUpdates.length)
-      packageUpdates.splice(insertAt, 0, ...message.packageUpdates)
+      packageUpdates.splice(insertAt, 0, ...liveWrapperUpdates)
       return { packageUpdates }
     }
     if (message.kind === 'package-update' && message.packageUpdate) {

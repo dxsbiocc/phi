@@ -114,15 +114,15 @@ function useExpandedBodyMaxHeight(
   useLayoutEffect(() => {
     const node = listRef.current
     if (!node || !visible) return undefined
-    const height = node.offsetHeight
-    if (height > 0) setListHeight(height)
-    const observer = new ResizeObserver(() => {
+    const measure = (): void => {
       const height = node.offsetHeight
-      if (height > 0) setListHeight(height)
-    })
+      if (height > 0) setListHeight((prev) => (prev === height ? prev : height))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
     observer.observe(node)
     return () => observer.disconnect()
-  }, [listRef, visible, listHeight])
+  }, [listRef, visible])
 
   return Math.max(
     EXPANDED_BODY_MIN_HEIGHT,
@@ -188,6 +188,7 @@ function WrapperTierGroupAccordion({
   onSelect,
   onLoadMore,
   busyPackageId,
+  busyReason,
   updatingAll = false,
   updatablePackageIds,
   onSetGroupEnabled,
@@ -203,6 +204,7 @@ function WrapperTierGroupAccordion({
   onSelect: (entry: WrapperCompositionCatalogItem) => void
   onLoadMore: (tier: string, totalCount: number) => void
   busyPackageId?: string | null
+  busyReason?: string
   updatingAll?: boolean
   updatablePackageIds?: ReadonlySet<string>
   onSetGroupEnabled?: (
@@ -270,7 +272,7 @@ function WrapperTierGroupAccordion({
             onSelect={() => onSelect(group.open(selectedId))}
             disabledReason={
               busyPackageId && !groupBusy
-                ? wrapperCopy.updatingWrapper
+                ? busyReason
                 : group.managed
                   ? undefined
                   : wrapperCopy.customAlwaysAvailable
@@ -452,6 +454,11 @@ export function WrapperSidebar({
       : (selectedTier ?? groups[0]?.tier ?? null)
 
   const effectiveUpdateCount = wrapperUpdates.updates.length
+  useEffect(() => {
+    if (showUpdatesOnly && effectiveUpdateCount === 0 && !wrapperUpdates.updatingAll) {
+      setShowUpdatesOnly(false)
+    }
+  }, [showUpdatesOnly, effectiveUpdateCount, wrapperUpdates.updatingAll, setShowUpdatesOnly])
   const visibleTier = visibleWrapperTier(
     groups,
     expandedTier,
@@ -653,6 +660,11 @@ export function WrapperSidebar({
               onLoadMore={handleLoadMore}
               busyPackageId={
                 wrapperUpdates.updatingPackageId ?? removal.busyId ?? busyGroupKey ?? busyPackageId
+              }
+              busyReason={
+                wrapperUpdates.updatingPackageId || wrapperUpdates.updatingAll
+                  ? wrapperCopy.updatingWrapper
+                  : undefined
               }
               updatingAll={wrapperUpdates.updatingAll}
               updatablePackageIds={updatablePackageIds}

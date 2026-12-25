@@ -103,6 +103,9 @@ export function useWrapperUpdates(
       onNotify?.(wrapperCopy.updatedWrappersSuccess(targetCount), 'success')
       return true
     } catch (error) {
+      // Partial batch updates may have already committed earlier packages to disk;
+      // refresh so the sidebar, detail view, and message badge stay in sync.
+      await Promise.all([refreshPackageUpdates(), onRefresh?.()]).catch(() => undefined)
       const message =
         error instanceof Error && error.message ? error.message : wrapperCopy.updateFailed
       onNotify?.(message, 'error')

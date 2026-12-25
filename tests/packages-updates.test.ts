@@ -332,3 +332,92 @@ test('skips updates when the remote package has the same sha256 as the installed
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('single-package upgrade upgrades outdated installed dependencies and preserves user ownership', async () => {
+  const { root, agentDir } = sandbox()
+  try {
+    const source = registry(root, 'source', 'imported', [])
+    const alphaV1 = skillEntry(source.dir, 'alpha-skill', '1.0.0', {
+      dependsOn: [{ type: 'skill', id: 'beta-skill', version: '^1.0.0' }]
+    })
+    const betaV1 = skillEntry(source.dir, 'beta-skill', '1.0.0')
+    source.packages.push(alphaV1, betaV1)
+    await installPackages(
+      planInstall(source, { type: 'skill', id: 'beta-skill', version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+    await installPackages(
+      planInstall(source, { type: 'skill', id: 'alpha-skill', version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+
+    const alphaV2 = skillEntry(source.dir, 'alpha-skill', '2.0.0', {
+      dependsOn: [{ type: 'skill', id: 'beta-skill', version: '^2.0.0' }]
+    })
+    const betaV2 = skillEntry(source.dir, 'beta-skill', '2.0.0')
+    source.packages.push(alphaV2, betaV2)
+
+    const updates = listPackageUpdates([source], { agentDir, appVersion: '1.0.0' })
+    const alphaUpdate = updates.find((update) => update.id === 'alpha-skill')
+    assert.ok(alphaUpdate)
+    const result = await applyPackageUpdate(alphaUpdate, [source], {
+      agentDir,
+      appVersion: '1.0.0'
+    })
+    assert.deepEqual(
+      result.map((item) => [item.id, item.version, item.installedBy]),
+      [
+        ['alpha-skill', '2.0.0', 'user'],
+        ['beta-skill', '2.0.0', 'user']
+      ]
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('failed upgrade rollback never deletes previously installed packages', async () => {
+  const { root, agentDir } = sandbox()
+  try {
+    const source = registry(root, 'source', 'imported', [])
+    const alphaV1 = skillEntry(source.dir, 'alpha-skill', '1.0.0')
+    const betaV1 = skillEntry(source.dir, 'beta-skill', '1.0.0')
+    source.packages.push(alphaV1, betaV1)
+    await installPackages(
+      planInstall(source, { type: 'skill', id: 'alpha-skill', version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+    await installPackages(
+      planInstall(source, { type: 'skill', id: 'beta-skill', version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+
+    const alphaV2 = skillEntry(source.dir, 'alpha-skill', '2.0.0', {
+      dependsOn: [{ type: 'skill', id: 'beta-skill', version: '^2.0.0' }]
+    })
+    const betaV2 = skillEntry(source.dir, 'beta-skill', '2.0.0')
+    source.packages.push(alphaV2, betaV2)
+
+    const updates = listPackageUpdates([source], { agentDir, appVersion: '1.0.0' })
+    const alphaUpdate = updates.find((update) => update.id === 'alpha-skill')
+    assert.ok(alphaUpdate)
+    let commitSteps = 0
+    await assert.rejects(
+      applyPackageUpdate(alphaUpdate, [source], {
+        agentDir,
+        appVersion: '1.0.0',
+        beforeCommit: () => {
+          commitSteps += 1
+          // Fail right before the second package (alpha) commits, after beta has already upgraded.
+          if (commitSteps === 4) throw new Error('simulated post-dependency failure')
+        }
+      }),
+      /simulated post-dependency failure/
+    )
+    // Neither alpha nor beta may be deleted on rollback.
+    const installedIds = listInstalledPackages({ agentDir }).map((item) => item.id)
+    assert.deepEqual(installedIds, ['alpha-skill', 'beta-skill'])
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

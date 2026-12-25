@@ -706,3 +706,85 @@ test('reads a large ownership map quickly and still rejects nested ownership', a
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('transfers file ownership atomically from an upgraded workflow to a new support dependency', async () => {
+  const { root, agentDir, registryDir } = sandbox()
+  try {
+    const workflowV1 = wrapperEntry(registryDir, 'workflow-nf-core-demo', {
+      version: '1.0.0',
+      files: {
+        '.nf-core.yml': 'repository_type: pipeline\n',
+        'workflows/nf-core/demo/main.nf': 'workflow DEMO {}\n'
+      }
+    })
+    const initialSource = registry(registryDir, [workflowV1])
+    await installPackages(
+      planInstall(initialSource, { type: 'wrapper', id: workflowV1.id, version: '1.0.0' }, { agentDir }),
+      { agentDir }
+    )
+    assert.deepEqual(readWrapperTreeState(agentDir).packages[workflowV1.id]?.paths, [
+      '.nf-core.yml',
+      'workflows/nf-core/demo/main.nf'
+    ])
+
+    const supportV2 = wrapperEntry(registryDir, 'support-nf-core-yml', {
+      version: '1.1.0',
+      files: { '.nf-core.yml': 'repository_type: pipeline\nversion: 2\n' }
+    })
+    const workflowV2 = wrapperEntry(registryDir, 'workflow-nf-core-demo', {
+      version: '1.1.0',
+      dependsOn: [{ id: supportV2.id, type: 'wrapper', version: '^1.1.0' }],
+      files: { 'workflows/nf-core/demo/main.nf': 'workflow DEMO_V2 {}\n' }
+    })
+    const upgradedSource = registry(registryDir, [workflowV1, supportV2, workflowV2])
+
+    await upgradePackage(
+      upgradedSource,
+      { type: 'wrapper', id: workflowV2.id, version: '1.1.0' },
+      { agentDir }
+    )
+
+    const state = readWrapperTreeState(agentDir)
+    assert.equal(state.packages[workflowV2.id]?.version, '1.1.0')
+    assert.deepEqual(state.packages[workflowV2.id]?.paths, ['workflows/nf-core/demo/main.nf'])
+    assert.equal(state.packages[supportV2.id]?.version, '1.1.0')
+    assert.deepEqual(state.packages[supportV2.id]?.paths, ['.nf-core.yml'])
+    assert.equal(
+      readFileSync(join(agentDir, 'wrappers', 'tree', '.nf-core.yml'), 'utf8'),
+      'repository_type: pipeline\nversion: 2\n'
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('rejects duplicate package ids within a single wrapper batch install', async () => {
+  const { root, agentDir, registryDir } = sandbox()
+  try {
+    const first = wrapperEntry(registryDir, 'module-nf-core-dup', {
+      version: '1.0.0',
+      files: { 'modules/nf-core/dup/a.nf': 'a\n' }
+    })
+    const second = wrapperEntry(registryDir, 'module-nf-core-dup', {
+      version: '2.0.0',
+      files: { 'modules/nf-core/dup/b.nf': 'b\n' }
+    })
+    const source = registry(registryDir, [first, second])
+    const basePlan = planInstall(source, { type: 'wrapper', id: first.id, version: '1.0.0' }, { agentDir })
+    await assert.rejects(
+      installPackages(
+        {
+          ...basePlan,
+          packages: [
+            { ...first, installedBy: 'user' },
+            { ...second, installedBy: 'user' }
+          ]
+        },
+        { agentDir }
+      ),
+      /duplicate wrapper package in install batch/
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})

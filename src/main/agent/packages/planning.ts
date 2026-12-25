@@ -21,10 +21,15 @@ import type {
 } from './installer-types'
 import { compareText, isRecord, localArchivePath, packageKey } from './installer-utils'
 
+export type PlanInstallOptions = Pick<InstallerOptions, 'agentDir' | 'appVersion'> & {
+  /** Allow upgrading already-installed dependencies when explicitly upgrading a root package. */
+  allowDependencyUpgrades?: boolean
+}
+
 export function planInstall(
   registry: LocalRegistry,
   request: PackageRequest,
-  options: Pick<InstallerOptions, 'agentDir' | 'appVersion'> = {}
+  options: PlanInstallOptions = {}
 ): InstallPlan {
   return planInstallMany(registry, [request], options)
 }
@@ -32,7 +37,7 @@ export function planInstall(
 export function planInstallMany(
   registry: LocalRegistry,
   requests: readonly PackageRequest[],
-  options: Pick<InstallerOptions, 'agentDir' | 'appVersion'> = {}
+  options: PlanInstallOptions = {}
 ): InstallPlan {
   if (requests.length === 0) throw new Error('至少需要一个软件包安装请求')
   const uniqueRequests: PackageRequest[] = []
@@ -50,7 +55,12 @@ export function planInstallMany(
     key: packageKey(request),
     range: request.version ?? '*'
   }))
-  const assignments = solveDependencies(registry, roots, installed)
+  const assignments = solveDependencies(
+    registry,
+    roots,
+    installed,
+    Boolean(options.allowDependencyUpgrades)
+  )
   const rootEntries: RegistryPackageEntry[] = []
   for (const request of uniqueRequests) {
     const rootEntry = assignments.get(packageKey(request))
@@ -73,10 +83,16 @@ export function planInstallMany(
   const ordered = dependencyOrder(assignments, rootEntries)
   const planned = ordered
     .filter((entry) => !isInstalledVersion(installed, entry))
-    .map<PlannedPackage>((entry) => ({
-      ...entry,
-      installedBy: seenKeys.has(packageKey(entry)) ? 'user' : 'dependency'
-    }))
+    .map<PlannedPackage>((entry) => {
+      const existing = installed.find((item) => item.type === entry.type && item.id === entry.id)
+      return {
+        ...entry,
+        installedBy:
+          seenKeys.has(packageKey(entry)) || existing?.installedBy === 'user'
+            ? 'user'
+            : 'dependency'
+      }
+    })
   return {
     registry,
     root: { type: primaryRoot.type, id: primaryRoot.id, version: primaryRoot.version },
@@ -90,7 +106,8 @@ export function planInstallMany(
 function solveDependencies(
   registry: LocalRegistry,
   roots: Array<{ key: string; range: string }>,
-  installed: InstalledPackage[]
+  installed: InstalledPackage[],
+  allowDependencyUpgrades = false
 ): Map<string, RegistryPackageEntry> {
   const rootKeys = new Set(roots.map((root) => root.key))
 
@@ -121,13 +138,15 @@ function solveDependencies(
     if (!unresolved) return assignments
 
     const [key, ranges] = unresolved
-    if (!rootKeys.has(key) && installed.some((candidate) => packageKey(candidate) === key)) {
+    const existing = installed.find((candidate) => packageKey(candidate) === key)
+    if (!rootKeys.has(key) && existing && !allowDependencyUpgrades) {
       return undefined
     }
     const candidates = registry.packages
       .filter(
         (entry) =>
           packageKey(entry) === key &&
+          (!existing || rootKeys.has(key) || semver.gt(entry.version, existing.version)) &&
           ranges.every((range) => semver.satisfies(entry.version, range))
       )
       .sort((left, right) => semver.rcompare(left.version, right.version))

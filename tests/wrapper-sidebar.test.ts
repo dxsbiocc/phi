@@ -126,5 +126,5 @@ test('wrapper sidebar excludes untouched bundled packages and keeps explicitly d
   assert.match(markup, /aria-label="Disable my-qc"/)
   assert.match(markup, /aria-label="Uninstall fastqc"/)
   assert.match(markup, /aria-label="Uninstall my-qc"/)
-  assert.match(markup, /2 tools · 1 enabled/)
+  assert.match(markup, /1\/2 enabled/)
 })
