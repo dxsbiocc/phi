@@ -43,11 +43,22 @@ export function parseRemoteScriptOutput(tool: ScriptTool, stdout: string): Recor
   if (!isRecord(output)) throw new Error('stdout is not a JSON object')
   if (tool.outputSchema) {
     const validate = validatorFor(tool.outputSchema)
-    if (!validate(output)) {
+    const schemaDeclaresContext = Object.hasOwn(properties(tool.outputSchema), 'scientificContext')
+    const validationTarget =
+      !schemaDeclaresContext && Object.hasOwn(output, 'scientificContext')
+        ? omitScientificContextKey(output)
+        : output
+    if (!validate(validationTarget)) {
       throw new Error(`output does not match the schema: ${formatErrors(validate.errors)}`)
     }
   }
   return output
+}
+
+function omitScientificContextKey(output: Record<string, unknown>): Record<string, unknown> {
+  const rest = { ...output }
+  delete rest.scientificContext
+  return rest
 }
 
 function configured<T extends Ajv | Ajv2020>(compiler: T): T {
@@ -146,7 +157,7 @@ async function directoryContains(
 }
 
 function projectRelative(root: string, value: string): string {
-  if (!value || value.includes('\0') || value.startsWith('~/')) {
+  if (!value || value.includes('\0') || value === '~' || value.startsWith('~/')) {
     throw new Error(`path '${value}' is outside the remote project. ${REMOTE_PATH_GUIDANCE}`)
   }
   const relative = posix.isAbsolute(value) ? posix.relative(root, posix.normalize(value)) : value

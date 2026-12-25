@@ -17,6 +17,8 @@ import { setTimeout as delay } from 'node:timers/promises'
 
 import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
 import { RemoteSkillService } from '../src/main/agent/remote-runtime/skill-service'
+import { parseRemoteScriptOutput } from '../src/main/agent/remote-runtime/script-arguments'
+import { scriptToolResult } from '../src/main/agent/remote-runtime/skill-service-helpers'
 import type { RemoteSkillBundleFile } from '../src/main/agent/remote-runtime/types'
 import type { SkillRunResult } from '../src/main/agent/content/skill-run'
 import type { CommandResult } from '../src/main/agent/workspace-host/types'
@@ -780,3 +782,53 @@ function processExists(pid: number): boolean {
     return false
   }
 }
+
+test('parseRemoteScriptOutput allows undeclared scientificContext under strict outputSchema', () => {
+  const output = parseRemoteScriptOutput(
+    {
+      name: 'demo_plot',
+      description: 'demo',
+      run: ['python', './scripts/plot.py'],
+      args: { type: 'object', additionalProperties: false, properties: {} },
+      approval: 'write',
+      attachTo: ['main'],
+      outputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['ok'],
+        properties: { ok: { type: 'boolean' } }
+      }
+    },
+    JSON.stringify({ ok: true, scientificContext: { 'plot.png': { summary: 'bar chart' } } })
+  )
+  assert.equal(output.ok, true)
+  assert.deepEqual(output.scientificContext, { 'plot.png': { summary: 'bar chart' } })
+})
+
+test('scriptToolResult surfaces structured stdout JSON error on non-zero exit', () => {
+  const result = scriptToolResult(
+    {
+      code: 1,
+      stdout: JSON.stringify({ error: "Column 'gene' not found in table" }),
+      stderr: '',
+      truncatedStdout: false,
+      truncatedStderr: false,
+      terminationReason: null
+    },
+    {
+      name: 'demo_profile',
+      description: 'demo',
+      run: ['python', './scripts/profile.py'],
+      args: { type: 'object', additionalProperties: false, properties: {} },
+      approval: 'read',
+      attachTo: ['main']
+    },
+    { envId: 'env-1', prefix: '/remote/env', backend: 'micromamba' },
+    new AbortController().signal,
+    []
+  )
+  assert.equal(result.ok, false)
+  if (!result.ok) {
+    assert.equal(result.error, "Column 'gene' not found in table")
+  }
+})

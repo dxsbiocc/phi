@@ -213,7 +213,7 @@ export function scriptToolResult(
   if (result.code !== 0) {
     return {
       ok: false,
-      error: result.stderr.trim() || `exit code ${result.code}`,
+      error: failureMessage(result.stdout, result.stderr, result.code),
       envId: env.envId,
       warnings
     }
@@ -320,4 +320,26 @@ function requireText(record: Record<string, unknown>, key: string): string {
 
 function optionalText(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
+}
+
+const STDERR_TAIL = 2000
+
+function failureMessage(stdout: string, stderr: string, exitCode: number | null): string {
+  const reported = stdoutError(stdout)
+  if (reported !== undefined) return reported
+  const trimmedStderr = stderr.trim()
+  if (trimmedStderr.length > 0) return trimmedStderr.slice(-STDERR_TAIL)
+  return `exit code ${exitCode}`
+}
+
+function stdoutError(stdout: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(stdout)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    const error = (parsed as Record<string, unknown>).error
+    if (typeof error !== 'string' || error.length === 0) return undefined
+    return error
+  } catch {
+    return undefined
+  }
 }

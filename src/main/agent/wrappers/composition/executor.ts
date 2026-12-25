@@ -190,88 +190,88 @@ export function startWrapperComposition(
   const params = wsl ? compositionWslParams(wrapperDir, mergedParams, wsl.ready) : mergedParams
 
   const tmpDir = mkdtempSync(join(tmpdir(), 'phi-wrapper-run-'))
-  const paramsFilePath = join(tmpDir, 'params.json')
-  writeFileSync(paramsFilePath, JSON.stringify(params, null, 2))
-
-  const componentDir = dirname(wrapperDir)
-  // The launch env already sets NXF_DISABLE_CHECK_LATEST: the launcher otherwise curls
-  // nextflow.io for a newer version, with no timeout.
-  const env = { ...preparedProfile.env }
-  if (
-    profile === 'singularity' &&
-    process.platform !== 'win32' &&
-    !resolveCommand('singularity', env.PATH ?? '')
-  ) {
-    const apptainer = resolveCommand('apptainer', env.PATH ?? '')
-    if (apptainer) {
-      symlinkSync(apptainer, join(tmpDir, 'singularity'))
-      env.PATH = [tmpDir, ...(env.PATH ?? '').split(delimiter).filter(Boolean)].join(delimiter)
-    }
-  }
-
-  const args = ['run', 'wrapper/main.nf', '-params-file', paramsFilePath, '-profile', profile]
-  if (preparedProfile.config) {
-    const configPath = join(tmpDir, 'conda.config')
-    writeFileSync(configPath, preparedProfile.config)
-    args.push('-c', configPath)
-  }
-  if (profile === 'docker') {
-    const mounts = uniqueBindMounts([componentDir, ...(options.readOnlyBindMounts ?? [])])
-    const volumeFlags = mounts
-      .map((dir) => {
-        const escapedDir = dir.replace(/(["\\$`])/g, '\\$1')
-        return `-v "${escapedDir}:${escapedDir}:ro"`
-      })
-      .join(' ')
-    const groovyLiteral = `-u $(id -u):$(id -g) ${volumeFlags}`
-      .replace(/\\/g, '\\\\')
-      .replace(/'/g, "\\'")
-    const dockerConfigPath = join(tmpDir, 'docker-bundle.config')
-    writeFileSync(
-      dockerConfigPath,
-      `// Mount wrapper component directory and shared reference roots read-only inside Docker.\ndocker.runOptions = '${groovyLiteral}'\n`
-    )
-    args.push('-c', dockerConfigPath)
-  }
-  if (profile === 'singularity' && options.readOnlyBindMounts?.length) {
-    const mounts = uniqueBindMounts(options.readOnlyBindMounts)
-    if (mounts.length > 0) {
-      const bindFlags = mounts
-        .map((dir) => {
-          const escapedDir = dir.replace(/(["\\$`])/g, '\\$1')
-          return `-B "${escapedDir}:${escapedDir}:ro"`
-        })
-        .join(' ')
-      const groovyLiteral = bindFlags.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
-      const singularityConfigPath = join(tmpDir, 'singularity-mounts.config')
-      writeFileSync(
-        singularityConfigPath,
-        `// Mount shared reference roots read-only inside Singularity.\nsingularity.runOptions = '${groovyLiteral}'\n`
-      )
-      args.push('-c', singularityConfigPath)
-    }
-  }
-  const mirrorConfig = buildContainerMirrorNextflowConfig({
-    profile,
-    mirrors,
-    wrapperMainNf: join(wrapperDir, 'main.nf')
-  })
-  if (mirrorConfig) {
-    const mirrorConfigPath = join(tmpDir, 'mirrors.config')
-    writeFileSync(mirrorConfigPath, mirrorConfig)
-    args.push('-c', mirrorConfigPath)
-  }
-  const resourceConfig = buildResourceConfig(options.resources)
-  if (resourceConfig) {
-    const configPath = join(tmpDir, 'resources.config')
-    writeFileSync(configPath, resourceConfig)
-    args.push('-c', configPath)
-  }
-
-  installExitHook()
   const graceMs = options.killGraceMs ?? DEFAULT_KILL_GRACE_MS
   let child: ReturnType<typeof spawn>
   try {
+    const paramsFilePath = join(tmpDir, 'params.json')
+    writeFileSync(paramsFilePath, JSON.stringify(params, null, 2))
+
+    const componentDir = dirname(wrapperDir)
+    // The launch env already sets NXF_DISABLE_CHECK_LATEST: the launcher otherwise curls
+    // nextflow.io for a newer version, with no timeout.
+    const env = { ...preparedProfile.env }
+    if (
+      profile === 'singularity' &&
+      process.platform !== 'win32' &&
+      !resolveCommand('singularity', env.PATH ?? '')
+    ) {
+      const apptainer = resolveCommand('apptainer', env.PATH ?? '')
+      if (apptainer) {
+        symlinkSync(apptainer, join(tmpDir, 'singularity'))
+        env.PATH = [tmpDir, ...(env.PATH ?? '').split(delimiter).filter(Boolean)].join(delimiter)
+      }
+    }
+
+    const args = ['run', 'wrapper/main.nf', '-params-file', paramsFilePath, '-profile', profile]
+    if (preparedProfile.config) {
+      const configPath = join(tmpDir, 'conda.config')
+      writeFileSync(configPath, preparedProfile.config)
+      args.push('-c', configPath)
+    }
+    if (profile === 'docker') {
+      const mounts = uniqueBindMounts([componentDir, ...(options.readOnlyBindMounts ?? [])])
+      const volumeFlags = mounts
+        .map((dir) => {
+          const escapedDir = dir.replace(/(["\\$`])/g, '\\$1')
+          return `-v "${escapedDir}:${escapedDir}:ro"`
+        })
+        .join(' ')
+      const groovyLiteral = `-u $(id -u):$(id -g) ${volumeFlags}`
+        .replace(/\\/g, '\\\\')
+        .replace(/'/g, "\\'")
+      const dockerConfigPath = join(tmpDir, 'docker-bundle.config')
+      writeFileSync(
+        dockerConfigPath,
+        `// Mount wrapper component directory and shared reference roots read-only inside Docker.\ndocker.runOptions = '${groovyLiteral}'\n`
+      )
+      args.push('-c', dockerConfigPath)
+    }
+    if (profile === 'singularity' && options.readOnlyBindMounts?.length) {
+      const mounts = uniqueBindMounts(options.readOnlyBindMounts)
+      if (mounts.length > 0) {
+        const bindFlags = mounts
+          .map((dir) => {
+            const escapedDir = dir.replace(/(["\\$`])/g, '\\$1')
+            return `-B "${escapedDir}:${escapedDir}:ro"`
+          })
+          .join(' ')
+        const groovyLiteral = bindFlags.replace(/\\/g, '\\\\').replace(/'/g, "\\'")
+        const singularityConfigPath = join(tmpDir, 'singularity-mounts.config')
+        writeFileSync(
+          singularityConfigPath,
+          `// Mount shared reference roots read-only inside Singularity.\nsingularity.runOptions = '${groovyLiteral}'\n`
+        )
+        args.push('-c', singularityConfigPath)
+      }
+    }
+    const mirrorConfig = buildContainerMirrorNextflowConfig({
+      profile,
+      mirrors,
+      wrapperMainNf: join(wrapperDir, 'main.nf')
+    })
+    if (mirrorConfig) {
+      const mirrorConfigPath = join(tmpDir, 'mirrors.config')
+      writeFileSync(mirrorConfigPath, mirrorConfig)
+      args.push('-c', mirrorConfigPath)
+    }
+    const resourceConfig = buildResourceConfig(options.resources)
+    if (resourceConfig) {
+      const configPath = join(tmpDir, 'resources.config')
+      writeFileSync(configPath, resourceConfig)
+      args.push('-c', configPath)
+    }
+
+    installExitHook()
     child = spawnWrapperChild(launch, { args, cwd: componentDir, env, graceMs })
   } catch (error) {
     rmSync(tmpDir, { recursive: true, force: true })

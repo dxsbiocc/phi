@@ -123,7 +123,6 @@ export function createSkillHost({
   agentDir?: string
 }): SkillHost {
   const validatedPostStepTimeoutMs = validatePostStepTimeoutMs(presentArtifactsTimeoutMs)
-  const remembered = new Map<string, RememberedTool>()
   const rememberedByCwd = new Map<string, Map<string, RememberedTool>>()
   const runs = new Map<string, AbortController>()
   const cancelled = new Set<string>()
@@ -239,7 +238,6 @@ export function createSkillHost({
     ) {
       return { action: 'continue', warnings }
     }
-    if (!builds) return { action: 'continue', warnings }
     return {
       action: 'notReady',
       warnings,
@@ -255,18 +253,6 @@ export function createSkillHost({
       canonical = resolve(cwd)
     }
     return process.platform === 'win32' ? canonical.toLowerCase() : canonical
-  }
-
-  function rebuildRememberedGlobal(
-    rememberedByCwd: Map<string, Map<string, RememberedTool>>,
-    remembered: Map<string, RememberedTool>
-  ): void {
-    remembered.clear()
-    for (const cwdTools of rememberedByCwd.values()) {
-      for (const [name, entry] of cwdTools) {
-        remembered.set(name, entry)
-      }
-    }
   }
 
   return {
@@ -327,12 +313,10 @@ export function createSkillHost({
             ...(plugin ? { pluginId: plugin.id } : {})
           }
           cwdRemembered.set(tool.name, rememberedEntry)
-          remembered.set(tool.name, rememberedEntry)
         }
       }
 
       rememberedByCwd.set(cwdKey, cwdRemembered)
-      rebuildRememberedGlobal(rememberedByCwd, remembered)
       return { tools, problems }
     },
 
@@ -522,10 +506,7 @@ export function createSkillHost({
         const next = scriptToolApproval(entry.tool, input)
         strictest = strictest ? stricterApproval(strictest, next) : next
       }
-      if (strictest !== undefined) return strictest
-      const entry = remembered.get(toolName)
-      if (!entry) return undefined
-      return scriptToolApproval(entry.tool, input)
+      return strictest
     },
 
     listToolClassifications(cwd) {
