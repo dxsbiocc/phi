@@ -184,12 +184,12 @@ export function workspaceGlassBackdropSx(theme: Theme): Readonly<Record<string, 
  * activity rail so both stay unified across Home (`translucentHome`) and
  * non-Home workspace views (chat, detail pages, notebooks, file previews).
  */
-export function workspaceSidebarRailBgColor(theme: Theme, translucentHome: boolean): string {
+export function workspaceSidebarRailBgColor(theme: Theme, translucentHome = true): string {
   const dark = theme.palette.mode === 'dark'
   if (translucentHome) {
-    return alpha(theme.palette.background.paper, dark ? 0.34 : 0.38)
+    return alpha(theme.palette.background.paper, dark ? 0.3 : 0.38)
   }
-  return alpha(theme.palette.background.paper, dark ? 0.24 : 0.32)
+  return alpha(theme.palette.background.paper, dark ? 0.3 : 0.38)
 }
 
 const TRANSPARENT_PANEL_CARD_SURFACE: WorkspaceSurfaceStyle = Object.freeze({

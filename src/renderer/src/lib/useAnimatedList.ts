@@ -75,6 +75,7 @@ interface EngineState {
   fadeBottomPx: number
   maskActive: boolean | null
   revealRafOuter: number
+  pendingFullEntrance: boolean
   frameRaf: number
   dirtyMeasure: boolean
   pendingElements: Set<HTMLElement>
@@ -177,6 +178,7 @@ function cancelScheduledReveal(state: EngineState): void {
     window.cancelAnimationFrame(state.revealRafOuter)
     state.revealRafOuter = 0
   }
+  state.pendingFullEntrance = false
 }
 
 function flushPendingTransitions(state: EngineState): boolean {
@@ -231,8 +233,8 @@ function revealRows(state: EngineState, entrance: boolean): void {
   const opts = state.optionsRef.current
   if (opts.disabled || state.viewport.clientHeight <= 0) return
   const hadPending = flushPendingTransitions(state)
-  // Skip artificial multi-row stagger when new rows arrive during active scrolling (e.g. virtualized trees).
-  const useEntrance = entrance || (hadPending && state.scrollDirection === 0)
+  // Apply multi-row stagger only on explicit initial/reset entrances; incremental DOM mutations reveal immediately.
+  const useEntrance = entrance
   const { scrollTop, clientHeight } = state.viewport
   const orderRef = { value: 0 }
 
@@ -278,12 +280,15 @@ function revealRows(state: EngineState, entrance: boolean): void {
 }
 
 function schedulePostPaintEntrance(state: EngineState, fullEntrance: boolean): void {
-  cancelScheduledReveal(state)
+  state.pendingFullEntrance = state.pendingFullEntrance || fullEntrance
+  if (state.revealRafOuter !== 0) return
   state.revealRafOuter = window.requestAnimationFrame(() => {
     state.revealRafOuter = 0
+    const runFullEntrance = state.pendingFullEntrance
+    state.pendingFullEntrance = false
     measureRows(state)
     updateViewportFades(state)
-    revealRows(state, fullEntrance)
+    revealRows(state, runFullEntrance)
     state.scrollDirection = 0
   })
 }
@@ -378,6 +383,7 @@ function createAnimatedListEngine(
     fadeBottomPx: -1,
     maskActive: null,
     revealRafOuter: 0,
+    pendingFullEntrance: false,
     frameRaf: 0,
     dirtyMeasure: false,
     pendingElements: new Set()
@@ -471,6 +477,15 @@ function createAnimatedListEngine(
       mutationObserver?.disconnect()
       resizeObserver?.disconnect()
       viewport.removeEventListener('scroll', onScroll)
+      for (const item of state.items) {
+        item.style.opacity = ''
+        item.style.transform = ''
+        item.style.transition = ''
+        item.style.transitionDelay = ''
+        delete item.dataset.alState
+      }
+      viewport.style.maskImage = ''
+      viewport.style.webkitMaskImage = ''
     }
   }
 }
@@ -511,8 +526,8 @@ export function useAnimatedList(
     contentRef,
     resetKey = '',
     animation = 'pop',
-    stagger = 0.055,
-    maxStaggerIndex = 14,
+    stagger = 0.022,
+    maxStaggerIndex = 10,
     animateOnce = false,
     fadeSize = 36,
     disabled = false,

@@ -186,4 +186,21 @@ test('animated list panels gate observer allocation with enabled and avoid neste
   // ScrollUnrollTransition uses compositor-only clip-path/transform/opacity without layout height keyframes.
   assert.doesNotMatch(scrollUnrollSource, /paddingTop:\s*'0px'|willChange:\s*'height/)
   assert.match(scrollUnrollSource, /clipPath:/)
+
+  // ProjectFileTree disables animated list row hiding during virtualization and uses animateOnce.
+  const fileTreeSource = readFileSync(
+    'src/renderer/src/features/file-preview/components/ProjectFileTree.tsx',
+    'utf8'
+  )
+  assert.match(fileTreeSource, /const fileTreeAnimationEnabled = !virtualWindowIndex\.enabled/)
+  assert.match(fileTreeSource, /animateOnce:\s*true/)
+  assert.match(fileTreeSource, /enabled:\s*fileTreeAnimationEnabled/)
+
+  // useAnimatedList never cancels revealRafOuter inside schedulePostPaintEntrance (preventing scroll starvation).
+  const animatedListSource = readFileSync('src/renderer/src/lib/useAnimatedList.ts', 'utf8')
+  const scheduleStart = animatedListSource.indexOf('function schedulePostPaintEntrance')
+  const scheduleEnd = animatedListSource.indexOf('function stageRowsForEntrance', scheduleStart)
+  const scheduleBlock = animatedListSource.slice(scheduleStart, scheduleEnd)
+  assert.doesNotMatch(scheduleBlock, /cancelScheduledReveal/)
+  assert.match(scheduleBlock, /if \(state\.revealRafOuter !== 0\) return/)
 })

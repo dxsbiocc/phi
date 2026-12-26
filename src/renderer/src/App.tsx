@@ -89,6 +89,7 @@ import { usePromptSend } from './features/chat/hooks/usePromptSend'
 import { useQueuedPromptDrain } from './features/chat/hooks/useQueuedPromptDrain'
 import type { QueuedPrompt, SendPromptOptions } from './features/chat/lib/promptQueue'
 import { usePermissionMode, useWorkMode } from './features/plan/hooks/useSessionMode'
+import { HomeAtmosphericSkyStage } from './features/home/components/HomeCelestialBackdrop'
 import { HomeView } from './features/home/HomeView'
 import type { HomePromptRequest } from './features/home/components/HomePrompt'
 import { restoreCachedRemoteRunStopNotices } from './features/chat/lib/restoreRemoteRunStopNotices'
@@ -224,7 +225,8 @@ import {
   MOTION_EASE_EXIT,
   MOTION_EASE_OUT,
   MOTION_PANEL_CLOSE_MS,
-  MOTION_PANEL_OPEN_MS
+  MOTION_PANEL_OPEN_MS,
+  prefersReducedMotion
 } from './lib/motionTokens'
 import {
   SIDE_PANEL_LAYOUT_MS,
@@ -4900,25 +4902,27 @@ function App(): React.JSX.Element {
   )
 
   const homeUsesSkyBackdrop = backgroundStyle !== 'theme-all'
-  const homeImmersiveChrome =
+  // Unified window atmosphere: left rail, sidebar, main stage, and right workbench
+  // maintain one constant glass/background state across Home, Chat, Files, and Notebooks.
+  const homeImmersiveChrome = homeUsesSkyBackdrop
+  const showHomeCelestialHero =
     showHomeWorkspace && homeUsesSkyBackdrop && workspaceSidePanelState.maximized === null
-  const homeLeftBleedPx = homeImmersiveChrome
-    ? activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)
-    : 0
-  const homeRightBleedPx =
-    homeImmersiveChrome && workspaceSidePanelSlots.length > 0 && !workspaceSidePanelOverlay
+  const heroLeftInsetPx = activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)
+  const heroRightInsetPx =
+    workspaceSidePanelSlots.length > 0 && !workspaceSidePanelOverlay
       ? activeWorkspaceSidePanelWidth + 1
       : 0
-  // On immersive Home, right-side bleed snaps in sync with dock mount/unmount so
-  // the full-bleed sky never shifts or exposes a white strip behind the Genie canvas.
-  const homeBleedTransition =
-    !homeImmersiveChrome || isSidebarResizing || isWorkspaceSidePanelResizing
-      ? 'none'
-      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}`
+  const homeLeftBleedPx = 0
+  const homeRightBleedPx = 0
+  const homeBleedTransition = 'none'
   const homeInsetTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
       : `transform ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
+  const heroArcInsetTransition =
+    isSidebarResizing || isWorkspaceSidePanelResizing
+      ? 'none'
+      : `left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
 
   const emptyWorkspaceContent = useMemo(
     () => (
@@ -4947,6 +4951,7 @@ function App(): React.JSX.Element {
         contentRightInsetPx={homeRightBleedPx}
         insetTransition={homeInsetTransition}
         useSkyBackdrop={homeUsesSkyBackdrop}
+        skyProvidedByShell={homeUsesSkyBackdrop}
       />
     ),
     [
@@ -5516,6 +5521,16 @@ function App(): React.JSX.Element {
           position: 'relative'
         })}
       >
+        {homeUsesSkyBackdrop ? (
+          <HomeAtmosphericSkyStage
+            prefersReducedMotion={prefersReducedMotion()}
+            showCelestialHero={showHomeCelestialHero}
+            animateTwinkle={showHomeWorkspace}
+            heroLeftInsetPx={heroLeftInsetPx}
+            heroRightInsetPx={heroRightInsetPx}
+            heroInsetTransition={heroArcInsetTransition}
+          />
+        ) : null}
         <AppActivityBar
           isWorkspaceSidebarModeExpanded={isWorkspaceSidebarModeExpanded}
           onSelectWorkspaceSidebarMode={onSelectWorkspaceSidebarMode}

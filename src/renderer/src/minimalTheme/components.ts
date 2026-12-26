@@ -41,16 +41,25 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
   const inkPrimary = isDark ? '#FFFFFF' : MINIMAL_GREY[800]
   const inkOnDark = isDark ? MINIMAL_GREY[800] : '#FFFFFF'
   const overlaySurface = elevatedOverlaySurface(isDark)
-  const popoverPaperStyle = ({ theme }: { theme: Theme }): Record<string, unknown> => ({
-    borderRadius: 12,
-    border: `1px solid ${alpha(theme.palette.text.primary, isDark ? 0.16 : 0.14)}`,
-    boxShadow: isDark
-      ? '0 12px 32px -4px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32)'
-      : '0 10px 28px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06)',
-    backgroundColor: alpha(theme.palette.background.paper, isDark ? 0.94 : 0.98),
-    backdropFilter: GLASS_BACKDROP.medium,
-    WebkitBackdropFilter: GLASS_BACKDROP.medium
-  })
+  const popoverPaperStyle = ({ theme }: { theme: Theme }): Record<string, unknown> => {
+    const base = isDark ? theme.palette.background.default : theme.palette.background.paper
+    return {
+      borderRadius: 12,
+      border: isDark ? '1px solid rgba(255, 255, 255, 0.16)' : '1px solid rgba(15, 23, 42, 0.10)',
+      boxShadow: isDark
+        ? '0 0 0 0.5px rgba(0, 0, 0, 0.52), 0 18px 44px -8px rgba(0, 0, 0, 0.68), 0 4px 14px -2px rgba(0, 0, 0, 0.36), inset 0 1px 0 0 rgba(255, 255, 255, 0.14)'
+        : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 16px 40px -8px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.06), inset 0 1px 0 0 rgba(255, 255, 255, 0.88)',
+      backgroundImage: 'none',
+      backgroundColor: isDark
+        ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 62%, #101622) 68%, transparent)`
+        : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 34%, #ffffff) 74%, transparent)`,
+      backdropFilter: GLASS_BACKDROP.heavy,
+      WebkitBackdropFilter: GLASS_BACKDROP.heavy,
+      '& .MuiDivider-root': {
+        borderColor: isDark ? 'rgba(255, 255, 255, 0.10)' : 'rgba(15, 23, 42, 0.08)'
+      }
+    }
+  }
 
   return {
     // Scrollbars are styled globally in base.css (auto-hiding capsule thumb that

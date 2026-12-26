@@ -132,3 +132,34 @@ test('thinkingLevelTextColor meets WCAG AA contrast in both light and dark modes
     )
   }
 })
+
+test('MuiMenu and MuiPopover paper surfaces use unified atmospheric glass and sidebar rail keeps constant tint', async () => {
+  const { GLASS_BACKDROP } = await import('../src/renderer/src/minimalTheme/tokens')
+  const { workspaceSidebarRailBgColor } =
+    await import('../src/renderer/src/lib/workspaceAtmosphere')
+
+  for (const mode of ['dark', 'light'] as const) {
+    const theme = createMinimalTheme(mode)
+    const menuPaperFn = theme.components?.MuiMenu?.styleOverrides?.paper as (args: {
+      theme: typeof theme
+    }) => Record<string, unknown>
+    const popoverPaperFn = theme.components?.MuiPopover?.styleOverrides?.paper as (args: {
+      theme: typeof theme
+    }) => Record<string, unknown>
+
+    assert.equal(typeof menuPaperFn, 'function')
+    assert.equal(typeof popoverPaperFn, 'function')
+
+    const menuPaper = menuPaperFn({ theme })
+    const popoverPaper = popoverPaperFn({ theme })
+    assert.match(String(menuPaper.backgroundColor), /var\(--phi-workspace-bg-color/)
+    assert.equal(menuPaper.backdropFilter, GLASS_BACKDROP.heavy)
+    assert.equal(popoverPaper.backgroundColor, menuPaper.backgroundColor)
+    assert.equal(popoverPaper.backdropFilter, GLASS_BACKDROP.heavy)
+
+    assert.equal(
+      workspaceSidebarRailBgColor(theme, true),
+      workspaceSidebarRailBgColor(theme, false)
+    )
+  }
+})

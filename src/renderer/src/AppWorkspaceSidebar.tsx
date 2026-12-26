@@ -24,6 +24,7 @@ import {
   prefersReducedMotion
 } from './lib/motionTokens'
 import { workspaceChromeDividerColor, workspaceSidebarRailBgColor } from './lib/workspaceAtmosphere'
+import { GLASS_BACKDROP } from './minimalTheme/tokens'
 import type { ProjectExpansionOverrides } from './lib/projectSidebar'
 import type { ProjectSidebarScrollTarget } from './lib/app-shell/useWorkspaceSidebar'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
@@ -827,7 +828,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
           ref={panelRef}
           style={panelStyle}
           sx={(muiTheme) => {
-            const backdrop = isSidebarOpen && translucentHome ? 'blur(24px) saturate(165%)' : 'none'
+            const backdrop = isSidebarOpen && translucentHome ? GLASS_BACKDROP.heavy : 'none'
             return {
               position: 'absolute',
               left: 0,

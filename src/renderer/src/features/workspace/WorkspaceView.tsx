@@ -268,6 +268,7 @@ export const WorkspaceView = memo(
         data-phi-workspace-surface={mode === 'chat-empty' ? 'home' : 'workspace'}
         sx={{
           position: 'relative',
+          zIndex: 1,
           flex: 1,
           minWidth: 0,
           height: '100vh',

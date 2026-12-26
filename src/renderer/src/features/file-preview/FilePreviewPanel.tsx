@@ -44,26 +44,11 @@ const filePreviewPaneLayoutSx = {
 const pathTooltipSlotProps = {
   tooltip: {
     sx: {
-      bgcolor: 'background.paper',
-      border: 1,
-      borderColor: 'divider',
-      boxShadow: 3,
-      color: 'text.primary',
       fontFamily: 'var(--font-mono)',
       fontSize: '0.75rem',
       lineHeight: 1.45,
       maxWidth: 420,
       overflowWrap: 'anywhere'
-    }
-  },
-  arrow: {
-    sx: {
-      color: 'background.paper',
-      '&::before': {
-        border: '1px solid',
-        borderColor: 'divider',
-        boxSizing: 'border-box'
-      }
     }
   }
 } as const

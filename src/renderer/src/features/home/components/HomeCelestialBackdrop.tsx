@@ -34,10 +34,12 @@ const STARFIELD_FRAME_INTERVAL_MS = 150 // ~6.7fps gentle twinkle to minimize co
 
 const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
   darkTheme,
-  prefersReducedMotion
+  prefersReducedMotion,
+  animateTwinkle = true
 }: {
   darkTheme: boolean
   prefersReducedMotion: boolean
+  animateTwinkle?: boolean
 }): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
 
@@ -137,7 +139,7 @@ const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(syncSize)
     resizeObserver?.observe(canvas)
 
-    if (prefersReducedMotion) {
+    if (prefersReducedMotion || !animateTwinkle) {
       return () => {
         resizeObserver?.disconnect()
       }
@@ -184,7 +186,7 @@ const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
       stopLoop()
       resizeObserver?.disconnect()
     }
-  }, [darkTheme, prefersReducedMotion])
+  }, [animateTwinkle, darkTheme, prefersReducedMotion])
 
   return (
     <canvas
@@ -208,12 +210,20 @@ const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
  */
 const NightStarfieldNodes = memo(function NightStarfieldNodes({
   darkTheme,
-  prefersReducedMotion
+  prefersReducedMotion,
+  animateTwinkle = true
 }: {
   darkTheme: boolean
   prefersReducedMotion: boolean
+  animateTwinkle?: boolean
 }): React.JSX.Element {
-  return <NightStarfieldCanvas darkTheme={darkTheme} prefersReducedMotion={prefersReducedMotion} />
+  return (
+    <NightStarfieldCanvas
+      darkTheme={darkTheme}
+      prefersReducedMotion={prefersReducedMotion}
+      animateTwinkle={animateTwinkle}
+    />
+  )
 })
 
 /**
@@ -223,11 +233,13 @@ const NightStarfieldNodes = memo(function NightStarfieldNodes({
 const NightStarfieldOverlay = memo(function NightStarfieldOverlay({
   starOpacity,
   darkTheme,
-  prefersReducedMotion
+  prefersReducedMotion,
+  animateTwinkle = true
 }: {
   starOpacity: number
   darkTheme: boolean
   prefersReducedMotion: boolean
+  animateTwinkle?: boolean
 }): React.JSX.Element {
   return (
     <Box
@@ -241,7 +253,11 @@ const NightStarfieldOverlay = memo(function NightStarfieldOverlay({
         transition: prefersReducedMotion ? 'none' : 'opacity 900ms ease'
       }}
     >
-      <NightStarfieldNodes darkTheme={darkTheme} prefersReducedMotion={prefersReducedMotion} />
+      <NightStarfieldNodes
+        darkTheme={darkTheme}
+        prefersReducedMotion={prefersReducedMotion}
+        animateTwinkle={animateTwinkle}
+      />
     </Box>
   )
 })
@@ -518,13 +534,27 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
   celestial,
   condition,
   prefersReducedMotion,
-  fixedViewport = false
+  fixedViewport = false,
+  showCelestialHero = true,
+  animateTwinkle = true,
+  heroLeftInsetPx = 0,
+  heroRightInsetPx = 0,
+  heroInsetTransition
 }: {
   celestial: HomeCelestialState
   condition?: HomeWeatherCondition
   prefersReducedMotion: boolean
   /** Pin sky stage to the full viewport so sidebar/panel layout transitions cause 0px shift. */
   fixedViewport?: boolean
+  /** Show the prominent Sun/Moon disc and East-West horizon arc (scoped to Home hero stage). */
+  showCelestialHero?: boolean
+  /** Keep starfield twinkling active (paused in Chat/Notebook views for 0fps idle GPU cost). */
+  animateTwinkle?: boolean
+  /** Left inset for the hero celestial arc so the Moon/Sun never bleeds behind the left sidebar. */
+  heroLeftInsetPx?: number
+  /** Right inset for the hero celestial arc when right workbench panels are docked. */
+  heroRightInsetPx?: number
+  heroInsetTransition?: string
 }): React.JSX.Element {
   useUiLanguage()
   const darkTheme = useTheme().palette.mode === 'dark'
@@ -561,6 +591,7 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
           starOpacity={palette.starOpacity}
           darkTheme={darkTheme}
           prefersReducedMotion={prefersReducedMotion}
+          animateTwinkle={animateTwinkle}
         />
       ) : null}
       <SkyGlowAndGrainLayers
@@ -569,11 +600,20 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
         bgTransition={bgTransition}
         darkTheme={darkTheme}
       />
-      <Box sx={ARC_STAGE_SX}>
-        <CelestialArcSvg arc={celestial.arc} palette={palette} darkTheme={darkTheme} />
-        <CelestialBodyOverlay celestial={celestial} palette={palette} darkTheme={darkTheme} />
-      </Box>
-      {condition && CLOUD_CONDITIONS.has(condition) ? (
+      {showCelestialHero ? (
+        <Box
+          sx={ARC_STAGE_SX}
+          style={{
+            left: heroLeftInsetPx,
+            right: heroRightInsetPx,
+            transition: heroInsetTransition
+          }}
+        >
+          <CelestialArcSvg arc={celestial.arc} palette={palette} darkTheme={darkTheme} />
+          <CelestialBodyOverlay celestial={celestial} palette={palette} darkTheme={darkTheme} />
+        </Box>
+      ) : null}
+      {showCelestialHero && condition && CLOUD_CONDITIONS.has(condition) ? (
         <VolumetricCloudBanks
           cloudCover={palette.cloudCover}
           cloudOpacity={palette.cloudOpacity}
@@ -581,7 +621,7 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
           prefersReducedMotion={prefersReducedMotion}
         />
       ) : null}
-      {condition === 'fog' ? (
+      {showCelestialHero && condition === 'fog' ? (
         <FogMistOverlay darkTheme={darkTheme} prefersReducedMotion={prefersReducedMotion} />
       ) : null}
     </Box>
@@ -590,9 +630,19 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
 
 /** Full-viewport atmospheric sky stage sharing the single memoized celestial snapshot. */
 export const HomeAtmosphericSkyStage = memo(function HomeAtmosphericSkyStage({
-  prefersReducedMotion
+  prefersReducedMotion,
+  showCelestialHero = true,
+  animateTwinkle = true,
+  heroLeftInsetPx = 0,
+  heroRightInsetPx = 0,
+  heroInsetTransition
 }: {
   prefersReducedMotion: boolean
+  showCelestialHero?: boolean
+  animateTwinkle?: boolean
+  heroLeftInsetPx?: number
+  heroRightInsetPx?: number
+  heroInsetTransition?: string
 }): React.JSX.Element {
   const celestial = useHomeCelestialState()
   const condition = useHomeWeatherCondition()
@@ -602,6 +652,11 @@ export const HomeAtmosphericSkyStage = memo(function HomeAtmosphericSkyStage({
       condition={condition}
       prefersReducedMotion={prefersReducedMotion}
       fixedViewport
+      showCelestialHero={showCelestialHero}
+      animateTwinkle={animateTwinkle}
+      heroLeftInsetPx={heroLeftInsetPx}
+      heroRightInsetPx={heroRightInsetPx}
+      heroInsetTransition={heroInsetTransition}
     />
   )
 })

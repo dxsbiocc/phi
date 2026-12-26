@@ -581,9 +581,14 @@ export const ProjectFileTree = memo(function ProjectFileTree({
     scrollViewportRef.current = node
     setScrollContainer(node)
   }, [])
+  const fileTreeAnimationEnabled = !virtualWindowIndex.enabled
   useAnimatedList(scrollViewportRef, {
     contentRef: listTrackRef,
-    resetKey: treeScope
+    resetKey: treeScope,
+    animateOnce: true,
+    stagger: 0.016,
+    maxStaggerIndex: 8,
+    enabled: fileTreeAnimationEnabled
   })
 
   const updateVirtualViewport = useCallback(
@@ -880,8 +885,8 @@ export const ProjectFileTree = memo(function ProjectFileTree({
       {subHeader}
       <Box
         ref={handleFileTreeContainerRef}
-        data-phi-animated-list="true"
-        style={ANIMATED_LIST_VIEWPORT_STYLE}
+        data-phi-animated-list={fileTreeAnimationEnabled ? 'true' : undefined}
+        style={fileTreeAnimationEnabled ? ANIMATED_LIST_VIEWPORT_STYLE : undefined}
         onScroll={handleFileTreeScroll}
         sx={{
           position: 'relative',
@@ -889,7 +894,7 @@ export const ProjectFileTree = memo(function ProjectFileTree({
           minHeight: 0,
           minWidth: 0,
           overflow: 'auto',
-          ...ANIMATED_LIST_VIEWPORT_SX,
+          ...(fileTreeAnimationEnabled ? ANIMATED_LIST_VIEWPORT_SX : undefined),
           px: 0.75,
           pt: isStandalone ? 0.75 : 0.25,
           pb: 0.75

@@ -56,6 +56,8 @@ interface HomeViewProps {
   insetTransition?: string
   /** When false (theme-all background style), hides the weather/time sky stage so the unified theme canvas takes over. */
   useSkyBackdrop?: boolean
+  /** True when the app window shell already mounts the persistent atmospheric sky stage. */
+  skyProvidedByShell?: boolean
 }
 
 const EMPTY_PROJECT_WORK: HomeRecentWorkItem[] = []
@@ -361,6 +363,7 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
   const horizontalShiftPx = (contentLeftInsetPx - contentRightInsetPx) / 2
   const totalHorizontalInsetPx = contentLeftInsetPx + contentRightInsetPx
   const useSkyBackdrop = props.useSkyBackdrop ?? true
+  const skyProvidedByShell = props.skyProvidedByShell ?? false
   const columnStyle = useMemo(
     () => ({
       maxWidth:
@@ -376,7 +379,7 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
 
   return (
     <Box component="section" aria-labelledby="home-heading" sx={HOME_ROOT_SX}>
-      {useSkyBackdrop ? (
+      {useSkyBackdrop && !skyProvidedByShell ? (
         <HomeAtmosphericSkyStage prefersReducedMotion={prefersReducedMotion} />
       ) : null}
       <HomeGlowLayer prefersReducedMotion={prefersReducedMotion} />
