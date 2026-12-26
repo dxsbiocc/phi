@@ -12,6 +12,43 @@ import {
 
 type CloudTintTone = ReturnType<typeof resolveCloudTintTone>
 
+const CLOUD_BANKS_ANIMATED_SX = {
+  position: 'absolute',
+  inset: 0,
+  overflow: 'hidden',
+  pointerEvents: 'none',
+  transition: 'opacity 1.6s ease'
+} as const
+
+const CLOUD_BANKS_STATIC_SX = {
+  position: 'absolute',
+  inset: 0,
+  overflow: 'hidden',
+  pointerEvents: 'none',
+  transition: 'none'
+} as const
+
+const FOG_OVERLAY_SX = {
+  position: 'absolute',
+  inset: 0,
+  overflow: 'hidden',
+  pointerEvents: 'none'
+} as const
+
+const FOG_VEIL_DARK_STYLE: React.CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  background:
+    'linear-gradient(180deg, rgba(164, 184, 210, 0.05) 0%, rgba(186, 204, 226, 0.14) 55%, rgba(164, 184, 210, 0.26) 100%)'
+}
+
+const FOG_VEIL_LIGHT_STYLE: React.CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  background:
+    'linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(248, 250, 252, 0.42) 58%, rgba(241, 245, 249, 0.68) 100%)'
+}
+
 /**
  * Distinct, varied-shape billowing cloud clumps that drift at differential speeds
  * while independently gathering and dispersing ("云聚云散") on the GPU compositor.
@@ -35,18 +72,16 @@ export const VolumetricCloudBanks = memo(function VolumetricCloudBanks({
       })),
     [cloudCover, tone]
   )
+  const containerStyle = useMemo<React.CSSProperties>(
+    () => ({ opacity: cloudOpacity }),
+    [cloudOpacity]
+  )
 
   return (
     <Box
       aria-hidden="true"
-      sx={{
-        position: 'absolute',
-        inset: 0,
-        overflow: 'hidden',
-        pointerEvents: 'none',
-        opacity: cloudOpacity,
-        transition: prefersReducedMotion ? 'none' : 'opacity 1.6s ease'
-      }}
+      sx={prefersReducedMotion ? CLOUD_BANKS_STATIC_SX : CLOUD_BANKS_ANIMATED_SX}
+      style={containerStyle}
     >
       {banks.map((bank) => (
         <div
@@ -103,19 +138,8 @@ export const FogMistOverlay = memo(function FogMistOverlay({
   )
 
   return (
-    <Box
-      aria-hidden="true"
-      sx={{ position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' }}
-    >
-      <div
-        style={{
-          position: 'absolute',
-          inset: 0,
-          background: darkTheme
-            ? 'linear-gradient(180deg, rgba(164, 184, 210, 0.05) 0%, rgba(186, 204, 226, 0.14) 55%, rgba(164, 184, 210, 0.26) 100%)'
-            : 'linear-gradient(180deg, rgba(255, 255, 255, 0.18) 0%, rgba(248, 250, 252, 0.42) 58%, rgba(241, 245, 249, 0.68) 100%)'
-        }}
-      />
+    <Box aria-hidden="true" sx={FOG_OVERLAY_SX}>
+      <div style={darkTheme ? FOG_VEIL_DARK_STYLE : FOG_VEIL_LIGHT_STYLE} />
       {strata.map((layer) => {
         const mask = layer.groundHugging ? FOG_LAYER_MASK_GROUND : FOG_LAYER_MASK_MID
         return (

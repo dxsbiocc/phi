@@ -1,7 +1,7 @@
 import { Box, useTheme } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { keyframes } from '@mui/system'
-import { useMemo } from 'react'
+import { memo, useMemo } from 'react'
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
 import { MOTION_EASE_OUT, prefersReducedMotion } from '../../../lib/motionTokens'
 import type { ContextUsageCategoryItem } from '../lib/contextUsageBreakdown'
@@ -18,6 +18,8 @@ interface DialSegmentSpec {
   endFraction: number
 }
 
+const EMPTY_ITEMS: readonly ContextUsageCategoryItem[] = []
+
 const dialSpinKeyframes = keyframes`
   from {
     transform: rotate(0deg);
@@ -26,6 +28,35 @@ const dialSpinKeyframes = keyframes`
     transform: rotate(360deg);
   }
 `
+
+const DIAL_ROOT_SX = {
+  position: 'relative',
+  display: 'grid',
+  placeItems: 'center',
+  flexShrink: 0,
+  fontVariantNumeric: 'tabular-nums'
+} as const
+
+const DIAL_SVG_STATIC_SX = {
+  display: 'block',
+  animation: 'none'
+} as const
+
+const DIAL_SVG_SPIN_SX = {
+  display: 'block',
+  animation: `${dialSpinKeyframes} 1.4s linear infinite`,
+  '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
+} as const
+
+const DIAL_PERCENT_SX = {
+  position: 'absolute',
+  fontSize: 13,
+  fontWeight: 650,
+  letterSpacing: '-0.03em',
+  color: 'text.primary',
+  pointerEvents: 'none',
+  userSelect: 'none'
+} as const
 
 function buildDialSegments(
   items: readonly ContextMeterDialItem[],
@@ -119,7 +150,7 @@ function resolveTickOwners(tickCount: number, segments: readonly DialSegmentSpec
   return owners
 }
 
-function DialTicks(props: DialTicksProps): React.JSX.Element {
+const DialTicks = memo(function DialTicks(props: DialTicksProps): React.JSX.Element {
   const compact = props.size <= 28
   const strokeWidth = Math.min(5, (compact ? 168 : 138) / props.tickCount)
   const y1 = compact ? 5 : 3
@@ -130,7 +161,10 @@ function DialTicks(props: DialTicksProps): React.JSX.Element {
     transitionMs > 0
       ? `opacity ${transitionMs}ms ease, transform ${transitionMs}ms ${MOTION_EASE_OUT}`
       : 'none'
-  const owners = resolveTickOwners(props.tickCount, props.segments)
+  const owners = useMemo(
+    () => resolveTickOwners(props.tickCount, props.segments),
+    [props.tickCount, props.segments]
+  )
 
   return (
     <>
@@ -175,7 +209,7 @@ function DialTicks(props: DialTicksProps): React.JSX.Element {
       })}
     </>
   )
-}
+})
 
 interface ContextMeterDialProps {
   usage: ContextUsageSnapshot | null
@@ -245,15 +279,6 @@ function deriveDialRenderState({
   }
 }
 
-const DIAL_PERCENT_SX = {
-  position: 'absolute',
-  fontSize: 13,
-  fontWeight: 650,
-  letterSpacing: '-0.03em',
-  pointerEvents: 'none',
-  userSelect: 'none'
-} as const
-
 function useDialRenderState({
   usage,
   items,
@@ -300,9 +325,9 @@ function useDialRenderState({
   return { ...state, primaryColor }
 }
 
-export function ContextMeterDial({
+export const ContextMeterDial = memo(function ContextMeterDial({
   usage,
-  items = [],
+  items = EMPTY_ITEMS,
   size,
   tickCount,
   loading = false,
@@ -312,30 +337,22 @@ export function ContextMeterDial({
   progressValue = null
 }: ContextMeterDialProps): React.JSX.Element {
   const dial = useDialRenderState({ usage, items, activeIndex, loading, durationMs })
+  const rootStyle = useMemo<React.CSSProperties>(() => ({ width: size, height: size }), [size])
+  const overAlert = dial.over && !dial.hasChosen
+  const percentStyle = useMemo<React.CSSProperties | undefined>(
+    () => (overAlert ? { color: dial.alertColor } : undefined),
+    [overAlert, dial.alertColor]
+  )
+
   return (
-    <Box
-      {...dialProgressAttrs(progressValue)}
-      sx={{
-        position: 'relative',
-        display: 'grid',
-        placeItems: 'center',
-        width: size,
-        height: size,
-        flexShrink: 0,
-        fontVariantNumeric: 'tabular-nums'
-      }}
-    >
+    <Box {...dialProgressAttrs(progressValue)} sx={DIAL_ROOT_SX} style={rootStyle}>
       <Box
         component="svg"
         viewBox="0 0 80 80"
         width="100%"
         height="100%"
         aria-hidden="true"
-        sx={{
-          display: 'block',
-          animation: dial.spin ? `${dialSpinKeyframes} 1.4s linear infinite` : 'none',
-          '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
-        }}
+        sx={dial.spin ? DIAL_SVG_SPIN_SX : DIAL_SVG_STATIC_SX}
       >
         <DialTicks
           tickCount={tickCount}
@@ -354,16 +371,10 @@ export function ContextMeterDial({
         />
       </Box>
       {showPercent && (
-        <Box
-          component="span"
-          sx={{
-            ...DIAL_PERCENT_SX,
-            color: dial.over && !dial.hasChosen ? dial.alertColor : 'text.primary'
-          }}
-        >
+        <Box component="span" sx={DIAL_PERCENT_SX} style={percentStyle}>
           {dial.pctText}
         </Box>
       )}
     </Box>
   )
-}
+})

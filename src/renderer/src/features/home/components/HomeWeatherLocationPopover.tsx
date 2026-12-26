@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Box,
   Button,
@@ -33,6 +33,10 @@ import {
 import { homeCopy } from '../lib/homeCopy'
 
 const SEARCH_DEBOUNCE_MS = 260
+
+const POPOVER_SLOTS = { transition: ScrollUnrollDownTransition } as const
+const POPOVER_ANCHOR_ORIGIN = { vertical: 'bottom', horizontal: 'center' } as const
+const POPOVER_TRANSFORM_ORIGIN = { vertical: 'top', horizontal: 'center' } as const
 
 function formatSourceLabel(mode: HomeWeatherLocationPreference['mode']): string {
   if (mode === 'system') return homeCopy.locationSourceSystem
@@ -105,6 +109,47 @@ const MODE_BADGE_SX: SxProps<Theme> = {
       : alpha(theme.palette.common.black, 0.05)
 }
 
+const SEARCH_HEADER_SX = { alignItems: 'center', justifyContent: 'space-between' } as const
+const SEARCH_TITLE_SX = { fontWeight: 600, fontSize: '0.82rem' } as const
+const SEARCH_TEXT_FIELD_SX = {
+  '& .MuiOutlinedInput-root': { borderRadius: 2, fontSize: '0.82rem' }
+} as const
+const SEARCH_ADORNMENT_SX = { color: 'text.secondary' } as const
+const SEARCH_INPUT_SLOT_PROPS = {
+  input: {
+    startAdornment: (
+      <InputAdornment position="start" sx={SEARCH_ADORNMENT_SX}>
+        <SearchGlyph />
+      </InputAdornment>
+    )
+  }
+} as const
+
+const SEARCHING_ROW_SX = { alignItems: 'center', py: 1.25, px: 0.5 } as const
+const CANDIDATE_LIST_SX = { maxHeight: 196, overflowY: 'auto', mx: -0.5 } as const
+const CANDIDATE_BUTTON_SX = { borderRadius: 1.5, py: 0.55, px: 1 } as const
+const CANDIDATE_TEXT_SLOT_PROPS = {
+  primary: { variant: 'body2', noWrap: true, sx: { fontWeight: 500 } },
+  secondary: { variant: 'caption', noWrap: true }
+} as const
+const NO_RESULTS_SX = { display: 'block', py: 1, px: 0.5 } as const
+
+const ACTION_SYSTEM_BTN_SX = {
+  borderRadius: 2,
+  textTransform: 'none',
+  justifyContent: 'center'
+} as const
+const ACTION_AUTO_BTN_SX = {
+  borderRadius: 2,
+  textTransform: 'none',
+  color: 'text.secondary',
+  fontSize: '0.76rem'
+} as const
+const ERROR_TEXT_SX = { lineHeight: 1.4 } as const
+
+const LOCATION_PIN_ICON = <LocationPinGlyph />
+const LOCATING_SPINNER = <CircularProgress size={13} />
+
 function useCitySearch(
   open: boolean,
   query: string,
@@ -147,7 +192,7 @@ function useCitySearch(
   }
 }
 
-function CitySearchResults({
+const CitySearchResults = memo(function CitySearchResults({
   results,
   searching,
   hasSearched,
@@ -160,8 +205,8 @@ function CitySearchResults({
 }): React.JSX.Element | null {
   if (searching) {
     return (
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', py: 1.25, px: 0.5 }}>
-        <CircularProgress size={13} />
+      <Stack direction="row" spacing={1} sx={SEARCHING_ROW_SX}>
+        {LOCATING_SPINNER}
         <Typography variant="caption" color="text.secondary">
           {homeCopy.locationSearching}
         </Typography>
@@ -170,20 +215,17 @@ function CitySearchResults({
   }
   if (results.length > 0) {
     return (
-      <List dense disablePadding sx={{ maxHeight: 196, overflowY: 'auto', mx: -0.5 }}>
+      <List dense disablePadding sx={CANDIDATE_LIST_SX}>
         {results.map((candidate) => (
           <ListItemButton
             key={candidate.id}
             onClick={() => onSelect(candidate)}
-            sx={{ borderRadius: 1.5, py: 0.55, px: 1 }}
+            sx={CANDIDATE_BUTTON_SX}
           >
             <ListItemText
               primary={candidate.name}
               secondary={formatCandidateSubtitle(candidate)}
-              slotProps={{
-                primary: { variant: 'body2', noWrap: true, sx: { fontWeight: 500 } },
-                secondary: { variant: 'caption', noWrap: true }
-              }}
+              slotProps={CANDIDATE_TEXT_SLOT_PROPS}
             />
           </ListItemButton>
         ))}
@@ -192,19 +234,15 @@ function CitySearchResults({
   }
   if (hasSearched) {
     return (
-      <Typography
-        variant="caption"
-        color="text.secondary"
-        sx={{ display: 'block', py: 1, px: 0.5 }}
-      >
+      <Typography variant="caption" color="text.secondary" sx={NO_RESULTS_SX}>
         {homeCopy.locationNoResults}
       </Typography>
     )
   }
   return null
-}
+})
 
-function LocationPopoverActions({
+const LocationPopoverActions = memo(function LocationPopoverActions({
   mode,
   locatingSystem,
   systemError,
@@ -226,8 +264,8 @@ function LocationPopoverActions({
           fullWidth
           disabled={locatingSystem}
           onClick={onUseSystem}
-          startIcon={locatingSystem ? <CircularProgress size={13} /> : <LocationPinGlyph />}
-          sx={{ borderRadius: 2, textTransform: 'none', justifyContent: 'center' }}
+          startIcon={locatingSystem ? LOCATING_SPINNER : LOCATION_PIN_ICON}
+          sx={ACTION_SYSTEM_BTN_SX}
         >
           {locatingSystem ? homeCopy.locationDetectingSystem : homeCopy.locationUseSystem}
         </Button>
@@ -237,27 +275,22 @@ function LocationPopoverActions({
             color="inherit"
             fullWidth
             onClick={onResetAuto}
-            sx={{
-              borderRadius: 2,
-              textTransform: 'none',
-              color: 'text.secondary',
-              fontSize: '0.76rem'
-            }}
+            sx={ACTION_AUTO_BTN_SX}
           >
             {homeCopy.locationUseAuto}
           </Button>
         ) : null}
       </Stack>
       {systemError ? (
-        <Typography variant="caption" color="warning.main" sx={{ lineHeight: 1.4 }}>
+        <Typography variant="caption" color="warning.main" sx={ERROR_TEXT_SX}>
           {systemError}
         </Typography>
       ) : null}
     </>
   )
-}
+})
 
-function LocationSearchInput({
+const LocationSearchInput = memo(function LocationSearchInput({
   inputRef,
   mode,
   query,
@@ -268,10 +301,17 @@ function LocationSearchInput({
   query: string
   onChange: (value: string) => void
 }): React.JSX.Element {
+  const handleChange = useCallback(
+    (event: React.ChangeEvent<HTMLInputElement>) => {
+      onChange(event.target.value)
+    },
+    [onChange]
+  )
+
   return (
     <>
-      <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between' }}>
-        <Typography variant="subtitle2" sx={{ fontWeight: 600, fontSize: '0.82rem' }}>
+      <Stack direction="row" sx={SEARCH_HEADER_SX}>
+        <Typography variant="subtitle2" sx={SEARCH_TITLE_SX}>
           {homeCopy.locationPopoverTitle}
         </Typography>
         <Box component="span" sx={MODE_BADGE_SX}>
@@ -283,22 +323,14 @@ function LocationSearchInput({
         size="small"
         fullWidth
         value={query}
-        onChange={(event) => onChange(event.target.value)}
+        onChange={handleChange}
         placeholder={homeCopy.locationSearchPlaceholder}
-        slotProps={{
-          input: {
-            startAdornment: (
-              <InputAdornment position="start" sx={{ color: 'text.secondary' }}>
-                <SearchGlyph />
-              </InputAdornment>
-            )
-          }
-        }}
-        sx={{ '& .MuiOutlinedInput-root': { borderRadius: 2, fontSize: '0.82rem' } }}
+        slotProps={SEARCH_INPUT_SLOT_PROPS}
+        sx={SEARCH_TEXT_FIELD_SX}
       />
     </>
   )
-}
+})
 
 function useSystemLocationRequest(
   open: boolean,
@@ -312,23 +344,30 @@ function useSystemLocationRequest(
   const [locating, setLocating] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const reqIdRef = useRef(0)
+  const locatingRef = useRef(false)
 
   useEffect(() => {
-    if (!open) reqIdRef.current += 1
+    if (!open) {
+      reqIdRef.current += 1
+      locatingRef.current = false
+    }
     return () => {
       reqIdRef.current += 1
+      locatingRef.current = false
     }
   }, [open])
 
-  const reset = (): void => {
+  const reset = useCallback((): void => {
     reqIdRef.current += 1
+    locatingRef.current = false
     setLocating(false)
     setError(null)
-  }
+  }, [])
 
-  const trigger = (): void => {
-    if (locating) return
+  const trigger = useCallback((): void => {
+    if (locatingRef.current) return
     const reqId = ++reqIdRef.current
+    locatingRef.current = true
     setError(null)
     setLocating(true)
     void requestSystemWeatherLocation()
@@ -341,9 +380,12 @@ function useSystemLocationRequest(
         if (reqIdRef.current === reqId) setError(homeCopy.locationErrorUnknown)
       })
       .finally(() => {
-        if (reqIdRef.current === reqId) setLocating(false)
+        if (reqIdRef.current === reqId) {
+          locatingRef.current = false
+          setLocating(false)
+        }
       })
-  }
+  }, [onSuccess])
 
   return { locating, error, trigger, reset }
 }
@@ -366,28 +408,52 @@ export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopov
   const { results, searching, hasSearched } = useCitySearch(open, query, language)
 
   const systemLoc = useSystemLocationRequest(open, onClose)
+  const { reset: resetSystemLoc } = systemLoc
 
-  const handleClose = (): void => {
-    systemLoc.reset()
+  const handleClose = useCallback((): void => {
+    resetSystemLoc()
     onClose()
-  }
+  }, [resetSystemLoc, onClose])
 
-  const handleExited = (): void => {
+  const handleEntered = useCallback((): void => {
+    searchInputRef.current?.focus({ preventScroll: true })
+  }, [])
+
+  const handleExited = useCallback((): void => {
     setQuery('')
     onExited()
-  }
+  }, [onExited])
 
-  const handlePickCandidate = (candidate: HomeWeatherCityCandidate): void => {
-    void setHomeWeatherLocationPreference({
-      mode: 'manual',
-      latitude: candidate.latitude,
-      longitude: candidate.longitude,
-      city: candidate.name,
-      ...(candidate.admin1 ? { admin1: candidate.admin1 } : {}),
-      ...(candidate.countryCode ? { countryCode: candidate.countryCode } : {})
-    })
+  const handlePickCandidate = useCallback(
+    (candidate: HomeWeatherCityCandidate): void => {
+      void setHomeWeatherLocationPreference({
+        mode: 'manual',
+        latitude: candidate.latitude,
+        longitude: candidate.longitude,
+        city: candidate.name,
+        ...(candidate.admin1 ? { admin1: candidate.admin1 } : {}),
+        ...(candidate.countryCode ? { countryCode: candidate.countryCode } : {})
+      })
+      handleClose()
+    },
+    [handleClose]
+  )
+
+  const handleResetAuto = useCallback((): void => {
+    void setHomeWeatherLocationPreference({ mode: 'auto' })
     handleClose()
-  }
+  }, [handleClose])
+
+  const popoverSlotProps = useMemo(
+    () => ({
+      transition: {
+        onEntered: handleEntered,
+        onExited: handleExited
+      },
+      paper: { sx: POPOVER_PAPER_SX }
+    }),
+    [handleEntered, handleExited]
+  )
 
   return (
     <Popover
@@ -395,19 +461,11 @@ export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopov
       anchorEl={anchorEl}
       onClose={handleClose}
       disableAutoFocus
-      slots={{ transition: ScrollUnrollDownTransition }}
+      slots={POPOVER_SLOTS}
       transitionDuration={SCROLL_UNROLL_TIMEOUT}
-      anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
-      transformOrigin={{ vertical: 'top', horizontal: 'center' }}
-      slotProps={{
-        transition: {
-          onEntered: () => {
-            searchInputRef.current?.focus({ preventScroll: true })
-          },
-          onExited: handleExited
-        },
-        paper: { sx: POPOVER_PAPER_SX }
-      }}
+      anchorOrigin={POPOVER_ANCHOR_ORIGIN}
+      transformOrigin={POPOVER_TRANSFORM_ORIGIN}
+      slotProps={popoverSlotProps}
     >
       <Stack spacing={1.25} data-phi-home-location-popover="true">
         <LocationSearchInput
@@ -427,10 +485,7 @@ export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopov
           locatingSystem={systemLoc.locating}
           systemError={systemLoc.error}
           onUseSystem={systemLoc.trigger}
-          onResetAuto={() => {
-            void setHomeWeatherLocationPreference({ mode: 'auto' })
-            handleClose()
-          }}
+          onResetAuto={handleResetAuto}
         />
       </Stack>
     </Popover>

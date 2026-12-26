@@ -17,6 +17,36 @@ import {
 
 const PRECIP_CONDITIONS = new Set<HomeWeatherCondition>(['drizzle', 'rain', 'thunderstorm', 'snow'])
 
+const LIGHTNING_SVG_STYLE: React.CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  width: '100%',
+  height: '100%',
+  opacity: 0,
+  pointerEvents: 'none'
+}
+
+const LIGHTNING_FLASH_SX = {
+  position: 'absolute',
+  inset: 0,
+  bgcolor: '#eaf2ff',
+  opacity: 0
+} as const
+
+const PRECIP_LAYER_SX = {
+  position: 'absolute',
+  inset: 0,
+  zIndex: 2,
+  pointerEvents: 'none',
+  overflow: 'hidden'
+} as const
+
+const PRECIP_CANVAS_STYLE: React.CSSProperties = {
+  display: 'block',
+  width: '100%',
+  height: '100%'
+}
+
 interface PrecipSessionOptions {
   host: HTMLElement
   canvas: HTMLCanvasElement
@@ -122,6 +152,8 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
   const boltTimers = new Set<ReturnType<typeof setTimeout>>()
   const lastDprRef = { current: 0 }
   let geometryDirty = false
+  let hostVisible = true
+
   const syncGeometry = (): void => {
     syncPrecipCanvasGeometry(host, canvas, state, isSnow, lastDprRef)
     geometryDirty = false
@@ -142,8 +174,18 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
   let lastCapSyncAt = lastTs
   let nextBoltAt = lastTs + 700 + Math.random() * 700
 
+  const shouldRun = (): boolean => document.visibilityState !== 'hidden' && hostVisible
+
+  const pauseLoop = (): void => {
+    if (rafId) {
+      window.cancelAnimationFrame(rafId)
+      rafId = 0
+    }
+    if (isStorm) clearLightningTimers(boltTimers, getLightningRefs())
+  }
+
   const frame = (now: number): void => {
-    if (document.visibilityState === 'hidden') {
+    if (!shouldRun()) {
       rafId = 0
       return
     }
@@ -175,34 +217,49 @@ function startPrecipSession(options: PrecipSessionOptions): () => void {
     rafId = window.requestAnimationFrame(frame)
   }
 
-  const onVisibilityChange = (): void => {
-    if (document.visibilityState === 'hidden') {
-      if (rafId) {
-        window.cancelAnimationFrame(rafId)
-        rafId = 0
-      }
-      if (isStorm) clearLightningTimers(boltTimers, getLightningRefs())
-      return
-    }
-    if (!rafId) {
-      lastTs = performance.now()
-      if (isStorm) nextBoltAt = Math.max(nextBoltAt, lastTs + 900 + Math.random() * 1400)
-      rafId = window.requestAnimationFrame(frame)
-    }
+  const resumeLoop = (): void => {
+    if (rafId || !shouldRun()) return
+    lastTs = performance.now()
+    if (isStorm) nextBoltAt = Math.max(nextBoltAt, lastTs + 900 + Math.random() * 1400)
+    rafId = window.requestAnimationFrame(frame)
   }
+
+  const onVisibilityChange = (): void => {
+    if (shouldRun()) resumeLoop()
+    else pauseLoop()
+  }
+
+  const intersectionObserver =
+    typeof IntersectionObserver !== 'undefined'
+      ? new IntersectionObserver((entries) => {
+          const entry = entries[entries.length - 1]
+          if (!entry) return
+          hostVisible = entry.isIntersecting
+          if (shouldRun()) {
+            geometryDirty = true
+            resumeLoop()
+          } else {
+            pauseLoop()
+          }
+        })
+      : null
+  intersectionObserver?.observe(host)
+
   document.addEventListener('visibilitychange', onVisibilityChange)
-  if (document.visibilityState !== 'hidden') rafId = window.requestAnimationFrame(frame)
+  if (shouldRun()) rafId = window.requestAnimationFrame(frame)
 
   return () => {
-    if (rafId) window.cancelAnimationFrame(rafId)
+    pauseLoop()
     document.removeEventListener('visibilitychange', onVisibilityChange)
+    intersectionObserver?.disconnect()
     resizeObserver?.disconnect()
     unbindSnow?.()
-    clearLightningTimers(boltTimers, getLightningRefs())
+    canvas.width = 0
+    canvas.height = 0
   }
 }
 
-function LightningOverlay({
+const LightningOverlay = memo(function LightningOverlay({
   boltSvgRef,
   boltGlowRef,
   boltLineRef,
@@ -221,14 +278,7 @@ function LightningOverlay({
         ref={boltSvgRef}
         preserveAspectRatio="none"
         viewBox="0 0 1000 600"
-        style={{
-          position: 'absolute',
-          inset: 0,
-          width: '100%',
-          height: '100%',
-          opacity: 0,
-          pointerEvents: 'none'
-        }}
+        style={LIGHTNING_SVG_STYLE}
       >
         <polyline
           ref={boltGlowRef}
@@ -255,10 +305,10 @@ function LightningOverlay({
           strokeLinejoin="round"
         />
       </svg>
-      <Box ref={flashRef} sx={{ position: 'absolute', inset: 0, bgcolor: '#eaf2ff', opacity: 0 }} />
+      <Box ref={flashRef} sx={LIGHTNING_FLASH_SX} />
     </>
   )
-}
+})
 
 function ActivePrecipCanvas({
   condition,
@@ -304,9 +354,9 @@ function ActivePrecipCanvas({
       ref={layerRef}
       aria-hidden="true"
       data-phi-home-precip-canvas={condition}
-      sx={{ position: 'absolute', inset: 0, zIndex: 2, pointerEvents: 'none', overflow: 'hidden' }}
+      sx={PRECIP_LAYER_SX}
     >
-      <canvas ref={canvasRef} style={{ display: 'block', width: '100%', height: '100%' }} />
+      <canvas ref={canvasRef} style={PRECIP_CANVAS_STYLE} />
       {condition === 'thunderstorm' ? (
         <LightningOverlay
           boltSvgRef={boltSvgRef}
