@@ -7,6 +7,10 @@ import {
 import { createSessionEventForwarder, DEFAULT_DELTA_COALESCE_MS } from '../../agents/runner'
 import type { PhiAgentEvent } from '../types'
 import { isRecord } from '../../../../shared/guards'
+import {
+  extractToolOutputText as resultText,
+  textFromToolContentParts as textFromContent
+} from './tool-result-text'
 
 type HostRequester = (method: string, params: unknown) => Promise<unknown>
 
@@ -61,42 +65,6 @@ function finiteNumberField(
 ): number | undefined {
   const field = value?.[key]
   return typeof field === 'number' && Number.isFinite(field) && field >= 0 ? field : undefined
-}
-
-function textFromContent(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) {
-    return value
-      .map((part) => {
-        if (!isRecord(part)) return ''
-        if (part.type === 'text' && typeof part.text === 'string') return part.text
-        return ''
-      })
-      .filter(Boolean)
-      .join('\n')
-  }
-  if (!isRecord(value)) return ''
-  if (Array.isArray(value.content)) {
-    const content = textFromContent(value.content)
-    if (content) return content
-  }
-  if (typeof value.output === 'string') return value.output
-  if (typeof value.text === 'string') return value.text
-  return ''
-}
-
-function resultText(value: unknown): string {
-  const direct = textFromContent(value)
-  if (direct) return direct
-  if (!isRecord(value) || !isRecord(value.details)) return ''
-  const data = value.details.data
-  if (typeof data === 'string') return data
-  if (data === undefined) return ''
-  try {
-    return JSON.stringify(data, null, 2) ?? ''
-  } catch {
-    return String(data)
-  }
 }
 
 function yieldTextFromAssistant(message: Record<string, unknown>): string {

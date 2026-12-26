@@ -41,10 +41,16 @@ function terminalStatusFromTone(tone: JobTone): JobActivityEntryStatus {
   return 'completed'
 }
 
-function splitOutputLines(output: string | undefined, maxLines = 80): string[] {
+export const COMPACT_OUTPUT_MAX_LINES = 14
+
+function splitOutputLines(
+  output: string | undefined,
+  maxLines = COMPACT_OUTPUT_MAX_LINES
+): string[] {
   if (!output) return []
   const lines = output.replace(/\r\n/g, '\n').split('\n')
-  while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop()
+  while (lines.length > 0 && lines[0]!.trim() === '') lines.shift()
+  while (lines.length > 0 && lines[lines.length - 1]!.trim() === '') lines.pop()
   return lines.length > maxLines ? lines.slice(-maxLines) : lines
 }
 
@@ -340,6 +346,22 @@ function wrapperActivity(
       status: failedDiag ? 'failed' : undefined,
       mono: true
     })
+  }
+  const trimmedLogTail =
+    !run.researchQcExpected && !run.researchQc ? run.logTail?.trim() : undefined
+  if (
+    trimmedLogTail &&
+    trimmedLogTail !== run.launchDiagnostic?.trim() &&
+    trimmedLogTail !== run.environmentError?.trim()
+  ) {
+    for (const [index, line] of splitOutputLines(trimmedLogTail).entries()) {
+      entries.push({
+        id: `wrapper:out:${index}`,
+        kind: 'output',
+        text: line,
+        mono: true
+      })
+    }
   }
   if (!item.active && run.completedAt) {
     const status = jobStatus(item)

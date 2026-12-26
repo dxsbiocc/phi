@@ -66,6 +66,7 @@ import {
   type RemoteJobSnapshot
 } from './remote-job'
 import * as runRecord from './run-record'
+import { WRAPPER_RUN_LOG_TAIL_MAX_CHARS } from '../../../../shared/wrapperTypes'
 import * as storedStatus from './stored-job-status'
 import { findFailedOutputAssertions, findMissingPrimaryOutputs } from './validate'
 import { parseWrapperWorkflow } from './workflow-identity'
@@ -736,9 +737,14 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     if (job.finalized || now - job.lastPersistMs < this.progressThrottleMs) return
     job.lastPersistMs = now
     try {
+      const logTail = storedStatus.formatWrapperRunLogTail(
+        job.run,
+        storedStatus.readTail(job.logPath, WRAPPER_RUN_LOG_TAIL_MAX_CHARS)
+      )
       job.run = {
         ...job.run,
         progress: job.tracker.snapshot(),
+        ...(logTail ? { logTail } : {}),
         updatedAt: new Date(now).toISOString()
       }
       wrapperStore.writeWrapperRun(job.run, this.agentDir())

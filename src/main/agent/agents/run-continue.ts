@@ -339,8 +339,12 @@ function shellJobContinuationPrompt(events: readonly ShellJobFinishedEvent[]): s
       state: shellJob.state,
       exitCode: shellJob.exitCode,
       command: shellJob.command.slice(0, 1_000),
-      output: shellJob.output?.slice(0, 2_000),
-      outputTruncated: shellJob.outputTruncated || (shellJob.output?.length ?? 0) > 2_000
+      output: shellJob.output?.slice(-2_000),
+      ...(shellJob.outputPath ? { outputPath: shellJob.outputPath } : {}),
+      outputTruncated:
+        Boolean(shellJob.outputTruncated) ||
+        Boolean(shellJob.outputPath) ||
+        (shellJob.output?.length ?? 0) > 2_000
     }).replaceAll('<', '\\u003c')
   )
   return [

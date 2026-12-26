@@ -92,10 +92,11 @@ function shellTarget(session: PhiSessionManifest): Pick<ChatShellOrigin, 'run' |
   }
   checkLocalOrigin()
   return {
-    run: (command, signal, jobId) =>
+    run: (command, signal, jobId, onOutput) =>
       createLocalExecution(cwd, shellEnvironment(sessionId, jobId)).run([...BASH, command], {
         cwd,
         beforeExec: checkLocalOrigin,
+        ...(onOutput ? { onOutput: (_stream, chunk) => onOutput(chunk) } : {}),
         maxOutputBytes: CHAT_SHELL_MAX_OUTPUT_BYTES,
         signal
       }),

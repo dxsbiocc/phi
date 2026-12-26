@@ -213,12 +213,15 @@ function ActivityEntryRow({ entry }: { entry: JobActivityEntry }): React.JSX.Ele
  * Unified auto-following scrollable status/step/log stream shared by all background job detail views.
  * Follows new entries while the user stays near the bottom and pauses when scrolled up.
  */
+export const COMPACT_ACTIVITY_STREAM_MAX_HEIGHT = 176
+
 export function JobActivityStream({
   title,
   entries,
   emptyText,
   ariaLabel,
   maxHeight = 480,
+  compact = false,
   viewportAttributes
 }: {
   title: string
@@ -226,6 +229,7 @@ export function JobActivityStream({
   emptyText: string
   ariaLabel?: string
   maxHeight?: number
+  compact?: boolean
   viewportAttributes?: Record<string, string | boolean | undefined>
 }): React.JSX.Element {
   useUiLanguage()
@@ -238,10 +242,19 @@ export function JobActivityStream({
     if (followRef.current) scrollJupyterLogToEnd(viewportRef.current)
   }, [followKey])
 
+  const effectiveMaxHeight = compact ? COMPACT_ACTIVITY_STREAM_MAX_HEIGHT : maxHeight
+
   return (
     <Box
       data-phi-job-activity-stream="true"
-      sx={{ minWidth: 0, minHeight: 140, flex: 1, display: 'flex', flexDirection: 'column' }}
+      data-phi-job-activity-compact={compact ? 'true' : undefined}
+      sx={{
+        minWidth: 0,
+        minHeight: compact ? 0 : 140,
+        flex: compact ? '0 1 auto' : 1,
+        display: 'flex',
+        flexDirection: 'column'
+      }}
     >
       <Typography
         variant="caption"
@@ -265,8 +278,8 @@ export function JobActivityStream({
         sx={{
           minWidth: 0,
           minHeight: 0,
-          maxHeight,
-          flex: 1,
+          maxHeight: effectiveMaxHeight,
+          flex: compact ? '0 1 auto' : 1,
           overflowY: 'auto',
           overflowX: 'hidden',
           px: 1,

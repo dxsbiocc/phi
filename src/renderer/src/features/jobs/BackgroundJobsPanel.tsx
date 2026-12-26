@@ -162,15 +162,13 @@ export function BackgroundJobsPanel({
 
   useEffect(() => {
     if (!requestedConnectorJobId || !loaded) return
-    const exists = [...jobs.active, ...jobs.recent].some(
-      (item) => item.key === `connector:${requestedConnectorJobId}`
-    )
+    const exists = all.some((item) => item.key === `connector:${requestedConnectorJobId}`)
     const timer = window.setTimeout(() => {
       if (exists) setSelectedKey(`connector:${requestedConnectorJobId}`)
       onRequestedConnectorJobHandled?.(requestedConnectorJobId)
     }, 0)
     return () => window.clearTimeout(timer)
-  }, [jobs.active, jobs.recent, loaded, onRequestedConnectorJobHandled, requestedConnectorJobId])
+  }, [all, loaded, onRequestedConnectorJobHandled, requestedConnectorJobId])
 
   useEffect(() => {
     if (!requestedJobKey || !loaded) return

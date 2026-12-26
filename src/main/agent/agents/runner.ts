@@ -15,6 +15,7 @@ import {
 import { checkScientificCompletion } from './research-evidence'
 import { AgentUsageCollector, type AgentRunStatus, type AgentRunUsageRecord } from './usage'
 import { isRecord } from '../../../shared/guards'
+import { extractToolText } from '../../../shared/toolPayloadText'
 import { isIsolatedAuditComputeAgent } from '../../../shared/planRunTypes'
 import { PlanHostBlockedError, type PlanCapabilityBlock } from './plan-host-block'
 
@@ -327,35 +328,6 @@ export function extractAssistantText(message: unknown): string {
       isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? part.text : ''
     )
     .join('')
-}
-
-function textFromToolContentParts(content: unknown[]): string {
-  return content
-    .map((part) => {
-      if (!isRecord(part)) return ''
-      const text = part.text
-      return typeof text === 'string' ? text : ''
-    })
-    .join('')
-}
-
-function extractToolText(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return textFromToolContentParts(value)
-  if (isRecord(value)) {
-    if (Array.isArray(value.content)) {
-      const text = textFromToolContentParts(value.content)
-      if (text) return text
-    }
-    if (typeof value.output === 'string') return value.output
-    if (typeof value.text === 'string') return value.text
-    try {
-      return JSON.stringify(value, null, 2)
-    } catch {
-      return String(value)
-    }
-  }
-  return value == null ? '' : String(value)
 }
 
 function errorTextFromToolResult(value: unknown): string {

@@ -401,6 +401,7 @@ export function BackgroundJobDetail({
             title={jobActivityHeading(item)}
             entries={activityEntries}
             emptyText={jobActivityFallbackText(item)}
+            compact={item.kind === 'shell' || item.kind === 'wrapper'}
             ariaLabel={
               item.kind === 'notebook-ai' ? jobsCopy.notebookAIActivity : jobActivityHeading(item)
             }

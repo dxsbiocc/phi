@@ -21,7 +21,12 @@ const MAX_RUN_MS = 24 * 60 * 60 * 1000
 export type ChatShellOrigin = {
   sessionPath: string
   sessionTitle: string
-  run: (command: string, signal: AbortSignal, jobId?: string) => Promise<CommandResult>
+  run: (
+    command: string,
+    signal: AbortSignal,
+    jobId?: string,
+    onOutput?: (chunk: string) => void
+  ) => Promise<CommandResult>
   cleanup?: (jobId: string) => Promise<void>
 }
 
@@ -141,9 +146,15 @@ export class ChatShellJobs {
     const signal = AbortSignal.any([userSignal, timeout])
     let result: CommandResult | undefined
     let failure: string | undefined
+    let liveBuffer = ''
     try {
       signal.throwIfAborted()
-      result = await origin.run(command, signal, job.jobId)
+      result = await origin.run(command, signal, job.jobId, (chunk) => {
+        if (!chunk) return
+        liveBuffer = (liveBuffer + chunk).slice(-(OUTPUT_PREVIEW_LENGTH * 2))
+        const preview = redactSensitiveText(liveBuffer).trim()
+        if (preview) job.output = preview.slice(-OUTPUT_PREVIEW_LENGTH)
+      })
     } catch (error) {
       if (!signal.aborted) failure = errorMessage(error)
     }
@@ -166,7 +177,7 @@ export class ChatShellJobs {
       state,
       completedAt: new Date().toISOString(),
       ...(typeof result?.code === 'number' ? { exitCode: result.code } : {}),
-      ...(output ? { output: output.slice(0, OUTPUT_PREVIEW_LENGTH) } : {}),
+      ...(output ? { output: output.slice(-OUTPUT_PREVIEW_LENGTH) } : {}),
       ...(result?.truncated ? { outputTruncated: true } : {})
     }
     this.retainOutput(finished, output)

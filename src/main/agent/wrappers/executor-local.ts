@@ -1,5 +1,5 @@
 import { spawn, type ChildProcess } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -17,6 +17,7 @@ import { resolveEffectiveWrapperMirrors } from '../../../shared/wrapperMirrorTyp
 import { prepareNextflowProfile } from './composition/conda-profile'
 import { buildContainerMirrorNextflowConfig } from './composition/mirror-config'
 import { missingPrimaryOutputs } from './composition/validate'
+import { readTail } from './composition/stored-job-status'
 import {
   nextflowLaunchRecord,
   resolveNextflowLaunch,
@@ -149,16 +150,6 @@ function failRun(
 
 function readStream(stream: NodeJS.ReadableStream | null, onChunk: (chunk: Buffer) => void): void {
   stream?.on('data', (chunk: Buffer) => onChunk(chunk))
-}
-
-function readLogTail(filePath: string, maxChars = 8192): string {
-  if (!existsSync(filePath)) return ''
-  try {
-    const text = readFileSync(filePath, 'utf-8')
-    return text.length <= maxChars ? text : text.slice(-maxChars)
-  } catch {
-    return ''
-  }
 }
 
 function safeRemoteHosts(agentDir: string): RemoteHostProfile[] {
@@ -368,8 +359,8 @@ export async function runLocalWrapperExecution(
   await weblog?.stop()
   if (exitCode !== 0) {
     const combinedLogs = [
-      readLogTail(join(logsDir, 'stderr.log')),
-      readLogTail(join(logsDir, 'stdout.log'))
+      readTail(join(logsDir, 'stderr.log'), 8192),
+      readTail(join(logsDir, 'stdout.log'), 8192)
     ]
       .filter(Boolean)
       .join('\n')
@@ -407,14 +398,26 @@ async function spawnAndCaptureNextflow(
       return
     }
 
-    const stdoutChunks: Buffer[] = []
-    const stderrChunks: Buffer[] = []
-    readStream(child.stdout, (chunk) => stdoutChunks.push(chunk))
-    readStream(child.stderr, (chunk) => stderrChunks.push(chunk))
+    const stdoutPath = join(options.logsDir, 'stdout.log')
+    const stderrPath = join(options.logsDir, 'stderr.log')
+    writeFileSync(stdoutPath, '')
+    writeFileSync(stderrPath, '')
+    readStream(child.stdout, (chunk) => {
+      try {
+        appendFileSync(stdoutPath, chunk)
+      } catch {
+        // Streaming stdout capture is best-effort.
+      }
+    })
+    readStream(child.stderr, (chunk) => {
+      try {
+        appendFileSync(stderrPath, chunk)
+      } catch {
+        // Streaming stderr capture is best-effort.
+      }
+    })
     child.on('error', () => resolve(1))
     child.on('close', (code) => {
-      writeFileSync(join(options.logsDir, 'stdout.log'), Buffer.concat(stdoutChunks))
-      writeFileSync(join(options.logsDir, 'stderr.log'), Buffer.concat(stderrChunks))
       resolve(code ?? 1)
     })
   })

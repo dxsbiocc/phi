@@ -1,4 +1,7 @@
-import type { BackgroundShellJob } from '../../../shared/backgroundJobTypes'
+import {
+  BACKGROUND_SHELL_OUTPUT_TAIL_CHARS,
+  type BackgroundShellJob
+} from '../../../shared/backgroundJobTypes'
 import { isRecord } from '../../../shared/guards'
 import { messageContentTitleText } from '../../../shared/sessionTitle'
 import { getPhiEngine } from '../engine/in-process-engine'
@@ -47,7 +50,7 @@ function backgroundShellJob(
     typeof value.completedAt === 'number' && Number.isFinite(value.completedAt)
       ? new Date(value.completedAt).toISOString()
       : startedAtIso
-  const output = options.optionalStringField(value, 'output')?.slice(-160)
+  const output = options.optionalStringField(value, 'output')?.slice(-BACKGROUND_SHELL_OUTPUT_TAIL_CHARS)
   const rawDescription = options
     .optionalStringField(value, 'description')
     ?.replace(/\s+/g, ' ')

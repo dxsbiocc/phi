@@ -1,6 +1,9 @@
+import { BACKGROUND_SHELL_OUTPUT_TAIL_CHARS } from '../../../../shared/backgroundJobTypes'
 import { isRecord } from '../../../../shared/guards'
+import { redactSensitiveText } from '../../redaction'
 import { cleanShellCommand } from './process-cleanup'
 import { getShellJobDescription } from './shell-job-descriptions'
+import { extractToolOutputText } from './tool-result-text'
 
 export const FOREGROUND_SHELL_JOB_PREFIX = 'fg:'
 export const FOREGROUND_BASH_MONITOR_THRESHOLD_MS = 3_000
@@ -18,6 +21,7 @@ export interface ForegroundShellJobRecord {
   description?: string
   startedAt: number
   completedAt?: number
+  output?: string
 }
 
 interface ActiveForegroundCall {
@@ -25,6 +29,7 @@ interface ActiveForegroundCall {
   readonly command: string
   readonly startedAt: number
   surfaced: boolean
+  output?: string
 }
 
 interface TerminalForegroundCall {
@@ -33,6 +38,13 @@ interface TerminalForegroundCall {
   readonly state: Exclude<ForegroundShellJobState, 'running'>
   readonly startedAt: number
   readonly completedAt: number
+  readonly output?: string
+}
+
+function normalizeTail(raw: string): string | undefined {
+  const trimmed = redactSensitiveText(raw).trim()
+  if (!trimmed) return undefined
+  return trimmed.slice(-BACKGROUND_SHELL_OUTPUT_TAIL_CHARS)
 }
 
 const activeBySession = new Map<string, Map<string, ActiveForegroundCall>>()
@@ -82,7 +94,8 @@ function recordTerminalForegroundCall(
     command: entry.command,
     state,
     startedAt: entry.startedAt,
-    completedAt: now
+    completedAt: now,
+    ...(entry.output ? { output: entry.output } : {})
   })
   if (map.size > MAX_RECENT_TERMINAL_PER_SESSION) {
     const oldest = map.keys().next().value
@@ -154,6 +167,8 @@ export function trackForegroundShellEvent(
     toolName?: unknown
     toolCallId?: unknown
     args?: unknown
+    partialResult?: unknown
+    result?: unknown
     isError?: unknown
     aborted?: unknown
     cancelled?: unknown
@@ -173,7 +188,20 @@ export function trackForegroundShellEvent(
   }
   const toolCallId = typeof event.toolCallId === 'string' ? event.toolCallId.trim() : ''
   if (!toolCallId) return
+  if (event.type === 'tool_execution_update') {
+    const entry = activeBySession.get(sid)?.get(toolCallId)
+    if (entry) {
+      const nextOutput = normalizeTail(extractToolOutputText(event.partialResult))
+      if (nextOutput) entry.output = nextOutput
+    }
+    return
+  }
   if (event.type === 'tool_execution_end') {
+    const entry = activeBySession.get(sid)?.get(toolCallId)
+    if (entry) {
+      const finalOutput = normalizeTail(extractToolOutputText(event.result))
+      if (finalOutput) entry.output = finalOutput
+    }
     finishActiveForegroundCall(
       sid,
       toolCallId,
@@ -209,7 +237,8 @@ function collectRecentTerminalForegroundJobs(
       command: entry.command,
       ...(description ? { description } : {}),
       startedAt: entry.startedAt,
-      completedAt: entry.completedAt
+      completedAt: entry.completedAt,
+      ...(entry.output ? { output: entry.output } : {})
     })
   }
   if (recent.size === 0) recentTerminalBySession.delete(sessionId)
@@ -240,7 +269,8 @@ export function listLongRunningForegroundShellJobs(options: {
         state: 'running',
         command: entry.command,
         ...(description ? { description } : {}),
-        startedAt: entry.startedAt
+        startedAt: entry.startedAt,
+        ...(entry.output ? { output: entry.output } : {})
       })
       toolCallIds.push(entry.toolCallId)
     }

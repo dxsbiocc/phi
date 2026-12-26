@@ -31,6 +31,7 @@ import {
   readWrapperModuleDetails
 } from '../agent/wrappers/composition/discovery'
 import type { WrapperJobManager } from '../agent/wrappers/composition/job-manager'
+import { resolveWrapperRunLogTail } from '../agent/wrappers/composition/stored-job-status'
 import { recordWrapperUploadedInput, retargetWrapperRunPlan } from '../agent/wrappers/plans'
 import { buildWrapperReproducibilityBundle } from '../agent/wrappers/reproducibility'
 import {
@@ -129,15 +130,22 @@ interface WrapperPlanIpcContext {
 
 function withWrapperSessionOrigin(
   run: import('../../shared/wrapperTypes').WrapperRun | null | undefined,
+  agentDir: string,
   resolveOrigin: WrappersIpcOptions['session']['resolveRecoverableJobOrigin']
 ): import('../../shared/wrapperTypes').WrapperRun | null | undefined {
-  if (!run || !run.originSessionId) return run
-  const origin = resolveOrigin?.(run.originSessionId)
-  if (!origin) return run
+  if (!run) return run
+  const origin = run.originSessionId ? resolveOrigin?.(run.originSessionId) : undefined
+  const logTail = resolveWrapperRunLogTail(run, agentDir)
+  if (!origin && logTail === run.logTail) return run
   return {
     ...run,
-    sessionId: origin.phiSessionId,
-    sessionPath: phiOnlySessionPath(origin.phiSessionId)
+    ...(origin
+      ? {
+          sessionId: origin.phiSessionId,
+          sessionPath: phiOnlySessionPath(origin.phiSessionId)
+        }
+      : {}),
+    ...(logTail ? { logTail } : {})
   }
 }
 
@@ -332,20 +340,21 @@ function registerWrapperPlanCatalogIpc(context: WrapperPlanIpcContext): void {
   })
   ipcMain.handle(IPC.wrappers.listRuns, async () =>
     listWrapperRuns().map((run) =>
-      withWrapperSessionOrigin(run, context.resolveRecoverableJobOrigin)!
+      withWrapperSessionOrigin(run, AGENT_DIR, context.resolveRecoverableJobOrigin)!
     )
   )
 }
 
 export function registerWrapperRunIpc(options: WrappersIpcOptions): void {
   const ipcMain = options.ipcMain
+  const agentDir = options.workspace.agentDir
   const wrapperJobs = options.execution.wrapperJobs
   const getActiveWindow = options.windows.getActiveWindow
   const logUnexpectedError = options.lifecycle.logUnexpectedError
   const resolveOrigin = options.session.resolveRecoverableJobOrigin
 
   ipcMain.handle(IPC.wrappers.getRun, async (_, runId: string) =>
-    withWrapperSessionOrigin(readWrapperRun(runId), resolveOrigin)
+    withWrapperSessionOrigin(readWrapperRun(runId), agentDir, resolveOrigin)
   )
   ipcMain.handle(IPC.wrappers.cancelRun, async (_, runId: string) => {
     try {

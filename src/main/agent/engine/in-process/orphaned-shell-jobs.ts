@@ -1,6 +1,9 @@
 import { execFile } from 'node:child_process'
 import { readdir, readFile } from 'node:fs/promises'
 
+import { BACKGROUND_SHELL_OUTPUT_TAIL_CHARS } from '../../../../shared/backgroundJobTypes'
+import { redactSensitiveText } from '../../redaction'
+
 import {
   CONTAINER_SHIM_BINARIES,
   PHI_CONTAINER_SESSION_LABEL,
@@ -775,6 +778,20 @@ export async function cancelOrphanedSessionShellJob(options: {
   return { ok: true }
 }
 
+interface SessionAsyncJobOutputStreamLike {
+  readonly id: number
+  readonly lines: number
+  readonly binary?: boolean
+}
+
+interface SessionAsyncJobOutputSetLike {
+  list(): Promise<readonly SessionAsyncJobOutputStreamLike[]>
+  readLines(
+    streamId: number,
+    request: { from: number; max: number; newest?: boolean }
+  ): Promise<{ readonly lines: readonly string[] } | undefined>
+}
+
 interface SessionAsyncJobLike {
   id: string
   type: string
@@ -783,10 +800,49 @@ interface SessionAsyncJobLike {
   startTime: number
   endTime?: number
   label?: string
+  progressText?: string
   errorText?: string
   resultText?: string
+  resultTail?: { readonly lines?: readonly string[] }
+  outputs?: SessionAsyncJobOutputSetLike
   process?: { pid?: number; command?: string }
   pid?: number
+}
+
+const LIVE_SHELL_STREAM_TAIL_LINES = 20
+
+async function resolveManagedBashJobOutput(job: SessionAsyncJobLike): Promise<string> {
+  let raw = ''
+  if (job.resultTail?.lines?.length) {
+    raw = job.resultTail.lines.join('\n')
+    if (job.status === 'failed' && job.errorText?.trim() && !raw.includes(job.errorText.trim())) {
+      raw = `${raw}\n${job.errorText.trim()}`
+    }
+  } else if (job.status === 'running' && job.progressText?.trim()) {
+    raw = job.progressText
+  } else if (job.outputs && typeof job.outputs.list === 'function' && typeof job.outputs.readLines === 'function') {
+    try {
+      const streams = await job.outputs.list()
+      const primary =
+        streams.find((stream) => stream.id === 0 && !stream.binary && stream.lines > 0) ??
+        streams.find((stream) => !stream.binary && stream.lines > 0)
+      if (primary) {
+        const tail = await job.outputs.readLines(primary.id, {
+          from: 1,
+          max: LIVE_SHELL_STREAM_TAIL_LINES,
+          newest: true
+        })
+        if (tail?.lines?.length) raw = tail.lines.join('\n')
+      }
+    } catch {
+      // Output stream inspection is best-effort; fall back to scalar job text.
+    }
+  }
+  if (!raw.trim()) {
+    raw = job.errorText || job.resultText || job.progressText || ''
+  }
+  const redacted = redactSensitiveText(raw).trim()
+  return redacted ? redacted.slice(-BACKGROUND_SHELL_OUTPUT_TAIL_CHARS) : ''
 }
 
 export interface SessionShellJobManagerLike {
@@ -802,28 +858,32 @@ export async function listShellJobsForSession(options: {
   isStreaming: boolean
 }): Promise<unknown[]> {
   const managed = options.manager
-    ? options.manager.getAllJobs().flatMap((job) => {
-        if (job.type !== 'bash') return []
-        const output = (job.errorText || job.resultText || '').trim()
-        const toolCallId = extractAsyncJobToolCallId(job)
-        const description = toolCallId
-          ? getShellJobDescription(options.sessionId, toolCallId)
-          : undefined
-        return [
-          {
-            agentSessionId: options.sessionId,
-            jobId: job.id,
-            state: job.queued && job.status === 'running' ? 'queued' : job.status,
-            command: displayShellJobCommand(job),
-            ...(description ? { description } : {}),
-            startedAt: job.startTime,
-            ...(typeof job.endTime === 'number' && Number.isFinite(job.endTime)
-              ? { completedAt: job.endTime }
-              : {}),
-            ...(output ? { output: output.slice(-400) } : {})
-          }
-        ]
-      })
+    ? (
+        await Promise.all(
+          options.manager.getAllJobs().map(async (job) => {
+            if (job.type !== 'bash') return []
+            const output = await resolveManagedBashJobOutput(job)
+            const toolCallId = extractAsyncJobToolCallId(job)
+            const description = toolCallId
+              ? getShellJobDescription(options.sessionId, toolCallId)
+              : undefined
+            return [
+              {
+                agentSessionId: options.sessionId,
+                jobId: job.id,
+                state: job.queued && job.status === 'running' ? 'queued' : job.status,
+                command: displayShellJobCommand(job),
+                ...(description ? { description } : {}),
+                startedAt: job.startTime,
+                ...(typeof job.endTime === 'number' && Number.isFinite(job.endTime)
+                  ? { completedAt: job.endTime }
+                  : {}),
+                ...(output ? { output } : {})
+              }
+            ]
+          })
+        )
+      ).flat()
     : []
   const runningJobs = options.manager?.getRunningJobs?.() ?? []
   const trackedToolCallIds = new Set<string>()

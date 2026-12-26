@@ -4,9 +4,10 @@ import { shellCommandSummary } from './shellCommandSummary'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorJobCopy } from './connectorJobCopy'
 import { sanitizeAgentTaskText } from '../../../../../shared/agentTaskText'
-import type {
-  BackgroundAgentJob,
-  BackgroundShellJob
+import {
+  summarizeBackgroundOutputLine,
+  type BackgroundAgentJob,
+  type BackgroundShellJob
 } from '../../../../../shared/backgroundJobTypes'
 import type {
   RemoteJupyterStartJob,
@@ -617,7 +618,13 @@ const JOB_DETAIL_BY_KIND: Record<
   shell: (item, nowMs) => {
     const s = item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>
     const duration = s.active ? elapsed(s.run.startedAt, undefined, nowMs) : undefined
-    return [SHELL_STATE_LABELS[s.run.state], duration, s.run.output].filter(Boolean).join(' · ')
+    return [
+      SHELL_STATE_LABELS[s.run.state],
+      duration,
+      summarizeBackgroundOutputLine(s.run.output, 80)
+    ]
+      .filter(Boolean)
+      .join(' · ')
   },
   agent: (item, nowMs) => {
     const a = item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>

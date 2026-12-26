@@ -381,8 +381,7 @@ function findBlockingWrapperFailure(
     }
     const sameParamsFailure = nonEnvFailures.find(
       (failure) =>
-        (!requestedProfile || !failure.profile || failure.profile === requestedProfile) &&
-        (!failure.paramsFingerprint || failure.paramsFingerprint === currentParamsFingerprint)
+        !failure.paramsFingerprint || failure.paramsFingerprint === currentParamsFingerprint
     )
     if (sameParamsFailure) {
       return {
