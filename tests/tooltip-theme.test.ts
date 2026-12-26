@@ -157,10 +157,12 @@ test('MuiMenu and MuiPopover paper surfaces use unified atmospheric glass and si
     assert.equal(popoverPaper.backgroundColor, menuPaper.backgroundColor)
     assert.equal(popoverPaper.backdropFilter, GLASS_BACKDROP.heavy)
 
+    assert.equal(GLASS_BACKDROP.sidebar, 'blur(4px) saturate(125%)')
     assert.equal(
       workspaceSidebarRailBgColor(theme, true),
       workspaceSidebarRailBgColor(theme, false)
     )
+    assert.match(workspaceSidebarRailBgColor(theme, true), mode === 'dark' ? /0\.1\)$/ : /0\.22\)$/)
   }
 })
 

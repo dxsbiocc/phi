@@ -186,10 +186,11 @@ export function workspaceGlassBackdropSx(theme: Theme): Readonly<Record<string, 
  */
 export function workspaceSidebarRailBgColor(theme: Theme, translucentHome = true): string {
   const dark = theme.palette.mode === 'dark'
-  if (translucentHome) {
-    return alpha(theme.palette.background.paper, dark ? 0.3 : 0.38)
-  }
-  return alpha(theme.palette.background.paper, dark ? 0.3 : 0.38)
+  void translucentHome
+  return alpha(
+    dark ? theme.palette.background.default : theme.palette.background.paper,
+    dark ? 0.1 : 0.22
+  )
 }
 
 const TRANSPARENT_PANEL_CARD_SURFACE: WorkspaceSurfaceStyle = Object.freeze({

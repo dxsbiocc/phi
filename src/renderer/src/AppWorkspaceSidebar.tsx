@@ -828,7 +828,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
           ref={panelRef}
           style={panelStyle}
           sx={(muiTheme) => {
-            const backdrop = isSidebarOpen && translucentHome ? GLASS_BACKDROP.heavy : 'none'
+            const backdrop = isSidebarOpen && translucentHome ? GLASS_BACKDROP.sidebar : 'none'
             return {
               position: 'absolute',
               left: 0,

@@ -536,10 +536,7 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
   prefersReducedMotion,
   fixedViewport = false,
   showCelestialHero = true,
-  animateTwinkle = true,
-  heroLeftInsetPx = 0,
-  heroRightInsetPx = 0,
-  heroInsetTransition
+  animateTwinkle = true
 }: {
   celestial: HomeCelestialState
   condition?: HomeWeatherCondition
@@ -550,11 +547,6 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
   showCelestialHero?: boolean
   /** Keep starfield twinkling active (paused in Chat/Notebook views for 0fps idle GPU cost). */
   animateTwinkle?: boolean
-  /** Left inset for the hero celestial arc so the Moon/Sun never bleeds behind the left sidebar. */
-  heroLeftInsetPx?: number
-  /** Right inset for the hero celestial arc when right workbench panels are docked. */
-  heroRightInsetPx?: number
-  heroInsetTransition?: string
 }): React.JSX.Element {
   useUiLanguage()
   const darkTheme = useTheme().palette.mode === 'dark'
@@ -601,14 +593,7 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
         darkTheme={darkTheme}
       />
       {showCelestialHero ? (
-        <Box
-          sx={ARC_STAGE_SX}
-          style={{
-            left: heroLeftInsetPx,
-            right: heroRightInsetPx,
-            transition: heroInsetTransition
-          }}
-        >
+        <Box sx={ARC_STAGE_SX}>
           <CelestialArcSvg arc={celestial.arc} palette={palette} darkTheme={darkTheme} />
           <CelestialBodyOverlay celestial={celestial} palette={palette} darkTheme={darkTheme} />
         </Box>
@@ -632,17 +617,11 @@ export const HomeCelestialBackdrop = memo(function HomeCelestialBackdrop({
 export const HomeAtmosphericSkyStage = memo(function HomeAtmosphericSkyStage({
   prefersReducedMotion,
   showCelestialHero = true,
-  animateTwinkle = true,
-  heroLeftInsetPx = 0,
-  heroRightInsetPx = 0,
-  heroInsetTransition
+  animateTwinkle = true
 }: {
   prefersReducedMotion: boolean
   showCelestialHero?: boolean
   animateTwinkle?: boolean
-  heroLeftInsetPx?: number
-  heroRightInsetPx?: number
-  heroInsetTransition?: string
 }): React.JSX.Element {
   const celestial = useHomeCelestialState()
   const condition = useHomeWeatherCondition()
@@ -654,9 +633,6 @@ export const HomeAtmosphericSkyStage = memo(function HomeAtmosphericSkyStage({
       fixedViewport
       showCelestialHero={showCelestialHero}
       animateTwinkle={animateTwinkle}
-      heroLeftInsetPx={heroLeftInsetPx}
-      heroRightInsetPx={heroRightInsetPx}
-      heroInsetTransition={heroInsetTransition}
     />
   )
 })

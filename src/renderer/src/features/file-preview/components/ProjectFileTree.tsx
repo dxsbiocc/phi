@@ -846,7 +846,7 @@ export const ProjectFileTree = memo(function ProjectFileTree({
         overflow: 'hidden',
         borderLeft: isStandalone ? 0 : 1,
         borderColor: 'divider',
-        bgcolor: 'background.paper',
+        bgcolor: 'transparent',
         display: 'flex',
         flexDirection: 'column',
         flexShrink: isStandalone ? 1 : 0

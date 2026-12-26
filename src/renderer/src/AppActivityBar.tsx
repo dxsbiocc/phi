@@ -362,8 +362,8 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
       ? workspaceSidebarRailBgColor(muiTheme, translucentHome)
       : 'transparent',
     backgroundImage: 'none',
-    backdropFilter: unifiedGlass ? GLASS_BACKDROP.heavy : 'none',
-    WebkitBackdropFilter: unifiedGlass ? GLASS_BACKDROP.heavy : 'none',
+    backdropFilter: unifiedGlass ? GLASS_BACKDROP.sidebar : 'none',
+    WebkitBackdropFilter: unifiedGlass ? GLASS_BACKDROP.sidebar : 'none',
     borderRight: 'none',
     transition: 'background-color 320ms ease',
     WebkitAppRegion: 'drag',

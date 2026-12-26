@@ -4907,22 +4907,23 @@ function App(): React.JSX.Element {
   const homeImmersiveChrome = homeUsesSkyBackdrop
   const showHomeCelestialHero =
     showHomeWorkspace && homeUsesSkyBackdrop && workspaceSidePanelState.maximized === null
-  const heroLeftInsetPx = activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)
-  const heroRightInsetPx =
-    workspaceSidePanelSlots.length > 0 && !workspaceSidePanelOverlay
+  const homeLeftBleedPx = showHomeCelestialHero
+    ? activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)
+    : 0
+  const homeRightBleedPx =
+    showHomeCelestialHero && workspaceSidePanelSlots.length > 0 && !workspaceSidePanelOverlay
       ? activeWorkspaceSidePanelWidth + 1
       : 0
-  const homeLeftBleedPx = 0
-  const homeRightBleedPx = 0
-  const homeBleedTransition = 'none'
+  // On immersive Home, full-bleed workspace extends behind translucent side panels so
+  // opening/closing the left sidebar never squeezes the sky stage or clips glow/precip canvases.
+  const homeBleedTransition =
+    !showHomeCelestialHero || isSidebarResizing || isWorkspaceSidePanelResizing
+      ? 'none'
+      : `margin-left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}`
   const homeInsetTransition =
     isSidebarResizing || isWorkspaceSidePanelResizing
       ? 'none'
       : `transform ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
-  const heroArcInsetTransition =
-    isSidebarResizing || isWorkspaceSidePanelResizing
-      ? 'none'
-      : `left ${isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS}ms ${isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT}, right ${SIDE_PANEL_LAYOUT_MS}ms ${SIDE_PANEL_MOTION_EASING}`
 
   const emptyWorkspaceContent = useMemo(
     () => (
@@ -5526,9 +5527,6 @@ function App(): React.JSX.Element {
             prefersReducedMotion={prefersReducedMotion()}
             showCelestialHero={showHomeCelestialHero}
             animateTwinkle={showHomeWorkspace}
-            heroLeftInsetPx={heroLeftInsetPx}
-            heroRightInsetPx={heroRightInsetPx}
-            heroInsetTransition={heroArcInsetTransition}
           />
         ) : null}
         <AppActivityBar
