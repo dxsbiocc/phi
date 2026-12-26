@@ -27,19 +27,64 @@ export interface ThinkingLevelAccent {
   from: string
   to: string
   glow: string
+  /** High-contrast foreground color on light surfaces (WCAG AA >= 4.5:1). */
+  textLight: string
+  /** High-contrast foreground color on dark surfaces (WCAG AA >= 4.5:1). */
+  textDark: string
 }
 
 const THINKING_LEVEL_ACCENTS: Record<ThinkingLevel, ThinkingLevelAccent> = {
-  minimal: { from: '#cbd5e1', to: '#64748b', glow: 'rgba(100, 116, 139, 0.4)' },
-  low: { from: '#7dd3fc', to: '#0284c7', glow: 'rgba(2, 132, 199, 0.45)' },
-  medium: { from: '#5eead4', to: '#0f766e', glow: 'rgba(15, 118, 110, 0.45)' },
-  high: { from: '#6ee7b7', to: '#059669', glow: 'rgba(5, 150, 105, 0.5)' },
-  xhigh: { from: '#a5b4fc', to: '#4f46e5', glow: 'rgba(79, 70, 229, 0.5)' },
-  max: { from: '#3f5efb', to: '#fc466b', glow: 'rgba(252, 70, 107, 0.45)' }
+  minimal: {
+    from: '#cbd5e1',
+    to: '#64748b',
+    glow: 'rgba(100, 116, 139, 0.4)',
+    textLight: '#475569',
+    textDark: '#cbd5e1'
+  },
+  low: {
+    from: '#7dd3fc',
+    to: '#0284c7',
+    glow: 'rgba(2, 132, 199, 0.45)',
+    textLight: '#0369a1',
+    textDark: '#7dd3fc'
+  },
+  medium: {
+    from: '#5eead4',
+    to: '#0f766e',
+    glow: 'rgba(15, 118, 110, 0.45)',
+    textLight: '#0f766e',
+    textDark: '#5eead4'
+  },
+  high: {
+    from: '#6ee7b7',
+    to: '#059669',
+    glow: 'rgba(5, 150, 105, 0.5)',
+    textLight: '#047857',
+    textDark: '#6ee7b7'
+  },
+  xhigh: {
+    from: '#a5b4fc',
+    to: '#4f46e5',
+    glow: 'rgba(79, 70, 229, 0.5)',
+    textLight: '#4338ca',
+    textDark: '#a5b4fc'
+  },
+  max: {
+    from: '#3f5efb',
+    to: '#fc466b',
+    glow: 'rgba(252, 70, 107, 0.45)',
+    textLight: '#e11d48',
+    textDark: '#fb7185'
+  }
 }
 
 export function thinkingLevelAccent(level: ThinkingLevel | null): ThinkingLevelAccent {
   return level ? THINKING_LEVEL_ACCENTS[level] : THINKING_LEVEL_ACCENTS.minimal
+}
+
+export function thinkingLevelTextColor(level: ThinkingLevel | null, isDark: boolean): string {
+  const accent = thinkingLevelAccent(level)
+  return isDark ? accent.textDark : accent.textLight
 }
 
 export function resolveThinkingSelection(

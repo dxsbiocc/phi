@@ -1,5 +1,6 @@
 import type { SxProps, Theme } from '@mui/material'
 import { alpha } from '@mui/material/styles'
+import { GLASS_BACKDROP } from '../../minimalTheme/tokens'
 
 export const COMPACT_COMPOSER_CONTROL_SIZE = 32
 export const REGULAR_COMPOSER_ACTION_SIZE = 40
@@ -52,8 +53,8 @@ export function composerPopupGlassStyles(theme: Theme): Record<string, unknown> 
   const styles: Record<string, unknown> = {
     backgroundImage: 'none',
     backgroundColor: alpha(theme.palette.background.paper, dark ? 0.34 : 0.48),
-    backdropFilter: 'blur(28px) saturate(175%)',
-    WebkitBackdropFilter: 'blur(28px) saturate(175%)',
+    backdropFilter: GLASS_BACKDROP.heavy,
+    WebkitBackdropFilter: GLASS_BACKDROP.heavy,
     border: '1px solid',
     borderColor: dark
       ? alpha(theme.palette.common.white, 0.16)
@@ -134,8 +135,8 @@ export function composerSurfaceSx({
       dragActive
         ? alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.1 : 0.06)
         : alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.42 : 0.62),
-    backdropFilter: 'blur(20px) saturate(160%)',
-    WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+    backdropFilter: GLASS_BACKDROP.medium,
+    WebkitBackdropFilter: GLASS_BACKDROP.medium,
     backgroundImage: highestEffort
       ? 'radial-gradient(140% 120% at 0% 100%, rgba(179, 157, 255, 0.17), transparent 62%)'
       : 'none',

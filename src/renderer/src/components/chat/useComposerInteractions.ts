@@ -77,11 +77,27 @@ export function useComposerInteractions({
   const latestInputRef = useRef(parsedInput)
   const disabledRef = useRef(disabled)
   const mountedRef = useRef(true)
+  const focusRafRef = useRef<number | null>(null)
+
+  const scheduleInputFocus = useCallback((callback: () => void): void => {
+    if (focusRafRef.current !== null) {
+      window.cancelAnimationFrame(focusRafRef.current)
+    }
+    focusRafRef.current = window.requestAnimationFrame(() => {
+      focusRafRef.current = null
+      if (!mountedRef.current || disabledRef.current) return
+      callback()
+    })
+  }, [])
 
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      if (focusRafRef.current !== null) {
+        window.cancelAnimationFrame(focusRafRef.current)
+        focusRafRef.current = null
+      }
     }
   }, [])
 
@@ -102,15 +118,14 @@ export function useComposerInteractions({
       const nextFullValue = composeInputWithFileReferences(nextReferences, parsedNextValue.body)
       onChange(nextFullValue)
 
-      window.requestAnimationFrame(() => {
-        if (!mountedRef.current || disabledRef.current) return
+      scheduleInputFocus(() => {
         const inputElement = inputRef.current
         inputElement?.focus({ preventScroll: true })
         const nextCursor = Math.min(cursor, parsedNextValue.body.length)
         inputElement?.setSelectionRange(nextCursor, nextCursor)
       })
     },
-    [inputRef, onChange]
+    [inputRef, onChange, scheduleInputFocus]
   )
 
   const applyInvocationReferenceInput = useCallback(
@@ -159,8 +174,7 @@ export function useComposerInteractions({
         latestInputRef.current = { references: nextReferences, body: currentBody }
         const next = composeInputWithFileReferences(nextReferences, currentBody)
         onChange(next)
-        window.requestAnimationFrame(() => {
-          if (!mountedRef.current || disabledRef.current) return
+        scheduleInputFocus(() => {
           inputRef.current?.focus({ preventScroll: true })
         })
         return
@@ -177,7 +191,7 @@ export function useComposerInteractions({
       editor.setSelectionRange(insertion.cursor, insertion.cursor)
       editor.focus({ preventScroll: true })
     },
-    [inputRef, onChange]
+    [inputRef, onChange, scheduleInputFocus]
   )
 
   const removeFileReference = useCallback(
@@ -190,12 +204,11 @@ export function useComposerInteractions({
       latestInputRef.current = { references: nextReferences, body: currentBody }
       const nextValue = composeInputWithFileReferences(nextReferences, currentBody)
       onChange(nextValue)
-      window.requestAnimationFrame(() => {
-        if (!mountedRef.current || disabledRef.current) return
+      scheduleInputFocus(() => {
         inputRef.current?.focus({ preventScroll: true })
       })
     },
-    [inputRef, onChange]
+    [inputRef, onChange, scheduleInputFocus]
   )
 
   const { isDragActive, dragHandlers } = useComposerFileDrop({

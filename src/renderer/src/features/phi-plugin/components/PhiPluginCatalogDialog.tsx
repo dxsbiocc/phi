@@ -805,7 +805,6 @@ export function PhiPluginCatalogDialog({
     <Dialog
       open={open}
       onClose={close}
-      keepMounted
       maxWidth={false}
       {...catalogDialogMotionProps}
       slotProps={{

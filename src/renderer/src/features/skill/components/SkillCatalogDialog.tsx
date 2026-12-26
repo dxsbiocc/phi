@@ -444,7 +444,6 @@ export function SkillCatalogDialog({
     <Dialog
       open={open}
       onClose={installing.any ? undefined : close}
-      keepMounted
       aria-label={skillCopy.catalogTitle}
       maxWidth={false}
       {...catalogDialogMotionProps}

@@ -24,7 +24,7 @@ import { PhiIcons } from '../../icons'
 import type { ModelOption, ThinkingLevel } from '../../types'
 import { pickDefaultModelOption } from '../../useModelSelection'
 import { ThinkingLevelSlider } from './ComposerThinkingSlider'
-import { resolveThinkingSelection, thinkingLevelAccent } from './composerThinkingLevel'
+import { resolveThinkingSelection, thinkingLevelTextColor } from './composerThinkingLevel'
 import { SCROLL_UNROLL_TIMEOUT, ScrollUnrollUpTransition } from '../ScrollUnrollTransition'
 import { ProviderModelIcon } from './ProviderModelIcon'
 import {
@@ -456,10 +456,10 @@ export function ModelSelectorControl({
   const thinkingSelection = showThinking
     ? resolveThinkingSelection(thinkingLevel, effectiveThinkingLevels)
     : null
-  const thinkingColor =
+  const activeThinkingLevel =
     thinkingSelection && !disabled && !thinkingSelection.modelDisabled && thinkingSelection.level
-      ? thinkingLevelAccent(thinkingSelection.level).to
-      : undefined
+      ? thinkingSelection.level
+      : null
   const triggerLabel = thinkingSelection
     ? chatCopy.chooseModelAndThinkingValue(label, thinkingSelection.label)
     : compact || noModelsConfigured
@@ -546,7 +546,7 @@ export function ModelSelectorControl({
                 <Box
                   component="span"
                   data-phi-thinking-level={thinkingLevel}
-                  sx={{
+                  sx={(theme) => ({
                     display: 'inline-flex',
                     alignItems: 'center',
                     gap: 0.25,
@@ -554,10 +554,15 @@ export function ModelSelectorControl({
                     color: disabled
                       ? 'inherit'
                       : thinkingSelection.modelDisabled
-                        ? 'text.disabled'
-                        : (thinkingColor ?? 'primary.main'),
+                        ? theme.palette.text.disabled
+                        : activeThinkingLevel
+                          ? thinkingLevelTextColor(
+                              activeThinkingLevel,
+                              theme.palette.mode === 'dark'
+                            )
+                          : theme.palette.primary.main,
                     fontWeight: 700
-                  }}
+                  })}
                 >
                   {thinkingSelection.level === 'max' ? (
                     <HugeiconsIcon icon={SparklesIcon} size={14} />

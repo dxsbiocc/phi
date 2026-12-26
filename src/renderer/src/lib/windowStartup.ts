@@ -10,17 +10,25 @@ export function syncWindowBackground(background: string): void {
 
 // A module/HTML load is not a usable app frame. Observe React's committed
 // content (including its error fallback), then let styles, fonts and paint settle.
-export function observeWindowFirstFrame(root: HTMLElement): void {
+export function observeWindowFirstFrame(root: HTMLElement): () => void {
   const content = (): Element | undefined =>
     Array.from(root.children).find((element) => !['STYLE', 'LINK'].includes(element.tagName))
   let scheduled = false
+  let disposed = false
+  let outerRafId: number | null = null
+  let innerRafId: number | null = null
   const observer = new MutationObserver(() => schedule())
   const schedule = (): void => {
-    if (scheduled || !content()) return
+    if (disposed || scheduled || !content()) return
     scheduled = true
     void Promise.resolve(document.fonts?.ready).then(() => {
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
+      if (disposed) return
+      outerRafId = requestAnimationFrame(() => {
+        outerRafId = null
+        if (disposed) return
+        innerRafId = requestAnimationFrame(() => {
+          innerRafId = null
+          if (disposed) return
           const element = content()
           if (!element) {
             scheduled = false
@@ -41,4 +49,16 @@ export function observeWindowFirstFrame(root: HTMLElement): void {
   }
   observer.observe(root, { childList: true })
   schedule()
+  return () => {
+    disposed = true
+    observer.disconnect()
+    if (outerRafId !== null) {
+      cancelAnimationFrame(outerRafId)
+      outerRafId = null
+    }
+    if (innerRafId !== null) {
+      cancelAnimationFrame(innerRafId)
+      innerRafId = null
+    }
+  }
 }

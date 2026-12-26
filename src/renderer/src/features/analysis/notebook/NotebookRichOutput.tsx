@@ -144,6 +144,7 @@ export function NotebookVegaOutput({
     let cancelled = false
     let finalize: (() => void) | undefined
     let resizeObserver: ResizeObserver | undefined
+    let resizeRafId: number | null = null
     viewRef.current = null
     initialStateRef.current = null
     setError(null)
@@ -187,7 +188,12 @@ export function NotebookVegaOutput({
             }
             if (Math.round(width) === Math.round(lastWidth)) return
             lastWidth = width
-            window.requestAnimationFrame(() => {
+            if (resizeRafId !== null) {
+              window.cancelAnimationFrame(resizeRafId)
+            }
+            resizeRafId = window.requestAnimationFrame(() => {
+              resizeRafId = null
+              if (cancelled) return
               window.dispatchEvent(new Event('resize'))
               void result.view.resize().runAsync()
             })
@@ -198,6 +204,10 @@ export function NotebookVegaOutput({
         initialStateRef.current = result.view.getState()
         setTooltipEnabled(true)
         finalize = () => {
+          if (resizeRafId !== null) {
+            window.cancelAnimationFrame(resizeRafId)
+            resizeRafId = null
+          }
           resizeObserver?.disconnect()
           result.finalize()
         }
@@ -212,6 +222,10 @@ export function NotebookVegaOutput({
 
     return () => {
       cancelled = true
+      if (resizeRafId !== null) {
+        window.cancelAnimationFrame(resizeRafId)
+        resizeRafId = null
+      }
       viewRef.current = null
       initialStateRef.current = null
       resizeObserver?.disconnect()

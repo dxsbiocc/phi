@@ -3,6 +3,7 @@ import { Box, Button, IconButton, Stack, Typography, useMediaQuery } from '@mui/
 import { alpha, useTheme } from '@mui/material/styles'
 import { PhiIcons } from '../../icons'
 import { useUiLanguage } from '../../lib/i18n'
+import { GLASS_BACKDROP } from '../../minimalTheme/tokens'
 import { homeCopy } from './lib/homeCopy'
 
 import type { ModelOption, Project, SessionSummary, ThinkingLevel } from '../../types'
@@ -141,8 +142,8 @@ const PERSONA_HINT_PILL_SX = {
       : alpha(theme.palette.common.black, 0.08),
   bgcolor: (theme: { palette: { mode: string; background: { paper: string } } }) =>
     alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.56 : 0.78),
-  backdropFilter: 'blur(14px) saturate(135%)',
-  WebkitBackdropFilter: 'blur(14px) saturate(135%)',
+  backdropFilter: GLASS_BACKDROP.light,
+  WebkitBackdropFilter: GLASS_BACKDROP.light,
   boxShadow: (theme: { palette: { mode: string } }) =>
     theme.palette.mode === 'dark'
       ? '0 8px 24px rgba(0, 0, 0, 0.28)'

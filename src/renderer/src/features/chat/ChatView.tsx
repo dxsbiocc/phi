@@ -8,6 +8,7 @@ import {
   memo,
   useMemo,
   useCallback,
+  useEffect,
   useLayoutEffect,
   useRef,
   type FormEvent,
@@ -653,16 +654,33 @@ const ChatComposerSection = memo(function ChatComposerSection({
   )
   const showComposerNotifications =
     !isGenerating && canSend && !input.trim() && images.length === 0 && !inputDisabled
+  const composerFocusRafRef = useRef<number | null>(null)
+  const scheduleComposerFocus = useCallback((cursor: number): void => {
+    if (composerFocusRafRef.current !== null) {
+      window.cancelAnimationFrame(composerFocusRafRef.current)
+    }
+    composerFocusRafRef.current = window.requestAnimationFrame(() => {
+      composerFocusRafRef.current = null
+      const inputElement = inputRef.current
+      inputElement?.focus({ preventScroll: true })
+      inputElement?.setSelectionRange(cursor, cursor)
+    })
+  }, [])
+  useEffect(
+    () => () => {
+      if (composerFocusRafRef.current !== null) {
+        window.cancelAnimationFrame(composerFocusRafRef.current)
+        composerFocusRafRef.current = null
+      }
+    },
+    []
+  )
   const prefillComposerPrompt = useCallback(
     (prompt: string): void => {
       onInputChange(prompt)
-      window.requestAnimationFrame(() => {
-        const inputElement = inputRef.current
-        inputElement?.focus({ preventScroll: true })
-        inputElement?.setSelectionRange(prompt.length, prompt.length)
-      })
+      scheduleComposerFocus(prompt.length)
     },
-    [onInputChange]
+    [onInputChange, scheduleComposerFocus]
   )
   const defaultInputPlaceholder = compactComposerControls
     ? chatCopy.message
@@ -725,15 +743,18 @@ const ChatComposerSection = memo(function ChatComposerSection({
         nextCursor === null ? promptHistoryDraftRef.current : promptHistory[nextCursor]
       onInputChange(nextValue)
 
-      window.requestAnimationFrame(() => {
-        const inputElement = inputRef.current
-        inputElement?.focus({ preventScroll: true })
-        inputElement?.setSelectionRange(nextValue.length, nextValue.length)
-      })
+      scheduleComposerFocus(nextValue.length)
 
       return true
     },
-    [historyPaging, input, onInputChange, promptHistory, syncPromptHistoryKey]
+    [
+      historyPaging,
+      input,
+      onInputChange,
+      promptHistory,
+      scheduleComposerFocus,
+      syncPromptHistoryKey
+    ]
   )
   const editQueuedPrompt = useCallback(
     (content: string): void => {
@@ -741,14 +762,15 @@ const ChatComposerSection = memo(function ChatComposerSection({
       promptHistoryDraftRef.current = content
       onInputChange(content)
 
-      window.requestAnimationFrame(() => {
-        const inputElement = inputRef.current
-        const nextComposerText = editableComposerTextFromInput(content)
-        inputElement?.focus({ preventScroll: true })
-        inputElement?.setSelectionRange(nextComposerText.length, nextComposerText.length)
-      })
+      const nextComposerText = editableComposerTextFromInput(content)
+      scheduleComposerFocus(nextComposerText.length)
     },
-    [editableComposerTextFromInput, onInputChange, resetPromptHistoryNavigation]
+    [
+      editableComposerTextFromInput,
+      onInputChange,
+      resetPromptHistoryNavigation,
+      scheduleComposerFocus
+    ]
   )
 
   return (
@@ -837,11 +859,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
           if (acceptedSuggestion) {
             event.preventDefault()
             onInputChange(acceptedSuggestion)
-            window.requestAnimationFrame(() => {
-              const inputElement = inputRef.current
-              inputElement?.focus({ preventScroll: true })
-              inputElement?.setSelectionRange(acceptedSuggestion.length, acceptedSuggestion.length)
-            })
+            scheduleComposerFocus(acceptedSuggestion.length)
             return true
           }
 

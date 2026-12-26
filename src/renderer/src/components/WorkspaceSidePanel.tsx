@@ -5,6 +5,7 @@ import { GoScreenFull, GoScreenNormal, GoSync, GoX } from 'react-icons/go'
 import { LuCheckCheck } from 'react-icons/lu'
 import { PhiIcons } from '../icons'
 import { useUiLanguage } from '../lib/i18n'
+import { GLASS_BACKDROP } from '../minimalTheme/tokens'
 import { windowUiCopy } from '../lib/windowUiCopy'
 import {
   workspacePanelActionSize,
@@ -340,7 +341,7 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
               backgroundImage: 'none'
             }
           : workspacePanelCardSurface()),
-        backdropFilter: visible && glassSlot ? 'blur(26px) saturate(170%)' : 'none',
+        backdropFilter: visible && glassSlot ? GLASS_BACKDROP.heavy : 'none',
         boxShadow: glassSlot
           ? muiTheme.palette.mode === 'dark'
             ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'

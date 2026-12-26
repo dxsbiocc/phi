@@ -1,5 +1,6 @@
 import { homeCopy } from '../lib/homeCopy'
 import { useUiLanguage } from '../../../lib/i18n'
+import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
 import { memo, useCallback, useMemo, useRef } from 'react'
 import { Box } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
@@ -80,8 +81,8 @@ function composerFormGlassSx(theme: Theme): Record<string, unknown> {
     '& > .MuiPaper-root:not([data-phi-drag-active="true"]), & > div > .MuiPaper-root:not([data-phi-drag-active="true"])':
       {
         bgcolor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.44),
-        backdropFilter: 'blur(24px) saturate(165%)',
-        WebkitBackdropFilter: 'blur(24px) saturate(165%)',
+        backdropFilter: GLASS_BACKDROP.heavy,
+        WebkitBackdropFilter: GLASS_BACKDROP.heavy,
         '&:not(:focus-within)': {
           borderColor: dark
             ? alpha(theme.palette.common.white, 0.14)

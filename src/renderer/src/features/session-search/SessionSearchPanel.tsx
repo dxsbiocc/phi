@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { Transition } from 'react-transition-group'
 import { formatUserFacingError } from '../../lib/userFacingError'
+import { GLASS_BACKDROP } from '../../minimalTheme/tokens'
 import {
   Box,
   Chip,
@@ -298,8 +299,8 @@ const SEARCH_DIALOG_SX_TRANSLUCENT = {
       ...SEARCH_PAPER_BASE_SX,
       backgroundImage: 'none',
       backgroundColor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.48),
-      backdropFilter: 'blur(28px) saturate(170%)',
-      WebkitBackdropFilter: 'blur(28px) saturate(170%)',
+      backdropFilter: GLASS_BACKDROP.heavy,
+      WebkitBackdropFilter: GLASS_BACKDROP.heavy,
       border: 1,
       borderColor: dark
         ? alpha(theme.palette.common.white, 0.14)
@@ -582,7 +583,6 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
     <Dialog
       open={open}
       onClose={onClose}
-      keepMounted
       disableScrollLock
       aria-label={navigationCopy.findConversations}
       fullWidth

@@ -116,10 +116,10 @@ export function AppUpdateTopBarIndicator({
     }
   }, [])
 
-  const showPill = downloadState.stage !== 'idle'
+  const label = pillLabel(downloadState)
+  const showPill = Boolean(label) && downloadState.stage !== 'idle'
   if (!showPill && !dialogOpen) return null
 
-  const label = pillLabel(downloadState)
   const dialogUpdate = resolveAppUpdateDialogData(latestCheck, downloadState)
 
   return (

@@ -4,6 +4,7 @@ import {
   preloadWorkspaceSidebarWithDetail
 } from './lib/app-shell/sidePanelPreload'
 import { useUiLanguage } from './lib/i18n'
+import { GLASS_BACKDROP } from './minimalTheme/tokens'
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, type MouseEvent } from 'react'
 import { Box, IconButton, Tooltip } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
@@ -361,8 +362,8 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
       ? workspaceSidebarRailBgColor(muiTheme, translucentHome)
       : 'transparent',
     backgroundImage: 'none',
-    backdropFilter: unifiedGlass ? 'blur(24px) saturate(165%)' : 'none',
-    WebkitBackdropFilter: unifiedGlass ? 'blur(24px) saturate(165%)' : 'none',
+    backdropFilter: unifiedGlass ? GLASS_BACKDROP.heavy : 'none',
+    WebkitBackdropFilter: unifiedGlass ? GLASS_BACKDROP.heavy : 'none',
     borderRight: 'none',
     transition: 'background-color 320ms ease',
     WebkitAppRegion: 'drag',

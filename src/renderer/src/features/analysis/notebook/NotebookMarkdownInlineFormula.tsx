@@ -18,6 +18,7 @@ export function NotebookMarkdownInlineFormula({
   useUiLanguage()
   const formula = inlineMathAt(source, 0)
   const renderedRef = useRef<HTMLSpanElement | null>(null)
+  const focusRafRef = useRef<number | null>(null)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
 
   useEffect(() => {
@@ -30,11 +31,28 @@ export function NotebookMarkdownInlineFormula({
     })
   }, [formula?.body])
 
+  useEffect(
+    () => () => {
+      if (focusRafRef.current !== null) {
+        window.cancelAnimationFrame(focusRafRef.current)
+        focusRafRef.current = null
+      }
+    },
+    []
+  )
+
   const onInputKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.key === 'Escape' || event.key === 'Enter') {
       event.preventDefault()
+      const target = anchor
       setAnchor(null)
-      requestAnimationFrame(() => anchor?.focus())
+      if (focusRafRef.current !== null) {
+        window.cancelAnimationFrame(focusRafRef.current)
+      }
+      focusRafRef.current = window.requestAnimationFrame(() => {
+        focusRafRef.current = null
+        target?.focus()
+      })
     }
     event.stopPropagation()
   }

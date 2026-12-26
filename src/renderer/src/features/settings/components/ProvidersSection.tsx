@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Button, IconButton, Paper, Stack, Tooltip, Typography } from '@mui/material'
 import { GoPlus, GoSync } from 'react-icons/go'
 import type { SavedCustomProviderConfig } from '../../../../../shared/customProviderTypes'
@@ -119,7 +119,17 @@ export function ProvidersSection({
   onLogout
 }: ProvidersSectionProps): React.JSX.Element {
   useUiLanguage()
-  const { state, controller } = useModelAvailability(JSON.stringify(providers))
+  const providersKey = useMemo(
+    () =>
+      providers
+        .map(
+          (p) =>
+            `${p.providerId}:${p.configured ? 1 : 0}:${p.source ?? ''}:${p.hasApiKey ? 1 : 0}:${p.hasOAuth ? 1 : 0}:${p.hasConfigError ? 1 : 0}:${p.customConfig?.baseUrl ?? ''}:${p.customConfig?.models?.length ?? 0}`
+        )
+        .join('|'),
+    [providers]
+  )
+  const { state, controller } = useModelAvailability(providersKey)
   const [refreshing, setRefreshing] = useState(false)
   const refreshRevision = useRef(0)
   useEffect(

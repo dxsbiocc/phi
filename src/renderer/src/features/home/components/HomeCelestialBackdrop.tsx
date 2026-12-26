@@ -30,7 +30,7 @@ const CLOUD_CONDITIONS = new Set<HomeWeatherCondition>([
   'snow'
 ])
 
-const STARFIELD_FRAME_INTERVAL_MS = 100 // 10fps gentle twinkle to avoid saturating backdrop-filter blur layers
+const STARFIELD_FRAME_INTERVAL_MS = 150 // ~6.7fps gentle twinkle to minimize compositor & backdrop-filter churn
 
 const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
   darkTheme,
@@ -143,17 +143,45 @@ const NightStarfieldCanvas = memo(function NightStarfieldCanvas({
       }
     }
 
+    const stopLoop = (): void => {
+      if (rafId !== 0) {
+        window.cancelAnimationFrame(rafId)
+        rafId = 0
+      }
+    }
+
     const tick = (now: number): void => {
+      if (document.hidden) {
+        rafId = 0
+        return
+      }
       rafId = window.requestAnimationFrame(tick)
-      if (document.hidden || document.documentElement.dataset.phiGenieActive === 'true') return
+      if (document.documentElement.dataset.phiGenieActive === 'true') return
       if (now - lastDraw < STARFIELD_FRAME_INTERVAL_MS) return
       lastDraw = now
       draw(now)
     }
-    rafId = window.requestAnimationFrame(tick)
+
+    const startLoop = (): void => {
+      if (rafId !== 0 || document.hidden) return
+      rafId = window.requestAnimationFrame(tick)
+    }
+
+    const handleVisibilityChange = (): void => {
+      if (document.hidden) {
+        stopLoop()
+      } else {
+        lastDraw = 0
+        startLoop()
+      }
+    }
+
+    document.addEventListener('visibilitychange', handleVisibilityChange)
+    startLoop()
 
     return () => {
-      window.cancelAnimationFrame(rafId)
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+      stopLoop()
       resizeObserver?.disconnect()
     }
   }, [darkTheme, prefersReducedMotion])

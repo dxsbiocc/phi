@@ -14,6 +14,7 @@ import type {
   HomeWeatherSnapshot
 } from '../../../../../shared/homeWeatherTypes'
 import { useUiLanguage } from '../../../lib/i18n'
+import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
 import { useHomeCelestialState, useHomeWeather } from '../hooks/useHomeWeather'
 import {
   formatLunarPhaseLabel,
@@ -210,8 +211,8 @@ const CAPSULE_BASE_SX: SxProps<Theme> = {
       : alpha(theme.palette.common.black, 0.08),
   bgcolor: (theme) =>
     alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.24 : 0.4),
-  backdropFilter: 'blur(20px) saturate(160%)',
-  WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+  backdropFilter: GLASS_BACKDROP.medium,
+  WebkitBackdropFilter: GLASS_BACKDROP.medium,
   color: 'text.secondary',
   cursor: 'default',
   transition: 'border-color 160ms ease, background-color 160ms ease, transform 140ms ease',
@@ -266,8 +267,8 @@ const LOCATION_BUTTON_SX: SxProps<Theme> = {
       : alpha(theme.palette.common.black, 0.08),
   bgcolor: (theme) =>
     alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.24 : 0.4),
-  backdropFilter: 'blur(20px) saturate(160%)',
-  WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+  backdropFilter: GLASS_BACKDROP.medium,
+  WebkitBackdropFilter: GLASS_BACKDROP.medium,
   color: 'text.secondary',
   cursor: 'pointer',
   transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease',

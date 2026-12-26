@@ -49,6 +49,8 @@ export function NotebookMarkdownCodeBlock({
   const language = code?.language ?? ''
   const inputHostRef = useRef<HTMLDivElement | null>(null)
   const activeRef = useRef<HTMLLIElement | null>(null)
+  const focusRafRef = useRef<number | null>(null)
+  const copyResetTimerRef = useRef<number | null>(null)
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
@@ -70,6 +72,30 @@ export function NotebookMarkdownCodeBlock({
     if (dom) EditorView.findFromDOM(dom)?.focus()
   }
 
+  const scheduleFocusInput = (): void => {
+    if (focusRafRef.current !== null) {
+      window.cancelAnimationFrame(focusRafRef.current)
+    }
+    focusRafRef.current = window.requestAnimationFrame(() => {
+      focusRafRef.current = null
+      focusInput()
+    })
+  }
+
+  useEffect(
+    () => () => {
+      if (focusRafRef.current !== null) {
+        window.cancelAnimationFrame(focusRafRef.current)
+        focusRafRef.current = null
+      }
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current)
+        copyResetTimerRef.current = null
+      }
+    },
+    []
+  )
+
   useEffect(() => {
     activeRef.current?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex, anchor, query])
@@ -78,7 +104,7 @@ export function NotebookMarkdownCodeBlock({
     onLanguageChange(id)
     setAnchor(null)
     setQuery('')
-    requestAnimationFrame(focusInput)
+    scheduleFocusInput()
   }
 
   const onSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
@@ -95,7 +121,7 @@ export function NotebookMarkdownCodeBlock({
     } else if (event.key === 'Escape') {
       event.preventDefault()
       setAnchor(null)
-      requestAnimationFrame(focusInput)
+      scheduleFocusInput()
     }
     event.stopPropagation()
   }
@@ -104,7 +130,13 @@ export function NotebookMarkdownCodeBlock({
     void navigator.clipboard.writeText(body).then(
       () => {
         setCopied(true)
-        window.setTimeout(() => setCopied(false), 1200)
+        if (copyResetTimerRef.current !== null) {
+          window.clearTimeout(copyResetTimerRef.current)
+        }
+        copyResetTimerRef.current = window.setTimeout(() => {
+          copyResetTimerRef.current = null
+          setCopied(false)
+        }, 1200)
       },
       (error) => console.error('Failed to copy code block:', error)
     )
@@ -114,7 +146,7 @@ export function NotebookMarkdownCodeBlock({
     <Box
       data-phi-notebook-code-block="editable"
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) requestAnimationFrame(focusInput)
+        if (event.target === event.currentTarget) scheduleFocusInput()
       }}
       sx={{
         position: 'relative',

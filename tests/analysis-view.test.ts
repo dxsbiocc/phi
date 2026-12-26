@@ -554,7 +554,7 @@ test('analysis notebook selection can open notebooks missing from controlled wor
 
   assert.match(analysisSource, /const matchingWorkspaceTab = workspaceFileTabs\?\.find/)
   assert.match(analysisSource, /onOpenNotebook\(notebook\.absolutePath \?\? notebook\.path\)/)
-  assert.match(appSource, /onOpenNotebookWorkspaceFile\(path\)/)
+  assert.match(appSource, /onOpenNotebook=\{onOpenNotebookWorkspaceFile\}/)
 })
 
 test('remote notebook routes use server paths instead of the local session anchor', () => {

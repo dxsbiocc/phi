@@ -7,7 +7,13 @@ import {
   MOTION_TOOLTIP_TRANSITION_TIMEOUT
 } from '../lib/motionTokens'
 import { pxToRem } from './typography'
-import { elevatedOverlaySurface, MINIMAL_GREY, SEMANTIC_SCALES, type SemanticColor } from './tokens'
+import {
+  elevatedOverlaySurface,
+  GLASS_BACKDROP,
+  MINIMAL_GREY,
+  SEMANTIC_SCALES,
+  type SemanticColor
+} from './tokens'
 
 const SEMANTIC_COLORS = Object.keys(SEMANTIC_SCALES) as SemanticColor[]
 
@@ -42,8 +48,8 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
       ? '0 12px 32px -4px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32)'
       : '0 10px 28px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06)',
     backgroundColor: alpha(theme.palette.background.paper, isDark ? 0.94 : 0.98),
-    backdropFilter: 'blur(20px) saturate(1.5)',
-    WebkitBackdropFilter: 'blur(20px) saturate(1.5)'
+    backdropFilter: GLASS_BACKDROP.medium,
+    WebkitBackdropFilter: GLASS_BACKDROP.medium
   })
 
   return {
@@ -447,7 +453,7 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
     },
     MuiInputLabel: {
       styleOverrides: {
-        root: { fontSize: pxToRem(15), color: MINIMAL_GREY[500] }
+        root: ({ theme }) => ({ fontSize: pxToRem(15), color: theme.palette.text.secondary })
       }
     },
     MuiSelect: {

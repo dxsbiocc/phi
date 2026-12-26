@@ -125,18 +125,17 @@ export function EnvironmentStorageSection({
         window.api.getEnvironmentStorageConfig(),
         hasLocalReferenceApi() ? window.api.sharedResourcesListHosts() : Promise.resolve([])
       ])
-      if (storageResult.status === 'fulfilled') {
+      if (storageResult.status === 'fulfilled' && storageResult.value) {
         const loaded = storageResult.value
         setConfig(loaded)
         setRuntimeRootDraft(loaded.configuredRuntimeRoot ?? '')
-        setSharedRootsDraft(loaded.sharedEnvRoots)
-      } else {
+        setSharedRootsDraft(Array.isArray(loaded.sharedEnvRoots) ? loaded.sharedEnvRoots : [])
+      } else if (storageResult.status === 'rejected') {
         onNotifyRef.current?.('error', formatUserFacingError(storageResult.reason))
       }
       if (hostsResult.status === 'fulfilled') {
-        const localHost = hostsResult.value.find(
-          (item) => item.hostProfileId === LOCAL_RESOURCE_HOST_ID
-        )
+        const hosts = Array.isArray(hostsResult.value) ? hostsResult.value : []
+        const localHost = hosts.find((item) => item.hostProfileId === LOCAL_RESOURCE_HOST_ID)
         const refConfig = localHost?.config ?? null
         setLocalRefConfig(refConfig)
         setLocalRefLoaded(true)
@@ -163,7 +162,8 @@ export function EnvironmentStorageSection({
   const envStorageDirty =
     config !== null &&
     (runtimeRootDraft.trim() !== (config.configuredRuntimeRoot ?? '') ||
-      JSON.stringify(sharedRootsDraft) !== JSON.stringify(config.sharedEnvRoots))
+      sharedRootsDraft.length !== config.sharedEnvRoots.length ||
+      sharedRootsDraft.some((root, index) => root !== config.sharedEnvRoots[index]))
   const referenceRootDirty =
     hasLocalReferenceApi() && localRefLoaded && referenceRootDraft.trim() !== savedReferenceRoot
   const dirty = envStorageDirty || referenceRootDirty

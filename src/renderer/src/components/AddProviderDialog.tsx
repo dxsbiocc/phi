@@ -341,7 +341,6 @@ function AddProviderDialog({
     <Dialog
       open={open}
       onClose={onClose}
-      keepMounted
       fullWidth
       maxWidth={isCustomStep ? 'md' : 'sm'}
       slotProps={{

@@ -42,7 +42,7 @@ function scrollGroupIntoView(
   groupKey: string,
   index: number,
   totalItems: number
-): void {
+): number | null {
   const tryCenter = (): boolean => {
     const escapedKey = CSS.escape(groupKey)
     const targetEl = scrollContainer.querySelector<HTMLElement>(
@@ -53,7 +53,7 @@ function scrollGroupIntoView(
     return true
   }
 
-  if (tryCenter()) return
+  if (tryCenter()) return null
 
   const ratio = index / Math.max(1, totalItems)
   const estimatedTop = Math.max(
@@ -61,7 +61,7 @@ function scrollGroupIntoView(
     Math.round(ratio * scrollContainer.scrollHeight - scrollContainer.clientHeight * 0.4)
   )
   scrollContainer.scrollTo({ top: estimatedTop })
-  window.requestAnimationFrame(() => {
+  return window.requestAnimationFrame(() => {
     tryCenter()
   })
 }
@@ -80,10 +80,15 @@ export function useSearchJumpScroll({
 
   const requestedLoadAllForRef = useRef<number | null>(null)
   const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const scrollRafRef = useRef<number | null>(null)
 
   useEffect(() => {
     return () => {
       if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current)
+      if (scrollRafRef.current !== null) {
+        window.cancelAnimationFrame(scrollRafRef.current)
+        scrollRafRef.current = null
+      }
     }
   }, [])
 
@@ -114,7 +119,10 @@ export function useSearchJumpScroll({
     }
 
     onDisableStickToBottom()
-    scrollGroupIntoView(
+    if (scrollRafRef.current !== null) {
+      window.cancelAnimationFrame(scrollRafRef.current)
+    }
+    scrollRafRef.current = scrollGroupIntoView(
       scrollContainer,
       match.groupKey,
       match.index,

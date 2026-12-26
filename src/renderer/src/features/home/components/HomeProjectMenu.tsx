@@ -3,6 +3,7 @@ import {
   ScrollUnrollDownTransition
 } from '../../../components/ScrollUnrollTransition'
 import { MOTION_EASE_OUT, MOTION_POPOVER_ENTER_MS } from '../../../lib/motionTokens'
+import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
 import {
   ANIMATED_LIST_VIEWPORT_STYLE,
   ANIMATED_LIST_VIEWPORT_SX,
@@ -35,8 +36,8 @@ const projectChipSx = (theme: Theme): Record<string, unknown> => {
     px: 1.25,
     color: 'text.secondary',
     textTransform: 'none',
-    backdropFilter: 'blur(20px) saturate(160%)',
-    WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+    backdropFilter: GLASS_BACKDROP.medium,
+    WebkitBackdropFilter: GLASS_BACKDROP.medium,
     bgcolor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.42),
     border: 1,
     borderColor: dark

@@ -73,7 +73,7 @@ test('catalog dialogs share atmospheric surfaces, bloom transitions, and reduced
   const atmosphere = readFileSync('src/renderer/src/lib/workspaceAtmosphere.ts', 'utf8')
   assert.match(paging, /workspaceGlassDialogSurface/)
   assert.match(settingsDialog, /workspaceGlassDialogSurface/)
-  assert.match(atmosphere, /backdropFilter: 'blur\(28px\) saturate\(1\.9\)'/)
+  assert.match(atmosphere, /backdropFilter: GLASS_BACKDROP\.heavy/)
   assert.match(atmosphere, /clampDarkSkyStop/)
   assert.match(paging, /DialogBloomTransition/)
   assert.match(motion, /cubic-bezier\(0\.22, 1, 0\.36, 1\)/)

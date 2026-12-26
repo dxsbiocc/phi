@@ -48,6 +48,15 @@ function accessibleMain(main: string, background: string, isDark: boolean): stri
   return isDark && getContrastRatio(main, background) < 3 ? lighten(main, 0.24) : main
 }
 
+function accessibleWarningMain(main: string, background: string, isDark: boolean): string {
+  if (isDark) return accessibleMain(main, background, true)
+  let candidate = main
+  for (let step = 0; step < 6 && getContrastRatio(candidate, background) < 4.5; step += 1) {
+    candidate = darken(candidate, 0.14)
+  }
+  return candidate
+}
+
 function paletteColor(main: string): SemanticScale & { contrastText: string } {
   const contrastText =
     getContrastRatio(main, '#FFFFFF') >= 4.5
@@ -67,6 +76,7 @@ function paletteColor(main: string): SemanticScale & { contrastText: string } {
 export function createAppTheme(mode: EffectiveMode): Theme {
   const isDark = mode === 'dark'
   const base = createMinimalTheme(mode)
+  const warningMain = accessibleWarningMain(WARNING, isDark ? '#0B262D' : '#FFFFFF', isDark)
 
   return createTheme(base, {
     palette: {
@@ -80,7 +90,10 @@ export function createAppTheme(mode: EffectiveMode): Theme {
       info: { ...accentScale(isDark ? '#29B6F6' : '#0288D1'), contrastText: '#FFFFFF' },
       success: { ...accentScale(SUCCESS), contrastText: '#FFFFFF' },
       error: { ...accentScale(ERROR), contrastText: '#FFFFFF' },
-      warning: { ...accentScale(WARNING), contrastText: '#1A1500' },
+      warning: {
+        ...accentScale(warningMain),
+        contrastText: getContrastRatio(warningMain, '#FFFFFF') >= 4.5 ? '#FFFFFF' : '#1A1500'
+      },
       background: {
         default: isDark ? '#0B262D' : '#FFFFFF',
         paper: isDark ? '#123640' : '#FFFFFF'
@@ -110,7 +123,7 @@ export function createPaletteTheme(mode: EffectiveMode, paletteId: ThemePaletteI
   const secondary = accessibleMain(definition.secondary, backgroundDefault, isDark)
   const info = accessibleMain(definition.info, backgroundDefault, isDark)
   const success = accessibleMain(definition.success, backgroundDefault, isDark)
-  const warning = accessibleMain(definition.warning, backgroundDefault, isDark)
+  const warning = accessibleWarningMain(definition.warning, backgroundDefault, isDark)
   const error = accessibleMain(definition.error, backgroundDefault, isDark)
   const textPrimary = isDark ? '#FFFFFF' : '#1C252E'
   const textSecondary = isDark ? '#AEB9C2' : '#637381'

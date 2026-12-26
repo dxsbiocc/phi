@@ -9,6 +9,7 @@ import {
   resolveThinkingSelection,
   thinkingLevelAccent,
   thinkingLevelAt,
+  thinkingLevelTextColor,
   thinkingSliderMarks,
   type ThinkingLevelAccent
 } from './composerThinkingLevel'
@@ -220,14 +221,16 @@ export function ThinkingLevelSlider({
   return (
     <Box data-phi-thinking-slider="true" sx={{ px: 1, pt: 0.75, pb: 1, flexShrink: 0 }}>
       <Box
-        sx={{
+        sx={(theme) => ({
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center',
           gap: 0.5,
           mb: 0.75,
-          color: sliderDisabled ? 'text.disabled' : accent.to
-        }}
+          color: sliderDisabled
+            ? theme.palette.text.disabled
+            : thinkingLevelTextColor(selection.level, theme.palette.mode === 'dark')
+        })}
       >
         <BoltIcon size={14} />
         <Typography sx={{ fontWeight: 700, fontSize: '0.85rem', lineHeight: 1.2 }}>

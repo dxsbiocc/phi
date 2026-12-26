@@ -1,4 +1,5 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
 import { wrapperCopy } from '../lib/wrapperCopy'
 import {
   Background,
@@ -262,7 +263,7 @@ function DiagramControlsToolbar({ padding }: { padding: number }): React.JSX.Ele
         border: '1px solid',
         borderColor: 'divider',
         bgcolor: alpha(theme.palette.background.paper, isDark ? 0.88 : 0.92),
-        backdropFilter: 'blur(6px)',
+        backdropFilter: GLASS_BACKDROP.subtle,
         boxShadow: `0 1px 4px ${alpha(theme.palette.common.black, isDark ? 0.3 : 0.06)}`
       }}
     >
@@ -500,7 +501,7 @@ export function WrapperFlowDiagram({
                   border: '1px solid',
                   borderColor: 'divider',
                   bgcolor: alpha(theme.palette.background.paper, isDark ? 0.85 : 0.9),
-                  backdropFilter: 'blur(6px)',
+                  backdropFilter: GLASS_BACKDROP.subtle,
                   pointerEvents: 'none'
                 }}
               >

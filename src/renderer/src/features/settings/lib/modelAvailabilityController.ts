@@ -106,7 +106,14 @@ export class ModelAvailabilityController {
     const revision = ++this.revision
     this.publish({ loading: true, loadError: null })
     try {
-      const snapshot = await this.api.getModelAvailability()
+      const raw = await this.api.getModelAvailability()
+      const snapshot: ModelAvailabilitySnapshot | null = raw
+        ? {
+            disabledProviders: Array.isArray(raw.disabledProviders) ? raw.disabledProviders : [],
+            disabledModels: Array.isArray(raw.disabledModels) ? raw.disabledModels : [],
+            models: Array.isArray(raw.models) ? raw.models : []
+          }
+        : null
       if (revision === this.revision) this.publish({ snapshot })
     } catch (cause) {
       if (revision === this.revision) {

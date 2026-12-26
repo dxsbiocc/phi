@@ -49,15 +49,18 @@ declare module '@mui/material/Chip' {
 
 function semanticPalette(color: SemanticColor, isDark: boolean): PaletteColorOptions {
   const scale = SEMANTIC_SCALES[color]
-  const contrastText =
-    getContrastRatio(scale.main, '#FFFFFF') >= 4.5 ? '#FFFFFF' : MINIMAL_GREY[800]
+  // Bright amber (#FFAB00) achieves 9.8:1 on dark surfaces but only 1.9:1 on white.
+  // In light mode, shift warning.main to an accessible amber (#A66200, 4.93:1 on #FFFFFF)
+  // so every warning text/icon token meets WCAG AA without altering soft/chip fills.
+  const main = color === 'warning' && !isDark ? '#A66200' : scale.main
+  const contrastText = getContrastRatio(main, '#FFFFFF') >= 4.5 ? '#FFFFFF' : MINIMAL_GREY[800]
   return {
     lighter: scale.lighter,
     light: scale.light,
-    main: scale.main,
+    main,
     dark: scale.dark,
     darker: scale.darker,
-    contrastText: isDark || color === 'warning' ? MINIMAL_GREY[800] : contrastText
+    contrastText: isDark ? MINIMAL_GREY[800] : contrastText
   }
 }
 

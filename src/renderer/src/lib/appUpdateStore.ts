@@ -124,6 +124,23 @@ export function resetAppUpdateCheckStateForTests(): void {
   openAppUpdateDialogListeners.clear()
 }
 
+const VALID_DOWNLOAD_STAGES = new Set<AppUpdateDownloadState['stage']>([
+  'idle',
+  'downloading',
+  'verifying',
+  'downloaded',
+  'installing',
+  'error'
+])
+
+function isValidAppUpdateDownloadState(value: unknown): value is AppUpdateDownloadState {
+  return (
+    Boolean(value) &&
+    typeof value === 'object' &&
+    VALID_DOWNLOAD_STAGES.has((value as AppUpdateDownloadState).stage)
+  )
+}
+
 const INITIAL_DOWNLOAD_STATE: AppUpdateDownloadState = {
   stage: 'idle',
   downloadedBytes: 0,
@@ -196,13 +213,14 @@ class AppUpdateDownloadStore {
       void api
         .getAppUpdateDownloadState()
         .then((next) => {
-          if (next) this.setState(next)
+          if (isValidAppUpdateDownloadState(next)) this.setState(next)
         })
         .catch(() => undefined)
     }
   }
 
   private setState(next: AppUpdateDownloadState): void {
+    if (!isValidAppUpdateDownloadState(next)) return
     this.state = next
     for (const listener of this.listeners) listener()
   }

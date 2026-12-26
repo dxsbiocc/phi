@@ -83,3 +83,52 @@ test('MuiSnackbarContent uses unified elevated overlay surface without dark-mode
   assert.equal(lightRoot.backgroundColor, '#1C252E')
   assert.equal(lightRoot.color, '#FFFFFF')
 })
+
+test('light mode warning.main and MuiInputLabel meet WCAG AA contrast across all palettes', async () => {
+  const { THEME_PALETTE_IDS } = await import('../src/renderer/src/themePalettes')
+  const lightMinimal = createMinimalTheme('light')
+  assert.ok(
+    getContrastRatio(lightMinimal.palette.warning.main, '#FFFFFF') >= 4.5,
+    `Minimal light warning.main (${lightMinimal.palette.warning.main}) should be >= 4.5:1 on white`
+  )
+  const appLight = createAppTheme('light')
+  assert.ok(
+    getContrastRatio(appLight.palette.warning.main, '#FFFFFF') >= 4.5,
+    `App light warning.main (${appLight.palette.warning.main}) should be >= 4.5:1 on white`
+  )
+  for (const paletteId of THEME_PALETTE_IDS) {
+    const theme = createPaletteTheme('light', paletteId)
+    assert.ok(
+      getContrastRatio(theme.palette.warning.main, '#FFFFFF') >= 4.5,
+      `Palette ${paletteId} light warning.main (${theme.palette.warning.main}) should be >= 4.5:1 on white`
+    )
+  }
+
+  const inputLabelRoot = lightMinimal.components?.MuiInputLabel?.styleOverrides?.root as (args: {
+    theme: typeof lightMinimal
+  }) => { color?: string }
+  assert.equal(typeof inputLabelRoot, 'function')
+  const labelColor = String(inputLabelRoot({ theme: lightMinimal }).color)
+  assert.ok(
+    getContrastRatio(labelColor, '#FFFFFF') >= 4.5,
+    `Light-mode MuiInputLabel (${labelColor}) should be >= 4.5:1 on white`
+  )
+})
+
+test('thinkingLevelTextColor meets WCAG AA contrast in both light and dark modes', async () => {
+  const { thinkingLevelTextColor } =
+    await import('../src/renderer/src/components/chat/composerThinkingLevel')
+  const levels = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
+  for (const level of levels) {
+    const lightColor = thinkingLevelTextColor(level, false)
+    const darkColor = thinkingLevelTextColor(level, true)
+    assert.ok(
+      getContrastRatio(lightColor, '#FFFFFF') >= 4.5,
+      `Thinking level ${level} light color (${lightColor}) should be >= 4.5:1 on white`
+    )
+    assert.ok(
+      getContrastRatio(darkColor, '#22354D') >= 4.5,
+      `Thinking level ${level} dark color (${darkColor}) should be >= 4.5:1 on dark composer surface`
+    )
+  }
+})

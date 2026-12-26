@@ -144,6 +144,10 @@ export class MessagesStore {
   private started = false
   private appCheckInFlight = false
   private lastAppCheckAt = 0
+  private unsubscribeAppUpdate: (() => void) | null = null
+  private unsubscribePackageUpdates: (() => void) | null = null
+  private initialAppCheckTimer: number | null = null
+  private pollAppCheckInterval: number | null = null
 
   getSnapshot = (): MessagesSnapshot => this.state
 
@@ -519,19 +523,37 @@ export class MessagesStore {
   private start(): void {
     if (this.started) return
     this.started = true
-    subscribeAppUpdateCheck(this.applyAppUpdateCheck)
+    this.unsubscribeAppUpdate = subscribeAppUpdateCheck(this.applyAppUpdateCheck)
     const cached = getLatestAppUpdateCheck()
     if (cached) this.applyAppUpdateCheck(cached)
     const api = typeof window === 'undefined' ? undefined : window.api
     if (!api) return
-    api.onPackageUpdatesAvailable?.((next) => this.setPackageUpdates(next))
+    this.unsubscribePackageUpdates =
+      api.onPackageUpdatesAvailable?.((next) => this.setPackageUpdates(next)) ?? null
     void this.refreshPackageUpdates()
-    window.setTimeout(() => {
+    this.initialAppCheckTimer = window.setTimeout(() => {
+      this.initialAppCheckTimer = null
       void this.refreshAppUpdate({ minIntervalMs: 0 })
     }, APP_UPDATE_CHECK_DELAY_MS)
-    window.setInterval(() => {
+    this.pollAppCheckInterval = window.setInterval(() => {
       void this.refreshAppUpdate({ minIntervalMs: 0 })
     }, APP_UPDATE_POLL_INTERVAL_MS)
+  }
+
+  dispose(): void {
+    if (this.initialAppCheckTimer !== null) {
+      window.clearTimeout(this.initialAppCheckTimer)
+      this.initialAppCheckTimer = null
+    }
+    if (this.pollAppCheckInterval !== null) {
+      window.clearInterval(this.pollAppCheckInterval)
+      this.pollAppCheckInterval = null
+    }
+    this.unsubscribeAppUpdate?.()
+    this.unsubscribeAppUpdate = null
+    this.unsubscribePackageUpdates?.()
+    this.unsubscribePackageUpdates = null
+    this.started = false
   }
 
   private emit(): void {

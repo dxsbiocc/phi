@@ -81,7 +81,9 @@ export function EnvSetupTopBarIndicator({
     })
   }, [])
 
-  if (state.stage === 'idle') return null
+  if (state.stage !== 'preparing' && state.stage !== 'done' && state.stage !== 'error') {
+    return null
+  }
 
   return (
     <Tooltip title={formatEnvSetupTooltip(state, isZh)}>

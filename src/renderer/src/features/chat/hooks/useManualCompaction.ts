@@ -35,6 +35,14 @@ export type ManualCompaction = {
   onCompactContext: (target: ManualCompactionTarget) => Promise<void>
 }
 
+export function sessionCompactionKey(
+  phiSessionId: string | null | undefined,
+  sessionPath: string | null | undefined,
+  sessionGeneration: number
+): string {
+  return `${phiSessionId ?? ''}\0${sessionPath ?? ''}\0${sessionGeneration}`
+}
+
 export function useManualCompaction(deps: ManualCompactionDeps): ManualCompaction {
   const { rendererApi, refreshContextUsage, showSnackbar, showSnackbarError } = deps
 
@@ -57,11 +65,11 @@ export function useManualCompaction(deps: ManualCompactionDeps): ManualCompactio
         )
       }
       if (!isCurrentTarget()) return
-      const key = JSON.stringify([
+      const key = sessionCompactionKey(
         target.phiSessionId,
         target.sessionPath,
         target.sessionGeneration
-      ])
+      )
       if (compactingSessionKeysRef.current.has(key)) return
       compactingSessionKeysRef.current.add(key)
       setCompactingSessions((previous) => new Set(previous).add(key))

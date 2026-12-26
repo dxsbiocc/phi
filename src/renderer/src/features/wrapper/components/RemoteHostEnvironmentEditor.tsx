@@ -152,6 +152,24 @@ function normalizeSharedEnvRoot(value: string): string {
   return /^\/+$/.test(trimmed) ? '/' : trimmed.replace(/\/+$/, '')
 }
 
+function sameStringArray(left: readonly string[], right: readonly string[]): boolean {
+  if (left.length !== right.length) return false
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false
+  }
+  return true
+}
+
+function sameToolPaths(
+  left: RemoteEnvironmentToolPaths,
+  right: RemoteEnvironmentToolPaths
+): boolean {
+  const leftKeys = Object.keys(left) as RemoteEnvironmentToolId[]
+  const rightKeys = Object.keys(right) as RemoteEnvironmentToolId[]
+  if (leftKeys.length !== rightKeys.length) return false
+  return leftKeys.every((key) => left[key] === right[key])
+}
+
 export interface RemoteHostEnvironmentEditorProps {
   host: RemoteHostProfile
   resourceConfig?: HostResourceStoreConfig
@@ -227,12 +245,12 @@ export function RemoteHostEnvironmentEditor({
   const showToolPaths = toolPathsExpanded || hasToolPathErrors || hasAmbiguousCandidates
   const resourceConfigDirty =
     normalizedRefRoot !== initialRefRoot ||
-    JSON.stringify(readOnlyRefRoots) !== JSON.stringify(initialReadOnlyRefRoots)
+    !sameStringArray(readOnlyRefRoots, initialReadOnlyRefRoots)
   const dirty =
     (normalizedRuntimeRoot ?? '') !== (host.runtimeRoot ?? '') ||
-    JSON.stringify(sharedEnvRoots) !== JSON.stringify(initialSharedEnvRoots) ||
+    !sameStringArray(sharedEnvRoots, initialSharedEnvRoots) ||
     resourceConfigDirty ||
-    JSON.stringify(normalizedPaths) !== JSON.stringify(trimmedToolPaths(host.toolPaths ?? {}))
+    !sameToolPaths(normalizedPaths, trimmedToolPaths(host.toolPaths ?? {}))
   const hasOverrides = Boolean(
     host.runtimeRoot ||
     initialSharedEnvRoots.length > 0 ||

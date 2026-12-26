@@ -79,7 +79,7 @@ export function useContextUsage(
   const sessionPath = target?.sessionPath ?? null
   const phiSessionId = target?.phiSessionId ?? null
   const sessionGeneration = target?.sessionGeneration ?? 0
-  const key = JSON.stringify([sessionPath, phiSessionId, sessionGeneration])
+  const key = `${sessionPath ?? ''}\0${phiSessionId ?? ''}\0${sessionGeneration}`
   const [state, setState] = useState<UsageState | null>(null)
   const available = Boolean(sessionPath)
 

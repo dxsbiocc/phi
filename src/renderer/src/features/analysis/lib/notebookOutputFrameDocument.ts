@@ -15,13 +15,40 @@ export function htmlFrameResizeScript(frameId: string): string {
     ));
     parent.postMessage({ source: ${JSON.stringify(htmlFrameMessageSource)}, frameId, height }, '*');
   };
-  const scheduleHeight = () => requestAnimationFrame(sendHeight);
+  let heightRafId = 0;
+  const scheduleHeight = () => {
+    if (heightRafId) return;
+    heightRafId = requestAnimationFrame(() => {
+      heightRafId = 0;
+      sendHeight();
+    });
+  };
   window.addEventListener('load', scheduleHeight);
+  let resizeObserver = null;
+  let fallbackIntervalId = 0;
   if ('ResizeObserver' in window) {
-    new ResizeObserver(scheduleHeight).observe(document.documentElement);
+    resizeObserver = new ResizeObserver(scheduleHeight);
+    resizeObserver.observe(document.documentElement);
   } else {
-    setInterval(scheduleHeight, 500);
+    fallbackIntervalId = window.setInterval(scheduleHeight, 500);
   }
+  const cleanup = () => {
+    if (heightRafId) {
+      cancelAnimationFrame(heightRafId);
+      heightRafId = 0;
+    }
+    if (resizeObserver) {
+      resizeObserver.disconnect();
+      resizeObserver = null;
+    }
+    if (fallbackIntervalId) {
+      clearInterval(fallbackIntervalId);
+      fallbackIntervalId = 0;
+    }
+    window.removeEventListener('load', scheduleHeight);
+  };
+  window.addEventListener('pagehide', cleanup, { once: true });
+  window.addEventListener('unload', cleanup, { once: true });
   scheduleHeight();
 })();
 </script>`

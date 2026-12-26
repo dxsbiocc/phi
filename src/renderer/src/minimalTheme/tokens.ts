@@ -124,3 +124,19 @@ export const ELEVATED_OVERLAY_SURFACE: Record<'light' | 'dark', ElevatedOverlayS
 export function elevatedOverlaySurface(isDark: boolean): ElevatedOverlaySurface {
   return isDark ? ELEVATED_OVERLAY_SURFACE.dark : ELEVATED_OVERLAY_SURFACE.light
 }
+
+/**
+ * Centralized backdrop-filter tiers for translucent glass surfaces.
+ * Keeping blur radii bounded (<= 24px) reduces compositor pass cost while
+ * preserving visual hierarchy across lightweight badges, panels, and modals.
+ */
+export const GLASS_BACKDROP = {
+  /** Subtle badge/pill frost (e.g., flow diagram labels). */
+  subtle: 'blur(6px)',
+  /** Light chrome overlay (e.g., home hero pill). */
+  light: 'blur(14px) saturate(135%)',
+  /** Standard floating glass (cards, menus, capsules, snackbars). */
+  medium: 'blur(18px) saturate(155%)',
+  /** Elevated modal & side-panel glass (capped at 24px to avoid GPU overdraw). */
+  heavy: 'blur(24px) saturate(165%)'
+} as const

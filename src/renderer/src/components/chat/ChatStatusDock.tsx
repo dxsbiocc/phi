@@ -45,7 +45,10 @@ const dotBaseSx = {
   border: 0,
   borderRadius: 999,
   cursor: 'pointer',
-  transition: 'width 200ms ease, background-color 200ms ease'
+  width: 16,
+  height: 5,
+  transformOrigin: 'center',
+  transition: 'transform 200ms ease, background-color 200ms ease'
 } as const
 
 function normalizeIndex(index: number, count: number): number {
@@ -103,8 +106,8 @@ function useStatusCarousel(count: number, paused: boolean): StatusCarouselState 
 
   useEffect(() => {
     if (paused || count < 2 || prefersReducedMotion()) return
-    const timer = window.setInterval(() => show(active + 1, 1), SLIDE_INTERVAL_MS)
-    return () => window.clearInterval(timer)
+    const timer = window.setTimeout(() => show(active + 1, 1), SLIDE_INTERVAL_MS)
+    return () => window.clearTimeout(timer)
   }, [active, count, paused, show])
 
   return {
@@ -193,8 +196,7 @@ function CarouselDots({
           onClick={() => onSelect(slideIndex)}
           sx={{
             ...dotBaseSx,
-            height: 5,
-            width: slideIndex === active ? 16 : 5,
+            transform: slideIndex === active ? 'scaleX(1)' : 'scaleX(0.3125)',
             bgcolor: slideIndex === active ? 'primary.main' : 'action.disabled'
           }}
         />

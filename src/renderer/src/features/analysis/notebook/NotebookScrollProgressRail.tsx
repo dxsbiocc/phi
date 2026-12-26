@@ -133,14 +133,16 @@ export default function NotebookScrollProgressRail({
                 onMouseEnter={() => setHoveredIndex(index)}
                 onClick={() => onSelect(item)}
                 sx={{
-                  width,
+                  width: outlineMarkerActiveWidth,
                   height: 2,
                   p: 0,
                   border: 0,
                   borderRadius: 999,
                   bgcolor: active ? 'text.primary' : 'text.disabled',
                   cursor: 'pointer',
-                  transition: 'width 180ms ease, background-color 180ms ease',
+                  transformOrigin: 'right center',
+                  transform: `scaleX(${width / outlineMarkerActiveWidth})`,
+                  transition: 'transform 180ms ease, background-color 180ms ease',
                   '&:hover': {
                     bgcolor: 'text.primary'
                   },

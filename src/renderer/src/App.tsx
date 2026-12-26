@@ -82,6 +82,7 @@ import {
 import { sameHistorySelection } from './lib/app-shell/sessionHistoryPaging'
 import { useWorkspaceSidebar } from './lib/app-shell/useWorkspaceSidebar'
 import { useChatRunControl } from './features/chat/hooks/useChatRunControl'
+import { sessionCompactionKey } from './features/chat/hooks/useManualCompaction'
 import { useChatShellRun } from './features/chat/hooks/useChatShellRun'
 import { useSessionEventBridge } from './features/chat/hooks/useSessionEventBridge'
 import { usePromptSend } from './features/chat/hooks/usePromptSend'
@@ -2223,11 +2224,11 @@ function App(): React.JSX.Element {
         !current.pendingApproval &&
         !current.pendingUserInteraction &&
         !isCompactingKey(
-          JSON.stringify([
-            prompt.target.phiSessionId ?? null,
+          sessionCompactionKey(
+            prompt.target.phiSessionId,
             prompt.target.path,
             prompt.target.sessionGeneration
-          ])
+          )
         )
       )
     },
@@ -2282,11 +2283,11 @@ function App(): React.JSX.Element {
       if (
         current.isSessionChanging ||
         isCompactingKey(
-          JSON.stringify([
-            current.activePhiSessionId ?? null,
+          sessionCompactionKey(
+            current.activePhiSessionId,
             current.activeSessionPath,
             current.activeSessionGeneration
-          ])
+          )
         )
       ) {
         return
@@ -2400,7 +2401,11 @@ function App(): React.JSX.Element {
         currentSessionIsBusyRef.current ||
         isSendingRef.current ||
         isCompactingKey(
-          JSON.stringify([phiSessionId, current.activeSessionPath, current.activeSessionGeneration])
+          sessionCompactionKey(
+            phiSessionId,
+            current.activeSessionPath,
+            current.activeSessionGeneration
+          )
         )
       ) {
         return
@@ -2641,10 +2646,24 @@ function App(): React.JSX.Element {
     },
     [browserLinkOpeningCoordinator, toggleWorkspaceSidePanelForLayout]
   )
+  const closeSidePanelFocusRafRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (closeSidePanelFocusRafRef.current !== null) {
+        window.cancelAnimationFrame(closeSidePanelFocusRafRef.current)
+        closeSidePanelFocusRafRef.current = null
+      }
+    },
+    []
+  )
   const onCloseWorkspaceSidePanelSlot = useCallback(
     (mode: WorkspaceSidePanelMode): void => {
       closeWorkspaceSidePanel(mode)
-      window.requestAnimationFrame(() => {
+      if (closeSidePanelFocusRafRef.current !== null) {
+        window.cancelAnimationFrame(closeSidePanelFocusRafRef.current)
+      }
+      closeSidePanelFocusRafRef.current = window.requestAnimationFrame(() => {
+        closeSidePanelFocusRafRef.current = null
         document
           .querySelector<HTMLButtonElement>(`[data-phi-workspace-panel-toggle="${mode}"]`)
           ?.focus()
@@ -3025,7 +3044,7 @@ function App(): React.JSX.Element {
   const currentSessionIsBusy = isSendingMessage || activeSessionHasWork
   const queuedPromptsPaused = sessionRuntimeStatePausesQueue(activeSessionRuntimeState)
   const activeContextCompactionKey = useMemo(
-    () => JSON.stringify([activePhiSessionId ?? null, activeSessionPath, activeSessionGeneration]),
+    () => sessionCompactionKey(activePhiSessionId, activeSessionPath, activeSessionGeneration),
     [activePhiSessionId, activeSessionGeneration, activeSessionPath]
   )
   const currentSessionIsCompacting = compactingSessions.has(activeContextCompactionKey)
@@ -5007,6 +5026,12 @@ function App(): React.JSX.Element {
     [onCreateAnalysisNotebook]
   )
 
+  const notebookViewStateScope = useMemo(
+    () =>
+      `${activeProjectId ?? ''}\0${activeCwd}\0${activeProjectLocation?.kind ?? ''}\0${activeProjectLocation?.kind === 'ssh' ? activeProjectLocation.canonicalRoot : activeProjectLocation?.kind === 'local' ? activeProjectLocation.realPath : ''}\0${activeProject?.remoteHostAlias ?? ''}`,
+    [activeCwd, activeProject?.remoteHostAlias, activeProjectId, activeProjectLocation]
+  )
+
   const activeAnalysisView = useMemo(
     () =>
       activeView === 'analysis' ? (
@@ -5029,12 +5054,7 @@ function App(): React.JSX.Element {
             notebookRegistry={analysisNotebookRegistry}
             notebookFile={activeAnalysisNotebook}
             notebookViewStateStore={notebookViewStateStore}
-            notebookViewStateScope={JSON.stringify([
-              activeProjectId,
-              activeCwd,
-              activeProjectLocation,
-              activeProject?.remoteHostAlias
-            ])}
+            notebookViewStateScope={notebookViewStateScope}
             workspaceFileTabs={workspaceFileTabs}
             activeWorkspaceFilePath={activeWorkspaceFilePath}
             onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
@@ -5073,7 +5093,7 @@ function App(): React.JSX.Element {
             notebookAiDefaultModel={notebookAiDefaultModel}
             onPickNotebookContextFiles={onPickInputFiles}
             onInitializeProjectAnalysis={handleInitializeAnalysis}
-            onOpenNotebook={(path) => onOpenNotebookWorkspaceFile(path)}
+            onOpenNotebook={onOpenNotebookWorkspaceFile}
             onCloseNotebook={handleCloseAnalysisNotebook}
             onSaveNotebook={onSaveAnalysisNotebook}
             onCreateNotebook={handleCreateAnalysisNotebook}
@@ -5084,9 +5104,6 @@ function App(): React.JSX.Element {
       activeAnalysisNotebook,
       activeCwd,
       activeProject?.id,
-      activeProject?.remoteHostAlias,
-      activeProjectId,
-      activeProjectLocation,
       activeView,
       activeWorkspaceFilePath,
       analysisAgentFocus,
@@ -5115,6 +5132,7 @@ function App(): React.JSX.Element {
       isStartingAnalysisJupyter,
       isStartingAnalysisNotebookSession,
       notebookAiDefaultModel,
+      notebookViewStateScope,
       notebookViewStateStore,
       onCloseWorkspaceFileTab,
       onCompleteAnalysisNotebookCell,

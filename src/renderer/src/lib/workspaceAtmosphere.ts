@@ -1,5 +1,6 @@
 import { alpha, type Theme } from '@mui/material/styles'
 import type { HomeSkyRgbStops, SkyRgb } from '../features/home/lib/homeSkyPalette'
+import { GLASS_BACKDROP } from '../minimalTheme/tokens'
 import type { WorkspaceBackgroundStyle } from '../useThemeMode'
 
 export interface WorkspaceSurfaceStyle {
@@ -150,8 +151,8 @@ export function workspaceGlassDialogSurface(theme: Theme): WorkspaceGlassDialogS
     boxShadow: dark
       ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 28px 70px -12px rgba(0, 0, 0, 0.72), 0 8px 24px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
       : '0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 24px 64px -12px rgba(15, 23, 42, 0.18), 0 6px 20px -4px rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.92)',
-    backdropFilter: 'blur(28px) saturate(1.9)',
-    WebkitBackdropFilter: 'blur(28px) saturate(1.9)'
+    backdropFilter: GLASS_BACKDROP.heavy,
+    WebkitBackdropFilter: GLASS_BACKDROP.heavy
   }
   glassDialogSurfaceCache.set(theme, style)
   return style

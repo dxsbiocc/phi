@@ -2,6 +2,7 @@ import { memo, useMemo } from 'react'
 import { Box, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
 import { useUiLanguage } from '../../../lib/i18n'
+import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
 import type { SessionSummary } from '../../../types'
 import { homeCopy } from '../lib/homeCopy'
 import type { HomeRecentWorkItem } from '../lib/homeOverview'
@@ -64,8 +65,8 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
     bgcolor: dark
       ? alpha(theme.palette.background.paper, 0.24)
       : alpha(theme.palette.background.paper, 0.4),
-    backdropFilter: 'blur(20px) saturate(160%)',
-    WebkitBackdropFilter: 'blur(20px) saturate(160%)',
+    backdropFilter: GLASS_BACKDROP.medium,
+    WebkitBackdropFilter: GLASS_BACKDROP.medium,
     color: 'text.secondary',
     cursor: 'pointer',
     transition:
