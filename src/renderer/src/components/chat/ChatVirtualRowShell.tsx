@@ -8,17 +8,36 @@ import type { UiLanguage } from '../../lib/i18n'
 // group — moved onto each row's own top padding so a row's measured height
 // (used for virtual-window math) includes the gap that follows it.
 const CHAT_VIRTUAL_ROW_GAP_PT = 2
+
+const VIRTUAL_ROW_HIGHLIGHT_SX = {
+  borderRadius: 2,
+  boxShadow: '0 0 0 2px rgba(250, 204, 21, 0.75)',
+  bgcolor: 'rgba(250, 204, 21, 0.12)',
+  transition: 'background-color 0.4s ease, box-shadow 0.4s ease'
+} as const
+
 const FIRST_VIRTUAL_ROW_SX = {
   display: 'flex',
   flexDirection: 'column',
   pt: 0,
   minWidth: 0
 } as const
+
 const SUBSEQUENT_VIRTUAL_ROW_SX = {
   display: 'flex',
   flexDirection: 'column',
   pt: CHAT_VIRTUAL_ROW_GAP_PT,
   minWidth: 0
+} as const
+
+const FIRST_VIRTUAL_ROW_HIGHLIGHTED_SX = {
+  ...FIRST_VIRTUAL_ROW_SX,
+  ...VIRTUAL_ROW_HIGHLIGHT_SX
+} as const
+
+const SUBSEQUENT_VIRTUAL_ROW_HIGHLIGHTED_SX = {
+  ...SUBSEQUENT_VIRTUAL_ROW_SX,
+  ...VIRTUAL_ROW_HIGHLIGHT_SX
 } as const
 
 type ChatVirtualRowShellProps = {
@@ -56,23 +75,21 @@ export const ChatVirtualRowShell = memo(function ChatVirtualRowShell({
     (element: HTMLDivElement | null) => onMeasure(groupKey, element),
     [groupKey, onMeasure]
   )
+  const rowSx =
+    index === 0
+      ? highlighted
+        ? FIRST_VIRTUAL_ROW_HIGHLIGHTED_SX
+        : FIRST_VIRTUAL_ROW_SX
+      : highlighted
+        ? SUBSEQUENT_VIRTUAL_ROW_HIGHLIGHTED_SX
+        : SUBSEQUENT_VIRTUAL_ROW_SX
 
   return (
     <Box
       ref={onRowRef}
       data-phi-group-key={groupKey}
       data-phi-search-highlighted={highlighted ? 'true' : undefined}
-      sx={{
-        ...(index === 0 ? FIRST_VIRTUAL_ROW_SX : SUBSEQUENT_VIRTUAL_ROW_SX),
-        ...(highlighted
-          ? {
-              borderRadius: 2,
-              boxShadow: '0 0 0 2px rgba(250, 204, 21, 0.75)',
-              bgcolor: 'rgba(250, 204, 21, 0.12)',
-              transition: 'background-color 0.4s ease, box-shadow 0.4s ease'
-            }
-          : {})
-      }}
+      sx={rowSx}
     >
       {renderGroup(group, index)}
     </Box>

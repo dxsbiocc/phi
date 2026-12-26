@@ -8,6 +8,8 @@ import {
   useRef,
   useState,
   type HTMLAttributes,
+  type MouseEvent,
+  type PointerEvent,
   type RefObject
 } from 'react'
 import {
@@ -32,7 +34,7 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { alpha, type Theme } from '@mui/material/styles'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { PhiIcons } from '../../icons'
 import {
   mergeSessionRuntimeIfNeeded,
@@ -60,8 +62,6 @@ import {
   shouldPrefetchProjectSessions,
   subscribeProjectSessionEviction
 } from './projectSessionLoading'
-
-const EMPTY_PROJECT_SESSIONS: readonly SessionSummary[] = []
 import { ProjectHoverCard } from './ProjectHoverCard'
 import { projectRowMetaLabel } from './projectHoverDetails'
 import { SessionRow } from './SessionRow'
@@ -71,6 +71,8 @@ import {
   SortableSessionRow
 } from './SortableSidebarRows'
 
+const EMPTY_PROJECT_SESSIONS: readonly SessionSummary[] = []
+
 const AddCommentIcon = PhiIcons.action.addSession
 const ExpandMoreIcon = PhiIcons.action.expand
 const FolderIcon = PhiIcons.entity.folder
@@ -78,6 +80,32 @@ const ServerIcon = PhiIcons.settings.remoteExecution
 const MoreHorizIcon = PhiIcons.action.more
 const DeleteIcon = PhiIcons.action.delete
 const RefreshIcon = PhiIcons.action.refresh
+
+const PROJECT_TOOLTIP_SLOT_PROPS = {
+  tooltip: {
+    sx: {
+      maxWidth: 'min(360px, calc(100vw - 32px))',
+      px: 1.5,
+      py: 1.25,
+      bgcolor: 'background.paper',
+      color: 'text.primary',
+      border: 1,
+      borderColor: 'divider',
+      boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
+    }
+  }
+} as const
+
+const PROJECT_MENU_SLOT_PROPS = {
+  paper: {
+    elevation: 0,
+    sx: {
+      minWidth: 160,
+      borderRadius: 1.5,
+      boxShadow: (theme: Theme) => theme.customShadows.dropdown
+    }
+  }
+} as const
 
 const projectMenuItemSx = {
   minHeight: 36,
@@ -90,6 +118,278 @@ const projectMenuItemSx = {
   fontSize: ROW_LABEL_FONT_SIZE,
   fontWeight: 500
 } as const
+
+const PROJECT_DELETE_MENU_ITEM_SX: SxProps<Theme> = {
+  ...projectMenuItemSx,
+  color: 'error.main',
+  '& svg': { flexShrink: 0, color: 'error.main' },
+  '&:hover': { bgcolor: (theme: Theme) => alpha(theme.palette.error.main, 0.08) }
+}
+
+function buildProjectRowButtonSx(projectContextOpen: boolean): SxProps<Theme> {
+  return {
+    ...plainSidebarRowSx,
+    WebkitAppRegion: 'no-drag',
+    // Cancel the global MuiListItemButton left/right margin (theme.ts) so this
+    // top-level row's icon lines up flush with the "项目" header above it —
+    // only nested SessionRows (indent prop) are meant to sit further in.
+    marginLeft: 0,
+    marginRight: 0,
+    border: 1,
+    borderColor: projectContextOpen
+      ? (theme: Theme) =>
+          alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.45 : 0.34)
+      : 'transparent',
+    backgroundColor: projectContextOpen
+      ? (theme: Theme) =>
+          `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.08)} !important`
+      : 'transparent !important',
+    boxShadow: projectContextOpen
+      ? (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
+      : 'none',
+    borderRadius: 1.25,
+    minHeight: 40,
+    px: 1,
+    py: 0.25,
+    transition: 'background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease',
+    // plainSidebarRowSx forces a transparent resting background, so the
+    // lift only reads once hover paints the surface.
+    '&:hover, &.Mui-focusVisible, &:has(.project-actions :focus-visible)': {
+      backgroundColor: (theme: Theme) =>
+        `${alpha(
+          theme.palette.primary.main,
+          theme.palette.mode === 'dark'
+            ? projectContextOpen
+              ? 0.2
+              : 0.14
+            : projectContextOpen
+              ? 0.11
+              : 0.065
+        )} !important`,
+      borderColor: (theme: Theme) =>
+        alpha(
+          theme.palette.primary.main,
+          projectContextOpen ? (theme.palette.mode === 'dark' ? 0.5 : 0.38) : 0.32
+        ),
+      boxShadow: (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
+    },
+    '&.Mui-focusVisible': {
+      outline: '2px solid',
+      outlineColor: 'primary.main',
+      outlineOffset: 1
+    },
+    '&:hover .project-actions': {
+      opacity: 1,
+      pointerEvents: 'auto'
+    },
+    '&:hover .project-row-meta': {
+      opacity: 0
+    },
+    '&:hover .project-toggle-icon, &.Mui-focusVisible .project-toggle-icon, &[data-phi-project-target="true"] .project-toggle-icon':
+      { opacity: 1 }
+  }
+}
+
+const PROJECT_ROW_BUTTON_IDLE_SX = buildProjectRowButtonSx(false)
+const PROJECT_ROW_BUTTON_ACTIVE_SX = buildProjectRowButtonSx(true)
+
+const PROJECT_LEADING_ICON_SX = { mr: 1, flexShrink: 0, color: 'text.secondary' } as const
+const PROJECT_TITLE_WRAP_SX = {
+  display: 'inline-flex',
+  minWidth: 0,
+  flex: 1,
+  alignItems: 'center',
+  gap: 0.5
+} as const
+const PROJECT_TITLE_IDLE_SX = { minWidth: 0, fontSize: ROW_LABEL_FONT_SIZE } as const
+const PROJECT_TITLE_ACTIVE_SX = {
+  minWidth: 0,
+  fontSize: ROW_LABEL_FONT_SIZE,
+  fontWeight: 600
+} as const
+const PROJECT_TOGGLE_ICON_BASE_SX = {
+  flexShrink: 0,
+  fontSize: '1rem',
+  color: 'text.secondary',
+  transition: 'opacity 0.15s ease, transform 0.15s ease'
+} as const
+const PROJECT_TRAILING_WIDE_SX = {
+  position: 'relative',
+  width: 104,
+  height: 32,
+  minWidth: 0,
+  flexShrink: 0
+} as const
+const PROJECT_TRAILING_COMPACT_SX = {
+  position: 'relative',
+  width: 68,
+  height: 32,
+  minWidth: 0,
+  flexShrink: 0
+} as const
+
+const PROJECT_META_BASE_SX = {
+  position: 'absolute',
+  inset: 0,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  textAlign: 'right',
+  minWidth: 0,
+  fontSize: ROW_META_FONT_SIZE,
+  transition: 'opacity 0.15s ease'
+} as const
+const PROJECT_META_CLEAN_VISIBLE_SX = {
+  ...PROJECT_META_BASE_SX,
+  color: 'text.secondary',
+  opacity: 1
+} as const
+const PROJECT_META_CLEAN_HIDDEN_SX = {
+  ...PROJECT_META_BASE_SX,
+  color: 'text.secondary',
+  opacity: 0
+} as const
+const PROJECT_META_DIRTY_VISIBLE_SX = {
+  ...PROJECT_META_BASE_SX,
+  color: 'warning.main',
+  opacity: 1
+} as const
+const PROJECT_META_DIRTY_HIDDEN_SX = {
+  ...PROJECT_META_BASE_SX,
+  color: 'warning.main',
+  opacity: 0
+} as const
+
+const PROJECT_ACTIONS_HIDDEN_SX = {
+  position: 'absolute',
+  inset: 0,
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  opacity: 0,
+  pointerEvents: 'none',
+  transition: 'opacity 0.15s ease'
+} as const
+const PROJECT_ACTIONS_VISIBLE_SX = {
+  position: 'absolute',
+  inset: 0,
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  opacity: 1,
+  pointerEvents: 'auto',
+  transition: 'opacity 0.15s ease'
+} as const
+
+const PROJECT_ACTION_BTN_SX = { width: 32, height: 32, p: 0.5 } as const
+const PROJECT_MORE_BTN_ACTIVE_SX: SxProps<Theme> = {
+  width: 32,
+  height: 32,
+  p: 0.5,
+  color: 'primary.main',
+  bgcolor: (theme: Theme) =>
+    alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.12)
+}
+
+const PROJECT_COLLAPSE_IDLE_SX = { '& .MuiCollapse-wrapperInner': { pt: 0.75 } } as const
+const PROJECT_COLLAPSE_DRAGGING_SX = {
+  '& .MuiCollapse-wrapperInner': { pt: 0.75, pointerEvents: 'none' }
+} as const
+const PROJECT_STATUS_ROW_SX = { pl: 4, pr: 1, py: 0.75, fontSize: ROW_META_FONT_SIZE } as const
+const PROJECT_PINNED_DIVIDER_SX = { ml: 3, mr: 1, my: 0.5, opacity: 0.6 } as const
+const PROJECT_RETRY_LINK_SX = { fontSize: 'inherit', verticalAlign: 'baseline' } as const
+
+function stopPointerDownPropagation(event: PointerEvent<HTMLElement>): void {
+  event.stopPropagation()
+}
+
+function useProjectRowUiState({
+  onToggleExpanded,
+  onStartChat,
+  onRefreshGitStatus,
+  onDeleteProject
+}: {
+  onToggleExpanded: () => void
+  onStartChat: () => void
+  onRefreshGitStatus?: () => void | Promise<void>
+  onDeleteProject: () => void
+}): {
+  menuAnchor: HTMLElement | null
+  hoverDetailsOpen: boolean
+  retryNonce: number
+  handleRowClick: () => void
+  handleTooltipOpen: () => void
+  handleTooltipClose: () => void
+  handleMoreClick: (event: MouseEvent<HTMLButtonElement>) => void
+  handleNewChatClick: (event: MouseEvent<HTMLButtonElement>) => void
+  closeProjectMenu: () => void
+  handleRefreshGitClick: () => void
+  handleDeleteProjectClick: () => void
+  handleRetryLoad: () => void
+} {
+  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
+  const [hoverDetailsOpen, setHoverDetailsOpen] = useState(false)
+  const [retryNonce, setRetryNonce] = useState(0)
+
+  const handleRowClick = useCallback((): void => {
+    setHoverDetailsOpen(false)
+    onToggleExpanded()
+  }, [onToggleExpanded])
+
+  const handleTooltipOpen = useCallback((): void => {
+    setHoverDetailsOpen(true)
+  }, [])
+
+  const handleTooltipClose = useCallback((): void => {
+    setHoverDetailsOpen(false)
+  }, [])
+
+  const handleMoreClick = useCallback((event: MouseEvent<HTMLButtonElement>): void => {
+    event.stopPropagation()
+    setHoverDetailsOpen(false)
+    setMenuAnchor(event.currentTarget)
+  }, [])
+
+  const handleNewChatClick = useCallback(
+    (event: MouseEvent<HTMLButtonElement>): void => {
+      event.stopPropagation()
+      setHoverDetailsOpen(false)
+      onStartChat()
+    },
+    [onStartChat]
+  )
+
+  const closeProjectMenu = useCallback((): void => {
+    setMenuAnchor(null)
+  }, [])
+
+  const handleRefreshGitClick = useCallback((): void => {
+    setMenuAnchor(null)
+    void onRefreshGitStatus?.()
+  }, [onRefreshGitStatus])
+
+  const handleDeleteProjectClick = useCallback((): void => {
+    setMenuAnchor(null)
+    onDeleteProject()
+  }, [onDeleteProject])
+
+  const handleRetryLoad = useCallback((): void => {
+    setRetryNonce((value) => value + 1)
+  }, [])
+
+  return {
+    menuAnchor,
+    hoverDetailsOpen,
+    retryNonce,
+    handleRowClick,
+    handleTooltipOpen,
+    handleTooltipClose,
+    handleMoreClick,
+    handleNewChatClick,
+    closeProjectMenu,
+    handleRefreshGitClick,
+    handleDeleteProjectClick,
+    handleRetryLoad
+  }
+}
 
 type ProjectRowProps = {
   project: Project
@@ -176,28 +476,32 @@ function ProjectRowImpl({
   const effectiveRefreshKey = refreshKey + storeRefreshKey
   const sessionBackgroundActivity = useSessionBackgroundActivity(expanded)
   const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
-  const knownSessionsRef = useRef<readonly SessionSummary[]>(EMPTY_PROJECT_SESSIONS)
-  knownSessionsRef.current = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
-  const deletingSessionsByPath = useSessionStore((state) => {
-    if (state.deletingSessionsByPath.size === 0) return EMPTY_DELETING_SESSIONS
-    const list = knownSessionsRef.current
-    for (let i = 0; i < list.length; i += 1) {
-      if (state.deletingSessionsByPath.has(list[i].path)) {
-        return state.deletingSessionsByPath
+  const rawProjectSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
+  const selectDeletingSessions = useCallback(
+    (state: ReturnType<typeof useSessionStore.getState>) => {
+      if (state.deletingSessionsByPath.size === 0) return EMPTY_DELETING_SESSIONS
+      for (let i = 0; i < rawProjectSessions.length; i += 1) {
+        if (state.deletingSessionsByPath.has(rawProjectSessions[i].path)) {
+          return state.deletingSessionsByPath
+        }
       }
-    }
-    return EMPTY_DELETING_SESSIONS
-  })
+      return EMPTY_DELETING_SESSIONS
+    },
+    [rawProjectSessions]
+  )
+  const deletingSessionsByPath = useSessionStore(selectDeletingSessions)
   // A failed read is not an empty project; keep it distinct so it can be retried.
   const [loadFailed, setLoadFailed] = useState(false)
-  const [retryNonce, setRetryNonce] = useState(0)
-  const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
-  const [hoverDetailsOpen, setHoverDetailsOpen] = useState(false)
+  const ui = useProjectRowUiState({
+    onToggleExpanded,
+    onStartChat,
+    onRefreshGitStatus,
+    onDeleteProject
+  })
   const isRemote = project.location?.kind === 'ssh'
   const rowMetaLabel = projectRowMetaLabel(project)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
   const sessionsReady = searchSessions !== undefined || sessions !== null
-  const rawProjectSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
   const projectSessionCount = useMemo(() => {
     if (deletingSessionsByPath.size === 0) return rawProjectSessions.length
     let count = 0
@@ -233,9 +537,8 @@ function ProjectRowImpl({
     expanded,
     getSessionRuntimeState,
     project.workingDirectory,
-    searchSessions,
-    sessionBackgroundActivity,
-    sessions
+    rawProjectSessions,
+    sessionBackgroundActivity
   ])
   const { pinnedSessions, unpinnedSessions, togglePinSession, reorderPinnedSessions } =
     usePinnedSessions(`project:${project.id}`, orderedSessions, {
@@ -334,7 +637,7 @@ function ProjectRowImpl({
     onFetchSessions,
     project.id,
     project.workingDirectory,
-    retryNonce,
+    ui.retryNonce,
     searchSessions
   ])
 
@@ -350,302 +653,138 @@ function ProjectRowImpl({
     [project.id]
   )
 
-  const handleToggle = async (): Promise<void> => {
-    onToggleExpanded()
-  }
-  const closeProjectMenu = useCallback((): void => {
-    setMenuAnchor(null)
-  }, [])
-
-  const projectContextOpen = menuAnchor !== null || isContextTarget
+  const projectContextOpen = ui.menuAnchor !== null || isContextTarget
+  const metaSx = project.gitStatus?.dirty
+    ? projectContextOpen
+      ? PROJECT_META_DIRTY_HIDDEN_SX
+      : PROJECT_META_DIRTY_VISIBLE_SX
+    : projectContextOpen
+      ? PROJECT_META_CLEAN_HIDDEN_SX
+      : PROJECT_META_CLEAN_VISIBLE_SX
 
   return (
     <Box ref={fallbackBoundsRef}>
       <Box data-phi-animated-row="true">
-      <Tooltip
-        describeChild
-        open={hoverDetailsOpen && menuAnchor === null && !projectContextOpen && !suppressHover}
-        onOpen={() => setHoverDetailsOpen(true)}
-        onClose={() => setHoverDetailsOpen(false)}
-        placement="right"
-        enterDelay={450}
-        enterNextDelay={250}
-        disableTouchListener
-        title={
-          menuAnchor === null && !projectContextOpen ? (
-            <ProjectHoverCard
-              project={project}
-              sessionsReady={sessionsReady}
-              sessionCount={projectSessionCount}
-            />
-          ) : (
-            ''
-          )
-        }
-        slotProps={{
-          tooltip: {
-            sx: {
-              maxWidth: 'min(360px, calc(100vw - 32px))',
-              px: 1.5,
-              py: 1.25,
-              bgcolor: 'background.paper',
-              color: 'text.primary',
-              border: 1,
-              borderColor: 'divider',
-              boxShadow: (theme: Theme) => theme.customShadows?.dropdown ?? theme.shadows[4]
-            }
+        <Tooltip
+          describeChild
+          open={
+            ui.hoverDetailsOpen && ui.menuAnchor === null && !projectContextOpen && !suppressHover
           }
-        }}
-      >
-        <ListItemButton
-          {...dragHandleProps}
-          data-phi-project-row="true"
-          data-phi-project-target={projectContextOpen ? 'true' : undefined}
-          data-phi-project-id={project.id}
-          aria-expanded={expanded}
-          onClick={() => {
-            setHoverDetailsOpen(false)
-            void handleToggle()
-          }}
-          sx={{
-            ...plainSidebarRowSx,
-            WebkitAppRegion: 'no-drag',
-            // Cancel the global MuiListItemButton left/right margin (theme.ts) so this
-            // top-level row's icon lines up flush with the "项目" header above it —
-            // only nested SessionRows (indent prop) are meant to sit further in.
-            marginLeft: 0,
-            marginRight: 0,
-            border: 1,
-            borderColor: projectContextOpen
-              ? (theme: Theme) =>
-                  alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.45 : 0.34)
-              : 'transparent',
-            backgroundColor: projectContextOpen
-              ? (theme: Theme) =>
-                  `${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.08)} !important`
-              : 'transparent !important',
-            boxShadow: projectContextOpen
-              ? (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
-              : 'none',
-            borderRadius: 1.25,
-            minHeight: 40,
-            px: 1,
-            py: 0.25,
-            transition:
-              'background-color 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease',
-            // plainSidebarRowSx forces a transparent resting background, so the
-            // lift only reads once hover paints the surface.
-            '&:hover, &.Mui-focusVisible, &:has(.project-actions :focus-visible)': {
-              backgroundColor: (theme: Theme) =>
-                `${alpha(
-                  theme.palette.primary.main,
-                  theme.palette.mode === 'dark'
-                    ? projectContextOpen
-                      ? 0.2
-                      : 0.14
-                    : projectContextOpen
-                      ? 0.11
-                      : 0.065
-                )} !important`,
-              borderColor: (theme: Theme) =>
-                alpha(
-                  theme.palette.primary.main,
-                  projectContextOpen ? (theme.palette.mode === 'dark' ? 0.5 : 0.38) : 0.32
-                ),
-              boxShadow: (theme: Theme) => theme.customShadows?.listItem ?? theme.shadows[2]
-            },
-            '&.Mui-focusVisible': {
-              outline: '2px solid',
-              outlineColor: 'primary.main',
-              outlineOffset: 1
-            },
-            '&:hover .project-actions': {
-              opacity: 1,
-              pointerEvents: 'auto'
-            },
-            '&:hover .project-row-meta': {
-              opacity: 0
-            },
-            '&:hover .project-toggle-icon, &.Mui-focusVisible .project-toggle-icon, &[data-phi-project-target="true"] .project-toggle-icon':
-              { opacity: 1 }
-          }}
+          onOpen={ui.handleTooltipOpen}
+          onClose={ui.handleTooltipClose}
+          placement="right"
+          enterDelay={450}
+          enterNextDelay={250}
+          disableTouchListener
+          title={
+            ui.menuAnchor === null && !projectContextOpen ? (
+              <ProjectHoverCard
+                project={project}
+                sessionsReady={sessionsReady}
+                sessionCount={projectSessionCount}
+              />
+            ) : (
+              ''
+            )
+          }
+          slotProps={PROJECT_TOOLTIP_SLOT_PROPS}
         >
-          {isRemote ? (
-            <ServerIcon fontSize="small" sx={{ mr: 1, flexShrink: 0, color: 'text.secondary' }} />
-          ) : (
-            <FolderIcon fontSize="small" sx={{ mr: 1, flexShrink: 0, color: 'text.secondary' }} />
-          )}
-          <Box
-            sx={{
-              display: 'inline-flex',
-              minWidth: 0,
-              flex: 1,
-              alignItems: 'center',
-              gap: 0.5
-            }}
+          <ListItemButton
+            {...dragHandleProps}
+            data-phi-project-row="true"
+            data-phi-project-target={projectContextOpen ? 'true' : undefined}
+            data-phi-project-id={project.id}
+            aria-expanded={expanded}
+            onClick={ui.handleRowClick}
+            sx={projectContextOpen ? PROJECT_ROW_BUTTON_ACTIVE_SX : PROJECT_ROW_BUTTON_IDLE_SX}
           >
-            <Typography
-              component="span"
-              noWrap
-              sx={{
-                minWidth: 0,
-                fontSize: ROW_LABEL_FONT_SIZE,
-                fontWeight: projectContextOpen ? 600 : undefined
-              }}
-            >
-              {project.name}
-            </Typography>
-            <ExpandMoreIcon
-              className="project-toggle-icon"
-              sx={{
-                opacity: expanded ? 1 : 0,
-                flexShrink: 0,
-                fontSize: '1rem',
-                color: 'text.secondary',
-                transition: 'opacity 0.15s ease, transform 0.15s ease',
-                transform: expanded ? 'rotate(0deg)' : 'rotate(-90deg)'
-              }}
-            />
-          </Box>
-          <Box
-            sx={{
-              position: 'relative',
-              width: rowMetaLabel ? 104 : 68,
-              height: 32,
-              minWidth: 0,
-              flexShrink: 0
-            }}
-          >
-            {rowMetaLabel ? (
+            {isRemote ? (
+              <ServerIcon fontSize="small" sx={PROJECT_LEADING_ICON_SX} />
+            ) : (
+              <FolderIcon fontSize="small" sx={PROJECT_LEADING_ICON_SX} />
+            )}
+            <Box sx={PROJECT_TITLE_WRAP_SX}>
               <Typography
                 component="span"
-                className="project-row-meta"
                 noWrap
-                title={rowMetaLabel}
-                sx={{
-                  position: 'absolute',
-                  inset: 0,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'flex-end',
-                  textAlign: 'right',
-                  minWidth: 0,
-                  fontSize: ROW_META_FONT_SIZE,
-                  color: project.gitStatus?.dirty ? 'warning.main' : 'text.secondary',
-                  transition: 'opacity 0.15s ease',
-                  opacity: projectContextOpen ? 0 : 1
-                }}
+                sx={projectContextOpen ? PROJECT_TITLE_ACTIVE_SX : PROJECT_TITLE_IDLE_SX}
               >
-                {rowMetaLabel}
+                {project.name}
               </Typography>
-            ) : null}
-            <Stack
-              direction="row"
-              className="project-actions"
-              spacing={0.25}
-              sx={{
-                position: 'absolute',
-                inset: 0,
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                opacity: projectContextOpen ? 1 : 0,
-                pointerEvents: projectContextOpen ? 'auto' : 'none',
-                transition: 'opacity 0.15s ease'
-              }}
-            >
-              <Tooltip title={navigationCopy.more} disableFocusListener>
-                <IconButton
-                  size="small"
-                  aria-label={navigationCopy.moreProjectActions}
-                  aria-haspopup="menu"
-                  aria-expanded={menuAnchor !== null}
-                  sx={{
-                    width: 32,
-                    height: 32,
-                    p: 0.5,
-                    ...(projectContextOpen && {
-                      color: 'primary.main',
-                      bgcolor: (theme: Theme) =>
-                        alpha(
-                          theme.palette.primary.main,
-                          theme.palette.mode === 'dark' ? 0.2 : 0.12
-                        )
-                    })
-                  }}
-                  onPointerDown={(event) => event.stopPropagation()}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    setHoverDetailsOpen(false)
-                    setMenuAnchor(event.currentTarget)
-                  }}
+              <ExpandMoreIcon
+                className="project-toggle-icon"
+                sx={PROJECT_TOGGLE_ICON_BASE_SX}
+                style={{
+                  opacity: expanded ? 1 : 0,
+                  transform: expanded ? 'rotate(0deg)' : 'rotate(-90deg)'
+                }}
+              />
+            </Box>
+            <Box sx={rowMetaLabel ? PROJECT_TRAILING_WIDE_SX : PROJECT_TRAILING_COMPACT_SX}>
+              {rowMetaLabel ? (
+                <Typography
+                  component="span"
+                  className="project-row-meta"
+                  noWrap
+                  title={rowMetaLabel}
+                  sx={metaSx}
                 >
-                  <MoreHorizIcon fontSize="small" />
-                </IconButton>
-              </Tooltip>
-              <Tooltip title={navigationCopy.newConversation} disableFocusListener>
-                <span>
+                  {rowMetaLabel}
+                </Typography>
+              ) : null}
+              <Stack
+                direction="row"
+                className="project-actions"
+                spacing={0.25}
+                sx={projectContextOpen ? PROJECT_ACTIONS_VISIBLE_SX : PROJECT_ACTIONS_HIDDEN_SX}
+              >
+                <Tooltip title={navigationCopy.more} disableFocusListener>
                   <IconButton
                     size="small"
-                    data-testid="gui-e2e-new-project-session"
-                    aria-label={navigationCopy.newProjectConversation}
-                    sx={{ width: 32, height: 32, p: 0.5 }}
-                    onPointerDown={(event) => event.stopPropagation()}
-                    onClick={(event) => {
-                      event.stopPropagation()
-                      setHoverDetailsOpen(false)
-                      onStartChat()
-                    }}
+                    aria-label={navigationCopy.moreProjectActions}
+                    aria-haspopup="menu"
+                    aria-expanded={ui.menuAnchor !== null}
+                    sx={projectContextOpen ? PROJECT_MORE_BTN_ACTIVE_SX : PROJECT_ACTION_BTN_SX}
+                    onPointerDown={stopPointerDownPropagation}
+                    onClick={ui.handleMoreClick}
                   >
-                    <AddCommentIcon fontSize="small" />
+                    <MoreHorizIcon fontSize="small" />
                   </IconButton>
-                </span>
-              </Tooltip>
-            </Stack>
-          </Box>
-        </ListItemButton>
-      </Tooltip>
+                </Tooltip>
+                <Tooltip title={navigationCopy.newConversation} disableFocusListener>
+                  <span>
+                    <IconButton
+                      size="small"
+                      data-testid="gui-e2e-new-project-session"
+                      aria-label={navigationCopy.newProjectConversation}
+                      sx={PROJECT_ACTION_BTN_SX}
+                      onPointerDown={stopPointerDownPropagation}
+                      onClick={ui.handleNewChatClick}
+                    >
+                      <AddCommentIcon fontSize="small" />
+                    </IconButton>
+                  </span>
+                </Tooltip>
+              </Stack>
+            </Box>
+          </ListItemButton>
+        </Tooltip>
       </Box>
 
-      {menuAnchor !== null ? (
+      {ui.menuAnchor !== null ? (
         <Menu
-          anchorEl={menuAnchor}
+          anchorEl={ui.menuAnchor}
           open
-          onClose={closeProjectMenu}
-          slotProps={{
-            paper: {
-              elevation: 0,
-              sx: {
-                minWidth: 160,
-                borderRadius: 1.5,
-                boxShadow: (theme: Theme) => theme.customShadows.dropdown
-              }
-            }
-          }}
+          onClose={ui.closeProjectMenu}
+          slotProps={PROJECT_MENU_SLOT_PROPS}
         >
           {!isRemote && onRefreshGitStatus ? (
-            <MenuItem
-              sx={projectMenuItemSx}
-              onClick={() => {
-                closeProjectMenu()
-                void onRefreshGitStatus()
-              }}
-            >
+            <MenuItem sx={projectMenuItemSx} onClick={ui.handleRefreshGitClick}>
               <RefreshIcon aria-hidden fontSize="small" />
               {navigationCopy.refreshGitStatus}
             </MenuItem>
           ) : null}
-          <MenuItem
-            sx={{
-              ...projectMenuItemSx,
-              color: 'error.main',
-              '& svg': { flexShrink: 0, color: 'error.main' },
-              '&:hover': { bgcolor: (theme: Theme) => alpha(theme.palette.error.main, 0.08) }
-            }}
-            onClick={() => {
-              closeProjectMenu()
-              onDeleteProject()
-            }}
-          >
+          <MenuItem sx={PROJECT_DELETE_MENU_ITEM_SX} onClick={ui.handleDeleteProjectClick}>
             <DeleteIcon aria-hidden fontSize="small" />
             {navigationCopy.deleteProject}
           </MenuItem>
@@ -656,19 +795,10 @@ function ProjectRowImpl({
       <Collapse
         in={expanded}
         unmountOnExit
-        sx={{
-          '& .MuiCollapse-wrapperInner': {
-            pt: 0.75,
-            pointerEvents: isPinnedDragging ? 'none' : undefined
-          }
-        }}
+        sx={isPinnedDragging ? PROJECT_COLLAPSE_DRAGGING_SX : PROJECT_COLLAPSE_IDLE_SX}
       >
         {!sessionsReady && (
-          <Typography
-            variant="body2"
-            color="text.secondary"
-            sx={{ pl: 4, pr: 1, py: 0.75, fontSize: ROW_META_FONT_SIZE }}
-          >
+          <Typography variant="body2" color="text.secondary" sx={PROJECT_STATUS_ROW_SX}>
             {navigationCopy.loadingConversations}
           </Typography>
         )}
@@ -743,7 +873,7 @@ function ProjectRowImpl({
                 })
               ))}
             {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
-              <Divider sx={{ ml: 3, mr: 1, my: 0.5, opacity: 0.6 }} />
+              <Divider sx={PROJECT_PINNED_DIVIDER_SX} />
             )}
             {unpinnedSessions.map((session) => {
               const rowActions = sessionRowActionsByPath.get(session.path)!
@@ -766,18 +896,14 @@ function ProjectRowImpl({
           </>
         )}
         {sessionsReady && loadFailed && searchSessions === undefined && (
-          <Typography
-            variant="body2"
-            color="error"
-            sx={{ pl: 4, pr: 1, py: 0.75, fontSize: ROW_META_FONT_SIZE }}
-          >
+          <Typography variant="body2" color="error" sx={PROJECT_STATUS_ROW_SX}>
             {navigationCopy.conversationsLoadFailed}{' '}
             <Link
               component="button"
               type="button"
               underline="hover"
-              onClick={() => setRetryNonce((value) => value + 1)}
-              sx={{ fontSize: 'inherit', verticalAlign: 'baseline' }}
+              onClick={ui.handleRetryLoad}
+              sx={PROJECT_RETRY_LINK_SX}
             >
               {navigationCopy.retryLoadConversations}
             </Link>
@@ -786,11 +912,7 @@ function ProjectRowImpl({
         {sessionsReady &&
           !(loadFailed && searchSessions === undefined) &&
           orderedSessions.length === 0 && (
-            <Typography
-              variant="body2"
-              color="text.secondary"
-              sx={{ pl: 4, pr: 1, py: 0.75, fontSize: ROW_META_FONT_SIZE }}
-            >
+            <Typography variant="body2" color="text.secondary" sx={PROJECT_STATUS_ROW_SX}>
               {navigationCopy.noConversationsYet}
             </Typography>
           )}

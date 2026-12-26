@@ -37,6 +37,67 @@ const ChevronRightIcon = PhiIcons.action.back
 const ExpandLessIcon = PhiIcons.action.collapse
 const WarningIcon = PhiIcons.state.warning
 
+const SUMMARY_TEXT_SX = { flex: '0 1 auto', minWidth: 0 } as const
+const GROUP_ROOT_SX = { alignSelf: 'stretch', minWidth: 0 } as const
+
+const HEADER_BASE_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 0.75,
+  minWidth: 0,
+  py: 0.5,
+  px: 0.5,
+  borderRadius: 1,
+  color: 'text.secondary',
+  transition: 'color 150ms'
+} as const
+
+const HEADER_STATIC_SX = {
+  ...HEADER_BASE_SX,
+  cursor: 'default'
+} as const
+
+const HEADER_COLLAPSIBLE_SX = {
+  ...HEADER_BASE_SX,
+  cursor: 'pointer',
+  '&:hover': { color: 'text.primary' },
+  '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
+} as const
+
+const STATUS_WRAP_SX = { flexShrink: 0, display: 'flex', alignItems: 'center' } as const
+const QUEUED_BEACON_WRAP_SX = {
+  width: 20,
+  height: 20,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'center'
+} as const
+const INTERRUPTED_WRAP_SX = {
+  flexShrink: 0,
+  display: 'flex',
+  alignItems: 'center',
+  color: 'warning.main'
+} as const
+const WARNING_ICON_SX = { fontSize: 16 } as const
+
+const CHEVRON_COLLAPSED_SX = {
+  fontSize: 16,
+  flexShrink: 0,
+  transition: 'transform 150ms',
+  transform: 'none'
+} as const
+
+const CHEVRON_EXPANDED_SX = {
+  fontSize: 16,
+  flexShrink: 0,
+  transition: 'transform 150ms',
+  transform: 'rotate(90deg)'
+} as const
+
+const TIMELINE_LIST_SX = { display: 'flex', flexDirection: 'column', gap: 0.5, py: 0.5 } as const
+const COLLAPSE_FOOTER_SX = { display: 'flex', justifyContent: 'flex-start', pb: 0.5 } as const
+const COLLAPSE_BTN_SX = { width: 28, height: 28, color: 'text.secondary' } as const
+
 function sameItemsByReference<T>(a: T[], b: T[]): boolean {
   if (a === b) return true
   if (a.length !== b.length) return false
@@ -111,10 +172,13 @@ function processingGroupPropsEqual(
   return (
     sameItemsByReference(prev.items, next.items) &&
     prev.focusRequest === next.focusRequest &&
+    prev.onGoSettings === next.onGoSettings &&
     prev.onOpenBackgroundJobs === next.onOpenBackgroundJobs &&
     prev.onOpenAgentSession === next.onOpenAgentSession &&
     prev.onOpenLocalPath === next.onOpenLocalPath &&
     prev.onOpenWebUrl === next.onOpenWebUrl &&
+    prev.onJumpToNotebookCell === next.onJumpToNotebookCell &&
+    prev.onContentResize === next.onContentResize &&
     prev.cwd === next.cwd &&
     prev.isActive === next.isActive &&
     prev.queued === next.queued &&
@@ -171,7 +235,7 @@ const ProcessingGroupSummaryText = memo(function ProcessingGroupSummaryText({
         durationMs
       })
   return (
-    <Typography component="span" variant="body2" noWrap sx={{ flex: '0 1 auto', minWidth: 0 }}>
+    <Typography component="span" variant="body2" noWrap sx={SUMMARY_TEXT_SX}>
       {summary}
     </Typography>
   )
@@ -226,6 +290,15 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
     setExpanded((value) => !value)
     notifyContentResize()
   }, [notifyContentResize, setExpanded])
+  const handleHeaderKeyDown = useCallback(
+    (event: React.KeyboardEvent<HTMLDivElement>): void => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault()
+        toggle()
+      }
+    },
+    [toggle]
+  )
   const handleOpenAgentSession = useCallback(
     (item: AgentExecutionItem): void => {
       onOpenAgentSession?.(item)
@@ -250,21 +323,12 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
   const failed = !isProcessingActive && runFailed
 
   return (
-    <Box sx={{ alignSelf: 'stretch', minWidth: 0 }}>
+    <Box sx={GROUP_ROOT_SX}>
       <Box
         role={isCollapsible ? 'button' : 'status'}
         tabIndex={isCollapsible ? 0 : undefined}
         onClick={isCollapsible ? toggle : undefined}
-        onKeyDown={
-          isCollapsible
-            ? (event) => {
-                if (event.key === 'Enter' || event.key === ' ') {
-                  event.preventDefault()
-                  toggle()
-                }
-              }
-            : undefined
-        }
+        onKeyDown={isCollapsible ? handleHeaderKeyDown : undefined}
         aria-expanded={isCollapsible ? expanded : undefined}
         aria-label={
           isCollapsible
@@ -273,37 +337,12 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
               : chatCopy.expandProcessingDetails
             : undefined
         }
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 0.75,
-          minWidth: 0,
-          py: 0.5,
-          px: 0.5,
-          borderRadius: 1,
-          cursor: isCollapsible ? 'pointer' : 'default',
-          color: 'text.secondary',
-          transition: 'color 150ms',
-          ...(isCollapsible
-            ? {
-                '&:hover': { color: 'text.primary' },
-                '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
-              }
-            : {})
-        }}
+        sx={isCollapsible ? HEADER_COLLAPSIBLE_SX : HEADER_STATIC_SX}
       >
         {status ? (
-          <Box sx={{ flexShrink: 0, display: 'flex', alignItems: 'center' }}>
+          <Box sx={STATUS_WRAP_SX}>
             {isQueuedActive ? (
-              <Box
-                sx={{
-                  width: 20,
-                  height: 20,
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center'
-                }}
-              >
+              <Box sx={QUEUED_BEACON_WRAP_SX}>
                 <SessionBeaconDot kind="queued" sizePx={9} slot="chat-queued-beacon" />
               </Box>
             ) : isActive && isProcessingActive ? (
@@ -313,11 +352,8 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
             )}
           </Box>
         ) : failed ? (
-          <Box
-            data-phi-processing-status-icon="interrupted"
-            sx={{ flexShrink: 0, display: 'flex', alignItems: 'center', color: 'warning.main' }}
-          >
-            <WarningIcon aria-hidden sx={{ fontSize: 16 }} />
+          <Box data-phi-processing-status-icon="interrupted" sx={INTERRUPTED_WRAP_SX}>
+            <WarningIcon aria-hidden sx={WARNING_ICON_SX} />
           </Box>
         ) : null}
         <ProcessingGroupSummaryText
@@ -334,12 +370,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
         {isCollapsible ? (
           <ChevronRightIcon
             data-phi-outer-fold-chevron="true"
-            sx={{
-              fontSize: 16,
-              flexShrink: 0,
-              transition: 'transform 150ms',
-              transform: expanded ? 'rotate(90deg)' : 'none'
-            }}
+            sx={expanded ? CHEVRON_EXPANDED_SX : CHEVRON_COLLAPSED_SX}
           />
         ) : null}
       </Box>
@@ -354,7 +385,7 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
         onExited={notifyContentResize}
       >
         <TimelineRail active={isProcessingActive}>
-          <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5, py: 0.5 }}>
+          <Box sx={TIMELINE_LIST_SX}>
             {groupedItems.map((group) => {
               if (group.kind === 'tool-group') {
                 return (
@@ -481,17 +512,13 @@ export const ChatProcessingGroup = memo(function ChatProcessingGroup({
               )
             })}
           </Box>
-          <Box sx={{ display: 'flex', justifyContent: 'flex-start', pb: 0.5 }}>
+          <Box sx={COLLAPSE_FOOTER_SX}>
             <IconButton
               size="small"
               aria-label={chatCopy.collapseProcessingDetails}
               title={chatCopy.collapseProcessingDetails}
               onClick={toggle}
-              sx={{
-                width: 28,
-                height: 28,
-                color: 'text.secondary'
-              }}
+              sx={COLLAPSE_BTN_SX}
             >
               <ExpandLessIcon fontSize="small" />
             </IconButton>
