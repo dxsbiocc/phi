@@ -280,7 +280,7 @@ export function groupMessagesByDay(
     const rankDiff = dayGroupSortRank(a.key) - dayGroupSortRank(b.key)
     if (rankDiff !== 0) return rankDiff
     // For YYYY-MM-DD keys, lexicographical descending puts newer dates first.
-    return b.key.localeCompare(a.key)
+    return b.key > a.key ? 1 : b.key < a.key ? -1 : 0
   })
 }
 

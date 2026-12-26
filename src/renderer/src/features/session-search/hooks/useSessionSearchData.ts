@@ -223,7 +223,8 @@ export function useSessionSearchData({
     if (!open || !hasNativeSearch || !getStatus || effectiveIndexStatus?.state !== 'indexing')
       return
     let active = true
-    const timer = window.setInterval(() => {
+    const pollStatus = (): void => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       void getStatus()
         .then((nextStatus) => {
           if (!active) return
@@ -235,10 +236,13 @@ export function useSessionSearchData({
         .catch(() => {
           // Non-fatal.
         })
-    }, INDEX_STATUS_POLL_MS)
+    }
+    const timer = window.setInterval(pollStatus, INDEX_STATUS_POLL_MS)
+    document.addEventListener('visibilitychange', pollStatus)
     return () => {
       active = false
       window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', pollStatus)
     }
   }, [effectiveIndexStatus?.state, hasNativeSearch, open, rendererApi])
 

@@ -1,6 +1,6 @@
 import { memoryUi } from '../lib/memoryUi'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useCallback, useRef, useState } from 'react'
+import { memo, useCallback, useRef, useState } from 'react'
 import {
   Box,
   Button,
@@ -310,7 +310,24 @@ function renderClearControls(state: MemoryCardActions): React.JSX.Element {
   )
 }
 
-export function ProjectMemoryCard({
+function projectMemoryCardPropsEqual(
+  prev: ProjectMemoryCardProps,
+  next: ProjectMemoryCardProps
+): boolean {
+  return (
+    prev.project === next.project &&
+    (prev.selected ?? false) === (next.selected ?? false) &&
+    (prev.globalPaused ?? false) === (next.globalPaused ?? false) &&
+    (prev.batchBusy ?? false) === (next.batchBusy ?? false) &&
+    prev.settings.enabled === next.settings.enabled &&
+    prev.settings.learn === next.settings.learn &&
+    prev.onSettingsSaved === next.onSettingsSaved &&
+    prev.onInspect === next.onInspect &&
+    prev.onToggleSelect === next.onToggleSelect
+  )
+}
+
+export const ProjectMemoryCard = memo(function ProjectMemoryCard({
   project,
   settings,
   onSettingsSaved,
@@ -446,4 +463,4 @@ export function ProjectMemoryCard({
       )}
     </Box>
   )
-}
+}, projectMemoryCardPropsEqual)

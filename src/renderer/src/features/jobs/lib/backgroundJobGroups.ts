@@ -118,6 +118,6 @@ export function groupBackgroundJobs(
   }
   for (const group of groups.values()) applyWorkflowProgress(group)
   return [...groups.values(), ...singles].sort((left, right) =>
-    right.timestamp.localeCompare(left.timestamp)
+    right.timestamp > left.timestamp ? 1 : right.timestamp < left.timestamp ? -1 : 0
   )
 }

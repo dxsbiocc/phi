@@ -291,7 +291,7 @@ test('project conversation delete uses the same confirmation gate as ordinary co
   assert.match(sidebarSource, /trustedDialogs\.request\(SESSION_DELETE_OVERLAY_KEY/)
   assert.match(
     sidebarSource,
-    /onConfirmSessionDelete=\{\(\) => \{\s*if \(deleteTarget\) onDeleteSession/
+    /onConfirmSessionDelete=\{\(\) => \{\s*if \(deleteTarget\) \{[\s\S]*?onDeleteSession\(deleteTarget\.path, true\)/
   )
   assert.match(projectRowSource, /onSelect: \(\) => onSelectSession\(session\.path, project\.id\)/)
   assert.match(sidebarSource, /onSelectSession=\{selectProjectSession\}/)
@@ -426,7 +426,6 @@ test('rename dialog starts with the full conversation title', () => {
   assert.equal(editableSessionTitle(session), longName)
   assert.notEqual(sessionTitle(session), longName)
 })
-
 
 test('local project menu offers a manual Git status refresh wired to the project list', () => {
   const read = (path: string): string => readFileSync(resolve(process.cwd(), path), 'utf8')

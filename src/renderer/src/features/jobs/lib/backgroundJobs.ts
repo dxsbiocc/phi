@@ -333,7 +333,7 @@ export function selectBackgroundJobs(
     }))
   ]
   const newestFirst = (left: UnifiedBackgroundJob, right: UnifiedBackgroundJob): number =>
-    right.timestamp.localeCompare(left.timestamp)
+    right.timestamp > left.timestamp ? 1 : right.timestamp < left.timestamp ? -1 : 0
   return {
     active: items.filter((item) => item.active).sort(newestFirst),
     recent: items

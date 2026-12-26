@@ -1,7 +1,7 @@
 import { settingsUi } from '../lib/settingsUi'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useEffect, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import {
   Card,
   Chip,
@@ -50,7 +50,56 @@ function engineNames(value: string): string[] {
     .filter(Boolean)
 }
 
-export function SearxngEnginePicker({
+const SearxngEngineRow = memo(function SearxngEngineRow({
+  engine,
+  checked,
+  switchDisabled,
+  onToggle
+}: {
+  engine: SearxngDisplayEngine
+  checked: boolean
+  switchDisabled: boolean
+  onToggle: (name: string) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const unavailable = isSearxngEngineUnavailable(engine)
+  const status =
+    engine.available === false
+      ? settingsUi.notProvidedByInstance
+      : engine.inactive
+        ? settingsUi.instanceSetupRequired
+        : engine.enabled
+          ? settingsUi.enabledByDefault
+          : settingsUi.disabledByDefault
+  return (
+    <TableRow hover>
+      <TableCell padding="checkbox">
+        <Switch
+          size="small"
+          checked={checked}
+          disabled={switchDisabled}
+          onChange={() => onToggle(engine.name)}
+          slotProps={{
+            input: { 'aria-label': settingsUi.enableValueEngine(engine.name) }
+          }}
+        />
+      </TableCell>
+      <TableCell sx={{ fontWeight: 600 }}>{engine.name}</TableCell>
+      <TableCell>
+        {engine.shortcut && <Chip size="small" variant="outlined" label={engine.shortcut} />}
+      </TableCell>
+      <TableCell>
+        <Chip
+          size="small"
+          label={status}
+          color={unavailable ? 'default' : engine.enabled ? 'success' : 'warning'}
+        />
+      </TableCell>
+    </TableRow>
+  )
+})
+
+export const SearxngEnginePicker = memo(function SearxngEnginePicker({
   endpoint,
   engines,
   onChange,
@@ -72,34 +121,71 @@ export function SearxngEnginePicker({
   const [fromInstance, setFromInstance] = useState(Boolean(catalog))
   const [loading, setLoading] = useState(false)
   const [filter, setFilter] = useState('')
+  const deferredFilter = useDeferredValue(filter)
   const [selectionFilter, setSelectionFilter] = useState<SearxngSelectionFilter>('all')
   const [statusFilter, setStatusFilter] = useState<SearxngStatusFilter>('all')
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(10)
   const [nameOrder, setNameOrder] = useState<'original' | 'asc' | 'desc'>('original')
-  const selected = engineNames(engines)
-  const enabledNames = loaded
-    .filter((engine) => engine.enabled && !engine.inactive && engine.available !== false)
-    .map((engine) => engine.name)
-  const effectiveSelected = selected.length ? selected : enabledNames
-  const selectedNames = new Set(effectiveSelected)
-  const unknownNames = fromInstance
-    ? selected.filter(
-        (name) => !loaded.some((engine) => engine.name === name && engine.available !== false)
-      )
-    : []
-  const availableEngines = loaded.filter((engine) => !isSearxngEngineUnavailable(engine))
-  const selectedCount = availableEngines.filter((engine) => selectedNames.has(engine.name)).length
-  const unavailableCount = loaded.length - availableEngines.length
-  const result = listSearxngEnginePage(loaded, {
-    query: filter,
-    selection: selectionFilter,
-    status: statusFilter,
-    selectedNames,
-    page,
-    rowsPerPage,
-    nameOrder
-  })
+
+  const catalogMeta = useMemo(() => {
+    const enabledNames: string[] = []
+    const availableEngines: SearxngDisplayEngine[] = []
+    const reachableNames = new Set<string>()
+    for (let i = 0; i < loaded.length; i += 1) {
+      const engine = loaded[i]!
+      if (engine.available !== false) reachableNames.add(engine.name)
+      if (!isSearxngEngineUnavailable(engine)) {
+        availableEngines.push(engine)
+        if (engine.enabled) enabledNames.push(engine.name)
+      }
+    }
+    return {
+      enabledNames,
+      availableEngines,
+      reachableNames,
+      unavailableCount: loaded.length - availableEngines.length
+    }
+  }, [loaded])
+
+  const selected = useMemo(() => engineNames(engines), [engines])
+  const effectiveSelected = selected.length ? selected : catalogMeta.enabledNames
+  const selectedNames = useMemo(() => new Set(effectiveSelected), [effectiveSelected])
+  const unknownNames = useMemo(
+    () => (fromInstance ? selected.filter((name) => !catalogMeta.reachableNames.has(name)) : []),
+    [catalogMeta.reachableNames, fromInstance, selected]
+  )
+  const selectedCount = useMemo(() => {
+    let count = 0
+    for (let i = 0; i < catalogMeta.availableEngines.length; i += 1) {
+      if (selectedNames.has(catalogMeta.availableEngines[i]!.name)) count += 1
+    }
+    return count
+  }, [catalogMeta.availableEngines, selectedNames])
+  const unavailableCount = catalogMeta.unavailableCount
+  const availableEngines = catalogMeta.availableEngines
+  const result = useMemo(
+    () =>
+      listSearxngEnginePage(loaded, {
+        query: deferredFilter,
+        selection: selectionFilter,
+        status: statusFilter,
+        selectedNames,
+        page,
+        rowsPerPage,
+        nameOrder
+      }),
+    [
+      deferredFilter,
+      loaded,
+      nameOrder,
+      page,
+      rowsPerPage,
+      selectedNames,
+      selectionFilter,
+      statusFilter
+    ]
+  )
 
   async function refresh(): Promise<void> {
     setLoading(true)
@@ -148,10 +234,13 @@ export function SearxngEnginePicker({
     }
   }, [catalog, endpoint, onConnectionChange])
 
-  function toggle(name: string): void {
-    const next = toggleSearxngEngine(selected, enabledNames, name)
-    if (next !== null) onChange(next)
-  }
+  const toggle = useCallback(
+    (name: string): void => {
+      const next = toggleSearxngEngine(selected, catalogMeta.enabledNames, name)
+      if (next !== null) onChange(next)
+    },
+    [catalogMeta.enabledNames, onChange, selected]
+  )
 
   return (
     <Stack spacing={2}>
@@ -279,43 +368,16 @@ export function SearxngEnginePicker({
               {result.rows.map((engine) => {
                 const checked = selectedNames.has(engine.name)
                 const unavailable = isSearxngEngineUnavailable(engine)
-                const status =
-                  engine.available === false
-                    ? settingsUi.notProvidedByInstance
-                    : engine.inactive
-                      ? settingsUi.instanceSetupRequired
-                      : engine.enabled
-                        ? settingsUi.enabledByDefault
-                        : settingsUi.disabledByDefault
                 return (
-                  <TableRow key={engine.name} hover>
-                    <TableCell padding="checkbox">
-                      <Switch
-                        size="small"
-                        checked={checked}
-                        disabled={
-                          disabled || unavailable || (checked && effectiveSelected.length === 1)
-                        }
-                        onChange={() => toggle(engine.name)}
-                        slotProps={{
-                          input: { 'aria-label': settingsUi.enableValueEngine(engine.name) }
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell sx={{ fontWeight: 600 }}>{engine.name}</TableCell>
-                    <TableCell>
-                      {engine.shortcut && (
-                        <Chip size="small" variant="outlined" label={engine.shortcut} />
-                      )}
-                    </TableCell>
-                    <TableCell>
-                      <Chip
-                        size="small"
-                        label={status}
-                        color={unavailable ? 'default' : engine.enabled ? 'success' : 'warning'}
-                      />
-                    </TableCell>
-                  </TableRow>
+                  <SearxngEngineRow
+                    key={engine.name}
+                    engine={engine}
+                    checked={checked}
+                    switchDisabled={Boolean(
+                      disabled || unavailable || (checked && effectiveSelected.length === 1)
+                    )}
+                    onToggle={toggle}
+                  />
                 )
               })}
               {result.rows.length === 0 && (
@@ -352,4 +414,4 @@ export function SearxngEnginePicker({
       )}
     </Stack>
   )
-}
+})

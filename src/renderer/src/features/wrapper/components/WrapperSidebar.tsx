@@ -3,7 +3,9 @@ import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { wrapperCopy } from '../lib/wrapperCopy'
 import { resourceUi } from '../../../lib/resourceUi'
 import {
+  memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -16,10 +18,8 @@ import type { WrapperCompositionCatalogItem } from '../../../../../shared/wrappe
 import { CatalogSidebar } from '../../../components/CatalogSidebar'
 import { CatalogResourceRow } from '../../../components/CatalogResourceRow'
 import { DiscoverButton } from '../../../components/DiscoverButton'
-import {
-  SidebarAccordionGroup,
-  SIDEBAR_GROUP_HEADER_HEIGHT
-} from '../../../components/SidebarAccordionGroup'
+import { SidebarAccordionGroup } from '../../../components/SidebarAccordionGroup'
+import { useSidebarExpandedBodyMaxHeight } from '../../../lib/useSidebarExpandedBodyMaxHeight'
 import {
   createTrustedDialogRequestCoordinator,
   type TrustedOverlayRequest
@@ -51,83 +51,38 @@ export interface WrapperSidebarProps {
 }
 
 /** Groups tool families by the `<provider>/<tier>/...` id convention of their wrappers. */
+const TIER_ORDER = ['workflows', 'subworkflows', 'modules'] as const
+const TIER_ORDER_RANK = new Map<string, number>(TIER_ORDER.map((tier, index) => [tier, index]))
+
 function groupByTier(
   packages: WrapperPackageGroup[]
 ): Array<{ tier: string; packages: WrapperPackageGroup[] }> {
-  const order = ['workflows', 'subworkflows', 'modules']
   const byTier = new Map<string, WrapperPackageGroup[]>()
   // Seed every known tier up front so one with no wrappers yet still shows up as an
   // empty group rather than disappearing from the sidebar entirely.
-  for (const tier of order) {
+  for (const tier of TIER_ORDER) {
     byTier.set(tier, [])
   }
-  for (const group of packages) {
+  for (let i = 0; i < packages.length; i += 1) {
+    const group = packages[i]!
     const key = group.tier || '其他'
-    byTier.set(key, [...(byTier.get(key) ?? []), group])
+    const bucket = byTier.get(key)
+    if (bucket) bucket.push(group)
+    else byTier.set(key, [group])
   }
   const sortedKeys = [...byTier.keys()].sort((a, b) => {
-    const ia = order.indexOf(a)
-    const ib = order.indexOf(b)
-    if (ia === -1 && ib === -1) return a.localeCompare(b)
-    if (ia === -1) return 1
-    if (ib === -1) return -1
+    const ia = TIER_ORDER_RANK.get(a)
+    const ib = TIER_ORDER_RANK.get(b)
+    if (ia === undefined && ib === undefined) return a < b ? -1 : a > b ? 1 : 0
+    if (ia === undefined) return 1
+    if (ib === undefined) return -1
     return ia - ib
   })
   return sortedKeys.map((tier) => ({ tier, packages: byTier.get(tier) ?? [] }))
 }
 
-// Rendering every entry in a large tier group at once (nf-core/modules alone
-// runs ~30) is what made the Accordion's Collapse height animation
-// noticeably janky — the animation has to lay out every mounted row on every
-// frame. Paginating each group's rows independently bounds how much is
-// mounted up front; the rest loads in as the user scrolls near the bottom.
 const DEFAULT_VISIBLE_ENTRY_COUNT = 20
 const LOAD_MORE_STEP = 20
-
-// Header height lives in the shared SidebarAccordionGroup — collapsed groups
-// must be a known, fixed size so the remaining space available to the
-// expanded group's body can be computed precisely (see
-// `useExpandedBodyMaxHeight`).
-// Matches the outer List's `py: 1` (MUI spacing unit is 8px), which eats
-// into the space available to the expanded group's body.
-const LIST_VERTICAL_PADDING = 16
-const EXPANDED_BODY_MIN_HEIGHT = 80
-
-/**
- * Computes how tall the *currently expanded* group's own scrollable body may
- * be: the sidebar list's real measured height, minus every header (all three
- * stay on-screen at their fixed height, expanded or not) and the list's own
- * padding. This is what lets the body be capped with a plain `max-height` +
- * `overflow-y: auto` — no fighting Collapse's own height animation with
- * flexbox, which is what broke rendering the first time around.
- */
-function useExpandedBodyMaxHeight(
-  listRef: RefObject<HTMLUListElement | null>,
-  groupCount: number,
-  visible: boolean
-): number {
-  const [listHeight, setListHeight] = useState(0)
-
-  useLayoutEffect(() => {
-    const node = listRef.current
-    if (!node || !visible) return undefined
-    const syncHeight = (): void => {
-      const height = node.offsetHeight
-      if (height > 0) {
-        setListHeight((prev) => (prev === height ? prev : height))
-      }
-    }
-    syncHeight()
-    const observer = new ResizeObserver(syncHeight)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [listRef, visible])
-
-  return Math.max(
-    EXPANDED_BODY_MIN_HEIGHT,
-    listHeight - groupCount * SIDEBAR_GROUP_HEADER_HEIGHT - LIST_VERTICAL_PADDING
-  )
-}
 
 /**
  * An invisible row observed against `rootRef` — the currently expanded tier
@@ -329,7 +284,7 @@ function WrapperTierGroupAccordion({
   )
 }
 
-export function WrapperSidebar({
+export const WrapperSidebar = memo(function WrapperSidebar({
   visible = true,
   catalog,
   selectedId,
@@ -347,6 +302,7 @@ export function WrapperSidebar({
   const removal = useWrapperRemoval(onRefresh, onNotify)
   const [busyGroupKey, setBusyGroupKey] = useState<string | null>(null)
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [catalogOpen, setCatalogOpen] = useState(false)
   const [catalogPending, setCatalogPending] = useState(false)
   const catalogDialogs = useMemo(
@@ -380,27 +336,18 @@ export function WrapperSidebar({
   const chosenCatalog = useMemo(() => selectedWrappers(catalog), [catalog])
   const chosenPackages = useMemo(() => groupWrapperPackages(chosenCatalog), [chosenCatalog])
   const filteredCatalog = useMemo(
-    () => filterWrappers(chosenCatalog, query),
-    [chosenCatalog, query]
+    () => filterWrappers(chosenCatalog, deferredQuery),
+    [chosenCatalog, deferredQuery]
   )
   const groups = useMemo(() => {
     const grouped = groupByTier(groupWrapperPackages(filteredCatalog))
-    return query.trim() ? grouped.filter((group) => group.packages.length > 0) : grouped
-  }, [filteredCatalog, query])
+    return deferredQuery.trim() ? grouped.filter((group) => group.packages.length > 0) : grouped
+  }, [filteredCatalog, deferredQuery])
   const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({})
   const listRef = useRef<HTMLUListElement | null>(null)
   const selectedTier = selectedId ? parseWrapperCompositionId(selectedId).tier : null
 
-  // `undefined` means "no explicit choice yet" (fall back to the selected
-  // wrapper's group, then the first group, below); `null` means the user
-  // deliberately collapsed every group — kept distinct so the fallback never
-  // fights a manual collapse-to-none.
   const [manualExpandedTier, setManualExpandedTier] = useState<string | null | undefined>(undefined)
-  // Adjusting state during render (React's documented pattern for reacting
-  // to a changed prop) instead of in an effect: when the *selection itself*
-  // changes tier (a different wrapper's tab was opened), reveal that group —
-  // without fighting a manual collapse the user made afterward for that same
-  // selection, and without an extra effect-driven commit.
   const [trackedSelectedTier, setTrackedSelectedTier] = useState(selectedTier)
   if (selectedTier !== trackedSelectedTier) {
     setTrackedSelectedTier(selectedTier)
@@ -412,8 +359,8 @@ export function WrapperSidebar({
       ? manualExpandedTier
       : (selectedTier ?? groups[0]?.tier ?? null)
 
-  const visibleTier = visibleWrapperTier(groups, expandedTier, query)
-  const expandedBodyMaxHeight = useExpandedBodyMaxHeight(listRef, groups.length, visible)
+  const visibleTier = visibleWrapperTier(groups, expandedTier, deferredQuery)
+  const expandedBodyMaxHeight = useSidebarExpandedBodyMaxHeight(listRef, groups.length, visible)
 
   const handleLoadMore = useCallback((tier: string, totalCount: number): void => {
     setVisibleCounts((counts) => ({
@@ -544,4 +491,4 @@ export function WrapperSidebar({
       />
     </CatalogSidebar>
   )
-}
+})

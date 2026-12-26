@@ -312,7 +312,7 @@ export class BackgroundJobHistory {
           .at(-1) ?? null,
       dismissed: Object.fromEntries(
         Object.entries(dismissed)
-          .sort((left, right) => right[1].localeCompare(left[1]))
+          .sort((left, right) => (right[1] > left[1] ? 1 : right[1] < left[1] ? -1 : 0))
           .slice(0, MAX_RETAINED_BACKGROUND_JOBS)
       )
     }

@@ -1,7 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { pluginCopy } from '../lib/pluginCopy'
-import { useMemo, useRef, useState } from 'react'
+import { memo, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { Box, CircularProgress, List, Typography } from '@mui/material'
 
 import { SidebarAccordionGroup } from '../../../components/SidebarAccordionGroup'
@@ -36,7 +36,7 @@ export type PhiPluginSidebarProps = {
   catalogOpen?: boolean
 }
 
-export function PhiPluginSidebar({
+export const PhiPluginSidebar = memo(function PhiPluginSidebar({
   visible = true,
   plugins,
   loading,
@@ -51,8 +51,12 @@ export function PhiPluginSidebar({
   useUiLanguage()
 
   const [query, setQuery] = useState('')
-  const normalizedQuery = query.trim().toLowerCase()
-  const filteredPlugins = useMemo(() => filterPhiPlugins(plugins, query), [plugins, query])
+  const deferredQuery = useDeferredValue(query)
+  const normalizedQuery = deferredQuery.trim().toLowerCase()
+  const filteredPlugins = useMemo(
+    () => filterPhiPlugins(plugins, deferredQuery),
+    [plugins, deferredQuery]
+  )
   const groups = useMemo(() => groupPhiPlugins(filteredPlugins), [filteredPlugins])
   const activeCategory =
     plugins.find((plugin) => plugin.id === activePluginId)?.distribution ?? null
@@ -68,7 +72,7 @@ export function PhiPluginSidebar({
     manualExpandedCategory !== undefined
       ? manualExpandedCategory
       : (activeCategory ?? groups[0]?.category ?? null)
-  const visibleCategory = visiblePhiPluginCategory(groups, expandedCategory, query)
+  const visibleCategory = visiblePhiPluginCategory(groups, expandedCategory, deferredQuery)
   const listRef = useRef<HTMLUListElement | null>(null)
   const listTrackRef = useRef<HTMLDivElement | null>(null)
   useAnimatedList(listRef, {
@@ -199,4 +203,4 @@ export function PhiPluginSidebar({
       </List>
     </CatalogSidebar>
   )
-}
+})

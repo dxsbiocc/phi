@@ -536,6 +536,7 @@ export class MessagesStore {
       void this.refreshAppUpdate({ minIntervalMs: 0 })
     }, APP_UPDATE_CHECK_DELAY_MS)
     this.pollAppCheckInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
       void this.refreshAppUpdate({ minIntervalMs: 0 })
     }, APP_UPDATE_POLL_INTERVAL_MS)
   }

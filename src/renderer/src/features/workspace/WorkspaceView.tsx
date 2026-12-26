@@ -272,7 +272,7 @@ export const WorkspaceView = memo(
           flex: 1,
           minWidth: 0,
           height: '100vh',
-          overflow: 'hidden',
+          overflow: 'clip',
           display: hidden ? 'none' : 'flex',
           flexDirection: 'column',
           ml: bleedLeftPx > 0 ? `-${bleedLeftPx}px` : 0,
@@ -302,7 +302,7 @@ export const WorkspaceView = memo(
             minHeight: 0,
             minWidth: 0,
             display: 'flex',
-            overflow: 'hidden',
+            overflow: 'clip',
             ...(mode !== 'chat-empty'
               ? {
                   animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ${MOTION_EASE_OUT}`,

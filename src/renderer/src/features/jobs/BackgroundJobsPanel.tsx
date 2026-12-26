@@ -354,7 +354,7 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
         .filter((job) => job.kind === 'wrapper' && job.run.workflow?.id === workflowId)
         .sort((left, right) => {
           if (left.active !== right.active) return left.active ? -1 : 1
-          return right.timestamp.localeCompare(left.timestamp)
+          return right.timestamp > left.timestamp ? 1 : right.timestamp < left.timestamp ? -1 : 0
         })
       const target = matching[0]
       const workflowsDefaultExpanded =

@@ -39,11 +39,14 @@ export function selectHomeRecentWork(
       if (priority !== 0) return priority
       if (left.session.path === lastClosedSessionPath) return -1
       if (right.session.path === lastClosedSessionPath) return 1
-      return (
-        (right.session.lastActivityAt ?? right.session.modified).localeCompare(
-          left.session.lastActivityAt ?? left.session.modified
-        ) || left.session.path.localeCompare(right.session.path)
-      )
+      const leftTs = left.session.lastActivityAt ?? left.session.modified
+      const rightTs = right.session.lastActivityAt ?? right.session.modified
+      if (rightTs !== leftTs) return rightTs > leftTs ? 1 : -1
+      return left.session.path < right.session.path
+        ? -1
+        : left.session.path > right.session.path
+          ? 1
+          : 0
     })
     .slice(0, limit)
 }

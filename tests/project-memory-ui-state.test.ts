@@ -109,7 +109,8 @@ function harness(overrides: Partial<Api> = {}): {
       if (slot.kind !== 'ref') throw new Error('Unexpected hook order')
       return slot.value as { current: T }
     },
-    useCallback: <T>(callback: T): T => callback
+    useCallback: <T>(callback: T): T => callback,
+    memo: <T>(component: T): T => component
   }
   const api: Api = {
     getProjectMemory: async (id) => {

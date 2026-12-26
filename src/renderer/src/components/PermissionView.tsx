@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useState } from 'react'
 import { describeApprovalSandboxScope } from '../features/chat/lib/approvalSandboxScope'
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { settingsUi } from '../features/settings/lib/settingsUi'
@@ -320,7 +320,8 @@ function SecurityRuleChipList({
   )
 }
 
-function SecurityRuleEditor({
+const SecurityRuleEditor = memo(function SecurityRuleEditor({
+  ruleKey,
   title,
   hint,
   placeholder,
@@ -330,14 +331,15 @@ function SecurityRuleEditor({
   onAdd,
   onRemove
 }: {
+  ruleKey: SecurityRuleKey
   title: string
   hint: string
   placeholder: string
   rules: readonly string[]
   chipColor: 'error' | 'warning' | 'success'
   disabled: boolean
-  onAdd: (rule: string) => void
-  onRemove: (rule: string) => void
+  onAdd: (key: SecurityRuleKey, rule: string) => void
+  onRemove: (key: SecurityRuleKey, rule: string) => void
 }): React.JSX.Element {
   const [draft, setDraft] = useState('')
   const trimmed = draft.trim()
@@ -346,9 +348,16 @@ function SecurityRuleEditor({
 
   const handleSubmit = (): void => {
     if (!trimmed || isInvalid || isDuplicate || disabled) return
-    onAdd(trimmed)
+    onAdd(ruleKey, trimmed)
     setDraft('')
   }
+
+  const handleRemove = useCallback(
+    (rule: string): void => {
+      onRemove(ruleKey, rule)
+    },
+    [onRemove, ruleKey]
+  )
 
   return (
     <Box sx={{ px: 2.5, py: 2 }}>
@@ -398,13 +407,32 @@ function SecurityRuleEditor({
         rules={rules}
         chipColor={chipColor}
         disabled={disabled}
-        onRemove={onRemove}
+        onRemove={handleRemove}
       />
     </Box>
   )
+})
+
+const projectPermissionSearchCache = new WeakMap<
+  Project,
+  { nameRaw: string; dirRaw: string; nameLower: string; dirLower: string }
+>()
+
+function matchesProjectPermissionQuery(project: Project, query: string): boolean {
+  let cached = projectPermissionSearchCache.get(project)
+  if (!cached || cached.nameRaw !== project.name || cached.dirRaw !== project.workingDirectory) {
+    cached = {
+      nameRaw: project.name,
+      dirRaw: project.workingDirectory,
+      nameLower: project.name.toLowerCase(),
+      dirLower: project.workingDirectory.toLowerCase()
+    }
+    projectPermissionSearchCache.set(project, cached)
+  }
+  return cached.nameLower.includes(query) || cached.dirLower.includes(query)
 }
 
-export function PermissionSettingsSection({
+export const PermissionSettingsSection = memo(function PermissionSettingsSection({
   projects,
   pendingApproval,
   updatingProjectId,
@@ -418,28 +446,40 @@ export function PermissionSettingsSection({
 }: PermissionViewProps): React.JSX.Element {
   useUiLanguage()
   const [searchQuery, setSearchQuery] = useState('')
+  const deferredSearchQuery = useDeferredValue(searchQuery)
   const [modeFilter, setModeFilter] = useState<PermissionFilterMode>('all')
   const [isBatchDowngrading, setIsBatchDowngrading] = useState(false)
 
-  const askCount = projects.filter((project) => project.permissionMode === 'ask').length
-  const fullCount = projects.filter((project) => project.permissionMode === 'full').length
-  const autoCount = projects.length - askCount - fullCount
-  const nonAskProjects = useMemo(
-    () => projects.filter((project) => project.permissionMode !== 'ask'),
-    [projects]
-  )
+  const { askCount, fullCount, autoCount, nonAskProjects } = useMemo(() => {
+    let ask = 0
+    let full = 0
+    const nonAsk: Project[] = []
+    for (let i = 0; i < projects.length; i += 1) {
+      const project = projects[i]!
+      if (project.permissionMode === 'ask') {
+        ask += 1
+      } else {
+        nonAsk.push(project)
+        if (project.permissionMode === 'full') full += 1
+      }
+    }
+    return {
+      askCount: ask,
+      fullCount: full,
+      autoCount: projects.length - ask - full,
+      nonAskProjects: nonAsk
+    }
+  }, [projects])
 
   const filteredProjects = useMemo(() => {
-    const query = searchQuery.trim().toLowerCase()
+    const query = deferredSearchQuery.trim().toLowerCase()
+    if (modeFilter === 'all' && !query) return projects
     return projects.filter((project) => {
       if (modeFilter !== 'all' && project.permissionMode !== modeFilter) return false
       if (!query) return true
-      return (
-        project.name.toLowerCase().includes(query) ||
-        project.workingDirectory.toLowerCase().includes(query)
-      )
+      return matchesProjectPermissionQuery(project, query)
     })
-  }, [projects, modeFilter, searchQuery])
+  }, [projects, modeFilter, deferredSearchQuery])
 
   const pendingOutsideDirectory =
     pendingApproval?.outsideProject?.readOnly && pendingApproval.outsideProject.directory
@@ -467,28 +507,33 @@ export function PermissionSettingsSection({
         .join('\n')
     : ''
 
-  const updateRuleList = (key: SecurityRuleKey, nextRules: string[]): void => {
-    if (!onUpdateAppSettings) return
-    onUpdateAppSettings({
-      globalSecurityPolicy: {
-        ...globalSecurityPolicy,
-        [key]: nextRules
-      }
-    })
-  }
+  const handleAddRule = useCallback(
+    (key: SecurityRuleKey, rule: string): void => {
+      if (!onUpdateAppSettings) return
+      const current = globalSecurityPolicy[key]
+      if (current.includes(rule)) return
+      onUpdateAppSettings({
+        globalSecurityPolicy: {
+          ...globalSecurityPolicy,
+          [key]: [...current, rule]
+        }
+      })
+    },
+    [globalSecurityPolicy, onUpdateAppSettings]
+  )
 
-  const handleAddRule = (key: SecurityRuleKey, rule: string): void => {
-    const current = globalSecurityPolicy[key]
-    if (current.includes(rule)) return
-    updateRuleList(key, [...current, rule])
-  }
-
-  const handleRemoveRule = (key: SecurityRuleKey, rule: string): void => {
-    updateRuleList(
-      key,
-      globalSecurityPolicy[key].filter((item) => item !== rule)
-    )
-  }
+  const handleRemoveRule = useCallback(
+    (key: SecurityRuleKey, rule: string): void => {
+      if (!onUpdateAppSettings) return
+      onUpdateAppSettings({
+        globalSecurityPolicy: {
+          ...globalSecurityPolicy,
+          [key]: globalSecurityPolicy[key].filter((item) => item !== rule)
+        }
+      })
+    },
+    [globalSecurityPolicy, onUpdateAppSettings]
+  )
 
   const handleBatchDowngradeToAsk = async (): Promise<void> => {
     if (nonAskProjects.length === 0 || isBatchDowngrading) return
@@ -678,34 +723,37 @@ export function PermissionSettingsSection({
         <Divider />
         <Stack divider={<Divider flexItem />}>
           <SecurityRuleEditor
+            ruleKey="commandDenylist"
             title={settingsUi.commandDenylist}
             hint={settingsUi.commandDenylistHint}
             placeholder={settingsUi.commandDenylistPlaceholder}
             rules={globalSecurityPolicy.commandDenylist}
             chipColor="error"
             disabled={isSavingAppSettings || !onUpdateAppSettings}
-            onAdd={(rule) => handleAddRule('commandDenylist', rule)}
-            onRemove={(rule) => handleRemoveRule('commandDenylist', rule)}
+            onAdd={handleAddRule}
+            onRemove={handleRemoveRule}
           />
           <SecurityRuleEditor
+            ruleKey="protectedPaths"
             title={settingsUi.protectedPaths}
             hint={settingsUi.protectedPathsHint}
             placeholder={settingsUi.protectedPathsPlaceholder}
             rules={globalSecurityPolicy.protectedPaths}
             chipColor="warning"
             disabled={isSavingAppSettings || !onUpdateAppSettings}
-            onAdd={(rule) => handleAddRule('protectedPaths', rule)}
-            onRemove={(rule) => handleRemoveRule('protectedPaths', rule)}
+            onAdd={handleAddRule}
+            onRemove={handleRemoveRule}
           />
           <SecurityRuleEditor
+            ruleKey="commandAllowlist"
             title={settingsUi.commandAllowlist}
             hint={settingsUi.commandAllowlistHint}
             placeholder={settingsUi.commandAllowlistPlaceholder}
             rules={globalSecurityPolicy.commandAllowlist}
             chipColor="success"
             disabled={isSavingAppSettings || !onUpdateAppSettings}
-            onAdd={(rule) => handleAddRule('commandAllowlist', rule)}
-            onRemove={(rule) => handleRemoveRule('commandAllowlist', rule)}
+            onAdd={handleAddRule}
+            onRemove={handleRemoveRule}
           />
         </Stack>
       </Paper>
@@ -875,7 +923,7 @@ export function PermissionSettingsSection({
       </Paper>
     </Stack>
   )
-}
+})
 
 export default function PermissionView(props: PermissionViewProps): React.JSX.Element {
   useUiLanguage()

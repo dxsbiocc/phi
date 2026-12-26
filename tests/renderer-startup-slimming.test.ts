@@ -643,9 +643,18 @@ test('renderer startup slimming keeps zod, semver, avatars, titlebar, and notebo
     resolve('src/renderer/src/features/workspace/WorkspaceView.tsx'),
     'utf8'
   )
+  const sidePanelPreloadSource = readFileSync(
+    resolve('src/renderer/src/lib/app-shell/sidePanelPreload.ts'),
+    'utf8'
+  )
   assert.doesNotMatch(workspaceViewSource, /from ['"][^'"]*WorkspaceTitlebar['"]/)
+  assert.match(workspaceViewSource, /PreloadedWorkspaceFileHeader/)
+  assert.doesNotMatch(
+    sidePanelPreloadSource,
+    /^import\s+(?!type\b)[\s\S]*?from ['"][^'"]*WorkspaceTitlebar['"]/m
+  )
   assert.match(
-    workspaceViewSource,
+    sidePanelPreloadSource,
     /import\(['"]\.\.\/\.\.\/components\/app-shell\/WorkspaceTitlebar['"]\)/
   )
 

@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react'
 import {
   Box,
   Button,
@@ -42,7 +42,7 @@ type MemorySettingsPanelProps = {
   onPromoteMemory?: (project: Project, prompt: string) => void
 }
 
-export function MemorySettingsPanel({
+export const MemorySettingsPanel = memo(function MemorySettingsPanel({
   projects,
   projectMemoryEnabled = true,
   defaultProjectMemoryEnabled = true,
@@ -55,6 +55,7 @@ export function MemorySettingsPanel({
   useUiLanguage()
   const [filter, setFilter] = useState<MemoryProjectFilter>('all')
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [page, setPage] = useState(1)
   const [inspectedProjectId, setInspectedProjectId] = useState<string | null>(null)
   const [selectedIds, setSelectedIds] = useState<Set<string>>(() => new Set())
@@ -63,8 +64,8 @@ export function MemorySettingsPanel({
 
   const counts = useMemo(() => summarizeProjectMemoryCounts(projects), [projects])
   const filteredProjects = useMemo(
-    () => filterMemoryProjects(projects, filter, query),
-    [projects, filter, query]
+    () => filterMemoryProjects(projects, filter, deferredQuery),
+    [projects, filter, deferredQuery]
   )
   const paginated = useMemo(
     () => paginateMemoryProjects(filteredProjects, page, DEFAULT_MEMORY_PAGE_SIZE),
@@ -81,7 +82,7 @@ export function MemorySettingsPanel({
   const someVisibleSelected =
     visibleSelectedIds.length > 0 && visibleSelectedIds.length < filteredProjects.length
 
-  const toggleProjectSelection = (projectId: string, checked: boolean): void => {
+  const toggleProjectSelection = useCallback((projectId: string, checked: boolean): void => {
     setConfirmingBatchClear(false)
     setSelectedIds((prev) => {
       const next = new Set(prev)
@@ -89,7 +90,11 @@ export function MemorySettingsPanel({
       else next.delete(projectId)
       return next
     })
-  }
+  }, [])
+
+  const handleInspectProject = useCallback((target: Project): void => {
+    setInspectedProjectId(target.id)
+  }, [])
 
   const toggleSelectAllVisible = (checked: boolean): void => {
     setConfirmingBatchClear(false)
@@ -383,7 +388,7 @@ export function MemorySettingsPanel({
                 key={project.id}
                 project={project}
                 settings={projectMemorySettings(project)}
-                onInspect={(target) => setInspectedProjectId(target.id)}
+                onInspect={handleInspectProject}
                 selected={selectedIds.has(project.id)}
                 onToggleSelect={toggleProjectSelection}
                 globalPaused={!projectMemoryEnabled}
@@ -420,4 +425,4 @@ export function MemorySettingsPanel({
       )}
     </Stack>
   )
-}
+})

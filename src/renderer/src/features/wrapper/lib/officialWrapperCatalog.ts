@@ -184,8 +184,6 @@ const PACKAGE_KIND_BY_TIER: Readonly<Record<string, string>> = {
 
 const CONVENTIONAL_WRAPPER_PACKAGE_ID = /^(module|subworkflow|workflow)-(nf-core|local)-(.+)$/
 
-
-
 function safeWrapperTreeSegment(segment: string): boolean {
   return /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/.test(segment)
 }
@@ -291,7 +289,12 @@ interface ChoiceIdentity {
   canonicalKeys: string[]
 }
 
-function parseChoiceIdentity(choice: WrapperCatalogChoice): ChoiceIdentity | undefined {
+const choiceIdentityCache = new WeakMap<
+  WrapperCatalogChoice,
+  { id: string; cachedId: string | undefined; identity: ChoiceIdentity | undefined }
+>()
+
+function computeChoiceIdentity(choice: WrapperCatalogChoice): ChoiceIdentity | undefined {
   let kind: string | undefined
   let provider: string | undefined
   const slugs: string[] = []
@@ -316,6 +319,17 @@ function parseChoiceIdentity(choice: WrapperCatalogChoice): ChoiceIdentity | und
   return { kind, provider, slugs, canonicalKeys }
 }
 
+function parseChoiceIdentity(choice: WrapperCatalogChoice): ChoiceIdentity | undefined {
+  const cachedId = choice.cached?.id
+  const hit = choiceIdentityCache.get(choice)
+  if (hit && hit.id === choice.id && hit.cachedId === cachedId) {
+    return hit.identity
+  }
+  const identity = computeChoiceIdentity(choice)
+  choiceIdentityCache.set(choice, { id: choice.id, cachedId, identity })
+  return identity
+}
+
 function parseToolIdentity(tool: Pick<PhiWrapperCatalogTool, 'id' | 'path'>):
   | {
       kind: string
@@ -337,6 +351,85 @@ function parseToolIdentity(tool: Pick<PhiWrapperCatalogTool, 'id' | 'path'>):
   return { kind, provider, canonicalKey, familyRegistryId }
 }
 
+interface IndexedRegistryChoice {
+  idx: number
+  choice: WrapperCatalogChoice
+  identity: ChoiceIdentity
+}
+
+interface RegistryChoiceIndex {
+  length: number
+  first: WrapperCatalogChoice | undefined
+  last: WrapperCatalogChoice | undefined
+  byId: Map<string, WrapperCatalogChoice>
+  byCanonicalIdentity: Map<string, WrapperCatalogChoice | null>
+  byFirstSegment: Map<string, IndexedRegistryChoice[]>
+}
+
+const EMPTY_INDEXED_CHOICES: readonly IndexedRegistryChoice[] = []
+const registryChoiceIndexCache = new WeakMap<readonly WrapperCatalogChoice[], RegistryChoiceIndex>()
+
+function firstHyphenSegment(value: string): string {
+  const dash = value.indexOf('-')
+  return dash === -1 ? value : value.slice(0, dash)
+}
+
+function buildRegistryChoiceIndex(
+  registryChoices: readonly WrapperCatalogChoice[]
+): RegistryChoiceIndex {
+  const byId = new Map<string, WrapperCatalogChoice>()
+  const byCanonicalIdentity = new Map<string, WrapperCatalogChoice | null>()
+  const byFirstSegment = new Map<string, IndexedRegistryChoice[]>()
+  for (let idx = 0; idx < registryChoices.length; idx += 1) {
+    const choice = registryChoices[idx]!
+    byId.set(choice.id, choice)
+    const identity = parseChoiceIdentity(choice)
+    if (!identity) continue
+    for (let k = 0; k < identity.canonicalKeys.length; k += 1) {
+      const composite = `${identity.kind}:${identity.provider}:${identity.canonicalKeys[k]!}`
+      byCanonicalIdentity.set(composite, byCanonicalIdentity.has(composite) ? null : choice)
+    }
+    const entry: IndexedRegistryChoice = { idx, choice, identity }
+    const seenSegments = new Set<string>()
+    for (let s = 0; s < identity.slugs.length; s += 1) {
+      seenSegments.add(firstHyphenSegment(identity.slugs[s]!))
+    }
+    for (let k = 0; k < identity.canonicalKeys.length; k += 1) {
+      seenSegments.add(firstHyphenSegment(identity.canonicalKeys[k]!))
+    }
+    for (const seg of seenSegments) {
+      const bucket = byFirstSegment.get(seg)
+      if (bucket) bucket.push(entry)
+      else byFirstSegment.set(seg, [entry])
+    }
+  }
+  return {
+    length: registryChoices.length,
+    first: registryChoices[0],
+    last: registryChoices[registryChoices.length - 1],
+    byId,
+    byCanonicalIdentity,
+    byFirstSegment
+  }
+}
+
+function getRegistryChoiceIndex(
+  registryChoices: readonly WrapperCatalogChoice[]
+): RegistryChoiceIndex {
+  const cached = registryChoiceIndexCache.get(registryChoices)
+  if (
+    cached &&
+    cached.length === registryChoices.length &&
+    cached.first === registryChoices[0] &&
+    cached.last === registryChoices[registryChoices.length - 1]
+  ) {
+    return cached
+  }
+  const index = buildRegistryChoiceIndex(registryChoices)
+  registryChoiceIndexCache.set(registryChoices, index)
+  return index
+}
+
 /**
  * Browse metadata supplies presentation only. Registry/install state is copied exclusively from
  * the matching PackageRegistryEntryView-backed choice.
@@ -345,16 +438,7 @@ export function officialWrapperToolChoices(
   tools: readonly PhiWrapperCatalogTool[],
   registryChoices: readonly WrapperCatalogChoice[]
 ): OfficialWrapperToolChoice[] {
-  const byId = new Map(registryChoices.map((choice) => [choice.id, choice]))
-  const byCanonicalIdentity = new Map<string, WrapperCatalogChoice | null>()
-  for (const choice of registryChoices) {
-    const identity = parseChoiceIdentity(choice)
-    if (!identity) continue
-    for (const key of identity.canonicalKeys) {
-      const composite = `${identity.kind}:${identity.provider}:${key}`
-      byCanonicalIdentity.set(composite, byCanonicalIdentity.has(composite) ? null : choice)
-    }
-  }
+  const { byId, byCanonicalIdentity } = getRegistryChoiceIndex(registryChoices)
 
   return tools.map((tool) => {
     const pathRegistryId = officialWrapperRegistryIdFromPath(tool.path, tool.id)
@@ -536,6 +620,46 @@ function groupSuiteTarget(suite: string): {
   }
 }
 
+function mergeIndexedChoices(
+  left: readonly IndexedRegistryChoice[],
+  right: readonly IndexedRegistryChoice[]
+): readonly IndexedRegistryChoice[] {
+  if (left.length === 0) return right
+  if (right.length === 0) return left
+  const merged: IndexedRegistryChoice[] = []
+  let i = 0
+  let j = 0
+  while (i < left.length && j < right.length) {
+    const a = left[i]!
+    const b = right[j]!
+    if (a.idx < b.idx) {
+      merged.push(a)
+      i += 1
+    } else if (b.idx < a.idx) {
+      merged.push(b)
+      j += 1
+    } else {
+      merged.push(a)
+      i += 1
+      j += 1
+    }
+  }
+  while (i < left.length) merged.push(left[i++]!)
+  while (j < right.length) merged.push(right[j++]!)
+  return merged
+}
+
+function candidatesForGroupTarget(
+  index: RegistryChoiceIndex,
+  target: { slug: string; canonicalKey: string }
+): readonly IndexedRegistryChoice[] {
+  const segA = firstHyphenSegment(target.slug)
+  const segB = target.canonicalKey ? firstHyphenSegment(target.canonicalKey) : ''
+  const listA = index.byFirstSegment.get(segA) ?? EMPTY_INDEXED_CHOICES
+  if (!segB || segB === segA) return listA
+  return mergeIndexedChoices(listA, index.byFirstSegment.get(segB) ?? EMPTY_INDEXED_CHOICES)
+}
+
 function matchRegistryChoicesToGroup(
   registryChoices: readonly WrapperCatalogChoice[],
   allowedKinds: ReadonlySet<string>,
@@ -543,18 +667,22 @@ function matchRegistryChoicesToGroup(
 ): { exact: WrapperCatalogChoice[]; prefix: WrapperCatalogChoice[] } {
   const exact: WrapperCatalogChoice[] = []
   const prefix: WrapperCatalogChoice[] = []
-  for (const choice of registryChoices) {
-    const identity = parseChoiceIdentity(choice)
-    if (!identity) continue
+  const candidates = candidatesForGroupTarget(getRegistryChoiceIndex(registryChoices), target)
+  if (candidates.length === 0) return { exact, prefix }
+  const slugPrefix = `${target.slug}-`
+  const canonicalPrefix = target.canonicalKey ? `${target.canonicalKey}-` : ''
+  for (let i = 0; i < candidates.length; i += 1) {
+    const { choice, identity } = candidates[i]!
     if (allowedKinds.size > 0 && !allowedKinds.has(identity.kind)) continue
     if (target.provider && identity.provider !== target.provider) continue
     const isExact =
       identity.slugs.includes(target.slug) ||
       (Boolean(target.canonicalKey) && identity.canonicalKeys.includes(target.canonicalKey))
     const isPrefix =
-      identity.slugs.some((slug) => slug.startsWith(`${target.slug}-`)) ||
-      (Boolean(target.canonicalKey) &&
-        identity.canonicalKeys.some((key) => key.startsWith(`${target.canonicalKey}-`)))
+      !isExact &&
+      (identity.slugs.some((slug) => slug.startsWith(slugPrefix)) ||
+        (canonicalPrefix.length > 0 &&
+          identity.canonicalKeys.some((key) => key.startsWith(canonicalPrefix))))
     if (isExact) {
       exact.push(choice)
       prefix.push(choice)

@@ -183,6 +183,7 @@ function SessionSidebarImpl({
       ),
     [activeCwd, activeProjectId, mode, projectExpansionOverrides, projects]
   )
+  const hasDeletingSessions = useSessionStore((state) => state.deletingSessionsByPath.size > 0)
   const deletingSessionsByPath = useSessionStore((state) => {
     if (mode !== 'conversations' || state.deletingSessionsByPath.size === 0) {
       return EMPTY_DELETING_SESSIONS
@@ -212,10 +213,7 @@ function SessionSidebarImpl({
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
   const { pinnedSessions, unpinnedSessions, togglePinSession, reorderPinnedSessions } =
     usePinnedSessions(CONVERSATION_PIN_SCOPE, orderedSessions, {
-      allowPrune:
-        mode === 'conversations' &&
-        sessions.length > 0 &&
-        useSessionStore.getState().deletingSessionsByPath.size === 0
+      allowPrune: mode === 'conversations' && sessions.length > 0 && !hasDeletingSessions
     })
   const projectIds = useMemo(() => projects.map((project) => project.id), [projects])
   const pinnedSessionIds = useMemo(
@@ -267,13 +265,12 @@ function SessionSidebarImpl({
       if (!onReorderProjects) return
       const { active, over } = event
       if (!over || active.id === over.id) return
-      const currentIds = projects.map((project) => project.id)
-      const fromIndex = currentIds.indexOf(String(active.id))
-      const toIndex = currentIds.indexOf(String(over.id))
+      const fromIndex = projectIds.indexOf(String(active.id))
+      const toIndex = projectIds.indexOf(String(over.id))
       if (fromIndex < 0 || toIndex < 0) return
-      void onReorderProjects(arrayMove(currentIds, fromIndex, toIndex))
+      void onReorderProjects(arrayMove(projectIds, fromIndex, toIndex))
     },
-    [onReorderProjects, projectDragOutDelete, projects, trustedDialogs]
+    [onReorderProjects, projectDragOutDelete, projectIds, projects, trustedDialogs]
   )
 
   const handlePinnedSessionDragEnd = useCallback(
@@ -341,10 +338,12 @@ function SessionSidebarImpl({
     if (projects[0]?.id === scrollToProjectTarget.projectId) {
       listElement.scrollTop = 0
     } else {
-      const targetRow = Array.from(
-        listElement.querySelectorAll<HTMLElement>('[data-phi-project-id]')
-      ).find((element) => element.dataset.phiProjectId === scrollToProjectTarget.projectId)
-      targetRow?.scrollIntoView({ block: 'nearest' })
+      findElementByDataset(
+        listElement,
+        '[data-phi-project-id]',
+        'phiProjectId',
+        scrollToProjectTarget.projectId
+      )?.scrollIntoView({ block: 'nearest' })
     }
     onProjectScrolled?.(scrollToProjectTarget.nonce)
   }, [mode, onProjectScrolled, projects, scrollToProjectTarget])

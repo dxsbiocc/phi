@@ -1,7 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { skillCopy } from '../lib/skillCopy'
 import { resourceUi, resourceSourceSearchTerms } from '../../../lib/resourceUi'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { Box, CircularProgress, List, Stack, Typography } from '@mui/material'
 import { PhiIcons } from '../../../icons'
 import { CatalogSidebar } from '../../../components/CatalogSidebar'
@@ -9,10 +9,8 @@ import { CatalogResourceRow } from '../../../components/CatalogResourceRow'
 import { ResourceIcon } from '../../../components/ResourceIcon'
 import { DiscoverButton } from '../../../components/DiscoverButton'
 import { preloadSkillCatalogDialog } from '../../../lib/app-shell/sidePanelPreload'
-import {
-  SidebarAccordionGroup,
-  SIDEBAR_GROUP_HEADER_HEIGHT
-} from '../../../components/SidebarAccordionGroup'
+import { SidebarAccordionGroup } from '../../../components/SidebarAccordionGroup'
+import { useSidebarExpandedBodyMaxHeight } from '../../../lib/useSidebarExpandedBodyMaxHeight'
 import type { SkillSourceCategory, SkillSummary } from '../../../types'
 import {
   skillIsEnabled,
@@ -23,8 +21,6 @@ import {
 
 const SkillIcon = PhiIcons.entity.skill
 const BuiltInIcon = PhiIcons.state.verified
-const LIST_VERTICAL_PADDING = 16
-const EXPANDED_BODY_MIN_HEIGHT = 96
 
 const categoryMarkerColors: Record<SkillSourceCategory, string> = {
   bundled: 'info.main',
@@ -54,45 +50,24 @@ type SkillSection = {
 }
 
 function groupedSkills(skills: SkillSummary[]): SkillSection[] {
-  return skillSourceCategoryOrder
-    .map((category) => ({
-      category,
-      label: skillSourceCategoryLabels[category],
-      skills: skills.filter((skill) => skill.sourceCategory === category)
-    }))
-    .filter((section) => section.skills.length > 0)
-}
-
-function useExpandedBodyMaxHeight(
-  listRef: RefObject<HTMLUListElement | null>,
-  groupCount: number,
-  visible: boolean
-): number {
-  const [listHeight, setListHeight] = useState(0)
-
-  useLayoutEffect(() => {
-    const node = listRef.current
-    if (!node || !visible) return undefined
-    const syncHeight = (): void => {
-      const height = node.offsetHeight
-      if (height > 0) {
-        setListHeight((prev) => (prev === height ? prev : height))
-      }
+  const byCategory = new Map<SkillSourceCategory, SkillSummary[]>()
+  for (let i = 0; i < skills.length; i += 1) {
+    const skill = skills[i]!
+    const bucket = byCategory.get(skill.sourceCategory)
+    if (bucket) bucket.push(skill)
+    else byCategory.set(skill.sourceCategory, [skill])
+  }
+  const sections: SkillSection[] = []
+  for (const category of skillSourceCategoryOrder) {
+    const items = byCategory.get(category)
+    if (items && items.length > 0) {
+      sections.push({ category, label: skillSourceCategoryLabels[category], skills: items })
     }
-    // Measure before paint so a newly shown catalog never starts at its minimum height.
-    syncHeight()
-    const observer = new ResizeObserver(syncHeight)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [listRef, visible])
-
-  return Math.max(
-    EXPANDED_BODY_MIN_HEIGHT,
-    listHeight - groupCount * SIDEBAR_GROUP_HEADER_HEIGHT - LIST_VERTICAL_PADDING
-  )
+  }
+  return sections
 }
 
-export function SkillSidebar({
+export const SkillSidebar = memo(function SkillSidebar({
   visible = true,
   skills,
   isLoading,
@@ -107,7 +82,8 @@ export function SkillSidebar({
   const uiLanguage = useUiLanguage()
 
   const [query, setQuery] = useState('')
-  const normalizedQuery = query.trim().toLowerCase()
+  const deferredQuery = useDeferredValue(query)
+  const normalizedQuery = deferredQuery.trim().toLowerCase()
   const filteredSkills = useMemo(() => {
     void uiLanguage // Invalidate labels and localized search without changing selection.
 
@@ -145,7 +121,7 @@ export function SkillSidebar({
     manualExpandedCategory !== undefined
       ? manualExpandedCategory
       : (selectedCategory ?? sections[0]?.category ?? null)
-  const expandedBodyMaxHeight = useExpandedBodyMaxHeight(listRef, sections.length, visible)
+  const expandedBodyMaxHeight = useSidebarExpandedBodyMaxHeight(listRef, sections.length, visible)
   const handleExpandedChange = useCallback(
     (category: SkillSourceCategory, isExpanded: boolean): void => {
       setManualExpandedCategory(isExpanded ? category : null)
@@ -251,7 +227,7 @@ export function SkillSidebar({
                           display: 'flex',
                           alignItems: 'center',
                           justifyContent: 'center',
-                          bgcolor: enabled ? 'primary.main' : 'background.paper',
+                          bgcolor: enabled ? 'primary.main' : 'transparent',
                           border: enabled ? 0 : 1,
                           borderColor: 'divider',
                           color: enabled ? 'primary.contrastText' : 'text.secondary',
@@ -293,4 +269,4 @@ export function SkillSidebar({
       </List>
     </CatalogSidebar>
   )
-}
+})
