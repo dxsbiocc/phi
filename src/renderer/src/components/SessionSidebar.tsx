@@ -19,19 +19,19 @@ import {
   type DragEndEvent
 } from '@dnd-kit/core'
 import { arrayMove, SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
-import { Box, Button, Divider, List, Stack } from '@mui/material'
+import { Box, Button, List, Stack } from '@mui/material'
 import { PhiIcons } from '../icons'
 import { resolveProjectExpandedIds, type ProjectExpansionOverrides } from '../lib/projectSidebar'
 import type { ProjectSidebarScrollTarget } from '../lib/app-shell/useWorkspaceSidebar'
+import { PinnedAndRecentSessionRows } from './session-sidebar/PinnedAndRecentSessionRows'
 import { ProjectRow } from './session-sidebar/ProjectRow'
 import { SessionDeleteDialogs } from './session-sidebar/SessionDeleteDialogs'
-import { SessionRow } from './session-sidebar/SessionRow'
 import {
   SidebarDragOverlay,
   SidebarDragOverlayCard,
-  SortableProjectRow,
-  SortableSessionRow
+  SortableProjectRow
 } from './session-sidebar/SortableSidebarRows'
+import { useIdentityKeyedActionMap } from './session-sidebar/useIdentityKeyedActionMap'
 import {
   ROW_LABEL_FONT_SIZE,
   SIDEBAR_AUTO_SCROLL_OPTIONS,
@@ -268,96 +268,20 @@ function SessionSidebarImpl({
   // Elapsed time is only rendered inside hovered SessionRow tooltips
   // (SessionHoverStatusText), which owns its own live clock subscription
   // while open — avoiding 1Hz full-sidebar re-renders during active runs.
-  const sessionRowActionsCacheRef = useRef<{
-    deps: readonly [
-      typeof onSelectSession,
-      typeof onRenameSession,
-      typeof requestSessionDelete,
-      typeof onExportSession,
-      typeof togglePinSession
-    ]
-    entries: Map<
-      string,
-      {
-        session: SessionSummary
-        actions: {
-          onSelect: () => void
-          onRename: (name: string) => void | Promise<void>
-          onDelete: () => void
-          onExport: () => void
-          onTogglePin: () => void
-        }
-      }
-    >
-  } | null>(null)
-  const sessionRowActionsByPath = useMemo(() => {
-    const prev = sessionRowActionsCacheRef.current
-    const depsSame =
-      prev !== null &&
-      prev.deps[0] === onSelectSession &&
-      prev.deps[1] === onRenameSession &&
-      prev.deps[2] === requestSessionDelete &&
-      prev.deps[3] === onExportSession &&
-      prev.deps[4] === togglePinSession
-    const nextEntries = new Map<
-      string,
-      {
-        session: SessionSummary
-        actions: {
-          onSelect: () => void
-          onRename: (name: string) => void | Promise<void>
-          onDelete: () => void
-          onExport: () => void
-          onTogglePin: () => void
-        }
-      }
-    >()
-    const map = new Map<
-      string,
-      {
-        onSelect: () => void
-        onRename: (name: string) => void | Promise<void>
-        onDelete: () => void
-        onExport: () => void
-        onTogglePin: () => void
-      }
-    >()
-    for (const session of orderedSessions) {
-      const cached = depsSame ? prev.entries.get(session.path) : undefined
-      const actions =
-        cached && cached.session === session
-          ? cached.actions
-          : {
-              onSelect: () => {
-                void onSelectSession(session.path)
-              },
-              onRename: (name: string) => onRenameSession(session.path, name),
-              onDelete: () => requestSessionDelete(session),
-              onExport: () => onExportSession(session),
-              onTogglePin: () => togglePinSession(session)
-            }
-      nextEntries.set(session.path, { session, actions })
-      map.set(session.path, actions)
-    }
-    sessionRowActionsCacheRef.current = {
-      deps: [
-        onSelectSession,
-        onRenameSession,
-        requestSessionDelete,
-        onExportSession,
-        togglePinSession
-      ],
-      entries: nextEntries
-    }
-    return map
-  }, [
-    onExportSession,
-    onRenameSession,
-    onSelectSession,
+  const sessionRowActionsByPath = useIdentityKeyedActionMap(
     orderedSessions,
-    requestSessionDelete,
-    togglePinSession
-  ])
+    (session) => session.path,
+    (session) => ({
+      onSelect: () => {
+        void onSelectSession(session.path)
+      },
+      onRename: (name: string) => onRenameSession(session.path, name),
+      onDelete: () => requestSessionDelete(session),
+      onExport: () => onExportSession(session),
+      onTogglePin: () => togglePinSession(session)
+    }),
+    [onSelectSession, onRenameSession, requestSessionDelete, onExportSession, togglePinSession]
+  )
 
   useEffect(() => () => trustedDialogs.dispose(), [trustedDialogs])
 
@@ -395,69 +319,20 @@ function SessionSidebarImpl({
     [onSelectSession, setProjectExpansionOverrides]
   )
 
-  const projectRowActionsCacheRef = useRef<{
-    deps: readonly [typeof onStartProjectChat, typeof toggleProjectExpanded, typeof trustedDialogs]
-    entries: Map<
-      string,
-      {
-        project: Project
-        actions: {
-          onToggleExpanded: () => void
-          onStartChat: () => void
-          onDeleteProject: () => void
-        }
+  const projectRowActionsById = useIdentityKeyedActionMap(
+    projects,
+    (project) => project.id,
+    (project) => ({
+      onToggleExpanded: () => toggleProjectExpanded(project.id),
+      onStartChat: () => onStartProjectChat(project),
+      onDeleteProject: () => {
+        trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
+          setDeleteProjectTarget(project)
+        })
       }
-    >
-  } | null>(null)
-  const projectRowActionsById = useMemo(() => {
-    const prev = projectRowActionsCacheRef.current
-    const depsSame =
-      prev !== null &&
-      prev.deps[0] === onStartProjectChat &&
-      prev.deps[1] === toggleProjectExpanded &&
-      prev.deps[2] === trustedDialogs
-    const nextEntries = new Map<
-      string,
-      {
-        project: Project
-        actions: {
-          onToggleExpanded: () => void
-          onStartChat: () => void
-          onDeleteProject: () => void
-        }
-      }
-    >()
-    const map = new Map<
-      string,
-      {
-        onToggleExpanded: () => void
-        onStartChat: () => void
-        onDeleteProject: () => void
-      }
-    >()
-    for (const project of projects) {
-      const cached = depsSame ? prev.entries.get(project.id) : undefined
-      const actions =
-        cached && cached.project === project
-          ? cached.actions
-          : {
-              onToggleExpanded: () => toggleProjectExpanded(project.id),
-              onStartChat: () => onStartProjectChat(project),
-              onDeleteProject: () => {
-                trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
-                  setDeleteProjectTarget(project)
-                })
-              }
-            }
-      nextEntries.set(project.id, { project, actions })
-      map.set(project.id, actions)
-    }
-    projectRowActionsCacheRef.current = {
-      deps: [onStartProjectChat, toggleProjectExpanded, trustedDialogs],
-      entries: nextEntries
-    }
-    return map
-  }, [onStartProjectChat, projects, toggleProjectExpanded, trustedDialogs])
+    }),
+    [onStartProjectChat, toggleProjectExpanded, trustedDialogs]
+  )
 
   const isProjectsMode = mode === 'projects'
   const isConversationsMode = mode === 'conversations'
@@ -628,98 +503,23 @@ function SessionSidebarImpl({
             })
           ))}
 
-        {isConversationsMode && (pinnedSessions.length > 0 || unpinnedSessions.length > 0) && (
-          <>
-            {pinnedSessions.length > 0 &&
-              (canDragPinnedSessions ? (
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
-                  onDragStart={pinnedSessionDragOutDelete.handleDragStart}
-                  onDragEnd={handlePinnedSessionDragEnd}
-                  onDragCancel={pinnedSessionDragOutDelete.handleDragCancel}
-                >
-                  <SortableContext items={pinnedSessionIds} strategy={verticalListSortingStrategy}>
-                    {pinnedSessions.map((session) => {
-                      const rowActions = sessionRowActionsByPath.get(session.path)!
-                      const isDeleting = deletingSessionsByPath.get(session.path) === 'remote'
-                      return (
-                        <SortableSessionRow
-                          key={session.path}
-                          sortId={sessionPinKey(session)}
-                          dragDisabled={isDeleting}
-                          deleteArmed={
-                            pinnedSessionDragOutDelete.dragDeleteId === sessionPinKey(session)
-                          }
-                          session={session}
-                          isActive={session.path === activeSessionPath}
-                          isContextTarget={deleteTarget?.path === session.path}
-                          isDeleting={isDeleting}
-                          isPinned
-                          onSelect={rowActions.onSelect}
-                          onRename={rowActions.onRename}
-                          onDelete={rowActions.onDelete}
-                          onExport={rowActions.onExport}
-                          onTogglePin={rowActions.onTogglePin}
-                        />
-                      )
-                    })}
-                  </SortableContext>
-                  <SidebarDragOverlay>
-                    {activeDraggedSession ? (
-                      <SidebarDragOverlayCard
-                        kind="session"
-                        label={sessionTitle(activeDraggedSession)}
-                        deleteArmed={
-                          pinnedSessionDragOutDelete.dragDeleteId ===
-                          sessionPinKey(activeDraggedSession)
-                        }
-                      />
-                    ) : null}
-                  </SidebarDragOverlay>
-                </DndContext>
-              ) : (
-                pinnedSessions.map((session) => {
-                  const rowActions = sessionRowActionsByPath.get(session.path)!
-                  return (
-                    <SessionRow
-                      key={session.path}
-                      session={session}
-                      isActive={session.path === activeSessionPath}
-                      isContextTarget={deleteTarget?.path === session.path}
-                      isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                      isPinned
-                      onSelect={rowActions.onSelect}
-                      onRename={rowActions.onRename}
-                      onDelete={rowActions.onDelete}
-                      onExport={rowActions.onExport}
-                      onTogglePin={rowActions.onTogglePin}
-                    />
-                  )
-                })
-              ))}
-            {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
-              <Divider sx={{ mx: 1, my: 0.5, opacity: 0.6 }} />
-            )}
-            {unpinnedSessions.map((session) => {
-              const rowActions = sessionRowActionsByPath.get(session.path)!
-              return (
-                <SessionRow
-                  key={session.path}
-                  session={session}
-                  isActive={session.path === activeSessionPath}
-                  isContextTarget={deleteTarget?.path === session.path}
-                  isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                  onSelect={rowActions.onSelect}
-                  onRename={rowActions.onRename}
-                  onDelete={rowActions.onDelete}
-                  onExport={rowActions.onExport}
-                  onTogglePin={rowActions.onTogglePin}
-                />
-              )
-            })}
-          </>
+        {isConversationsMode && (
+          <PinnedAndRecentSessionRows
+            pinnedSessions={pinnedSessions}
+            unpinnedSessions={unpinnedSessions}
+            pinnedSessionIds={pinnedSessionIds}
+            canDragPinnedSessions={canDragPinnedSessions}
+            sensors={sensors}
+            activeDraggedSession={activeDraggedSession}
+            dragDeleteId={pinnedSessionDragOutDelete.dragDeleteId}
+            onDragStart={pinnedSessionDragOutDelete.handleDragStart}
+            onDragEnd={handlePinnedSessionDragEnd}
+            onDragCancel={pinnedSessionDragOutDelete.handleDragCancel}
+            deletingSessionsByPath={deletingSessionsByPath}
+            sessionRowActionsByPath={sessionRowActionsByPath}
+            activeSessionPath={activeSessionPath}
+            deleteTargetPath={deleteTarget?.path ?? null}
+          />
         )}
       </List>
 

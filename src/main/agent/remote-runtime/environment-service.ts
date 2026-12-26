@@ -20,6 +20,7 @@ import type {
   RemoteRuntimeWorkspace
 } from './types'
 import { untilAbort } from './abort-wait'
+import { KeyedAbortableLock } from './keyed-lock'
 import type { RpcAgentEnvironmentDescriptor } from '../engine/rpc/subagents/types'
 import {
   remoteBaseEnvironmentPlatform,
@@ -118,7 +119,7 @@ interface ActiveRemoteBuild {
 export class RemoteEnvironmentService {
   private readonly runs = new Map<string, AbortController>()
   private readonly cancelled = new Set<string>()
-  private readonly locks = new Map<string, Promise<void>>()
+  private readonly locks = new KeyedAbortableLock()
   private readonly buildConfirmations = new Map<string, SharedBuildConfirmation>()
   private readonly activeBuilds = new Map<string, ActiveRemoteBuild>()
 
@@ -976,31 +977,11 @@ export class RemoteEnvironmentService {
     return `${workspace.hostId ?? ''}\0${workspace.runtimeRoot}\0${envId}`
   }
 
-  private async withLock<T>(
+  private withLock<T>(
     key: string,
     signal: AbortSignal,
     operation: () => Promise<T>
   ): Promise<T> {
-    const previous = this.locks.get(key) ?? Promise.resolve()
-    let release = (): void => undefined
-    const held = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const tail = previous.then(() => held)
-    this.locks.set(key, tail)
-    try {
-      await untilAbort(previous, signal)
-    } catch (error) {
-      release()
-      if (this.locks.get(key) === tail) this.locks.delete(key)
-      throw error
-    }
-    try {
-      signal.throwIfAborted()
-      return await operation()
-    } finally {
-      release()
-      if (this.locks.get(key) === tail) this.locks.delete(key)
-    }
+    return this.locks.run(key, signal, operation)
   }
 }

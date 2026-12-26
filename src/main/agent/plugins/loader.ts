@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import semver from 'semver'
@@ -167,6 +167,66 @@ function toLoadedPlugin(
   }
 }
 
+const validatedPluginDirCache = new Map<
+  string,
+  { fingerprint: string; result: ReturnType<typeof validatePlugin> }
+>()
+
+function pluginDirStatFingerprint(rootDir: string): string | null {
+  const parts: string[] = []
+  function walk(dir: string, relPrefix: string, depth: number): boolean {
+    if (depth > 8) return false
+    let st: ReturnType<typeof lstatSync>
+    try {
+      st = lstatSync(dir)
+    } catch {
+      return false
+    }
+    parts.push(`D:${relPrefix}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}`)
+    let names: string[]
+    try {
+      names = readdirSync(dir).sort()
+    } catch {
+      return false
+    }
+    for (const name of names) {
+      const full = join(dir, name)
+      const rel = relPrefix ? `${relPrefix}/${name}` : name
+      let childStat: ReturnType<typeof lstatSync>
+      try {
+        childStat = lstatSync(full)
+      } catch {
+        return false
+      }
+      if (childStat.isDirectory()) {
+        if (!walk(full, rel, depth + 1)) return false
+      } else {
+        parts.push(`F:${rel}:${childStat.ino}:${childStat.size}:${childStat.mtimeMs}:${childStat.ctimeMs}`)
+      }
+    }
+    return true
+  }
+  return walk(rootDir, '', 0) ? parts.join('|') : null
+}
+
+function validateInstalledPluginCached(dir: string): ReturnType<typeof validatePlugin> {
+  const fingerprint = pluginDirStatFingerprint(dir)
+  if (fingerprint !== null) {
+    const cached = validatedPluginDirCache.get(dir)
+    if (cached && cached.fingerprint === fingerprint) {
+      return cached.result
+    }
+  }
+  const result = validatePlugin(dir)
+  if (fingerprint !== null && result.ok && result.plugin) {
+    if (validatedPluginDirCache.size > 64) validatedPluginDirCache.clear()
+    validatedPluginDirCache.set(dir, { fingerprint, result })
+  } else {
+    validatedPluginDirCache.delete(dir)
+  }
+  return result
+}
+
 function installedPlugin(
   id: string,
   entry: PluginRegistryEntry,
@@ -175,8 +235,11 @@ function installedPlugin(
   const agentDir = resolvedAgentDir(options)
   if (entry.uninstalledBundled) return undefined
   const dir = pluginVersionDir(id, entry.version, agentDir)
-  if (!existsSync(dir)) return undefined
-  const result = validatePlugin(dir)
+  if (!existsSync(dir)) {
+    validatedPluginDirCache.delete(dir)
+    return undefined
+  }
+  const result = validateInstalledPluginCached(dir)
   if (!result.ok || !result.plugin) return undefined
   if (result.plugin.manifest.id !== id || result.plugin.manifest.version !== entry.version) {
     return undefined

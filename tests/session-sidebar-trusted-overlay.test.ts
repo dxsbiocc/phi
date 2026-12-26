@@ -48,6 +48,13 @@ test('expanded session sidebar routes destructive confirmations through the app 
     resolve(process.cwd(), 'src/renderer/src/components/SessionSidebar.tsx'),
     'utf8'
   )
+  const sharedRowsSource = readFileSync(
+    resolve(
+      process.cwd(),
+      'src/renderer/src/components/session-sidebar/PinnedAndRecentSessionRows.tsx'
+    ),
+    'utf8'
+  )
   const appSidebarSource = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/AppWorkspaceSidebar.tsx'),
     'utf8'
@@ -62,7 +69,7 @@ test('expanded session sidebar routes destructive confirmations through the app 
     /requestSessionDelete = useCallback\([\s\S]{0,260}trustedDialogs\.request\(SESSION_DELETE_OVERLAY_KEY/
   )
   assert.match(sidebarSource, /onDelete: \(\) => requestSessionDelete\(session\)/)
-  assert.match(sidebarSource, /onDelete=\{rowActions\.onDelete\}/)
+  assert.match(sharedRowsSource, /onDelete=\{rowActions\.onDelete\}/)
   assert.match(appSidebarSource, /requestTrustedOverlay=\{requestTrustedOverlay\}/)
   assert.match(appSidebarSource, /cancelTrustedOverlay=\{cancelTrustedOverlay\}/)
 })

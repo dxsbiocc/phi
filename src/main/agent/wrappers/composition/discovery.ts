@@ -97,6 +97,14 @@ export interface WrapperCompositionDiscoveryOptions {
   sourceRoot?: string
 }
 
+interface ScannedCompositionTree {
+  agentDir: string
+  treeRevision: string
+  packagedEntries: WrapperCompositionEntry[]
+  customEntries: WrapperCompositionEntry[]
+  registry: ReturnType<typeof readWrapperTreeRegistry>
+}
+
 interface CachedCatalog {
   agentDir: string
   sourceRoot?: string
@@ -108,19 +116,32 @@ interface CachedCatalog {
   packageVersion: Map<string, string>
 }
 
-let cachedCatalog: CachedCatalog | undefined
+const MAX_SCOPED_CATALOG_CACHE = 32
+let cachedScannedTree: ScannedCompositionTree | undefined
+let cachedSourceRootCatalog: CachedCatalog | undefined
+const cachedCatalogsByScope = new Map<string, CachedCatalog>()
 
-function catalogRevision(agentDir: string): string {
-  return [wrapperTreeRegistryPath(agentDir), getEnablementPath(agentDir)]
-    .map((path) => {
-      try {
-        const stat = statSync(path)
-        return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
-      } catch {
-        return 'missing'
-      }
-    })
-    .join('|')
+function statStamp(path: string): string {
+  try {
+    const stat = statSync(path)
+    return `${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`
+  } catch {
+    return 'missing'
+  }
+}
+
+function customWrappersRevision(root: string): string {
+  if (!existsSync(root)) return 'missing'
+  const files = findWrapperYamlFiles(root).sort()
+  return files.map((file) => `${file}=${statStamp(file)}`).join(';')
+}
+
+function treeScanRevision(agentDir: string): string {
+  return `${statStamp(wrapperTreeRegistryPath(agentDir))}|${customWrappersRevision(customWrappersDir(agentDir))}`
+}
+
+function catalogRevision(agentDir: string, projectDir?: string): string {
+  return `${treeScanRevision(agentDir)}|${statStamp(getEnablementPath(agentDir))}|${projectDir ?? ''}`
 }
 
 function customWrappersDir(agentDir: string): string {
@@ -171,10 +192,38 @@ function scanCompositionRoot(
   return entries
 }
 
-function loadCatalog(agentDir: string, projectDir?: string): CachedCatalog {
+function getScannedTree(agentDir: string): ScannedCompositionTree {
+  const treeRevision = treeScanRevision(agentDir)
+  if (
+    cachedScannedTree &&
+    cachedScannedTree.agentDir === agentDir &&
+    cachedScannedTree.treeRevision === treeRevision
+  ) {
+    return cachedScannedTree
+  }
   const registry = readWrapperTreeRegistry(agentDir)
   const treeRoot = wrapperTreeDir(agentDir)
   const packageByPath = new Map<string, string>()
+  for (const [id, state] of Object.entries(registry.packages)) {
+    for (const path of state.paths) packageByPath.set(path, id)
+  }
+  const packagedEntries = scanCompositionRoot(treeRoot, packageByPath)
+  const seenIds = new Set(packagedEntries.map((entry) => entry.manifest.id))
+  const customEntries = scanCompositionRoot(customWrappersDir(agentDir)).filter(
+    (entry) => !seenIds.has(entry.manifest.id)
+  )
+  cachedScannedTree = {
+    agentDir,
+    treeRevision,
+    packagedEntries,
+    customEntries,
+    registry
+  }
+  return cachedScannedTree
+}
+
+function loadCatalog(agentDir: string, projectDir?: string): CachedCatalog {
+  const { registry, packagedEntries, customEntries } = getScannedTree(agentDir)
   const packageEnabled = new Map<string, boolean>()
   const packageSelected = new Set<string>()
   const packageVersion = new Map<string, string>()
@@ -189,7 +238,6 @@ function loadCatalog(agentDir: string, projectDir?: string): CachedCatalog {
     packageEnabled.set(id, value ?? !wasAutomaticallyInstalled)
     if (value !== undefined || !wasAutomaticallyInstalled) packageSelected.add(id)
     if (state.manifest.version) packageVersion.set(id, state.manifest.version)
-    for (const path of state.paths) packageByPath.set(path, id)
   }
 
   const resolvedDependencies = new Set<string>()
@@ -230,7 +278,7 @@ function loadCatalog(agentDir: string, projectDir?: string): CachedCatalog {
     return undefined
   }
 
-  const packaged = scanCompositionRoot(treeRoot, packageByPath).map((entry) => {
+  const packaged = packagedEntries.map((entry) => {
     if (!entry.packageId) {
       return { ...entry, hiddenReason: 'Wrapper tree path has no package owner.' }
     }
@@ -241,20 +289,17 @@ function loadCatalog(agentDir: string, projectDir?: string): CachedCatalog {
       ...(hiddenReason ? { hiddenReason } : {})
     }
   })
-  const seenIds = new Set(packaged.map((entry) => entry.manifest.id))
-  const custom = scanCompositionRoot(customWrappersDir(agentDir))
-    .filter((entry) => !seenIds.has(entry.manifest.id))
-    .map((entry) => {
-      const enablementId = `custom-${createHash('sha256').update(entry.manifest.id).digest('hex').slice(0, 24)}`
-      const enabled = configured(enablementId) ?? true
-      packageEnabled.set(enablementId, enabled)
-      packageSelected.add(enablementId)
-      return {
-        ...entry,
-        enablementId,
-        ...(!enabled ? { hiddenReason: `Custom Wrapper ${entry.manifest.name} is disabled` } : {})
-      }
-    })
+  const custom = customEntries.map((entry) => {
+    const enablementId = `custom-${createHash('sha256').update(entry.manifest.id).digest('hex').slice(0, 24)}`
+    const enabled = configured(enablementId) ?? true
+    packageEnabled.set(enablementId, enabled)
+    packageSelected.add(enablementId)
+    return {
+      ...entry,
+      enablementId,
+      ...(!enabled ? { hiddenReason: `Custom Wrapper ${entry.manifest.name} is disabled` } : {})
+    }
+  })
   const entries = [...packaged, ...custom].sort((left, right) =>
     left.manifest.id.localeCompare(right.manifest.id)
   )
@@ -265,32 +310,43 @@ function catalogFor(options: WrapperCompositionDiscoveryOptions = {}): CachedCat
   const agentDir = options.agentDir ?? getPhiAgentDir()
   const sourceRoot = options.sourceRoot
   const projectDir = options.projectDir
+  if (sourceRoot) {
+    if (
+      !cachedSourceRootCatalog ||
+      cachedSourceRootCatalog.agentDir !== agentDir ||
+      cachedSourceRootCatalog.sourceRoot !== sourceRoot ||
+      cachedSourceRootCatalog.projectDir !== projectDir
+    ) {
+      cachedSourceRootCatalog = {
+        agentDir,
+        sourceRoot,
+        projectDir,
+        entries: scanCompositionRoot(sourceRoot).sort((left, right) =>
+          left.manifest.id.localeCompare(right.manifest.id)
+        ),
+        packageEnabled: new Map(),
+        packageSelected: new Set(),
+        packageVersion: new Map()
+      }
+    }
+    return cachedSourceRootCatalog
+  }
   // Enable/install IPC runs in the desktop host, while tool discovery also runs
   // in long-lived agent workers. Observe persisted changes in both processes.
-  const revision = sourceRoot ? undefined : catalogRevision(agentDir)
-  if (
-    !cachedCatalog ||
-    cachedCatalog.agentDir !== agentDir ||
-    cachedCatalog.sourceRoot !== sourceRoot ||
-    cachedCatalog.projectDir !== projectDir ||
-    cachedCatalog.revision !== revision
-  ) {
-    cachedCatalog = sourceRoot
-      ? {
-          agentDir,
-          sourceRoot,
-          projectDir,
-          entries: scanCompositionRoot(sourceRoot).sort((left, right) =>
-            left.manifest.id.localeCompare(right.manifest.id)
-          ),
-          packageEnabled: new Map(),
-          packageSelected: new Set(),
-          packageVersion: new Map()
-        }
-      : loadCatalog(agentDir, projectDir)
-    cachedCatalog.revision = revision
+  const scopeKey = `${agentDir}\0${projectDir ?? ''}`
+  const revision = catalogRevision(agentDir, projectDir)
+  const hit = cachedCatalogsByScope.get(scopeKey)
+  if (hit && hit.revision === revision) {
+    return hit
   }
-  return cachedCatalog
+  const loaded = loadCatalog(agentDir, projectDir)
+  loaded.revision = revision
+  if (cachedCatalogsByScope.size >= MAX_SCOPED_CATALOG_CACHE && !cachedCatalogsByScope.has(scopeKey)) {
+    const oldestKey = cachedCatalogsByScope.keys().next().value
+    if (oldestKey !== undefined) cachedCatalogsByScope.delete(oldestKey)
+  }
+  cachedCatalogsByScope.set(scopeKey, loaded)
+  return loaded
 }
 
 /** Only available wrappers are exposed to generic agent tools. */
@@ -435,5 +491,7 @@ export function readWrapperModuleDetails(
 }
 
 export function resetWrapperCompositionCatalogCache(): void {
-  cachedCatalog = undefined
+  cachedScannedTree = undefined
+  cachedSourceRootCatalog = undefined
+  cachedCatalogsByScope.clear()
 }
