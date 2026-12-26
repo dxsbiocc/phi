@@ -491,7 +491,7 @@ function RemoteHostListView({
               </IconButton>
             </span>
           </Tooltip>
-          <Tooltip title={remoteSetupCopy.addServer} enterDelay={400}>
+          <Tooltip title={remoteSetupCopy.addServer}>
             <span>
               <Button
                 aria-label={remoteSetupCopy.addServer}

@@ -347,7 +347,7 @@ export const InputAddControl = memo(function InputAddControl({
 }): ReactNode {
   useUiLanguage()
   return (
-    <Tooltip title={chatCopy.addFilesAndResourceReferences} enterDelay={400}>
+    <Tooltip title={chatCopy.addFilesAndResourceReferences}>
       <span>
         <IconButton
           ref={buttonRef}

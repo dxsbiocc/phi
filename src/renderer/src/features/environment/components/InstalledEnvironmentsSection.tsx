@@ -202,7 +202,7 @@ function InstalledRowActions({
       sx={{ alignItems: 'center', flexShrink: 0, justifyContent: 'flex-end' }}
     >
       {canBuild ? (
-        <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={400}>
+        <Tooltip title={environmentUi.reviewEstimateAndBuild}>
           <span style={{ display: 'inline-flex' }}>
             <IconButton
               size="small"
@@ -221,7 +221,7 @@ function InstalledRowActions({
         </Tooltip>
       ) : null}
       {canRemoveOrphan ? (
-        <Tooltip title={environmentUi.deleteEnvironment} enterDelay={400}>
+        <Tooltip title={environmentUi.deleteEnvironment}>
           <span style={{ display: 'inline-flex' }}>
             <IconButton
               size="small"
@@ -345,10 +345,7 @@ function InstalledSectionActions({
 }): React.JSX.Element {
   return (
     <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
-      <Tooltip
-        title={`${environmentUi.trimCache}：${environmentUi.trimCacheTooltip}`}
-        enterDelay={300}
-      >
+      <Tooltip title={`${environmentUi.trimCache}：${environmentUi.trimCacheTooltip}`}>
         <span style={{ display: 'inline-flex' }}>
           <IconButton
             size="small"
@@ -365,10 +362,7 @@ function InstalledSectionActions({
           </IconButton>
         </span>
       </Tooltip>
-      <Tooltip
-        title={`${environmentUi.cleanUpUnused}：${environmentUi.cleanUpTooltip}`}
-        enterDelay={300}
-      >
+      <Tooltip title={`${environmentUi.cleanUpUnused}：${environmentUi.cleanUpTooltip}`}>
         <span style={{ display: 'inline-flex' }}>
           <IconButton
             size="small"

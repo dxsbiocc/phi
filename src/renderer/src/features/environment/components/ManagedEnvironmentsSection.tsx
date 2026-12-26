@@ -260,7 +260,7 @@ function EnvironmentCard({
           }}
         >
           {canBuild ? (
-            <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={400}>
+            <Tooltip title={environmentUi.reviewEstimateAndBuild}>
               <span>
                 <Button size="small" variant="contained" disabled={busy} onClick={onBuild}>
                   {environmentUi.build}

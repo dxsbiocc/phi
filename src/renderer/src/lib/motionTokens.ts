@@ -20,6 +20,11 @@ export const MOTION_DIALOG_BLOOM_EXIT_MS = 140
 export const MOTION_SEARCH_SCROLL_ENTER_MS = 380
 export const MOTION_SEARCH_SCROLL_EXIT_MS = 220
 
+export const MOTION_TOOLTIP_ENTER_DELAY_MS = 300
+export const MOTION_TOOLTIP_NEXT_DELAY_MS = 100
+export const MOTION_TOOLTIP_LEAVE_DELAY_MS = 0
+export const MOTION_TOOLTIP_TRANSITION_TIMEOUT = { enter: 110, exit: 80 } as const
+
 export const surfaceFadeLiftKeyframes = keyframes`
   from {
     opacity: 0;

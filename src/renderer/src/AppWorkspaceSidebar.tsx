@@ -562,7 +562,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
             }}
           >
             <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0, flex: 1 }}>
-              <Tooltip title={navigationCopy.recentConversations} enterDelay={400}>
+              <Tooltip title={navigationCopy.recentConversations}>
                 <IconButton
                   data-phi-show-conversation-list="true"
                   size="small"

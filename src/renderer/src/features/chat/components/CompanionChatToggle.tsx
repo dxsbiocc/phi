@@ -16,7 +16,7 @@ export function CompanionChatToggle({
   const LayoutIcon = destination === 'sidebar' ? VscLayoutSidebarLeftDock : VscLayoutPanelDock
 
   return (
-    <Tooltip title={label} enterDelay={400}>
+    <Tooltip title={label}>
       <IconButton
         data-phi-companion-chat-destination={destination}
         size="small"

@@ -219,7 +219,7 @@ export function AutoCompactionSettingsSection({
         </Box>
       )}
       {onCompact && (
-        <Tooltip title={chatCopy.compactThisConversationNow} enterDelay={400}>
+        <Tooltip title={chatCopy.compactThisConversationNow}>
           <span>
             <Button
               type="button"

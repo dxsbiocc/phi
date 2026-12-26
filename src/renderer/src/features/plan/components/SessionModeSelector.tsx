@@ -198,7 +198,7 @@ function CompactModeTrigger<TMode extends string>({
   const { Icon } = option
   const { color, iconColor } = modeColors(useTheme(), option)
   return (
-    <Tooltip title={ariaLabel} enterDelay={400}>
+    <Tooltip title={ariaLabel}>
       <span style={{ display: 'inline-flex' }}>
         <IconButton
           size="small"
@@ -231,7 +231,7 @@ function ModeTrigger<TMode extends string>({
   const { Icon } = option
   const { color, iconColor } = modeColors(useTheme(), option)
   return (
-    <Tooltip title={ariaLabel} enterDelay={500}>
+    <Tooltip title={ariaLabel}>
       <span style={{ display: 'inline-flex' }}>
         <Button
           size="small"

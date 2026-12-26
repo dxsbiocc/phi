@@ -197,7 +197,6 @@ export function WebSearchSettingsEditor({
             )}
             <Tooltip
               title={settings.searxngEndpoint ? settingsUi.editInstance : settingsUi.addInstance}
-              enterDelay={400}
             >
               <span>
                 <Button

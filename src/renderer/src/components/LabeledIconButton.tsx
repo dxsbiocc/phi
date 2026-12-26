@@ -9,7 +9,7 @@ export function LabeledIconButton({
   ...rest
 }: LabeledIconButtonProps): React.JSX.Element {
   return (
-    <Tooltip title={label} enterDelay={500}>
+    <Tooltip title={label}>
       <span style={{ display: 'inline-flex' }}>
         <IconButton aria-label={label} {...rest}>
           {children}

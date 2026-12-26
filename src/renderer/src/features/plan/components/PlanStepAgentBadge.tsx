@@ -14,7 +14,7 @@ export function PlanStepAgentBadge({ agent }: { agent?: string }): React.JSX.Ele
   const isAudit = trimmed === SCIENTIFIC_AUDIT_AGENT
   const label = planCopy.agent(trimmed)
   return (
-    <Tooltip title={label} enterDelay={500}>
+    <Tooltip title={label}>
       <Box
         component="span"
         data-phi-step-agent={trimmed}

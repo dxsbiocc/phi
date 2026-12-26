@@ -84,7 +84,7 @@ function ChartModeButton({
 }): React.JSX.Element {
   useUiLanguage()
   return (
-    <Tooltip title={label} enterDelay={300}>
+    <Tooltip title={label}>
       <span>
         <IconButton
           type="button"

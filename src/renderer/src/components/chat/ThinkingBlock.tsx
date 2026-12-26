@@ -214,7 +214,7 @@ const ThinkingIcon = memo(function ThinkingIcon({
     [size]
   )
   return (
-    <Tooltip title={chatCopy.thinking} enterDelay={500}>
+    <Tooltip title={chatCopy.thinking}>
       <Box
         component="span"
         role="img"

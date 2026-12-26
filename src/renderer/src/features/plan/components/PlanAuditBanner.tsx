@@ -101,7 +101,7 @@ function AuditActionButton({
   onClick: () => void
 }): React.JSX.Element {
   return (
-    <Tooltip title={planCopy.runIndependentAuditHint} enterDelay={400}>
+    <Tooltip title={planCopy.runIndependentAuditHint}>
       <span style={{ display: 'inline-flex', flexShrink: 0 }}>
         <Button
           size="small"

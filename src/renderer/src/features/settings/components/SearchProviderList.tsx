@@ -332,7 +332,7 @@ export function SearchProviderList({
                             </Button>
                           )}
                           {canLogin && onOpenProviderSettings && (
-                            <Tooltip title={settingsUi.accountAuthorization} enterDelay={400}>
+                            <Tooltip title={settingsUi.accountAuthorization}>
                               <span>
                                 <Button
                                   size="small"

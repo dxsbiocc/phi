@@ -97,6 +97,8 @@ function createActivityBarPhiIcon(Icon: PhiIconComponent): ActivityBarIconCompon
   }
 }
 
+const REACT_ICON_STYLE = { display: 'block' } as const
+
 function createActivityBarReactIcon(Icon: IconType): ActivityBarIconComponent {
   const defaultGlyphSize = activityBarOpticalGlyphSize.get(Icon) ?? activityBarReactIconGlyphSize
   return function ActivityBarReactIcon({
@@ -109,7 +111,7 @@ function createActivityBarReactIcon(Icon: IconType): ActivityBarIconComponent {
           aria-hidden
           focusable="false"
           size={activityBarIconSize(fontSize, size, defaultGlyphSize)}
-          style={{ display: 'block' }}
+          style={REACT_ICON_STYLE}
         />
       </ActivityBarIconBox>
     )
@@ -425,6 +427,14 @@ function AppActivityBarImpl({
   const { getButtonRef, handleMouseEnter, handleMouseMove, handleMouseLeave, getButtonNode } =
     useRailProximityScale()
 
+  const handleOpenSettings = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      if (event.detail > 0) event.currentTarget.blur()
+      setIsSettingsOpen(true)
+    },
+    [setIsSettingsOpen]
+  )
+
   const navigationItems = [
     { mode: 'conversations', label: navigationCopy.conversation2, icon: NavChatIcon },
     { mode: 'projects', label: navigationCopy.project, icon: NavProjectsIcon },
@@ -481,10 +491,7 @@ function AppActivityBarImpl({
           onPointerEnter={preloadSettingsDialog}
           onPointerDown={preloadSettingsDialog}
           onFocus={preloadSettingsDialog}
-          onClick={(event) => {
-            if (event.detail > 0) event.currentTarget.blur()
-            setIsSettingsOpen(true)
-          }}
+          onClick={handleOpenSettings}
         >
           <NavSettingsIcon fontSize="small" />
         </IconButton>

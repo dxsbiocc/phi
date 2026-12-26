@@ -1,5 +1,11 @@
 import { alpha, getContrastRatio, lighten, type Theme, type ThemeOptions } from '@mui/material'
 
+import {
+  MOTION_TOOLTIP_ENTER_DELAY_MS,
+  MOTION_TOOLTIP_LEAVE_DELAY_MS,
+  MOTION_TOOLTIP_NEXT_DELAY_MS,
+  MOTION_TOOLTIP_TRANSITION_TIMEOUT
+} from '../lib/motionTokens'
 import { pxToRem } from './typography'
 import { MINIMAL_GREY, SEMANTIC_SCALES, type SemanticColor } from './tokens'
 
@@ -28,6 +34,8 @@ function paletteScale(
 export function buildMinimalComponents(isDark: boolean): ThemeOptions['components'] {
   const inkPrimary = isDark ? '#FFFFFF' : MINIMAL_GREY[800]
   const inkOnDark = isDark ? MINIMAL_GREY[800] : '#FFFFFF'
+  const tooltipBg = isDark ? '#262F3A' : alpha(MINIMAL_GREY[800], 0.94)
+  const tooltipText = isDark ? '#F4F6F8' : '#FFFFFF'
   const popoverPaperStyle = ({ theme }: { theme: Theme }): Record<string, unknown> => ({
     borderRadius: 12,
     border: `1px solid ${alpha(theme.palette.text.primary, isDark ? 0.16 : 0.14)}`,
@@ -340,16 +348,32 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
       }
     },
     MuiTooltip: {
+      defaultProps: {
+        enterDelay: MOTION_TOOLTIP_ENTER_DELAY_MS,
+        enterNextDelay: MOTION_TOOLTIP_NEXT_DELAY_MS,
+        leaveDelay: MOTION_TOOLTIP_LEAVE_DELAY_MS,
+        slotProps: {
+          transition: {
+            timeout: MOTION_TOOLTIP_TRANSITION_TIMEOUT
+          }
+        }
+      },
       styleOverrides: {
         tooltip: {
-          backgroundColor: inkPrimary,
-          color: inkOnDark,
+          backgroundColor: tooltipBg,
+          color: tooltipText,
+          border: isDark
+            ? '1px solid rgba(255, 255, 255, 0.14)'
+            : '1px solid rgba(255, 255, 255, 0.08)',
+          boxShadow: isDark
+            ? '0 8px 24px -4px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.36)'
+            : '0 6px 18px -2px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.10)',
           fontSize: pxToRem(12),
           fontWeight: 500,
           borderRadius: 8,
           padding: '6px 10px'
         },
-        arrow: { color: inkPrimary }
+        arrow: { color: tooltipBg }
       }
     },
     MuiSnackbarContent: {

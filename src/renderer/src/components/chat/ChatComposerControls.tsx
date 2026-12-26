@@ -475,7 +475,7 @@ export function ModelSelectorControl({
 
   return (
     <>
-      <Tooltip title={tooltipTitle} enterDelay={400}>
+      <Tooltip title={tooltipTitle}>
         {compact ? (
           <IconButton
             size="small"

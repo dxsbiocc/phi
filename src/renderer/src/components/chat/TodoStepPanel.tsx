@@ -9,7 +9,8 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { memo, useEffect, useState, type ReactNode } from 'react'
+import { type SxProps, type Theme } from '@mui/material/styles'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { PhiIcons, type PhiIconComponent } from '../../icons'
 import {
   isClosedTodoTask,
@@ -28,6 +29,108 @@ import { useHoverIntent } from './useHoverIntent'
 
 const TodoIcon = PhiIcons.entity.todo
 const TODO_PANEL_MAX_WIDTH = 360
+
+const TODO_POPPER_MODIFIERS = [{ name: 'offset', options: { offset: [0, 8] } }]
+const TODO_POPPER_SX = { zIndex: 4, pointerEvents: 'auto' } as const
+const TODO_PAPER_SX = {
+  width: `min(${TODO_PANEL_MAX_WIDTH}px, calc(100vw - 32px))`,
+  maxHeight: '60vh',
+  overflowY: 'auto'
+} as const
+const TODO_DISPLAY_CONTENTS_SX = { display: 'contents' } as const
+const TODO_PILL_BASE_SX = {
+  pointerEvents: 'auto',
+  minWidth: 0,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 0.75,
+  height: 28,
+  maxWidth: `min(${TODO_PANEL_MAX_WIDTH}px, 100%)`,
+  px: 1.25,
+  borderRadius: 14,
+  color: 'text.primary',
+  bgcolor: 'background.paper',
+  border: 1,
+  boxShadow: 1,
+  '&:hover': { borderColor: 'primary.main' },
+  '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
+} as const
+const TODO_PILL_OPEN_SX = { ...TODO_PILL_BASE_SX, borderColor: 'primary.main' } as const
+const TODO_PILL_CLOSED_SX = { ...TODO_PILL_BASE_SX, borderColor: 'divider' } as const
+const TODO_PILL_LABEL_SX = { fontWeight: 600, lineHeight: 1, minWidth: 0 } as const
+const TODO_LIST_WRAPPER_SX = { p: 0.75, textAlign: 'left' } as const
+const TODO_LIST_UL_SX = { m: 0, p: 0, py: 0.25, display: 'flex', flexDirection: 'column' } as const
+const TODO_PHASE_ITEM_SX = { listStyle: 'none' } as const
+const TODO_PHASE_HEADER_FIRST_SX = {
+  px: 1,
+  pt: 0.25,
+  pb: 0.25,
+  color: 'text.secondary',
+  fontWeight: 600
+} as const
+const TODO_PHASE_HEADER_SX = {
+  px: 1,
+  pt: 1,
+  pb: 0.25,
+  color: 'text.secondary',
+  fontWeight: 600
+} as const
+const TODO_PHASE_LIST_SX = {
+  m: 0,
+  p: 0,
+  px: 1,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 0.5
+} as const
+const TODO_TASK_ROW_SX = {
+  listStyle: 'none',
+  display: 'flex',
+  alignItems: 'flex-start',
+  gap: 0.75,
+  minWidth: 0
+} as const
+
+const TASK_TEXT_SX_CACHE = new Map<string, SxProps<Theme>>()
+function taskTextSx(closed: boolean, emphasize: boolean): SxProps<Theme> {
+  const key = `${closed ? 1 : 0}:${emphasize ? 1 : 0}`
+  let cached = TASK_TEXT_SX_CACHE.get(key)
+  if (!cached) {
+    cached = {
+      minWidth: 0,
+      overflowWrap: 'anywhere',
+      color: closed ? 'text.disabled' : 'text.primary',
+      textDecoration: closed ? 'line-through' : 'none',
+      fontWeight: emphasize ? 600 : 400
+    }
+    TASK_TEXT_SX_CACHE.set(key, cached)
+  }
+  return cached
+}
+
+const SPIN_ICON_SX_CACHE = new Map<string, SxProps<Theme>>()
+function statusIconSx(color: string, spin: boolean, withTopOffset: boolean): SxProps<Theme> {
+  const key = `${color}:${spin ? 1 : 0}:${withTopOffset ? 1 : 0}`
+  let cached = SPIN_ICON_SX_CACHE.get(key)
+  if (!cached) {
+    cached = {
+      fontSize: 14,
+      ...(withTopOffset ? { mt: '3px' } : null),
+      flexShrink: 0,
+      color,
+      ...(spin
+        ? {
+            '@keyframes phi-todo-spin': { to: { transform: 'rotate(360deg)' } },
+            '@media (prefers-reduced-motion: no-preference)': {
+              animation: 'phi-todo-spin 1.1s linear infinite'
+            }
+          }
+        : null)
+    }
+    SPIN_ICON_SX_CACHE.set(key, cached)
+  }
+  return cached
+}
 
 const STATUS_ICON: Record<TodoTaskSnapshot['status'], PhiIconComponent> = {
   pending: PhiIcons.state.pending,
@@ -122,7 +225,7 @@ function taskRowPresentation(
   }
 }
 
-function TodoTaskRow({
+const TodoTaskRow = memo(function TodoTaskRow({
   task,
   runState
 }: {
@@ -136,54 +239,27 @@ function TodoTaskRow({
   const blockerTooltip = todoTaskBlockerTooltip(task)
 
   const row = (
-    <Box
-      component="li"
-      sx={{
-        listStyle: 'none',
-        display: 'flex',
-        alignItems: 'flex-start',
-        gap: 0.75,
-        minWidth: 0
-      }}
-    >
+    <Box component="li" sx={TODO_TASK_ROW_SX}>
       <StatusIcon
         aria-label={presentation.ariaLabel}
-        sx={{
-          fontSize: 14,
-          mt: '3px',
-          flexShrink: 0,
-          color: presentation.color,
-          '@keyframes phi-todo-spin': { to: { transform: 'rotate(360deg)' } },
-          '@media (prefers-reduced-motion: no-preference)': {
-            animation: presentation.spin ? 'phi-todo-spin 1.1s linear infinite' : 'none'
-          }
-        }}
+        sx={statusIconSx(presentation.color, presentation.spin, true)}
       />
-      <Typography
-        variant="body2"
-        sx={{
-          minWidth: 0,
-          overflowWrap: 'anywhere',
-          color: closed ? 'text.disabled' : 'text.primary',
-          textDecoration: closed ? 'line-through' : 'none',
-          fontWeight: presentation.emphasize ? 600 : 400
-        }}
-      >
+      <Typography variant="body2" sx={taskTextSx(closed, presentation.emphasize)}>
         {task.content}
       </Typography>
     </Box>
   )
 
   return blockerTooltip ? (
-    <Tooltip title={blockerTooltip} enterDelay={400} placement="left">
+    <Tooltip title={blockerTooltip} placement="left">
       {row}
     </Tooltip>
   ) : (
     row
   )
-}
+})
 
-function TodoPhaseSection({
+const TodoPhaseSection = memo(function TodoPhaseSection({
   phase,
   runState,
   showHeader,
@@ -197,26 +273,17 @@ function TodoPhaseSection({
   useUiLanguage()
   if (phase.tasks.length === 0) return null
   return (
-    <Box component="li" sx={{ listStyle: 'none' }}>
+    <Box component="li" sx={TODO_PHASE_ITEM_SX}>
       {showHeader ? (
         <Typography
           variant="caption"
           component="div"
-          sx={{
-            px: 1,
-            pt: isFirst ? 0.25 : 1,
-            pb: 0.25,
-            color: 'text.secondary',
-            fontWeight: 600
-          }}
+          sx={isFirst ? TODO_PHASE_HEADER_FIRST_SX : TODO_PHASE_HEADER_SX}
         >
           {phase.name}
         </Typography>
       ) : null}
-      <Box
-        component="ul"
-        sx={{ m: 0, p: 0, px: 1, display: 'flex', flexDirection: 'column', gap: 0.5 }}
-      >
+      <Box component="ul" sx={TODO_PHASE_LIST_SX}>
         {phase.tasks.map((task, index) => (
           // Task content is the stablest identity the tool exposes; ops rewrite phases wholesale.
           <TodoTaskRow
@@ -228,7 +295,7 @@ function TodoPhaseSection({
       </Box>
     </Box>
   )
-}
+})
 
 function pillPresentation(
   progress: TodoProgress,
@@ -265,7 +332,7 @@ function pillPresentation(
   return { Icon: TodoIcon, color: 'primary.main', spin: false }
 }
 
-export function TodoPillContent({
+export const TodoPillContent = memo(function TodoPillContent({
   progress,
   runState = 'running'
 }: {
@@ -277,25 +344,15 @@ export function TodoPillContent({
   const label = todoPillLabel(progress, runState)
   return (
     <>
-      <PillIcon
-        sx={{
-          fontSize: 14,
-          flexShrink: 0,
-          color: iconColor,
-          '@keyframes phi-todo-spin': { to: { transform: 'rotate(360deg)' } },
-          '@media (prefers-reduced-motion: no-preference)': {
-            animation: spin ? 'phi-todo-spin 1.1s linear infinite' : 'none'
-          }
-        }}
-      />
-      <Typography variant="caption" noWrap sx={{ fontWeight: 600, lineHeight: 1, minWidth: 0 }}>
+      <PillIcon sx={statusIconSx(iconColor, spin, false)} />
+      <Typography variant="caption" noWrap sx={TODO_PILL_LABEL_SX}>
         {label}
       </Typography>
     </>
   )
-}
+})
 
-export function TodoListContent({
+export const TodoListContent = memo(function TodoListContent({
   snapshot,
   runState = 'running'
 }: {
@@ -304,8 +361,8 @@ export function TodoListContent({
 }): ReactNode {
   useUiLanguage()
   return (
-    <Box sx={{ p: 0.75, textAlign: 'left' }}>
-      <Box component="ul" sx={{ m: 0, p: 0, py: 0.25, display: 'flex', flexDirection: 'column' }}>
+    <Box sx={TODO_LIST_WRAPPER_SX}>
+      <Box component="ul" sx={TODO_LIST_UL_SX}>
         {snapshot.phases.map((phase, index) => (
           <TodoPhaseSection
             key={phase.name}
@@ -318,7 +375,7 @@ export function TodoListContent({
       </Box>
     </Box>
   )
-}
+})
 
 type TodoStepPanelProps = {
   snapshot: TodoSnapshot | undefined
@@ -335,65 +392,49 @@ function TodoStepPanel({ snapshot, runState = 'running' }: TodoStepPanelProps): 
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [pinned, setPinned] = useState(false)
   const hover = useHoverIntent({ openDelayMs: 120, closeDelayMs: 220 })
-  const progress = snapshot ? todoProgress(snapshot) : undefined
+  const progress = useMemo(() => (snapshot ? todoProgress(snapshot) : undefined), [snapshot])
   const open = (hover.hovering || pinned) && !!progress && progress.total > 0
   const { reset: resetHover } = hover
+
+  const close = useCallback((): void => {
+    setPinned(false)
+    resetHover()
+  }, [resetHover])
+
+  const handleTogglePin = useCallback((): void => {
+    if (pinned) {
+      close()
+      return
+    }
+    setPinned(true)
+  }, [close, pinned])
 
   useEffect(() => {
     if (!open) return undefined
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
-      setPinned(false)
-      resetHover()
+      close()
     }
     document.addEventListener('keydown', onKeyDown)
     return () => document.removeEventListener('keydown', onKeyDown)
-  }, [open, resetHover])
+  }, [close, open])
 
   if (!snapshot || !progress || progress.total === 0) return null
 
-  const close = (): void => {
-    setPinned(false)
-    resetHover()
-  }
-
   return (
     <ClickAwayListener onClickAway={close}>
-      <Box sx={{ display: 'contents' }}>
+      <Box sx={TODO_DISPLAY_CONTENTS_SX}>
         <ButtonBase
           ref={setAnchor}
           onMouseEnter={hover.onEnter}
           onMouseLeave={hover.onLeave}
-          onClick={() => {
-            if (pinned) {
-              close()
-              return
-            }
-            setPinned(true)
-          }}
+          onClick={handleTogglePin}
           aria-haspopup="true"
           aria-expanded={open}
           aria-label={chatCopy.taskListValueCompletedViewDetails(
             `${progress.completed}/${progress.total}`
           )}
-          sx={{
-            pointerEvents: 'auto',
-            minWidth: 0,
-            display: 'flex',
-            alignItems: 'center',
-            gap: 0.75,
-            height: 28,
-            maxWidth: `min(${TODO_PANEL_MAX_WIDTH}px, 100%)`,
-            px: 1.25,
-            borderRadius: 14,
-            color: 'text.primary',
-            bgcolor: 'background.paper',
-            border: 1,
-            borderColor: open ? 'primary.main' : 'divider',
-            boxShadow: 1,
-            '&:hover': { borderColor: 'primary.main' },
-            '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
-          }}
+          sx={open ? TODO_PILL_OPEN_SX : TODO_PILL_CLOSED_SX}
         >
           <TodoPillContent progress={progress} runState={runState} />
         </ButtonBase>
@@ -402,18 +443,14 @@ function TodoStepPanel({ snapshot, runState = 'running' }: TodoStepPanelProps): 
           anchorEl={anchor}
           placement="top"
           disablePortal
-          modifiers={[{ name: 'offset', options: { offset: [0, 8] } }]}
-          sx={{ zIndex: 4, pointerEvents: 'auto' }}
+          modifiers={TODO_POPPER_MODIFIERS}
+          sx={TODO_POPPER_SX}
         >
           <Paper
             elevation={8}
             onMouseEnter={hover.onEnter}
             onMouseLeave={hover.onLeave}
-            sx={{
-              width: `min(${TODO_PANEL_MAX_WIDTH}px, calc(100vw - 32px))`,
-              maxHeight: '60vh',
-              overflowY: 'auto'
-            }}
+            sx={TODO_PAPER_SX}
           >
             <TodoListContent snapshot={snapshot} runState={runState} />
           </Paper>

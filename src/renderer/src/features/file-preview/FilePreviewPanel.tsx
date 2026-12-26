@@ -237,7 +237,68 @@ const FILE_PREVIEW_SIDECAR_SX = {
   }
 } as const
 
-function FilePathBreadcrumb({
+const BREADCRUMB_CONTAINER_SX = {
+  flex: 1,
+  minWidth: 0,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 0.65,
+  color: 'text.secondary',
+  overflow: 'hidden'
+} as const
+const BREADCRUMB_ITEM_SX = {
+  minWidth: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 0.65,
+  flexShrink: 0
+} as const
+const BREADCRUMB_ITEM_LAST_SX = {
+  minWidth: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  gap: 0.65,
+  flexShrink: 1
+} as const
+const BREADCRUMB_SEPARATOR_SX = { fontSize: 16, color: 'text.disabled', flexShrink: 0 } as const
+const BREADCRUMB_LABEL_SX = {
+  minWidth: 0,
+  maxWidth: 140,
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  color: 'text.secondary',
+  fontWeight: 500
+} as const
+const BREADCRUMB_LABEL_LAST_SX = {
+  minWidth: 0,
+  maxWidth: '100%',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap',
+  color: 'text.primary',
+  fontWeight: 700
+} as const
+const ACTION_ICON_SX = { fontSize: 17 } as const
+const SYSTEM_APP_ICON_SX = {
+  width: 18,
+  height: 18,
+  objectFit: 'contain',
+  flexShrink: 0
+} as const
+const LOCAL_ACTION_BUTTON_SX = {
+  width: 34,
+  height: 30,
+  borderRadius: 2,
+  color: 'text.secondary',
+  '&:hover': {
+    bgcolor: (theme: { palette: { text: { primary: string } } }) =>
+      alpha(theme.palette.text.primary, 0.08),
+    color: 'text.primary'
+  }
+} as const
+
+const FilePathBreadcrumb = memo(function FilePathBreadcrumb({
   rootLabel,
   displayPath,
   fullPath
@@ -252,57 +313,33 @@ function FilePathBreadcrumb({
   const shownItems = items.length > 4 ? [items[0], '...', ...items.slice(-2)] : items
 
   return (
-    <Box
-      aria-label={filePreviewCopy.filePath(items.join(' / '))}
-      sx={{
-        flex: 1,
-        minWidth: 0,
-        display: 'flex',
-        alignItems: 'center',
-        gap: 0.65,
-        color: 'text.secondary',
-        overflow: 'hidden'
-      }}
-    >
-      {shownItems.map((item, index) => (
-        <Box
-          key={`${item}-${index}`}
-          component="span"
-          sx={{
-            minWidth: 0,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 0.65,
-            flexShrink: index === shownItems.length - 1 ? 1 : 0
-          }}
-        >
-          {index > 0 ? (
-            <BreadcrumbSeparatorIcon sx={{ fontSize: 16, color: 'text.disabled', flexShrink: 0 }} />
-          ) : null}
-          <Tooltip title={fullPath} placement="top-start" arrow slotProps={pathTooltipSlotProps}>
-            <Typography
-              component="span"
-              variant="caption"
-              sx={{
-                minWidth: 0,
-                maxWidth: index === shownItems.length - 1 ? '100%' : 140,
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-                color: index === shownItems.length - 1 ? 'text.primary' : 'text.secondary',
-                fontWeight: index === shownItems.length - 1 ? 700 : 500
-              }}
-            >
-              {item}
-            </Typography>
-          </Tooltip>
-        </Box>
-      ))}
+    <Box aria-label={filePreviewCopy.filePath(items.join(' / '))} sx={BREADCRUMB_CONTAINER_SX}>
+      {shownItems.map((item, index) => {
+        const isLast = index === shownItems.length - 1
+        return (
+          <Box
+            key={`${item}-${index}`}
+            component="span"
+            sx={isLast ? BREADCRUMB_ITEM_LAST_SX : BREADCRUMB_ITEM_SX}
+          >
+            {index > 0 ? <BreadcrumbSeparatorIcon sx={BREADCRUMB_SEPARATOR_SX} /> : null}
+            <Tooltip title={fullPath} placement="top-start" arrow slotProps={pathTooltipSlotProps}>
+              <Typography
+                component="span"
+                variant="caption"
+                sx={isLast ? BREADCRUMB_LABEL_LAST_SX : BREADCRUMB_LABEL_SX}
+              >
+                {item}
+              </Typography>
+            </Tooltip>
+          </Box>
+        )
+      })}
     </Box>
   )
-}
+})
 
-function FilePreviewActions({
+const FilePreviewActions = memo(function FilePreviewActions({
   path,
   pathKind,
   onOpenDefaultPath,
@@ -362,8 +399,8 @@ function FilePreviewActions({
 
   if (isRemote) {
     return (
-      <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.35, flexShrink: 0 }}>
-        <Tooltip title={filePreviewCopy.copyRemotePath} enterDelay={400}>
+      <Box sx={ACTION_ROW_SX}>
+        <Tooltip title={filePreviewCopy.copyRemotePath}>
           <IconButton
             size="small"
             aria-label={filePreviewCopy.copyRemotePath}
@@ -373,35 +410,35 @@ function FilePreviewActions({
               })
             }}
           >
-            <PhiIcons.action.copy sx={{ fontSize: 17 }} />
+            <PhiIcons.action.copy sx={ACTION_ICON_SX} />
           </IconButton>
         </Tooltip>
-        <Tooltip title={filePreviewCopy.openFilePanel} enterDelay={400}>
+        <Tooltip title={filePreviewCopy.openFilePanel}>
           <IconButton
             size="small"
             aria-label={filePreviewCopy.openFilePanel}
             onClick={() => onOpenDefaultPath(path, pathKind)}
           >
-            <DefaultOpenIcon sx={{ fontSize: 17 }} />
+            <DefaultOpenIcon sx={ACTION_ICON_SX} />
           </IconButton>
         </Tooltip>
-        <Tooltip title={filePreviewCopy.locateProjectFile} enterDelay={400}>
+        <Tooltip title={filePreviewCopy.locateProjectFile}>
           <IconButton
             size="small"
             aria-label={filePreviewCopy.locateProjectFile}
             onClick={() => onRevealPath(path, pathKind)}
           >
-            <FolderIcon sx={{ fontSize: 17 }} />
+            <FolderIcon sx={ACTION_ICON_SX} />
           </IconButton>
         </Tooltip>
         {showDownloadAction && onDownloadFile ? (
-          <Tooltip title={filePreviewCopy.downloadToComputer} enterDelay={400}>
+          <Tooltip title={filePreviewCopy.downloadToComputer}>
             <IconButton
               size="small"
               aria-label={filePreviewCopy.downloadRemoteFile}
               onClick={() => onDownloadFile(path)}
             >
-              <PhiIcons.action.download sx={{ fontSize: 17 }} />
+              <PhiIcons.action.download sx={ACTION_ICON_SX} />
             </IconButton>
           </Tooltip>
         ) : null}
@@ -410,23 +447,14 @@ function FilePreviewActions({
   }
 
   return (
-    <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.35, flexShrink: 0 }}>
-      <Tooltip title={filePreviewCopy.openDefaultApp} enterDelay={400}>
+    <Box sx={ACTION_ROW_SX}>
+      <Tooltip title={filePreviewCopy.openDefaultApp}>
         <IconButton
           size="small"
           aria-label={filePreviewCopy.openDefaultApp}
           data-phi-file-open-default-button="true"
           onClick={() => onOpenDefaultPath(path, pathKind)}
-          sx={{
-            width: 34,
-            height: 30,
-            borderRadius: 2,
-            color: 'text.secondary',
-            '&:hover': {
-              bgcolor: (theme) => alpha(theme.palette.text.primary, 0.08),
-              color: 'text.primary'
-            }
-          }}
+          sx={LOCAL_ACTION_BUTTON_SX}
         >
           {defaultAppIconSrc ? (
             <Box
@@ -435,41 +463,27 @@ function FilePreviewActions({
               alt=""
               aria-hidden="true"
               data-phi-file-open-default-app-icon="system"
-              sx={{
-                width: 18,
-                height: 18,
-                objectFit: 'contain',
-                flexShrink: 0
-              }}
+              sx={SYSTEM_APP_ICON_SX}
             />
           ) : (
-            <DefaultOpenIcon sx={{ fontSize: 17 }} />
+            <DefaultOpenIcon sx={ACTION_ICON_SX} />
           )}
         </IconButton>
       </Tooltip>
-      <Tooltip title={revealLabel} enterDelay={400}>
+      <Tooltip title={revealLabel}>
         <IconButton
           size="small"
           aria-label={revealLabel}
           data-phi-file-reveal-button="true"
           onClick={() => onRevealPath(path, pathKind)}
-          sx={{
-            width: 34,
-            height: 30,
-            borderRadius: 2,
-            color: 'text.secondary',
-            '&:hover': {
-              bgcolor: (theme) => alpha(theme.palette.text.primary, 0.08),
-              color: 'text.primary'
-            }
-          }}
+          sx={LOCAL_ACTION_BUTTON_SX}
         >
-          <FolderIcon sx={{ fontSize: 17 }} />
+          <FolderIcon sx={ACTION_ICON_SX} />
         </IconButton>
       </Tooltip>
     </Box>
   )
-}
+})
 
 function FilePreviewPanel({
   state,

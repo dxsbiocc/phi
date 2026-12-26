@@ -255,7 +255,7 @@ export function ManagedEnvironmentDetail({
           </Box>
           <Stack direction="row" spacing={0.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
             {canBuild ? (
-              <Tooltip title={environmentUi.reviewEstimateAndBuild} enterDelay={300}>
+              <Tooltip title={environmentUi.reviewEstimateAndBuild}>
                 <span style={{ display: 'inline-flex' }}>
                   <IconButton
                     size="small"
@@ -275,7 +275,6 @@ export function ManagedEnvironmentDetail({
                 title={
                   checking ? environmentUi.checkingEnvironment : environmentUi.checkEnvironment
                 }
-                enterDelay={300}
               >
                 <span style={{ display: 'inline-flex' }}>
                   <IconButton
@@ -295,7 +294,7 @@ export function ManagedEnvironmentDetail({
               </Tooltip>
             ) : null}
             {canRebuild ? (
-              <Tooltip title={environmentUi.rebuild} enterDelay={300}>
+              <Tooltip title={environmentUi.rebuild}>
                 <span style={{ display: 'inline-flex' }}>
                   <IconButton
                     size="small"
@@ -310,7 +309,7 @@ export function ManagedEnvironmentDetail({
               </Tooltip>
             ) : null}
             {removable ? (
-              <Tooltip title={environmentUi.removeManagedEnvironment} enterDelay={300}>
+              <Tooltip title={environmentUi.removeManagedEnvironment}>
                 <span style={{ display: 'inline-flex' }}>
                   <IconButton
                     size="small"

@@ -17,7 +17,7 @@ export function ToolActionIcon({
   const color = 'color' in meta ? meta.color : 'text.secondary'
 
   return (
-    <Tooltip title={meta.label} enterDelay={500}>
+    <Tooltip title={meta.label}>
       <Box
         component="span"
         role="img"

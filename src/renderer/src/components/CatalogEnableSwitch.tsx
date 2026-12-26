@@ -72,7 +72,7 @@ export function CatalogEnableSwitch({
   useUiLanguage()
 
   return (
-    <Tooltip title={busy ? resourceUi.updating : label} enterDelay={400} describeChild>
+    <Tooltip title={busy ? resourceUi.updating : label} describeChild>
       <SwitchRoot
         onPointerDown={(event) => event.stopPropagation()}
         onMouseDown={(event) => event.stopPropagation()}

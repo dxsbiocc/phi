@@ -189,7 +189,7 @@ function EnvironmentCardActions({
     <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexShrink: 0 }}>
       <EnvironmentStateChip state={environment.state} building={building} />
       {showBuildAction ? (
-        <Tooltip title={pluginCopy.estimateAndBuild} enterDelay={400}>
+        <Tooltip title={pluginCopy.estimateAndBuild}>
           <span>
             <Button
               size="small"
@@ -208,7 +208,6 @@ function EnvironmentCardActions({
           title={
             environment.state === 'drifted' ? pluginCopy.repairEnvironment : pluginCopy.rebuild
           }
-          enterDelay={400}
         >
           <span>
             <Button
