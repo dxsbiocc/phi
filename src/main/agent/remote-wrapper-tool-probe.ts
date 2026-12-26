@@ -16,7 +16,7 @@ export function remoteWrapperToolNames(tool: RemoteWrapperToolId): readonly stri
 const REMOTE_NEXTFLOW_AND_JAVA_PROBE_SCRIPT = [
   'nf_bin=$(command -v -- "$1" 2>/dev/null || printf "%s" "$1")',
   'nf_dir=$(dirname "$nf_bin")',
-  'if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; fi',
+  'if [ -x "$nf_dir/java" ]; then unset JAVA_HOME JAVA_CMD; export JAVA_CMD="$nf_dir/java"; fi',
   'PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$nf_bin" -version',
   'nf_code=$?',
   'printf "\\n__PHI_JAVA_PROBE__\\n"',
@@ -62,7 +62,7 @@ export async function hasSupportedRemoteJava(
     [
       'sh',
       '-c',
-      'nf_bin=$(command -v -- "$1" 2>/dev/null || printf "%s" "$1"); nf_dir=$(dirname "$nf_bin"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; "$nf_dir/java" -version; else java -version; fi',
+      'nf_bin=$(command -v -- "$1" 2>/dev/null || printf "%s" "$1"); nf_dir=$(dirname "$nf_bin"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME JAVA_CMD; "$nf_dir/java" -version; else java -version; fi',
       'phi-remote-java-version',
       nextflowPath
     ],

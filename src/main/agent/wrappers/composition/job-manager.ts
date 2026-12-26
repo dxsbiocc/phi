@@ -531,6 +531,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         ? await jobHelpers.startRemoteCompositionWithTimeout({
             start: this.startRemoteComposition,
             timeoutMs: this.machinePhaseTimeouts.submitMs,
+            launchTimeoutMs: this.machinePhaseTimeouts.remoteLaunchHandshakeMs,
             options: {
               runId: run.runId,
               entry,

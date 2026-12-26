@@ -233,13 +233,15 @@ export function remoteRunMeta(resolved: ResolvedRemoteTarget | undefined): {
 export const DEFAULT_MACHINE_PHASE_TIMEOUTS = {
   precheckMs: 60_000,
   provenanceMs: 15_000,
-  submitMs: 60_000
+  submitMs: 60_000,
+  remoteLaunchHandshakeMs: 300_000
 } as const
 
 export interface WrapperMachinePhaseTimeouts {
   precheckMs?: number
   provenanceMs?: number
   submitMs?: number
+  remoteLaunchHandshakeMs?: number
 }
 
 export type ResolvedWrapperMachinePhaseTimeouts = Required<WrapperMachinePhaseTimeouts>
@@ -258,7 +260,11 @@ export const resolveMachinePhaseTimeouts = (
 ): ResolvedWrapperMachinePhaseTimeouts => ({
   precheckMs: boundedTimeout(input?.precheckMs, DEFAULT_MACHINE_PHASE_TIMEOUTS.precheckMs),
   provenanceMs: boundedTimeout(input?.provenanceMs, DEFAULT_MACHINE_PHASE_TIMEOUTS.provenanceMs),
-  submitMs: boundedTimeout(input?.submitMs, DEFAULT_MACHINE_PHASE_TIMEOUTS.submitMs)
+  submitMs: boundedTimeout(input?.submitMs, DEFAULT_MACHINE_PHASE_TIMEOUTS.submitMs),
+  remoteLaunchHandshakeMs: boundedTimeout(
+    input?.remoteLaunchHandshakeMs,
+    DEFAULT_MACHINE_PHASE_TIMEOUTS.remoteLaunchHandshakeMs
+  )
 })
 
 export class MachinePhaseTimeoutError extends Error {
@@ -544,13 +550,24 @@ export async function startRemoteCompositionWithTimeout(input: {
   start: StartRemoteCompositionFn
   options: StartRemoteOptions
   timeoutMs: number
+  launchTimeoutMs?: number
 }): Promise<WrapperProcess> {
+  const effectiveLaunchTimeoutMs =
+    input.options.launchTimeoutMs ??
+    input.launchTimeoutMs ??
+    DEFAULT_MACHINE_PHASE_TIMEOUTS.remoteLaunchHandshakeMs
   let timedOut = false
   try {
     return await withMachinePhaseTimeout(
       (signal) =>
         Promise.resolve()
-          .then(() => input.start({ ...input.options, launchTimeoutMs: input.timeoutMs, signal }))
+          .then(() =>
+            input.start({
+              ...input.options,
+              launchTimeoutMs: effectiveLaunchTimeoutMs,
+              signal
+            })
+          )
           .then((proc) => {
             if (!timedOut) return proc
             try {

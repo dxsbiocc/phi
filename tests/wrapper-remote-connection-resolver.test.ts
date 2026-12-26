@@ -6,6 +6,8 @@ import test from 'node:test'
 
 import type { Project, ProjectRemoteConnection } from '../src/main/agent/projects'
 import { saveRemoteHostProfile } from '../src/main/agent/remote-hosts'
+import { saveHostRuntimeRoot } from '../src/main/agent/remote-runtime-root-store'
+import { buildRemoteLaunchScript } from '../src/main/agent/wrappers/composition/remote-config'
 import { saveHostRemoteEnvironmentPaths } from '../src/main/agent/remote-environment-store'
 import {
   resolveProjectRemoteSubmitOptions,
@@ -285,4 +287,218 @@ test('a project can select a non-default host binding without leaking credential
     assert.equal(selected.connectionId, 'alternate')
     assert.deepEqual(Object.keys(selected.target.connection), ['host'])
   })
+})
+
+test('migrated absolute host runtimeRoot propagates to hpc.remoteCacheRoot and redirects Nextflow/conda caches out of $HOME', () => {
+  withAgentDir((agentDir) => {
+    const profile = saveRemoteHostProfile({ label: 'YZhang', hostAlias: 'yzhang' }, agentDir)
+    saveHostRuntimeRoot(profile.id, '/cluster/facility/yzhang/.phi/runtime/', agentDir)
+    const connection: ProjectRemoteConnection = {
+      id: 'default',
+      label: 'YZhang Slurm',
+      hostProfileId: profile.id,
+      hpc: { scheduler: 'slurm', queue: 'cpu', runtime: 'conda' }
+    }
+    const resolved = resolveProjectRemoteTarget(project(connection), undefined, agentDir)
+    assert.ok('target' in resolved)
+    assert.equal(
+      resolved.target.hpc?.remoteCacheRoot,
+      '/cluster/facility/yzhang/.phi/runtime'
+    )
+
+    const launchScript = buildRemoteLaunchScript({
+      layout: {
+        runDir: '/cluster/facility/yzhang/ws/wrappers/runs/r1',
+        bundleDir: '/cluster/facility/yzhang/.phi/runtime/wrappers/bundles/b1',
+        componentDir: '/cluster/facility/yzhang/.phi/runtime/wrappers/bundles/b1/mod',
+        paramsFile: '/cluster/facility/yzhang/ws/wrappers/runs/r1/params.json',
+        configFile: '/cluster/facility/yzhang/ws/wrappers/runs/r1/phi_remote.config',
+        workDir: '/cluster/facility/yzhang/ws/wrappers/runs/r1/work',
+        outDir: '/cluster/facility/yzhang/ws/wrappers/runs/r1/results'
+      },
+      profile: 'conda',
+      hpc: {
+        ...resolved.target.hpc,
+        nextflowBin: '/cluster/facility/yzhang/miniconda3/envs/nextflow/bin/nextflow'
+      },
+      remoteCacheRoot: resolved.target.hpc?.remoteCacheRoot
+    })
+    assert.match(launchScript, /NXF_HOME='\/cluster\/facility\/yzhang\/\.phi\/runtime\/wrappers\/nextflow-home'/)
+    assert.match(launchScript, /MAMBA_PKGS_DIRS='\/cluster\/facility\/yzhang\/\.phi\/runtime\/pkgs'/)
+    assert.match(launchScript, /CONDA_PKGS_DIRS='\/cluster\/facility\/yzhang\/\.phi\/runtime\/pkgs'/)
+    assert.match(launchScript, /unset JAVA_HOME JAVA_CMD; export JAVA_CMD='\/cluster\/facility\/yzhang\/miniconda3\/envs\/nextflow\/bin'\/java/)
+  })
+})
+
+test('startRemoteCompositionWithTimeout decouples 60s submitMs from 300s remoteLaunchHandshakeMs', async () => {
+  const { DEFAULT_MACHINE_PHASE_TIMEOUTS, resolveMachinePhaseTimeouts, startRemoteCompositionWithTimeout } =
+    await import('../src/main/agent/wrappers/composition/job-helpers')
+  const resolved = resolveMachinePhaseTimeouts()
+  assert.equal(resolved.submitMs, 60_000)
+  assert.equal(resolved.remoteLaunchHandshakeMs, 300_000)
+  assert.equal(DEFAULT_MACHINE_PHASE_TIMEOUTS.remoteLaunchHandshakeMs, 300_000)
+
+  let observedLaunchTimeoutMs: number | undefined
+  await startRemoteCompositionWithTimeout({
+    timeoutMs: resolved.submitMs,
+    launchTimeoutMs: resolved.remoteLaunchHandshakeMs,
+    options: {
+      runId: 'wrun_1',
+      entry: {} as never,
+      params: {},
+      profile: 'docker',
+      target: { connection: { host: 'gpu' }, workspaceRoot: '/tmp/ws' },
+      wrappersRoot: '/tmp/wrappers'
+    },
+    start: (opts) => {
+      observedLaunchTimeoutMs = opts.launchTimeoutMs
+      return {
+        done: Promise.resolve({ success: true, exitCode: 0, output: '' }),
+        cancel: () => {}
+      }
+    }
+  })
+  assert.equal(observedLaunchTimeoutMs, 300_000)
+})
+
+test('direct method intents and completion verification match hyphenated and server-level MCP calls without binding unrelated CSV inputs', async () => {
+  const { extractDirectMethodIntents, buildDirectVerificationSummary } =
+    await import('../src/main/agent/engine/phi-extension/lib/direct-method-intents')
+  const { extractToolResultReceipt } =
+    await import('../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor')
+  const { ExecutionEvidenceStore } =
+    await import('../src/main/agent/engine/phi-extension/lib/execution-evidence')
+  const { findForbiddenIntentViolation } =
+    await import('../src/main/agent/engine/phi-extension/lib/tool-receipt-extractor')
+
+  const knownCapabilities = [
+    { kind: 'mcp' as const, id: 'omics-sniffer', source: 'official_package' as const },
+    {
+      kind: 'mcp' as const,
+      id: 'omics-sniffer/search_omics_datasets',
+      server: 'omics-sniffer',
+      tool: 'search_omics_datasets'
+    }
+  ]
+
+  const extracted = extractDirectMethodIntents({
+    prompt:
+      'In this remote SSH project: (1) use read to read data/metrics.csv, (2) use bash to run hostname && pwd, and (3) call one read-only tool from the omics-sniffer MCP server (e.g. TP53).',
+    sessionRunId: 'direct_1',
+    knownCapabilities
+  })
+  assert.equal(extracted.intents.length, 1)
+  assert.deepEqual(extracted.intents[0]?.target, {
+    kind: 'mcp',
+    server: 'omics-sniffer',
+    tool: '*'
+  })
+  assert.equal(extracted.intents[0]?.scope, undefined)
+
+  const store = new ExecutionEvidenceStore()
+  const wrongServerReceipt = extractToolResultReceipt({
+    rawToolName: 'mcp__pubmed_search_articles',
+    rawArgs: { query: 'TP53' },
+    effectiveToolName: 'mcp__pubmed_search_articles',
+    effectiveArgs: { query: 'TP53' },
+    toolCallId: 'tc_wrong',
+    resultText: '{"items":[]}',
+    isError: false
+  })
+  if (wrongServerReceipt) store.ingestReceipt(wrongServerReceipt)
+  const beforeRightCall = buildDirectVerificationSummary({
+    sessionRunId: 'direct_1',
+    intents: extracted.intents,
+    executions: store.listExecutions()
+  })
+  assert.equal(beforeRightCall.canComplete, false)
+
+  const rightReceipt = extractToolResultReceipt({
+    rawToolName: 'mcp__omics_sniffer_search_omics_datasets',
+    rawArgs: { query: 'TP53', limit: 3 },
+    effectiveToolName: 'mcp__omics_sniffer_search_omics_datasets',
+    effectiveArgs: { query: 'TP53', limit: 3 },
+    toolCallId: 'tc_right',
+    resultText: '{"entity_type":"page","items":[{"id":"ORCS:2479"}]}',
+    isError: false
+  })
+  assert.ok(rightReceipt)
+  store.ingestReceipt(rightReceipt)
+  const afterRightCall = buildDirectVerificationSummary({
+    sessionRunId: 'direct_1',
+    intents: extracted.intents,
+    executions: store.listExecutions()
+  })
+  assert.equal(afterRightCall.canComplete, true)
+  assert.deepEqual(afterRightCall.violations, [])
+
+  const forbidden = extractDirectMethodIntents({
+    prompt: 'Do not use omics-sniffer in this run.',
+    sessionRunId: 'direct_2',
+    knownCapabilities
+  })
+  const violation = findForbiddenIntentViolation({
+    effectiveToolName: 'mcp__omics_sniffer_search_omics_datasets',
+    effectiveArgs: { query: 'TP53' },
+    intents: forbidden.intents
+  })
+  assert.ok(violation)
+})
+
+test('remote preflight rejects mamba 0.x/1.x for conda.useMamba, discovers managed micromamba under remoteCacheRoot, and classifies conda env errors', async () => {
+  const { execFileSync } = await import('node:child_process')
+  const { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { buildRemotePreflightScript, parseRemotePreflightCondaTool } =
+    await import('../src/main/agent/wrappers/composition/remote-config')
+  const { isContainerOrEnvironmentFailureLog } =
+    await import('../src/main/agent/wrappers/remote-runtime-guidance')
+
+  assert.equal(
+    isContainerOrEnvironmentFailureLog(
+      "Failed to create Conda environment\n  command: mamba env create --yes --prefix /tmp/env\n  mamba: error: unrecognized arguments: --yes"
+    ),
+    true
+  )
+
+  const dir = mkdtempSync(join(tmpdir(), 'phi-mamba0-'))
+  try {
+    const hostBin = join(dir, 'host-bin')
+    const cacheRoot = join(dir, 'facility-runtime')
+    const mmDir = join(cacheRoot, 'bin', 'micromamba-2.9.0-0')
+    mkdirSync(hostBin, { recursive: true })
+    mkdirSync(mmDir, { recursive: true })
+    writeFileSync(
+      join(hostBin, 'nextflow'),
+      '#!/bin/sh\nif [ "$1" = "-version" ]; then echo "version 25.10.4"; fi\n'
+    )
+    chmodSync(join(hostBin, 'nextflow'), 0o755)
+    writeFileSync(join(hostBin, 'java'), '#!/bin/sh\necho "openjdk 21"\n')
+    chmodSync(join(hostBin, 'java'), 0o755)
+    writeFileSync(join(hostBin, 'mamba'), '#!/bin/sh\necho "mamba 0.26.0"\necho "conda 23.3.1"\n')
+    chmodSync(join(hostBin, 'mamba'), 0o755)
+    writeFileSync(join(hostBin, 'conda'), '#!/bin/sh\necho "conda 23.3.1"\n')
+    chmodSync(join(hostBin, 'conda'), 0o755)
+    writeFileSync(join(mmDir, 'micromamba'), '#!/bin/sh\necho "2.9.0"\n')
+    chmodSync(join(mmDir, 'micromamba'), 0o755)
+
+    const script = buildRemotePreflightScript({
+      hpc: {
+        scheduler: 'local',
+        runtime: 'conda',
+        nextflowBin: join(hostBin, 'nextflow'),
+        remoteCacheRoot: cacheRoot
+      },
+      profile: 'conda',
+      workspaceRoot: dir
+    })
+    const out = execFileSync('/bin/bash', ['-c', script], {
+      env: { HOME: dir, PATH: `${hostBin}:/usr/bin:/bin` },
+      encoding: 'utf8'
+    })
+    assert.equal(parseRemotePreflightCondaTool(out), 'micromamba')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

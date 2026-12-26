@@ -288,7 +288,7 @@ export function buildRemoteHostProbeScript(input: {
     '  case "$phi_nf" in',
     '    */*) phi_nf_dir=${phi_nf%/*}; [ -n "$phi_nf_dir" ] && phi_nf_path="$phi_nf_dir:$PATH" ;;',
     '  esac',
-    '  phi_nf_ver=$(if [ -n "$phi_nf_dir" ] && [ -x "$phi_nf_dir/java" ]; then unset JAVA_HOME; fi; PATH="$phi_nf_path" NXF_OFFLINE=true NXF_ANSI_LOG=false phi_ver 4 "$phi_nf" -version || true)',
+    '  phi_nf_ver=$(if [ -n "$phi_nf_dir" ] && [ -x "$phi_nf_dir/java" ]; then unset JAVA_HOME JAVA_CMD; export JAVA_CMD="$phi_nf_dir/java"; fi; PATH="$phi_nf_path" NXF_OFFLINE=true NXF_ANSI_LOG=false phi_ver 4 "$phi_nf" -version || true)',
     `  printf 'TOOL=nextflow\\t1\\t%s\\t%s\\n' "$phi_nf" "$phi_nf_ver"`,
     'else',
     `  printf 'TOOL=nextflow\\t0\\t\\t\\n'`,

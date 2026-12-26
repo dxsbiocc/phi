@@ -16,7 +16,7 @@ const RUNTIME_UNAVAILABLE_LOG_PATTERN =
   /The cluster check failed|singularity\s*\/\s*apptainer|nextflow.*not found|micromamba.*not found|docker.*not found/i
 
 const RUNTIME_FAILURE_LOG_PATTERN =
-  /The cluster check failed|singularity\s*\/\s*apptainer|Unable to find image|Error response from daemon|registry-1\.docker\.io|context deadline exceeded|manifest unknown|Command exit status:\s*125|nextflow.*not found|micromamba.*not found|docker.*not found/i
+  /The cluster check failed|singularity\s*\/\s*apptainer|Unable to find image|Failed to pull Singularity image|Failed to create (?:Conda|Mamba|Micromamba) environment|(?:conda|mamba|micromamba): error:|Error response from daemon|registry-1\.docker\.io|context deadline exceeded|manifest unknown|Command exit status:\s*125|nextflow.*not found|micromamba.*not found|docker.*not found/i
 
 function formatCapabilityLine(
   label: string,

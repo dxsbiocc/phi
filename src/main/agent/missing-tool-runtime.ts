@@ -371,7 +371,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
           ? [
               'sh',
               '-c',
-              'nf_dir=$(dirname "$1"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; fi; PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
+              'nf_dir=$(dirname "$1"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME JAVA_CMD; export JAVA_CMD="$nf_dir/java"; fi; PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
               'phi-local-nextflow-version',
               selected.path
             ]

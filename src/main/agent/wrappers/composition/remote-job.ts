@@ -749,7 +749,8 @@ async function writeLaunchFilesAndStart(
         profile: options.profile,
         hpc: target.hpc,
         mambaRcFile,
-        condaRcFile
+        condaRcFile,
+        ...(safeRemoteCacheRoot ? { remoteCacheRoot: safeRemoteCacheRoot } : {})
       })
     )
     const started = await controller.start(state.session, {

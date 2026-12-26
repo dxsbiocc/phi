@@ -171,8 +171,11 @@ async function resolveHostLaunch(
   }
   const nextflowDir = dirname(path)
   env.PATH = [nextflowDir, ...(base.PATH ?? '').split(delimiter).filter(Boolean)].join(delimiter)
-  if (existsSync(join(nextflowDir, 'java'))) {
+  const siblingJava = join(nextflowDir, 'java')
+  if (existsSync(siblingJava)) {
     delete env.JAVA_HOME
+    delete env.JAVA_CMD
+    env.JAVA_CMD = siblingJava
   }
   const runtimePath = context.containerRuntimePath?.(context.profile)
   if (runtimePath) env.PATH = insertBeforeSystemDirs(env.PATH, [dirname(runtimePath)])

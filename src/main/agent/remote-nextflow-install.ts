@@ -101,8 +101,8 @@ function environmentReadyCommand(prefix: string): string {
     [
       `test -x ${shellPathExpr(nextflow)}`,
       `test -x ${shellPathExpr(java)}`,
-      `unset JAVA_HOME`,
-      `PATH=${shellPathExpr(binDir)}:"$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false ${shellPathExpr(nextflow)} -version >/dev/null 2>&1`,
+      `unset JAVA_HOME JAVA_CMD`,
+      `JAVA_CMD=${shellPathExpr(java)} PATH=${shellPathExpr(binDir)}:"$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false ${shellPathExpr(nextflow)} -version >/dev/null 2>&1`,
       `${shellPathExpr(java)} -version >/dev/null 2>&1`
     ].join(' && ')
   )}`

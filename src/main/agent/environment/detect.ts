@@ -56,8 +56,11 @@ function defaultRunner(command: string, args: string[]): string {
     NXF_ANSI_LOG: 'false',
     NXF_DISABLE_CHECK_LATEST: 'true'
   }
-  if (findExecutable(commandDirectory, 'java')) {
+  const siblingJava = findExecutable(commandDirectory, 'java')
+  if (siblingJava) {
     delete childEnv.JAVA_HOME
+    delete childEnv.JAVA_CMD
+    childEnv.JAVA_CMD = siblingJava
   }
   return execFileSync(command, args, {
     encoding: 'utf-8',

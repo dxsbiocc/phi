@@ -56,8 +56,11 @@ export function readLocalNextflowVersion(nextflowBin: string): Promise<string | 
     NXF_DISABLE_CHECK_LATEST: 'true',
     NXF_ANSI_LOG: 'false'
   }
-  if (existsSync(join(nextflowDir, 'java'))) {
+  const siblingJava = join(nextflowDir, 'java')
+  if (existsSync(siblingJava)) {
     delete childEnv.JAVA_HOME
+    delete childEnv.JAVA_CMD
+    childEnv.JAVA_CMD = siblingJava
   }
   const pending = new Promise<string | undefined>((resolve) => {
     execFile(

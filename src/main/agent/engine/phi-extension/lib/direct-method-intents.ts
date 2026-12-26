@@ -85,10 +85,13 @@ function toCapabilityRef(
   hasAmbiguousSource: boolean
 ): PlanCapabilityRef {
   if (cap.kind === 'mcp') {
+    const slashIdx = cap.id.indexOf('/')
+    const parsedServer = slashIdx > 0 ? cap.id.slice(0, slashIdx).trim() : cap.id.trim()
+    const parsedTool = slashIdx > 0 ? cap.id.slice(slashIdx + 1).trim() : ''
     return {
       kind: 'mcp',
-      server: cap.server ?? cap.id.split('/')[0] ?? cap.id,
-      tool: cap.tool ?? cap.id.split('/').slice(1).join('/') ?? cap.id
+      server: cap.server?.trim() || parsedServer || cap.id,
+      tool: cap.tool?.trim() || parsedTool || '*'
     }
   }
   // Omit packageId (and unambiguous source) because tool execution receipts
@@ -243,16 +246,40 @@ export function extractDirectMethodIntents(options: {
           continue
         }
         const ref = toCapabilityRef(cap, false)
+        // If a specific MCP tool on the same server is mentioned alongside the server name,
+        // upgrade the existing server-wildcard intent rather than dropping the specific tool.
+        if (ref.kind === 'mcp' && ref.tool !== '*' && ref.tool !== '') {
+          const wildcardIdx = rawIntents.findIndex(
+            (existing) =>
+              existing.mode === mode &&
+              existing.target.kind === 'mcp' &&
+              (existing.target.tool === '*' || existing.target.tool === '') &&
+              capabilityRefsMatch(existing.target, ref, 'broad')
+          )
+          if (wildcardIdx >= 0) {
+            rawIntents[wildcardIdx] = { ...rawIntents[wildcardIdx]!, target: ref }
+            continue
+          }
+        }
         const duplicate = rawIntents.some(
           (existing) =>
             existing.mode === mode &&
             existing.target.kind !== 'methodology' &&
-            capabilityRefsMatch(existing.target, ref, 'broad')
+            (capabilityRefsMatch(existing.target, ref, 'broad') ||
+              (ref.kind === 'mcp' &&
+                (ref.tool === '*' || ref.tool === '') &&
+                capabilityRefsMatch(ref, existing.target, 'broad')))
         )
         if (duplicate) continue
         seq += 1
+        // MCP connectors query external APIs/databases by query/ID parameters rather than
+        // consuming local workspace file paths mentioned elsewhere in a multi-part prompt.
         const scopedInputs =
-          mode === 'required' ? (sentenceInputs.length > 0 ? sentenceInputs : promptInputs) : []
+          mode === 'required' && ref.kind !== 'mcp'
+            ? sentenceInputs.length > 0
+              ? sentenceInputs
+              : promptInputs
+            : []
         rawIntents.push({
           id: `direct:${options.sessionRunId}:${seq}`,
           mode,

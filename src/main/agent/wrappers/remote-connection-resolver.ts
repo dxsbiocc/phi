@@ -2,6 +2,7 @@ import type { Project, ProjectRemoteConnection } from '../projects'
 import type { RemoteHpcSettings } from '../../../shared/wrapperRemoteTypes'
 import { readHostPreferredWrapperRuntime } from '../remote-environment-store'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from '../remote-hosts'
+import { readHostRuntimeRoot } from '../remote-runtime-root-store'
 import { resolveRemoteHpcToolPaths } from '../remote-tool-resolution'
 import { getPhiAgentDir } from '../runtime-paths'
 import type { RemoteTarget } from './composition/remote-job'
@@ -22,13 +23,25 @@ export interface RemoteSubmitOptions {
 function withHostEnvironmentPaths(
   hpc: RemoteHpcSettings | undefined,
   hostProfileId: string,
-  agentDir: string
+  agentDir: string,
+  connectionRuntimeRoot?: string
 ): RemoteHpcSettings | undefined {
   if (!hpc) return undefined
   const preferredRuntime = hpc.runtime
     ? undefined
     : readHostPreferredWrapperRuntime(hostProfileId, agentDir)
-  const effectiveHpc = preferredRuntime ? { ...hpc, runtime: preferredRuntime } : hpc
+  const configuredRuntimeRoot = (
+    connectionRuntimeRoot?.trim() || readHostRuntimeRoot(hostProfileId, agentDir)?.trim()
+  )?.replace(/\/+$/, '')
+  const inheritCacheRoot =
+    !hpc.remoteCacheRoot?.trim() && configuredRuntimeRoot?.startsWith('/')
+      ? configuredRuntimeRoot
+      : undefined
+  const effectiveHpc: RemoteHpcSettings = {
+    ...hpc,
+    ...(preferredRuntime ? { runtime: preferredRuntime } : {}),
+    ...(inheritCacheRoot ? { remoteCacheRoot: inheritCacheRoot } : {})
+  }
   return resolveRemoteHpcToolPaths(effectiveHpc, hostProfileId, agentDir)
 }
 
@@ -66,7 +79,12 @@ export function resolveProjectRemoteSubmitOptions(
   return {
     connection: resolveRemoteConnectionConfig(connection, agentDir),
     remoteWorkspaceRoot: project.remoteWorkspaceRoot,
-    hpc: withHostEnvironmentPaths(connection.hpc, connection.hostProfileId, agentDir)
+    hpc: withHostEnvironmentPaths(
+      connection.hpc,
+      connection.hostProfileId,
+      agentDir,
+      connection.runtimeRoot
+    )
   }
 }
 
@@ -131,7 +149,8 @@ export function resolveProjectRemoteTarget(
         hpc: withHostEnvironmentPaths(
           configured?.hpc ?? { scheduler: 'local' },
           project.location.hostProfileId,
-          agentDir
+          agentDir,
+          configured?.runtimeRoot
         )
       },
       connectionId: configured?.id ?? project.location.hostProfileId,
@@ -164,7 +183,12 @@ export function resolveProjectRemoteTarget(
         connection: resolveRemoteConnectionConfig(connection, agentDir),
         workspaceRoot: project.remoteWorkspaceRoot,
         agentDir,
-        hpc: withHostEnvironmentPaths(connection.hpc, connection.hostProfileId, agentDir)
+        hpc: withHostEnvironmentPaths(
+      connection.hpc,
+      connection.hostProfileId,
+      agentDir,
+      connection.runtimeRoot
+    )
       },
       connectionId: connection.id,
       projectId: project.id,
