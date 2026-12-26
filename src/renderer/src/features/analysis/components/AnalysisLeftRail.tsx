@@ -1,6 +1,6 @@
 import { analysisCopy } from '../lib/analysisUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import {
   Box,
   Button,
@@ -30,26 +30,106 @@ const leftRailMacChromeHeight = 36
 const leftRailTabWidth = 116
 const collapsedRailWidth = 44
 
+const CHAT_PANEL_ROOT_SX = {
+  display: 'flex',
+  minHeight: 0,
+  flex: 1,
+  flexDirection: 'column'
+} as const
+const CHAT_PANEL_PATH_WRAP_SX = { px: 1, pb: 0.75, pt: 1 } as const
+const CHAT_PANEL_PATH_SX = { display: 'block', fontFamily: 'var(--font-mono)' } as const
+const CHAT_PANEL_BODY_SX = { flex: 1, minHeight: 0, overflowY: 'auto', p: 1.5 } as const
+const NOTEBOOK_LIST_SX = { px: 0.75, py: 0.75 } as const
+const NOTEBOOK_LIST_HEADER_SX = {
+  px: 0.75,
+  pb: 1,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1
+} as const
+const NOTEBOOK_LIST_TITLE_SX = { flex: 1, minWidth: 0 } as const
+const NOTEBOOK_LIST_MESSAGE_SX = { px: 1, py: 1.5 } as const
+const NOTEBOOK_LIST_INIT_BTN_SX = { mt: 1 } as const
+const NOTEBOOK_LIST_TRUNCATED_SX = { display: 'block', px: 1, pb: 1 } as const
+const NOTEBOOK_ITEM_SX = { alignItems: 'flex-start', mx: 0, mb: 0.5, py: 1 } as const
+const NOTEBOOK_ITEM_TEXT_SLOT_PROPS = {
+  primary: {
+    noWrap: true,
+    sx: { fontFamily: 'var(--font-mono)', fontSize: '0.82rem', fontWeight: 700 }
+  },
+  secondary: { sx: { fontSize: '0.76rem' } }
+} as const
+const LEFT_RAIL_COLLAPSED_SX = {
+  width: collapsedRailWidth,
+  flexShrink: 0,
+  borderRight: 1,
+  borderColor: 'divider',
+  pt: isMac ? `${leftRailMacChromeHeight + macContentTopGap}px` : 0.75,
+  display: 'flex',
+  alignItems: 'center',
+  flexDirection: 'column',
+  gap: 0.75
+} as const
+const LEFT_RAIL_EXPANDED_SX = {
+  flexShrink: 0,
+  borderRight: 1,
+  borderColor: 'divider',
+  pt: isMac ? 0 : 0.75,
+  display: 'flex',
+  minHeight: 0,
+  flexDirection: 'column',
+  bgcolor: 'transparent'
+} as const
+const LEFT_RAIL_MAC_DRAG_SX = {
+  height: leftRailMacChromeHeight,
+  flexShrink: 0,
+  px: 1,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  WebkitAppRegion: 'drag'
+} as const
+const LEFT_RAIL_TABS_WRAP_SX = { px: 1, pb: 0.5 } as const
+const LEFT_RAIL_TABS_SX = {
+  minHeight: 30,
+  '& .MuiTabs-flexContainer': {
+    justifyContent: 'center',
+    gap: 5
+  },
+  '& .MuiTabs-indicator': {
+    height: 3,
+    borderRadius: 999
+  },
+  '& .MuiTab-root': {
+    width: leftRailTabWidth,
+    minWidth: leftRailTabWidth,
+    minHeight: 30,
+    px: 1,
+    py: 0.25,
+    fontSize: '0.74rem'
+  }
+} as const
+const LEFT_RAIL_CHAT_CONTAINER_SX = {
+  flex: 1,
+  minHeight: 0,
+  display: 'flex',
+  overflow: 'hidden'
+} as const
+
 function AnalysisChatPanel({
   activeNotebookPath
 }: {
   activeNotebookPath: string
 }): React.JSX.Element {
-  useUiLanguage()
   return (
-    <Box sx={{ display: 'flex', minHeight: 0, flex: 1, flexDirection: 'column' }}>
-      <Box sx={{ px: 1, pb: 0.75, pt: 1 }}>
-        <Typography
-          variant="caption"
-          color="text.secondary"
-          noWrap
-          sx={{ display: 'block', fontFamily: 'var(--font-mono)' }}
-        >
+    <Box sx={CHAT_PANEL_ROOT_SX}>
+      <Box sx={CHAT_PANEL_PATH_WRAP_SX}>
+        <Typography variant="caption" color="text.secondary" noWrap sx={CHAT_PANEL_PATH_SX}>
           {activeNotebookPath}
         </Typography>
       </Box>
       <Divider />
-      <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 1.5 }}>
+      <Box sx={CHAT_PANEL_BODY_SX}>
         <Typography variant="body2" color="text.secondary">
           {analysisCopy.noChatPanel}
         </Typography>
@@ -79,13 +159,12 @@ function NotebookList({
   onInitializeProjectAnalysis?: (cwd: string) => void
   onCreateNotebook?: (cwd: string) => void
 }): React.JSX.Element {
-  useUiLanguage()
   const projectCwd = registry?.projectCwd ?? null
 
   return (
-    <List disablePadding sx={{ px: 0.75, py: 0.75 }}>
-      <Box sx={{ px: 0.75, pb: 1, display: 'flex', alignItems: 'center', gap: 1 }}>
-        <Typography variant="caption" color="text.secondary" sx={{ flex: 1, minWidth: 0 }} noWrap>
+    <List disablePadding sx={NOTEBOOK_LIST_SX}>
+      <Box sx={NOTEBOOK_LIST_HEADER_SX}>
+        <Typography variant="caption" color="text.secondary" sx={NOTEBOOK_LIST_TITLE_SX} noWrap>
           {registry?.projectName ?? 'Notebook registry'}
         </Typography>
         {onRefreshNotebooks ? (
@@ -104,22 +183,22 @@ function NotebookList({
         ) : null}
       </Box>
       {isLoading ? (
-        <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 1.5 }}>
+        <Typography variant="body2" color="text.secondary" sx={NOTEBOOK_LIST_MESSAGE_SX}>
           {analysisCopy.scanningNotebooks}
         </Typography>
       ) : null}
       {error ? (
-        <Typography variant="body2" color="error.main" sx={{ px: 1, py: 1.5 }}>
+        <Typography variant="body2" color="error.main" sx={NOTEBOOK_LIST_MESSAGE_SX}>
           {error}
         </Typography>
       ) : null}
       {!isLoading && !error && registry?.message ? (
-        <Typography variant="body2" color="text.secondary" sx={{ px: 1, py: 1.5 }}>
+        <Typography variant="body2" color="text.secondary" sx={NOTEBOOK_LIST_MESSAGE_SX}>
           {registry.message}
         </Typography>
       ) : null}
       {!isLoading && !error && projectCwd && notebooks.length === 0 ? (
-        <Box sx={{ px: 1, py: 1.5 }}>
+        <Box sx={NOTEBOOK_LIST_MESSAGE_SX}>
           <Typography variant="body2" color="text.secondary">
             {analysisCopy.noProjectNotebook}
           </Typography>
@@ -128,7 +207,7 @@ function NotebookList({
               size="small"
               variant="outlined"
               startIcon={<AddIcon fontSize="small" />}
-              sx={{ mt: 1 }}
+              sx={NOTEBOOK_LIST_INIT_BTN_SX}
               onClick={() => onInitializeProjectAnalysis(projectCwd)}
             >
               {analysisCopy.initializeAnalysis}
@@ -137,7 +216,7 @@ function NotebookList({
         </Box>
       ) : null}
       {registry?.truncated ? (
-        <Typography variant="caption" color="warning.main" sx={{ display: 'block', px: 1, pb: 1 }}>
+        <Typography variant="caption" color="warning.main" sx={NOTEBOOK_LIST_TRUNCATED_SX}>
           {analysisCopy.notebookScanTruncated}
         </Typography>
       ) : null}
@@ -149,7 +228,7 @@ function NotebookList({
             key={notebook.id}
             selected={notebook.path === activeNotebookPath}
             onClick={() => onSelectNotebook(notebook)}
-            sx={{ alignItems: 'flex-start', mx: 0, mb: 0.5, py: 1 }}
+            sx={NOTEBOOK_ITEM_SX}
           >
             <NotebookFileIcon
               data-phi-notebook-file-list-icon={notebookIcon.materialIconName}
@@ -159,13 +238,7 @@ function NotebookList({
             <ListItemText
               primary={compactPath(notebook.path)}
               secondary={notebook.status}
-              slotProps={{
-                primary: {
-                  noWrap: true,
-                  sx: { fontFamily: 'var(--font-mono)', fontSize: '0.82rem', fontWeight: 700 }
-                },
-                secondary: { sx: { fontSize: '0.76rem' } }
-              }}
+              slotProps={NOTEBOOK_ITEM_TEXT_SLOT_PROPS}
             />
           </ListItemButton>
         )
@@ -210,6 +283,7 @@ export function LeftRail({
   onToggleCollapsed: () => void
 }): React.JSX.Element {
   useUiLanguage()
+  const expandedRailStyle = useMemo(() => ({ width }), [width])
   const tabs = [
     { value: 'chat' as const, label: analysisCopy.chat, Icon: ChatIcon },
     { value: 'notebooks' as const, label: analysisCopy.notebooks, Icon: NotebookIcon }
@@ -217,19 +291,7 @@ export function LeftRail({
 
   if (collapsed) {
     return (
-      <Box
-        sx={{
-          width: collapsedRailWidth,
-          flexShrink: 0,
-          borderRight: 1,
-          borderColor: 'divider',
-          pt: isMac ? `${leftRailMacChromeHeight + macContentTopGap}px` : 0.75,
-          display: 'flex',
-          alignItems: 'center',
-          flexDirection: 'column',
-          gap: 0.75
-        }}
-      >
+      <Box sx={LEFT_RAIL_COLLAPSED_SX}>
         {tabs.map(({ value, label, Icon }) => (
           <Tooltip key={value} title={label} placement="right">
             <IconButton
@@ -250,57 +312,15 @@ export function LeftRail({
   }
 
   return (
-    <Box
-      sx={{
-        width,
-        flexShrink: 0,
-        borderRight: 1,
-        borderColor: 'divider',
-        pt: isMac ? 0 : 0.75,
-        display: 'flex',
-        minHeight: 0,
-        flexDirection: 'column',
-        bgcolor: 'transparent'
-      }}
-    >
-      {isMac ? (
-        <Box
-          sx={{
-            height: leftRailMacChromeHeight,
-            flexShrink: 0,
-            px: 1,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            WebkitAppRegion: 'drag'
-          }}
-        />
-      ) : null}
-      <Box sx={{ px: 1, pb: 0.5 }}>
+    <Box style={expandedRailStyle} sx={LEFT_RAIL_EXPANDED_SX}>
+      {isMac ? <Box sx={LEFT_RAIL_MAC_DRAG_SX} /> : null}
+      <Box sx={LEFT_RAIL_TABS_WRAP_SX}>
         <Tabs
           value={panel}
           onChange={(_, value: LeftPanel) => onPanelChange(value)}
           variant="standard"
           centered
-          sx={{
-            minHeight: 30,
-            '& .MuiTabs-flexContainer': {
-              justifyContent: 'center',
-              gap: 5
-            },
-            '& .MuiTabs-indicator': {
-              height: 3,
-              borderRadius: 999
-            },
-            '& .MuiTab-root': {
-              width: leftRailTabWidth,
-              minWidth: leftRailTabWidth,
-              minHeight: 30,
-              px: 1,
-              py: 0.25,
-              fontSize: '0.74rem'
-            }
-          }}
+          sx={LEFT_RAIL_TABS_SX}
         >
           {tabs.map(({ value, label }) => (
             <Tab
@@ -316,7 +336,7 @@ export function LeftRail({
       </Box>
       {panel === 'chat' ? (
         chatPanel ? (
-          <Box sx={{ flex: 1, minHeight: 0, display: 'flex', overflow: 'hidden' }}>{chatPanel}</Box>
+          <Box sx={LEFT_RAIL_CHAT_CONTAINER_SX}>{chatPanel}</Box>
         ) : (
           <AnalysisChatPanel
             activeNotebookPath={activeNotebookPath ?? analysisCopy.noNotebookSelected}

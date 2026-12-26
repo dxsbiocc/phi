@@ -7,6 +7,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type Dispatch,
@@ -261,6 +262,8 @@ function useSidebarRecycleCollapse({
         recycleAnimRef.current = null
         budgetReleaseRef.current?.()
         budgetReleaseRef.current = null
+        shellEl.style.overflow = ''
+        shellEl.style.zIndex = ''
       }
     }
 
@@ -510,6 +513,11 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
   })
   const sidebarMotionDuration = isSidebarOpen ? MOTION_PANEL_OPEN_MS : MOTION_PANEL_CLOSE_MS
   const sidebarMotionEasing = isSidebarOpen ? MOTION_EASE_OUT : MOTION_EASE_EXIT
+  const shellStyle = useMemo(
+    () => ({ width: isSidebarOpen ? sidebarWidth : 0 }),
+    [isSidebarOpen, sidebarWidth]
+  )
+  const panelStyle = useMemo(() => ({ width: sidebarWidth }), [sidebarWidth])
   const handleNewProject = useCallback((): void => {
     setIsNewProjectDialogOpen(true)
   }, [setIsNewProjectDialogOpen])
@@ -798,7 +806,7 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
         data-phi-sidebar-translucent={translucentHome ? 'true' : undefined}
         aria-hidden={!isSidebarOpen || undefined}
         inert={!isSidebarOpen}
-        style={{ width: isSidebarOpen ? sidebarWidth : 0 }}
+        style={shellStyle}
         sx={{
           minWidth: 0,
           height: '100%',
@@ -817,35 +825,39 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
       >
         <Box
           ref={panelRef}
-          style={{ width: sidebarWidth }}
-          sx={(muiTheme) => ({
-            position: 'absolute',
-            left: 0,
-            top: 0,
-            height: '100%',
-            zIndex: 8,
-            overflow: 'hidden',
-            contain: 'layout style',
-            transformOrigin: 'center center',
-            visibility: retainedSidebarOpen ? 'visible' : 'hidden',
-            opacity: isSidebarOpen ? 1 : 0,
-            backgroundColor: workspaceSidebarRailBgColor(muiTheme, translucentHome),
-            backgroundImage: 'none',
-            backdropFilter: isSidebarOpen && translucentHome ? 'blur(24px) saturate(165%)' : 'none',
-            '& .app-sidebar-surface': { backgroundColor: 'transparent !important' },
-            transform: isSidebarOpen
-              ? 'translate3d(0, 0, 0) scale(1)'
-              : 'translate3d(-18px, 0, 0) scale(0.985)',
-            transition: isSidebarResizing
-              ? 'none'
-              : isSidebarOpen
-                ? `transform ${MOTION_PANEL_OPEN_MS}ms ${MOTION_EASE_OUT}, opacity 240ms ease, background-color 320ms ease`
-                : 'background-color 320ms ease',
-            '@media (prefers-reduced-motion: reduce)': {
-              transition: 'none',
-              transform: 'none'
+          style={panelStyle}
+          sx={(muiTheme) => {
+            const backdrop = isSidebarOpen && translucentHome ? 'blur(24px) saturate(165%)' : 'none'
+            return {
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              height: '100%',
+              zIndex: 8,
+              overflow: 'hidden',
+              contain: 'layout style',
+              transformOrigin: 'center center',
+              visibility: retainedSidebarOpen ? 'visible' : 'hidden',
+              opacity: isSidebarOpen ? 1 : 0,
+              backgroundColor: workspaceSidebarRailBgColor(muiTheme, translucentHome),
+              backgroundImage: 'none',
+              backdropFilter: backdrop,
+              WebkitBackdropFilter: backdrop,
+              '& .app-sidebar-surface': { backgroundColor: 'transparent !important' },
+              transform: isSidebarOpen
+                ? 'translate3d(0, 0, 0) scale(1)'
+                : 'translate3d(-18px, 0, 0) scale(0.985)',
+              transition: isSidebarResizing
+                ? 'none'
+                : isSidebarOpen
+                  ? `transform ${MOTION_PANEL_OPEN_MS}ms ${MOTION_EASE_OUT}, opacity 240ms ease, background-color 320ms ease`
+                  : 'background-color 320ms ease',
+              '@media (prefers-reduced-motion: reduce)': {
+                transition: 'none',
+                transform: 'none'
+              }
             }
-          })}
+          }}
         >
           <RetainedCatalogSidebars
             mode={workspaceSidebarMode}

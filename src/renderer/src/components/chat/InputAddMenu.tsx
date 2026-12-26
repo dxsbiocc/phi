@@ -45,6 +45,51 @@ const AddIcon = PhiIcons.action.add
 const InputFileIcon = PhiIcons.tool.read
 const ADD_MENU_ROW_SX = composerPopupRowSx({ gap: 0.5, minHeight: 34 })
 const EXTRA_RESOURCE_KINDS = ['wrapper', 'mcp', 'plugin'] as const
+const INPUT_ADD_GROUP_SX = { '& + &': { mt: 0.625 } } as const
+const INPUT_ADD_GROUP_TITLE_SX = {
+  color: 'text.secondary',
+  display: 'block',
+  fontSize: '0.75rem',
+  fontWeight: 700,
+  letterSpacing: '0.01em',
+  lineHeight: 1.35,
+  px: 1.25,
+  pt: 0.5,
+  pb: 0.375
+} as const
+const INPUT_ADD_GROUP_GRID_SX = {
+  display: 'grid',
+  gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+  gap: 0.375,
+  px: 0.25,
+  pb: 0.25
+} as const
+const INPUT_ADD_GROUP_LIST_SX = { px: 0.25, pb: 0.25 } as const
+const INPUT_ADD_EMPTY_SX = {
+  display: 'block',
+  px: 1,
+  py: 0.5,
+  fontSize: '0.78rem'
+} as const
+const INPUT_ADD_ROW_ICON_SX = { color: 'primary.main', minWidth: 28 } as const
+const INPUT_ADD_ROW_TEXT_SLOT_PROPS = {
+  primary: { noWrap: true, sx: { fontSize: '0.825rem', fontWeight: 600 } }
+} as const
+const INPUT_ADD_FILE_ICON_SX = { fontSize: 17 } as const
+const INPUT_ADD_AGENT_WRAPPER_SX = { minWidth: 0 } as const
+const INPUT_ADD_AGENT_STATUS_SX = { px: 1 } as const
+const INPUT_ADD_BUTTON_OPEN_SX = {
+  ...compactComposerIconButtonSx,
+  color: 'primary.main',
+  bgcolor: 'action.hover',
+  '&:hover': { bgcolor: 'action.hover' }
+} as const
+const INPUT_ADD_BUTTON_CLOSED_SX = {
+  ...compactComposerIconButtonSx,
+  color: 'text.secondary',
+  bgcolor: 'transparent',
+  '&:hover': { bgcolor: 'action.hover' }
+} as const
 
 function assignRef<T>(target: Ref<T> | undefined, value: T | null): void {
   if (!target) return
@@ -64,57 +109,19 @@ function InputAddGroup({
   grid?: boolean
   children: ReactNode
 }): React.JSX.Element {
-  useUiLanguage()
   return (
-    <Box sx={{ '& + &': { mt: 0.625 } }}>
-      <Typography
-        variant="caption"
-        sx={{
-          color: 'text.secondary',
-          display: 'block',
-          fontSize: '0.75rem',
-          fontWeight: 700,
-          letterSpacing: '0.01em',
-          lineHeight: 1.35,
-          px: 1.25,
-          pt: 0.5,
-          pb: 0.375
-        }}
-      >
+    <Box sx={INPUT_ADD_GROUP_SX}>
+      <Typography variant="caption" sx={INPUT_ADD_GROUP_TITLE_SX}>
         {title}
       </Typography>
-      <Box
-        sx={
-          grid
-            ? {
-                display: 'grid',
-                gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
-                gap: 0.375,
-                px: 0.25,
-                pb: 0.25
-              }
-            : { px: 0.25, pb: 0.25 }
-        }
-      >
-        {children}
-      </Box>
+      <Box sx={grid ? INPUT_ADD_GROUP_GRID_SX : INPUT_ADD_GROUP_LIST_SX}>{children}</Box>
     </Box>
   )
 }
 
 function InputAddEmptyState({ children }: { children: ReactNode }): React.JSX.Element {
-  useUiLanguage()
   return (
-    <Typography
-      variant="caption"
-      color="text.secondary"
-      sx={{
-        display: 'block',
-        px: 1,
-        py: 0.5,
-        fontSize: '0.78rem'
-      }}
-    >
+    <Typography variant="caption" color="text.secondary" sx={INPUT_ADD_EMPTY_SX}>
       {children}
     </Typography>
   )
@@ -142,13 +149,8 @@ const InputAddMenuRow = memo(function InputAddMenuRow({
       onClick={onClick}
       sx={ADD_MENU_ROW_SX}
     >
-      <ListItemIcon sx={{ color: 'primary.main', minWidth: 28 }}>{icon}</ListItemIcon>
-      <ListItemText
-        primary={primary}
-        slotProps={{
-          primary: { noWrap: true, sx: { fontSize: '0.825rem', fontWeight: 600 } }
-        }}
-      />
+      <ListItemIcon sx={INPUT_ADD_ROW_ICON_SX}>{icon}</ListItemIcon>
+      <ListItemText primary={primary} slotProps={INPUT_ADD_ROW_TEXT_SLOT_PROPS} />
     </ListItemButton>
   )
 })
@@ -251,7 +253,7 @@ export const InputAddPanel = memo(
       >
         <InputAddGroup title={chatCopy.add}>
           <InputAddMenuRow
-            icon={<InputFileIcon sx={{ fontSize: 17 }} />}
+            icon={<InputFileIcon sx={INPUT_ADD_FILE_ICON_SX} />}
             primary={chatCopy.filesAndFolders}
             disabled={!onPickFiles && !onTriggerFileMention}
             onClick={() => {
@@ -268,14 +270,14 @@ export const InputAddPanel = memo(
         <InputAddGroup title={chatCopy.agent} grid={promptAgents.length > 0}>
           {promptAgents.length > 0 ? (
             promptAgents.map((agent) => (
-              <Box key={agent.id} sx={{ minWidth: 0 }}>
+              <Box key={agent.id} sx={INPUT_ADD_AGENT_WRAPPER_SX}>
                 <InputAddMenuRow
                   icon={<ResourceIcon icon={agent.icon} kind="agent" size={20} fallbackSize={16} />}
                   primary={agent.name}
                   disabled={agent.available === false}
                   onClick={() => insertReference(formatPromptAgentReference(agent))}
                 />
-                <Box sx={{ px: 1 }}>
+                <Box sx={INPUT_ADD_AGENT_STATUS_SX}>
                   <PromptAgentStatus agent={agent} />
                 </Box>
                 <RemoteAgentTrustControl
@@ -372,12 +374,7 @@ export const InputAddControl = memo(function InputAddControl({
           aria-expanded={open}
           aria-haspopup="menu"
           onClick={onToggle}
-          sx={{
-            ...compactComposerIconButtonSx,
-            color: open ? 'primary.main' : 'text.secondary',
-            bgcolor: open ? 'action.hover' : 'transparent',
-            '&:hover': { bgcolor: 'action.hover' }
-          }}
+          sx={open ? INPUT_ADD_BUTTON_OPEN_SX : INPUT_ADD_BUTTON_CLOSED_SX}
         >
           <AddIcon size={COMPOSER_ICON_SIZE} />
         </IconButton>
