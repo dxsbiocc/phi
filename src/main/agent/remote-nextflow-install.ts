@@ -1,7 +1,10 @@
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote-hosts'
 import type { RemoteNextflowInstallResult } from '../../shared/remoteDoctorTypes'
 import { readHostRemoteEnvironmentPaths } from './remote-environment-store'
-import { installRemoteMicromambaForHost } from './remote-micromamba-settings'
+import {
+  installRemoteMicromambaForHost,
+  installRemoteMicromambaWithAutoConfirm
+} from './remote-micromamba-settings'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import { resolveRemoteRuntimeRoot } from './remote-runtime-root'
 import { resolveRemoteMicromambaBin, shellPathExpr } from './remote-tool-resolution'
@@ -122,10 +125,11 @@ async function ensureRemoteNextflowMicromamba(input: {
     `bash -lc ${shellQuote(`test -x ${shellPathExpr(input.micromambaPath)} || command -v ${shellPathExpr(input.micromambaPath)} >/dev/null 2>&1`)}`
   )
   if (probe.code === 0) return input.micromambaPath
-  const installed = await input.installMicromamba(
+  const installed = await installRemoteMicromambaWithAutoConfirm(
     input.hostProfileId,
     { runtimeRoot: input.runtimeRoot },
-    { agentDir: input.agentDir, connect: input.connect }
+    { agentDir: input.agentDir, connect: input.connect },
+    input.installMicromamba
   )
   if (
     (installed.status === 'installed' || installed.status === 'already-installed') &&

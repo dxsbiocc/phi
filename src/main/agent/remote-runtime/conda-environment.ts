@@ -1,5 +1,9 @@
 import { posix } from 'node:path'
 
+import {
+  installRemoteMicromambaForHost,
+  installRemoteMicromambaWithAutoConfirm
+} from '../remote-micromamba-settings'
 import { buildRemoteMicromambaHostCommand } from '../workspace-host/remote-micromamba-command'
 import type { CommandResult } from '../workspace-host/types'
 import {
@@ -26,11 +30,37 @@ export interface MaterializeRemoteCondaEnvironmentInput {
   signal: AbortSignal
   timeoutMs: number
   maxOutputBytes: number
+  agentDir?: string
+  installMicromamba?: typeof installRemoteMicromambaForHost
   ensureMicromamba?: () => Promise<string | undefined>
   onProgress: (percent: number, message: string) => void
   onPrefixTouched: () => void
   cleanupFailedPrefix: () => Promise<void>
   onCommandFailure: (result: CommandResult) => Promise<void>
+}
+
+async function ensureMicromambaForWorkspace(
+  workspace: RemoteRuntimeWorkspace,
+  input: MaterializeRemoteCondaEnvironmentInput
+): Promise<string | undefined> {
+  if (input.ensureMicromamba) return input.ensureMicromamba()
+  if (!workspace.hostProfileId) return undefined
+  const installed = await installRemoteMicromambaWithAutoConfirm(
+    workspace.hostProfileId,
+    {
+      runtimeRoot: workspace.runtimeRoot,
+      onProgress: (event) => input.onProgress(6, event.message)
+    },
+    input.agentDir ? { agentDir: input.agentDir } : {},
+    input.installMicromamba ?? installRemoteMicromambaForHost
+  )
+  if (
+    (installed.status === 'installed' || installed.status === 'already-installed') &&
+    installed.installPath
+  ) {
+    return installed.installPath
+  }
+  throw new Error(installed.message || `micromamba installation status: ${installed.status}`)
 }
 
 export async function materializeRemoteCondaEnvironment(
@@ -44,10 +74,10 @@ export async function materializeRemoteCondaEnvironment(
     !(await isFile(workspace, posix.relative(workspace.runtimeRoot, effectiveBinary)))
   ) {
     let installedPath: string | undefined
-    if (input.ensureMicromamba) {
+    if (input.ensureMicromamba || workspace.hostProfileId) {
       input.onProgress(5, 'Installing micromamba on the server...')
       try {
-        installedPath = await input.ensureMicromamba()
+        installedPath = await ensureMicromambaForWorkspace(workspace, input)
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         throw new Error(

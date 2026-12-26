@@ -11,7 +11,7 @@ import {
   type EnvBuildRpcResult
 } from '../content/env-build-tool'
 import { broadcastEnvSetupState } from '../envs/env-setup-events'
-import { installRemoteMicromambaForHost } from '../remote-micromamba-settings'
+import type { installRemoteMicromambaForHost } from '../remote-micromamba-settings'
 import { remoteMicromambaPath } from '../../../shared/remoteMicromambaTypes'
 import type { CommandResult } from '../workspace-host/types'
 import type {
@@ -861,49 +861,9 @@ export class RemoteEnvironmentService {
         signal,
         timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
         maxOutputBytes: this.options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES,
-        ...(workspace.hostProfileId
-          ? {
-              ensureMicromamba: async () => {
-                const install = this.options.installMicromamba ?? installRemoteMicromambaForHost
-                const deps = this.options.agentDir ? { agentDir: this.options.agentDir } : {}
-                const onProgress = (event: { message: string }): void => {
-                  publish('preparing', 6, event.message)
-                }
-                let installed = await install(
-                  workspace.hostProfileId!,
-                  {
-                    runtimeRoot: workspace.runtimeRoot,
-                    onProgress
-                  },
-                  deps
-                )
-                if (
-                  installed.status === 'needs-confirmation' &&
-                  installed.warningCodes.length > 0 &&
-                  !installed.warningCodes.includes('noexec')
-                ) {
-                  // The user already confirmed building the remote environment on this host;
-                  // auto-confirm non-noexec runtime-root warnings (e.g. NFS/quota notices).
-                  installed = await install(
-                    workspace.hostProfileId!,
-                    {
-                      runtimeRoot: workspace.runtimeRoot,
-                      confirmedWarnings: installed.warningCodes,
-                      onProgress
-                    },
-                    deps
-                  )
-                }
-                if (
-                  (installed.status === 'installed' ||
-                    installed.status === 'already-installed') &&
-                  installed.installPath
-                ) {
-                  return installed.installPath
-                }
-                throw new Error(installed.message || `micromamba installation status: ${installed.status}`)
-              }
-            }
+        ...(this.options.agentDir ? { agentDir: this.options.agentDir } : {}),
+        ...(this.options.installMicromamba
+          ? { installMicromamba: this.options.installMicromamba }
           : {}),
         onProgress: (percent, message) => publish('preparing', percent, message),
         onPrefixTouched: () => {

@@ -349,3 +349,29 @@ export async function installRemoteMicromambaForHost(
     await session.close().catch(() => undefined)
   }
 }
+
+/**
+ * Installs remote micromamba after the user has already approved a remote environment/tool build.
+ * Automatically confirms non-`noexec` runtime-root warnings (e.g. shared NFS notices) while
+ * keeping `noexec` mounts fail-closed.
+ */
+export async function installRemoteMicromambaWithAutoConfirm(
+  hostProfileId: string,
+  request: RemoteMicromambaSettingsRequest,
+  dependencies: RemoteMicromambaSettingsDependencies = {},
+  installer: typeof installRemoteMicromambaForHost = installRemoteMicromambaForHost
+): Promise<RemoteMicromambaResult> {
+  const initial = await installer(hostProfileId, request, dependencies)
+  if (
+    initial.status === 'needs-confirmation' &&
+    initial.warningCodes.length > 0 &&
+    !initial.warningCodes.includes('noexec')
+  ) {
+    return installer(
+      hostProfileId,
+      { ...request, confirmedWarnings: initial.warningCodes },
+      dependencies
+    )
+  }
+  return initial
+}

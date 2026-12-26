@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 
-import type { MissingToolPrompt, MissingToolRejectReason } from '../../shared/agentInteractionTypes'
+import type { MissingToolPrompt } from '../../shared/agentInteractionTypes'
 import { isBatchController, type RemoteContainerRuntime } from '../../shared/wrapperRemoteTypes'
 import type { ConfirmBuildRequest } from './content/environment-gate'
 import { formatDownloadBytes } from './content/environment-build-prompt'
@@ -11,8 +11,15 @@ import type { ResolveMissingRemoteJupyter } from './notebook/remote-kernelspec-a
 import type { Project } from './projects'
 import { remoteDoctor } from './remote-doctor'
 import { readHostRemoteEnvironmentPaths } from './remote-environment-store'
-import { installRemoteMicromambaForHost } from './remote-micromamba-settings'
+import {
+  installRemoteMicromambaForHost,
+  installRemoteMicromambaWithAutoConfirm
+} from './remote-micromamba-settings'
 import { installRemoteNextflow } from './remote-nextflow-install'
+import {
+  probeRemoteNextflowCompatibility,
+  validateRemoteToolChoice
+} from './remote-wrapper-tool-probe'
 import { resolveRemoteRuntimeRoot } from './remote-runtime-root'
 import { saveRemoteEnvironmentSetting } from './remote-runtime-root-settings'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
@@ -21,7 +28,6 @@ import { connectRemoteSshSession } from './wrappers/remote-ssh-session'
 import type { WrapperExecutionProfile } from './wrappers/composition/executor'
 import { hostNextflowRejection } from './wrappers/composition/nextflow-launch'
 import {
-  MIN_NEXTFLOW_VERSION,
   isNextflowVersionSupported,
   parseNextflowVersion
 } from './wrappers/composition/nextflow-version'
@@ -279,110 +285,6 @@ async function resolveSelectedLocalToolPath(
     if (selected.ok) break
   }
   return selected
-}
-
-async function hasSupportedRemoteJava(
-  nextflowPath: string,
-  cwd: string,
-  execution: ReturnType<typeof remoteSessionMissingToolExecution>,
-  signal?: AbortSignal
-): Promise<boolean> {
-  const java = await execution.run(
-    [
-      'sh',
-      '-c',
-      'nf_bin=$(command -v -- "$1" 2>/dev/null || printf "%s" "$1"); nf_dir=$(dirname "$nf_bin"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; "$nf_dir/java" -version; else java -version; fi',
-      'phi-remote-java-version',
-      nextflowPath
-    ],
-    {
-      cwd,
-      timeoutMs: 10_000,
-      maxOutputBytes: 16 * 1024,
-      ...(signal ? { signal } : {})
-    }
-  )
-  const output = `${java.stdout}\n${java.stderr}`
-  const major = /(?:openjdk|java) version\s+"?(?:1\.)?(\d+)/i.exec(output)?.[1]
-  return java.code === 0 && Boolean(major) && Number(major) >= 17
-}
-
-async function validateRemoteToolChoice(
-  tool: 'nextflow' | 'micromamba' | 'docker' | 'singularity',
-  enteredPath: string,
-  cwd: string,
-  execution: ReturnType<typeof remoteSessionMissingToolExecution>,
-  signal?: AbortSignal
-): Promise<{ ok: true; path: string } | { ok: false; error: MissingToolRejectReason }> {
-  let selected: Awaited<ReturnType<typeof resolveMissingToolPath>> | undefined
-  for (const name of toolNames(tool)) {
-    signal?.throwIfAborted()
-    selected = await resolveMissingToolPath({
-      enteredPath,
-      tool: name,
-      cwd,
-      execution,
-      timeoutMs: 10_000
-    })
-    if (selected.ok) break
-  }
-  if (!selected?.ok) return { ok: false, error: selected?.reason ?? 'host-check-failed' }
-  const nextflowVersion = [
-    'sh',
-    '-c',
-    'nf_dir=$(dirname "$1"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; fi; PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
-    'phi-nextflow-version',
-    selected.path
-  ] as const
-  const version = await execution.run(
-    tool === 'nextflow' ? nextflowVersion : ([selected.path, '--version'] as const),
-    { cwd, timeoutMs: 15_000, maxOutputBytes: 16 * 1024, ...(signal ? { signal } : {}) }
-  )
-  if (version.code !== 0 || version.terminationReason) return { ok: false, error: 'no-version' }
-  if (tool === 'nextflow') {
-    const parsedVersion = parseNextflowVersion(`${version.stdout}\n${version.stderr}`)
-    if (!parsedVersion || !isNextflowVersionSupported(parsedVersion)) {
-      return { ok: false, error: 'no-version' }
-    }
-    const javaOk = await hasSupportedRemoteJava(selected.path, cwd, execution, signal)
-    if (!javaOk) return { ok: false, error: 'java-too-old' }
-  }
-  return { ok: true, path: selected.path }
-}
-
-async function probeRemoteNextflowCompatibility(
-  nextflowCommand: string,
-  cwd: string,
-  execution: ReturnType<typeof remoteSessionMissingToolExecution>,
-  signal?: AbortSignal
-): Promise<{ checkId: 'nextflow' | 'java'; message: string } | undefined> {
-  const version = await execution.run(
-    [
-      'sh',
-      '-c',
-      'nf_bin=$(command -v -- "$1" 2>/dev/null || printf "%s" "$1"); nf_dir=$(dirname "$nf_bin"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME; fi; PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$nf_bin" -version',
-      'phi-remote-nextflow-compat',
-      nextflowCommand
-    ],
-    { cwd, timeoutMs: 15_000, maxOutputBytes: 16 * 1024, ...(signal ? { signal } : {}) }
-  )
-  const parsedVersion = parseNextflowVersion(`${version.stdout}\n${version.stderr}`)
-  if (version.code === 0 && parsedVersion && !isNextflowVersionSupported(parsedVersion)) {
-    return {
-      checkId: 'nextflow',
-      message: `Nextflow ${parsedVersion} at ${nextflowCommand} is older than required ${MIN_NEXTFLOW_VERSION}`
-    }
-  }
-  if (version.code === 0 && parsedVersion) {
-    const javaOk = await hasSupportedRemoteJava(nextflowCommand, cwd, execution, signal)
-    if (!javaOk) {
-      return {
-        checkId: 'java',
-        message: `Java for Nextflow (${nextflowCommand}) is missing or older than Java 17`
-      }
-    }
-  }
-  return undefined
 }
 
 // This is a dependency-closing composition module; behavior lives in the tested discovery,
@@ -967,13 +869,14 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
             const targetRuntimeRoot = customLocation?.trim() || recommendedRuntimeRoot
             const installMamba = deps.installRemoteMicromamba ?? installRemoteMicromambaForHost
             const installed = await withAbortableRemoteConnect(baseConnect, signal, (connect) =>
-              installMamba(
+              installRemoteMicromambaWithAutoConfirm(
                 hostProfileId,
                 {
                   runtimeRoot: targetRuntimeRoot,
                   ...(signal ? { signal } : {})
                 },
-                { agentDir: deps.agentDir, connect }
+                { agentDir: deps.agentDir, connect },
+                installMamba
               )
             )
             signal?.throwIfAborted()

@@ -3,7 +3,6 @@ import { useUiLanguage } from '../../lib/i18n'
 import {
   memo,
   useCallback,
-  useEffect,
   useMemo,
   useRef,
   useState,
@@ -50,17 +49,9 @@ import {
 } from '../../lib/sessionSidebarShared'
 import { useSessionBackgroundActivity } from '../../features/jobs/hooks/useBackgroundJobsData'
 import { withSessionBackgroundActivity } from '../../features/jobs/lib/sessionBackgroundActivity'
-import { registerProjectSessions } from '../../lib/projectSessionRefresh'
 import { recordProjectRowRender } from '../../lib/rendererPerfDiagnostics'
-import { EMPTY_DELETING_SESSIONS, useSessionStore } from '../../stores/sessionStore'
 import type { Project, SessionRuntimeState, SessionSummary } from '../../types'
-import {
-  loadProjectSessionsCached,
-  shouldPrefetchProjectSessions,
-  subscribeProjectSessionEviction
-} from './projectSessionLoading'
-
-const EMPTY_PROJECT_SESSIONS: readonly SessionSummary[] = []
+import { EMPTY_PROJECT_SESSIONS, useProjectRowSessions } from './useProjectRowSessions'
 import { ProjectHoverCard } from './ProjectHoverCard'
 import { projectRowMetaLabel } from './projectHoverDetails'
 import { SessionRow } from './SessionRow'
@@ -534,85 +525,25 @@ function ProjectRowImpl({
   recordProjectRowRender()
   useUiLanguage()
   const fallbackBoundsRef = useRef<HTMLDivElement | null>(null)
-  const storeRefreshKey = useSessionStore(
-    (state) =>
-      state.projectSessionRefreshKey + (state.projectSessionRefreshVersions[project.id] ?? 0)
-  )
-  const effectiveRefreshKey = refreshKey + storeRefreshKey
-  const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
-  const knownSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
-  const deletingSessionsByPath = useSessionStore((state) => {
-    if (state.deletingSessionsByPath.size === 0) return EMPTY_DELETING_SESSIONS
-    for (let i = 0; i < knownSessions.length; i += 1) {
-      if (state.deletingSessionsByPath.has(knownSessions[i].path)) {
-        return state.deletingSessionsByPath
-      }
-    }
-    return EMPTY_DELETING_SESSIONS
+  const {
+    effectiveRefreshKey,
+    sessionsReady,
+    loadFailed,
+    rawProjectSessions,
+    deletingSessionsByPath,
+    projectSessionCount,
+    handleRetryLoad
+  } = useProjectRowSessions({
+    project,
+    expanded,
+    refreshKey,
+    searchSessions,
+    onFetchSessions
   })
-  // A failed read is not an empty project; keep it distinct so it can be retried.
-  const [loadFailed, setLoadFailed] = useState(false)
-  const [retryNonce, setRetryNonce] = useState(0)
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [hoverDetailsOpen, setHoverDetailsOpen] = useState(false)
   const isRemote = project.location?.kind === 'ssh'
   const rowMetaLabel = projectRowMetaLabel(project)
-  const sessionsReady = searchSessions !== undefined || sessions !== null
-  const rawProjectSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
-  const projectSessionCount = useMemo(() => {
-    if (deletingSessionsByPath.size === 0) return rawProjectSessions.length
-    let count = 0
-    for (let i = 0; i < rawProjectSessions.length; i += 1) {
-      if (deletingSessionsByPath.get(rawProjectSessions[i].path) !== 'local') count += 1
-    }
-    return count
-  }, [deletingSessionsByPath, rawProjectSessions])
-  const handleRetryLoad = useCallback((): void => {
-    setRetryNonce((value) => value + 1)
-  }, [])
-
-  useEffect(() => {
-    if (!shouldPrefetchProjectSessions(expanded, searchSessions !== undefined)) return
-    let cancelled = false
-    void loadProjectSessionsCached(project.id, effectiveRefreshKey, () =>
-      onFetchSessions(project.workingDirectory, project.id)
-    ).then(
-      (nextSessions) => {
-        if (cancelled) return
-        registerProjectSessions(project.id, nextSessions)
-        setLoadFailed(false)
-        setSessions(nextSessions)
-      },
-      () => {
-        if (cancelled) return
-        setLoadFailed(true)
-        setSessions([])
-      }
-    )
-    return () => {
-      cancelled = true
-    }
-  }, [
-    effectiveRefreshKey,
-    expanded,
-    onFetchSessions,
-    project.id,
-    project.workingDirectory,
-    retryNonce,
-    searchSessions
-  ])
-
-  useEffect(
-    () =>
-      subscribeProjectSessionEviction(project.id, (removedPath) => {
-        setSessions((previous) => {
-          if (!previous) return previous
-          const next = previous.filter((session) => session.path !== removedPath)
-          return next.length === previous.length ? previous : next
-        })
-      }),
-    [project.id]
-  )
 
   const handleToggle = async (): Promise<void> => {
     onToggleExpanded()
