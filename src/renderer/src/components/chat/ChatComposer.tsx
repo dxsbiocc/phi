@@ -513,7 +513,10 @@ export function ChatComposer({
     baseLevel: ThinkingLevel
     modelKey: string
   } | null>(null)
-  const effectiveModel = selectedModel ?? pickDefaultModelOption(models)
+  const effectiveModel = useMemo(
+    () => selectedModel ?? pickDefaultModelOption(models),
+    [models, selectedModel]
+  )
   const modelKey = effectiveModel ? `${effectiveModel.providerId}/${effectiveModel.modelId}` : ''
   const visualThinkingLevel =
     previewThinkingLevel?.baseLevel === thinkingLevel && previewThinkingLevel.modelKey === modelKey

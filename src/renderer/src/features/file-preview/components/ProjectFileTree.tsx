@@ -4,6 +4,7 @@ import { Box, InputAdornment, TextField } from '@mui/material'
 import {
   memo,
   useCallback,
+  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -169,6 +170,7 @@ export const ProjectFileTree = memo(function ProjectFileTree({
   useUiLanguage()
   const treeStateKey = stateKey ?? `${variant}:${rootPath}`
   const [query, setQuery] = useState(() => rememberedTreeStates.get(treeStateKey)?.query ?? '')
+  const deferredQuery = useDeferredValue(query)
   const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
     () => new Set(rememberedTreeStates.get(treeStateKey)?.expandedPaths ?? [rootPath])
   )
@@ -206,7 +208,7 @@ export const ProjectFileTree = memo(function ProjectFileTree({
     }
     return seeded
   })
-  const normalizedQuery = query.trim().toLowerCase()
+  const normalizedQuery = deferredQuery.trim().toLowerCase()
   const directoryVersions = useRef(new Map<string, number>())
   const treeScope = `${treeStateKey}\0${rootPath}`
   const currentTreeScope = useRef(treeScope)

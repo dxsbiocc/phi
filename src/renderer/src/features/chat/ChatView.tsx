@@ -643,6 +643,10 @@ const ChatComposerSection = memo(function ChatComposerSection({
         : ''
   )
   const inputRef = useRef<ComposerTextEditorHandle | null>(null)
+  const latestInputRef = useRef(input)
+  useLayoutEffect(() => {
+    latestInputRef.current = input
+  }, [input])
   const promptHistory = useMemo(() => memoizedPromptHistory(messages), [messages])
   const promptHistoryKey = useMemo(() => promptHistory.join('\u0000'), [promptHistory])
   const promptHistoryCursorRef = useRef<number | null>(null)
@@ -652,8 +656,10 @@ const ChatComposerSection = memo(function ChatComposerSection({
     () => (!isGenerating ? suggestedNextActionPlaceholderFromMessages(messages) : null),
     [isGenerating, messages]
   )
+  const hasTrimmedInput = input.trim().length > 0
+  const hasAnyComposerDraft = input.length > 0 || images.length > 0
   const showComposerNotifications =
-    !isGenerating && canSend && !input.trim() && images.length === 0 && !inputDisabled
+    !isGenerating && canSend && !hasTrimmedInput && images.length === 0 && !inputDisabled
   const composerFocusRafRef = useRef<number | null>(null)
   const scheduleComposerFocus = useCallback((cursor: number): void => {
     if (composerFocusRafRef.current !== null) {
@@ -717,8 +723,9 @@ const ChatComposerSection = memo(function ChatComposerSection({
   const navigatePromptHistory = useCallback(
     (direction: PromptHistoryDirection): boolean => {
       syncPromptHistoryKey()
+      const currentInput = latestInputRef.current
       const currentCursor = promptHistoryCursorRef.current
-      if (!canNavigatePromptHistory(input, currentCursor, direction)) return false
+      if (!canNavigatePromptHistory(currentInput, currentCursor, direction)) return false
       // The keyboard history is a whole-conversation feature (up to 100 prompts),
       // not just the visible page. Restore before starting recall, keeping the
       // unedited composer draft intact while the authority read is pending.
@@ -735,7 +742,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
 
       const nextCursor = nextPromptHistoryCursor(promptHistory.length, currentCursor, direction)
       if (currentCursor === null) {
-        promptHistoryDraftRef.current = input
+        promptHistoryDraftRef.current = currentInput
       }
 
       promptHistoryCursorRef.current = nextCursor
@@ -747,14 +754,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
 
       return true
     },
-    [
-      historyPaging,
-      input,
-      onInputChange,
-      promptHistory,
-      scheduleComposerFocus,
-      syncPromptHistoryKey
-    ]
+    [historyPaging, onInputChange, promptHistory, scheduleComposerFocus, syncPromptHistoryKey]
   )
   const editQueuedPrompt = useCallback(
     (content: string): void => {
@@ -772,6 +772,143 @@ const ChatComposerSection = memo(function ChatComposerSection({
       scheduleComposerFocus
     ]
   )
+  const handleEditQueuedPromptItem = useCallback(
+    (id: string): void => {
+      if (!onEditQueuedPrompt) return
+      const content = onEditQueuedPrompt(id)
+      if (content !== undefined) editQueuedPrompt(content)
+    },
+    [editQueuedPrompt, onEditQueuedPrompt]
+  )
+  const queuedRunNotice = useMemo(
+    () => (isQueued ? { runId: currentRunId, position: queuePosition, maxConcurrentRuns } : null),
+    [currentRunId, isQueued, maxConcurrentRuns, queuePosition]
+  )
+  const composerHeader = useMemo(
+    () =>
+      queuedPrompts.length > 0 ? (
+        <PromptQueuePanel
+          items={queuedPrompts}
+          paused={queuedPromptsPaused}
+          compact={compactComposerControls}
+          editDisabled={hasAnyComposerDraft}
+          sendNowDisabled={sendQueuedPromptDisabled || contextCompacting || inputDisabled}
+          onDraggingChange={onQueueDraggingChange}
+          onReorder={onReorderQueuedPrompt}
+          onSendNow={onSendQueuedPrompt}
+          onEdit={onEditQueuedPrompt ? handleEditQueuedPromptItem : undefined}
+          onRemove={onRemoveQueuedPrompt}
+          onClear={onClearQueuedPrompts}
+        />
+      ) : undefined,
+    [
+      compactComposerControls,
+      contextCompacting,
+      handleEditQueuedPromptItem,
+      hasAnyComposerDraft,
+      inputDisabled,
+      onClearQueuedPrompts,
+      onEditQueuedPrompt,
+      onQueueDraggingChange,
+      onRemoveQueuedPrompt,
+      onReorderQueuedPrompt,
+      onSendQueuedPrompt,
+      queuedPrompts,
+      queuedPromptsPaused,
+      sendQueuedPromptDisabled
+    ]
+  )
+  const composerAccessory = useMemo(
+    () =>
+      contextUsageTarget ? (
+        <ContextUsageIndicator
+          usage={contextUsage.usage}
+          loading={contextUsage.loading}
+          compacting={contextCompacting}
+          compactDisabled={compactDisabled}
+          onCompact={onCompactContext}
+        />
+      ) : null,
+    [
+      compactDisabled,
+      contextCompacting,
+      contextUsage.loading,
+      contextUsage.usage,
+      contextUsageTarget,
+      onCompactContext
+    ]
+  )
+  const hasImages = images.length > 0
+  const handleComposerKeyDown = useCallback(
+    (
+      event: Parameters<NonNullable<React.ComponentProps<typeof ChatComposer>['onKeyDown']>>[0],
+      editor: ComposerTextEditorHandle
+    ): boolean => {
+      const currentInput = latestInputRef.current
+      const acceptedSuggestion = suggestedNextActionToAccept(
+        {
+          key: event.key,
+          shiftKey: event.shiftKey,
+          altKey: event.altKey,
+          metaKey: event.metaKey,
+          ctrlKey: event.ctrlKey,
+          isComposing: event.isComposing
+        },
+        currentInput,
+        suggestedNextAction
+      )
+      if (acceptedSuggestion) {
+        event.preventDefault()
+        onInputChange(acceptedSuggestion)
+        scheduleComposerFocus(acceptedSuggestion.length)
+        return true
+      }
+
+      const historyDirection =
+        event.key === 'ArrowUp' ? 'previous' : event.key === 'ArrowDown' ? 'next' : null
+      if (
+        historyDirection &&
+        !event.shiftKey &&
+        !event.altKey &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.isComposing
+      ) {
+        const inputElement = editor
+        if (
+          inputElement &&
+          isTextInputAtHistoryBoundary(inputElement, historyDirection) &&
+          navigatePromptHistory(historyDirection)
+        ) {
+          event.preventDefault()
+          return true
+        }
+      }
+
+      if (
+        event.key === 'Enter' &&
+        !event.shiftKey &&
+        !event.isComposing &&
+        (canSend || canQueue) &&
+        (currentInput.trim() || hasImages)
+      ) {
+        event.preventDefault()
+        const form = (event.target as HTMLElement).closest('form')
+        form?.requestSubmit()
+        return true
+      }
+      return false
+    },
+    [
+      canQueue,
+      canSend,
+      hasImages,
+      navigatePromptHistory,
+      onInputChange,
+      scheduleComposerFocus,
+      suggestedNextAction
+    ]
+  )
 
   return (
     <>
@@ -780,39 +917,14 @@ const ChatComposerSection = memo(function ChatComposerSection({
         sessionScopeKey={sessionId ?? scrollResetKey ?? ''}
         contextUsage={contextUsage.usage}
         contextCompacting={contextCompacting}
-        queuedRun={
-          isQueued ? { runId: currentRunId, position: queuePosition, maxConcurrentRuns } : null
-        }
+        queuedRun={queuedRunNotice}
         enabled={showComposerNotifications}
         onPrefillPrompt={prefillComposerPrompt}
         onCompactContext={onCompactContext}
         onOpenSettings={onGoSettings}
       />
       <ChatComposer
-        header={
-          queuedPrompts.length > 0 ? (
-            <PromptQueuePanel
-              items={queuedPrompts}
-              paused={queuedPromptsPaused}
-              compact={compactComposerControls}
-              editDisabled={input.length > 0 || images.length > 0}
-              sendNowDisabled={sendQueuedPromptDisabled || contextCompacting || inputDisabled}
-              onDraggingChange={onQueueDraggingChange}
-              onReorder={onReorderQueuedPrompt}
-              onSendNow={onSendQueuedPrompt}
-              onEdit={
-                onEditQueuedPrompt
-                  ? (id) => {
-                      const content = onEditQueuedPrompt(id)
-                      if (content !== undefined) editQueuedPrompt(content)
-                    }
-                  : undefined
-              }
-              onRemove={onRemoveQueuedPrompt}
-              onClear={onClearQueuedPrompts}
-            />
-          ) : undefined
-        }
+        header={composerHeader}
         inputRef={inputRef}
         editorKey={scrollResetKey}
         value={input}
@@ -827,7 +939,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
         editorDisabled={inputDisabled}
         compact={compactComposerControls}
         fileDropTarget
-        sendDisabled={!canSend || (!input.trim() && images.length === 0)}
+        sendDisabled={!canSend || (!hasTrimmedInput && images.length === 0)}
         showStop={showStopControl ?? (isGenerating || contextCompacting)}
         onStop={onStopGeneration}
         permissionMode={permissionMode}
@@ -843,61 +955,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
         thinkingLevel={thinkingLevel}
         onSelectThinkingLevel={onSelectThinkingLevel}
         onChange={handleComposerInputChange}
-        onKeyDown={(event, editor) => {
-          const acceptedSuggestion = suggestedNextActionToAccept(
-            {
-              key: event.key,
-              shiftKey: event.shiftKey,
-              altKey: event.altKey,
-              metaKey: event.metaKey,
-              ctrlKey: event.ctrlKey,
-              isComposing: event.isComposing
-            },
-            input,
-            suggestedNextAction
-          )
-          if (acceptedSuggestion) {
-            event.preventDefault()
-            onInputChange(acceptedSuggestion)
-            scheduleComposerFocus(acceptedSuggestion.length)
-            return true
-          }
-
-          const historyDirection =
-            event.key === 'ArrowUp' ? 'previous' : event.key === 'ArrowDown' ? 'next' : null
-          if (
-            historyDirection &&
-            !event.shiftKey &&
-            !event.altKey &&
-            !event.metaKey &&
-            !event.ctrlKey &&
-            !event.isComposing
-          ) {
-            const inputElement = editor
-            if (
-              inputElement &&
-              isTextInputAtHistoryBoundary(inputElement, historyDirection) &&
-              navigatePromptHistory(historyDirection)
-            ) {
-              event.preventDefault()
-              return true
-            }
-          }
-
-          if (
-            event.key === 'Enter' &&
-            !event.shiftKey &&
-            !event.isComposing &&
-            (canSend || canQueue) &&
-            (input.trim() || images.length > 0)
-          ) {
-            event.preventDefault()
-            const form = (event.target as HTMLElement).closest('form')
-            form?.requestSubmit()
-            return true
-          }
-          return false
-        }}
+        onKeyDown={handleComposerKeyDown}
         onOpenWebUrl={onOpenWebUrl}
         skills={skills}
         promptAgents={promptAgents}
@@ -908,17 +966,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
         onListInputDirectory={onListInputDirectory}
         onRefreshPromptAgents={onRefreshPromptAgents}
         onOpenAddMenu={onOpenInputAddMenu}
-        accessory={
-          contextUsageTarget ? (
-            <ContextUsageIndicator
-              usage={contextUsage.usage}
-              loading={contextUsage.loading}
-              compacting={contextCompacting}
-              compactDisabled={compactDisabled}
-              onCompact={onCompactContext}
-            />
-          ) : null
-        }
+        accessory={composerAccessory}
         sendLabel={chatCopy.sendMessage}
         stopLabel={chatCopy.stopGenerating}
         stopTitle={chatCopy.runningClickToStopGenerating}

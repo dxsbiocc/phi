@@ -20,6 +20,7 @@ import { CSS } from '@dnd-kit/utilities'
 import { Box, Button, IconButton, Stack, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -344,7 +345,7 @@ function SortableQueuedPromptRow({
   )
 }
 
-export function PromptQueuePanel({
+export const PromptQueuePanel = memo(function PromptQueuePanel({
   items,
   paused = false,
   compact = false,
@@ -587,4 +588,4 @@ export function PromptQueuePanel({
       </DndContext>
     </Box>
   )
-}
+})

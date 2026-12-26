@@ -2,7 +2,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel, resourceSourceLabel } from '../../../lib/resourceUi'
 import { localizeWrapperMessage, wrapperCopy } from '../lib/wrapperCopy'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, CircularProgress, Dialog, Tooltip, Typography } from '@mui/material'
 import type {
   InstalledPackageView,
@@ -82,6 +82,7 @@ export function WrapperCatalogDialog({
   const language = useUiLanguage()
   const websiteCatalogApi = typeof window === 'undefined' ? {} : window.api
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [groupId, setGroupId] = useState('all')
   const [page, setPage] = useState(0)
   const [rowsPerPage, setRowsPerPage] = useState(CATALOG_DEFAULT_PAGE_SIZE)
@@ -277,10 +278,10 @@ export function WrapperCatalogDialog({
     () =>
       filterWrapperCatalogChoices(
         choices,
-        query,
+        deferredQuery,
         catalogMode === 'fallback' ? 'all' : selectedGroupId
       ),
-    [catalogMode, choices, query, selectedGroupId]
+    [catalogMode, choices, deferredQuery, selectedGroupId]
   )
   const result = getCatalogPage(filtered, groupId === selectedGroupId ? page : 0, rowsPerPage)
   if (!loading && page !== result.page) setPage(result.page)

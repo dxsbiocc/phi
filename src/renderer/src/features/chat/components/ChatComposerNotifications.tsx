@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
 import { PhiIcons } from '../../../icons'
@@ -235,7 +235,7 @@ function buildQueuedRunItem(args: {
   }
 }
 
-export function ChatComposerNotifications({
+export const ChatComposerNotifications = memo(function ChatComposerNotifications({
   messages,
   sessionScopeKey,
   contextUsage = null,
@@ -310,4 +310,4 @@ export function ChatComposerNotifications({
 
   if (items.length === 0) return null
   return <ComposerNotificationStack items={items} />
-}
+})

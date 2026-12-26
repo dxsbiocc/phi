@@ -160,9 +160,17 @@ function hideAxis(ctrl: AxisController, immediateRelease = false): void {
   }, 220)
 }
 
+function isAxisTargetLive(target: HTMLElement | null): target is HTMLElement {
+  return Boolean(target && target.isConnected && target.clientWidth > 0 && target.clientHeight > 0)
+}
+
 function scheduleHide(ctrl: AxisController): void {
   window.clearTimeout(ctrl.hideTimer)
   ctrl.hideTimer = window.setTimeout(() => {
+    if (!isAxisTargetLive(ctrl.target)) {
+      hideAxis(ctrl, true)
+      return
+    }
     if (!ctrl.hovering && !ctrl.dragging) hideAxis(ctrl)
   }, HIDE_DELAY_MS)
 }
@@ -393,13 +401,49 @@ export function initGlobalOverlayScrollbars(): () => void {
     hideAxis(horizontal)
   }
 
+  let validateRafId = 0
+  const scheduleTargetValidation = (): void => {
+    if (!vertical.target && !horizontal.target) return
+    if (validateRafId !== 0) return
+    validateRafId = window.requestAnimationFrame(() => {
+      validateRafId = 0
+      if (vertical.target && !isAxisTargetLive(vertical.target)) {
+        hideAxis(vertical, true)
+      }
+      if (horizontal.target && !isAxisTargetLive(horizontal.target)) {
+        hideAxis(horizontal, true)
+      }
+    })
+  }
+
+  const onPointerDown = (event: PointerEvent): void => {
+    const node = event.target instanceof Node ? event.target : null
+    if (node && (vertical.el.contains(node) || horizontal.el.contains(node))) return
+    if (
+      (vertical.target && (!node || !vertical.target.contains(node))) ||
+      (horizontal.target && (!node || !horizontal.target.contains(node)))
+    ) {
+      scheduleTargetValidation()
+    }
+  }
+
+  const onKeyDown = (event: KeyboardEvent): void => {
+    if (event.key === 'Escape') scheduleTargetValidation()
+  }
+
   window.addEventListener('scroll', onScroll, { capture: true, passive: true })
   window.addEventListener('resize', onResize, { passive: true })
+  window.addEventListener('pointerdown', onPointerDown, { capture: true, passive: true })
+  window.addEventListener('keydown', onKeyDown, { capture: true, passive: true })
 
   return () => {
     if (scrollRafId !== 0) {
       window.cancelAnimationFrame(scrollRafId)
       scrollRafId = 0
+    }
+    if (validateRafId !== 0) {
+      window.cancelAnimationFrame(validateRafId)
+      validateRafId = 0
     }
     if (vertical.dragRafId !== 0) {
       window.cancelAnimationFrame(vertical.dragRafId)
@@ -412,6 +456,8 @@ export function initGlobalOverlayScrollbars(): () => void {
     pendingScrollTarget = null
     window.removeEventListener('scroll', onScroll, { capture: true })
     window.removeEventListener('resize', onResize)
+    window.removeEventListener('pointerdown', onPointerDown, { capture: true })
+    window.removeEventListener('keydown', onKeyDown, { capture: true })
     hideAxis(vertical, true)
     hideAxis(horizontal, true)
     vertical.el.remove()

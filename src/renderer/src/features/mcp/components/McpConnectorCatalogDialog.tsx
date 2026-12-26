@@ -3,7 +3,7 @@ import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi } from '../../../lib/resourceUi'
 import { resourceCategoryLabel } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Dialog, Typography } from '@mui/material'
 import {
   mcpConnectorCategories,
@@ -93,6 +93,7 @@ export function McpConnectorCatalogDialog({
   const [group, setGroup] = useState<CatalogGroup>('生产力')
   const [selectedId, setSelectedId] = useState('')
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [signInFilter, setSignInFilter] = useState<ConnectorSignInFilter>('all')
   const [installFilter, setInstallFilter] = useState<ConnectorInstallFilter>('all')
   const [sort, setSort] = useState<ConnectorSort>('default')
@@ -242,20 +243,20 @@ export function McpConnectorCatalogDialog({
   const apiKeyDialogConnector =
     connectors.find((connector) => connector.id === apiKeyDialogId && connector.apiKey) ?? null
   const selectedAuthStatus = authStatusById[selectedId] ?? 'checking'
-  const normalizedQuery = query.trim().toLowerCase()
+  const normalizedQuery = deferredQuery.trim().toLowerCase()
   const filteredFeatured = useMemo(() => {
     void uiLanguage // Invalidate localized presentation.
     return group === CUSTOM_CONNECTOR_GROUP
       ? []
       : filterFeaturedConnectors(connectors, {
           category: group,
-          query,
+          query: deferredQuery,
           signIn: signInFilter,
           install: installFilter,
           sort,
           isInstalled: (connector) => connector.added || Boolean(matchingServer(connector, servers))
         })
-  }, [connectors, group, installFilter, query, servers, signInFilter, sort, uiLanguage])
+  }, [connectors, deferredQuery, group, installFilter, servers, signInFilter, sort, uiLanguage])
   const showCardSkeleton = useDelayedLoading(catalogLoading && filteredFeatured.length === 0)
 
   async function refreshCatalog(): Promise<void> {

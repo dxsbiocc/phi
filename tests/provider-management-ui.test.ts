@@ -158,11 +158,17 @@ test('provider and model switches send only reversible availability changes, lea
       onChange: (change) => changes.push(change)
     })
   )
-  const row = elements(list).find(
-    (node) => typeof node.type === 'function' && node.type.name === 'ModelRow'
-  )
+  const unwrapComponent = (type: unknown): ((props: unknown) => ReactElement) | null => {
+    const inner =
+      typeof type === 'object' && type !== null && 'type' in type
+        ? (type as { type: unknown }).type
+        : type
+    return typeof inner === 'function' ? (inner as (props: unknown) => ReactElement) : null
+  }
+  const row = elements(list).find((node) => unwrapComponent(node.type)?.name === 'ModelRow')
   assert.ok(row)
-  const rowTree = componentTree(() => (row.type as (props: unknown) => ReactElement)(row.props))
+  const RowComponent = unwrapComponent(row.type)!
+  const rowTree = componentTree(() => RowComponent(row.props))
   const modelToggle = elements(rowTree).find((node) => node.type === Switch)
   assert.ok(modelToggle)
   ;(modelToggle.props.onChange as (event: unknown, checked: boolean) => void)({}, false)

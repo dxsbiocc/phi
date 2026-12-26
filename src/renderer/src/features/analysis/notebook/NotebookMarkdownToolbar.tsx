@@ -41,7 +41,7 @@ export function NotebookMarkdownToolbar({
       anchorEl={anchor ? { getBoundingClientRect: () => anchor } : null}
       placement="top"
       modifiers={[{ name: 'offset', options: { offset: [0, 8] } }]}
-      sx={{ zIndex: (muiTheme) => muiTheme.zIndex.modal + 1 }}
+      sx={{ zIndex: (muiTheme) => muiTheme.zIndex.modal - 10 }}
     >
       <Paper
         data-phi-notebook-markdown-toolbar="true"

@@ -1,6 +1,15 @@
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  memo,
+  useContext,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react'
 import { createPortal } from 'react-dom'
 import {
   Alert,
@@ -38,7 +47,7 @@ const ChevronUp = PhiIcons.action.collapse
 const ChevronDown = PhiIcons.action.expand
 const Close = PhiIcons.action.close
 
-export function TextFilePreview({
+export const TextFilePreview = memo(function TextFilePreview({
   file,
   fileActions,
   renderPreview,
@@ -67,10 +76,15 @@ export function TextFilePreview({
   const draft = useTextFileDrafts((state) => state.drafts[file.path])
   const persistenceError = useTextFileDrafts((state) => state.persistenceError)
   const content = draft?.content ?? file.content
-  const searchContent = useMemo(() => content.replace(/\r\n?/g, '\n'), [content])
+  const deferredQuery = useDeferredValue(query)
+  const hasSearchQuery = deferredQuery.length > 0
+  const searchContent = useMemo(
+    () => (hasSearchQuery ? content.replace(/\r\n?/g, '\n') : ''),
+    [content, hasSearchQuery]
+  )
   const search = useMemo(
-    () => findTextFileMatches(searchContent, query, caseSensitive),
-    [searchContent, query, caseSensitive]
+    () => findTextFileMatches(searchContent, deferredQuery, caseSensitive),
+    [caseSensitive, deferredQuery, searchContent]
   )
   const dirty = textFileDraftIsDirty(draft)
   const saving = draft?.saving ?? false
@@ -458,4 +472,4 @@ export function TextFilePreview({
       </ConfirmationDialog>
     </Box>
   )
-}
+})

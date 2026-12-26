@@ -3,7 +3,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel, resourceSourceLabel } from '../../../lib/resourceUi'
 import { pluginCopy } from '../lib/pluginCopy'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { ConfirmationDialog } from '../../../components/ConfirmationDialog'
 import {
   Alert,
@@ -301,6 +301,7 @@ export function PhiPluginCatalogContent({
 
   const [category, setCategory] = useState(initialCategory)
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
   const [page, setPage] = useState<'list' | 'detail'>('list')
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const installedIds = useMemo(() => new Set(plugins.map((plugin) => plugin.id)), [plugins])
@@ -342,19 +343,28 @@ export function PhiPluginCatalogContent({
       ...categories
     ]
   }, [catalog, plugins.length, uiLanguage])
-  const normalizedQuery = query.trim().toLowerCase()
+  const pluginSearchIndex = useMemo(
+    () =>
+      plugins.map((plugin) => ({
+        plugin,
+        haystack:
+          `${plugin.title}\n${plugin.id}\n${plugin.version}\n${plugin.summary}`.toLowerCase()
+      })),
+    [plugins]
+  )
+  const normalizedQuery = deferredQuery.trim().toLowerCase()
   const visiblePlugins = useMemo(
     () =>
-      plugins.filter((plugin) =>
-        [plugin.title, plugin.id, plugin.version, plugin.summary].some((value) =>
-          value.toLowerCase().includes(normalizedQuery)
-        )
-      ),
-    [normalizedQuery, plugins]
+      normalizedQuery
+        ? pluginSearchIndex
+            .filter((entry) => entry.haystack.includes(normalizedQuery))
+            .map((entry) => entry.plugin)
+        : plugins,
+    [normalizedQuery, pluginSearchIndex, plugins]
   )
   const visibleItems = useMemo(
-    () => filterPhiPluginCatalog(catalog, category, query),
-    [catalog, category, query]
+    () => filterPhiPluginCatalog(catalog, category, deferredQuery),
+    [catalog, category, deferredQuery]
   )
   const installedSelected = category === 'installed'
   const showCardSkeleton = useDelayedLoading(

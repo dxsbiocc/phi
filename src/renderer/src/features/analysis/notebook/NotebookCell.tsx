@@ -148,7 +148,10 @@ const NotebookCellExecutionMeta = memo(function NotebookCellExecutionMeta({
   executionDurationMs?: number
   isCellActive: boolean
 }): React.JSX.Element {
-  const [runningTimer, setRunningTimer] = useState({ cellId: '', elapsedMs: 0 })
+  const [runningState, setRunningState] = useState<{ cellId: string; label: string }>(() => ({
+    cellId: '',
+    label: formatExecutionDuration(0)
+  }))
 
   useEffect(() => {
     if (!isRunning) return
@@ -156,7 +159,10 @@ const NotebookCellExecutionMeta = memo(function NotebookCellExecutionMeta({
     const startedAt = Date.now()
     const timer = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return
-      setRunningTimer({ cellId, elapsedMs: Math.max(0, Date.now() - startedAt) })
+      const nextLabel = formatExecutionDuration(Math.max(0, Date.now() - startedAt))
+      setRunningState((prev) =>
+        prev.cellId === cellId && prev.label === nextLabel ? prev : { cellId, label: nextLabel }
+      )
     }, 250)
 
     return () => {
@@ -164,9 +170,10 @@ const NotebookCellExecutionMeta = memo(function NotebookCellExecutionMeta({
     }
   }, [cellId, isRunning])
 
-  const runningElapsedMs = isRunning && runningTimer.cellId === cellId ? runningTimer.elapsedMs : 0
   const executionMetaLabel = isRunning
-    ? formatExecutionDuration(runningElapsedMs)
+    ? runningState.cellId === cellId
+      ? runningState.label
+      : formatExecutionDuration(0)
     : executionDurationMs !== undefined
       ? formatExecutionDuration(executionDurationMs)
       : null
@@ -182,6 +189,7 @@ const NotebookCellExecutionMeta = memo(function NotebookCellExecutionMeta({
         opacity: showExecutionMeta ? 1 : 0,
         color: isRunning ? 'primary.main' : 'text.secondary',
         fontFamily: 'var(--font-mono)',
+        fontVariantNumeric: 'tabular-nums',
         fontSize: '0.68rem',
         lineHeight: '18px',
         transition: 'opacity 140ms ease, color 140ms ease',

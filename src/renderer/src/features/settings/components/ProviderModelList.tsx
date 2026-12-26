@@ -1,31 +1,28 @@
 import { filterProviderModels } from '../lib/providerCapabilities'
-import { useState } from 'react'
+import { memo, useDeferredValue, useMemo, useState } from 'react'
 import { Box, Chip, Stack, Switch, TextField, Typography } from '@mui/material'
 import type {
   ManagedProviderModel,
-  ModelAvailabilityChange,
-  ModelAvailabilitySnapshot
+  ModelAvailabilityChange
 } from '../../../../../shared/modelAvailabilityTypes'
 import { useUiLanguage } from '../../../lib/i18n'
 import { availabilityTarget, type AvailabilityState } from '../lib/modelAvailabilityController'
 import { providerManagementUi as copy } from '../lib/providerManagementUi'
 
-function ModelRow({
+const ModelRow = memo(function ModelRow({
   model,
-  snapshot,
-  state,
+  checked,
+  pending,
   providerEnabled,
   onChange
 }: {
   model: ManagedProviderModel
-  snapshot: ModelAvailabilitySnapshot
-  state: AvailabilityState
+  checked: boolean
+  pending: boolean
   providerEnabled: boolean
   onChange: (change: ModelAvailabilityChange) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const target = availabilityTarget(model)
-  const checked = !snapshot.disabledModels.some((item) => availabilityTarget(item) === target)
   const label = model.name.trim() || model.modelId
   return (
     <Box role="listitem">
@@ -48,7 +45,7 @@ function ModelRow({
         <Switch
           size="small"
           checked={checked}
-          disabled={!providerEnabled || !model.configured || state.pending.includes(target)}
+          disabled={!providerEnabled || !model.configured || pending}
           slotProps={{ input: { 'aria-label': copy.modelSwitch(model.name) } }}
           onChange={(_, enabled) =>
             onChange({ providerId: model.providerId, modelId: model.modelId, enabled })
@@ -57,7 +54,7 @@ function ModelRow({
       </Stack>
     </Box>
   )
-}
+})
 
 export function ProviderModelList({
   models,
@@ -72,7 +69,16 @@ export function ProviderModelList({
 }): React.JSX.Element {
   useUiLanguage()
   const [query, setQuery] = useState('')
-  const filtered = filterProviderModels(models, query)
+  const deferredQuery = useDeferredValue(query)
+  const filtered = useMemo(
+    () => filterProviderModels(models, deferredQuery),
+    [deferredQuery, models]
+  )
+  const disabledTargets = useMemo(
+    () => new Set((state.snapshot?.disabledModels ?? []).map(availabilityTarget)),
+    [state.snapshot?.disabledModels]
+  )
+  const pendingTargets = useMemo(() => new Set(state.pending), [state.pending])
   return (
     <Stack
       spacing={1}
@@ -102,19 +108,21 @@ export function ProviderModelList({
           width: '100%'
         }}
       >
-        {filtered.map(
-          (model) =>
-            state.snapshot && (
-              <ModelRow
-                key={availabilityTarget(model)}
-                model={model}
-                snapshot={state.snapshot}
-                state={state}
-                providerEnabled={providerEnabled}
-                onChange={onChange}
-              />
-            )
-        )}
+        {state.snapshot
+          ? filtered.map((model) => {
+              const target = availabilityTarget(model)
+              return (
+                <ModelRow
+                  key={target}
+                  model={model}
+                  checked={!disabledTargets.has(target)}
+                  pending={pendingTargets.has(target)}
+                  providerEnabled={providerEnabled}
+                  onChange={onChange}
+                />
+              )
+            })
+          : null}
         {!filtered.length && (
           <Typography variant="body2" color="text.secondary">
             {models.length ? copy.noMatches : copy.noModels}

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, IconButton, Typography } from '@mui/material'
@@ -21,7 +22,7 @@ function iconMetaForPath(path: string): ReturnType<typeof fileIconForPath> {
     : fileIconForPath(path)
 }
 
-export function FileReferenceCards({
+export const FileReferenceCards = memo(function FileReferenceCards({
   paths,
   variant,
   onRemove
@@ -170,4 +171,4 @@ export function FileReferenceCards({
       })}
     </Box>
   )
-}
+})

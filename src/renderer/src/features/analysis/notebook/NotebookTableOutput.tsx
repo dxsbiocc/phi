@@ -1,6 +1,6 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { analysisCopy } from '../lib/analysisUiCopy'
-import { useMemo, useState, type MouseEvent } from 'react'
+import { memo, useDeferredValue, useMemo, useState, type MouseEvent } from 'react'
 import { Box, Button, Checkbox, InputBase, Menu, MenuItem, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import { TbColumns3 } from 'react-icons/tb'
@@ -32,7 +32,10 @@ function downloadCsv(headers: string[], rows: string[][]): void {
   URL.revokeObjectURL(blobUrl)
 }
 
-export default function NotebookHtmlTableOutput({
+const INITIAL_TABLE_ROW_LIMIT = 200
+const TABLE_ROW_LOAD_STEP = 300
+
+const NotebookHtmlTableOutput = memo(function NotebookHtmlTableOutput({
   html,
   notebookPath
 }: {
@@ -42,25 +45,57 @@ export default function NotebookHtmlTableOutput({
   useUiLanguage()
   const parsedTable = useMemo(() => parseHtmlTable(html), [html])
   const [query, setQuery] = useState('')
+  const deferredQuery = useDeferredValue(query)
+  const [rowLimitState, setRowLimitState] = useState<{ scope: string; limit: number }>({
+    scope: '',
+    limit: INITIAL_TABLE_ROW_LIMIT
+  })
   const [columnsAnchor, setColumnsAnchor] = useState<HTMLElement | null>(null)
   const [hiddenColumns, setHiddenColumns] = useState<Set<number>>(() => new Set())
+  const lowercaseRows = useMemo(
+    () =>
+      parsedTable
+        ? parsedTable.rows.map((row) => row.map((cell) => (cell ?? '').toLowerCase()))
+        : [],
+    [parsedTable]
+  )
+  const visibleColumnIndexes = useMemo(
+    () =>
+      parsedTable
+        ? parsedTable.headers.map((_, index) => index).filter((index) => !hiddenColumns.has(index))
+        : [],
+    [hiddenColumns, parsedTable]
+  )
+  const normalizedQuery = deferredQuery.trim().toLowerCase()
+  const filteredRows = useMemo(() => {
+    if (!parsedTable) return []
+    if (!normalizedQuery) return parsedTable.rows
+    return parsedTable.rows.filter((_, rowIndex) => {
+      const lowerRow = lowercaseRows[rowIndex]
+      return visibleColumnIndexes.some((columnIndex) =>
+        (lowerRow?.[columnIndex] ?? '').includes(normalizedQuery)
+      )
+    })
+  }, [lowercaseRows, normalizedQuery, parsedTable, visibleColumnIndexes])
+  const numericColumns = useMemo(
+    () =>
+      parsedTable
+        ? parsedTable.columnTypes.map((type) => type === 'float64' || type === 'int64')
+        : [],
+    [parsedTable]
+  )
 
   if (!parsedTable) {
     return <NotebookHtmlFrameOutput html={html} notebookPath={notebookPath} />
   }
 
   const table = parsedTable
-  const visibleColumnIndexes = table.headers
-    .map((_, index) => index)
-    .filter((index) => !hiddenColumns.has(index))
-  const normalizedQuery = query.trim().toLowerCase()
-  const filteredRows = normalizedQuery
-    ? table.rows.filter((row) =>
-        visibleColumnIndexes.some((columnIndex) =>
-          (row[columnIndex] ?? '').toLowerCase().includes(normalizedQuery)
-        )
-      )
-    : table.rows
+  const limitScope = `${html.length}:${normalizedQuery}`
+  const rowLimit =
+    rowLimitState.scope === limitScope ? rowLimitState.limit : INITIAL_TABLE_ROW_LIMIT
+  const renderedRows =
+    filteredRows.length > rowLimit ? filteredRows.slice(0, rowLimit) : filteredRows
+  const remainingRows = Math.max(0, filteredRows.length - renderedRows.length)
 
   function toggleColumn(columnIndex: number): void {
     setHiddenColumns((current) => {
@@ -145,7 +180,25 @@ export default function NotebookHtmlTableOutput({
             borderSpacing: 0,
             tableLayout: 'fixed',
             fontFamily: 'var(--font-sans)',
-            fontSize: '0.82rem'
+            fontSize: '0.82rem',
+            '& td': {
+              p: '7px 10px',
+              borderRight: '1px solid',
+              borderBottom: '1px solid',
+              borderColor: (theme) => alpha(theme.palette.text.primary, 0.08),
+              color: 'text.primary',
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+              textAlign: 'left'
+            },
+            '& td[data-numeric="true"]': {
+              textAlign: 'right',
+              fontVariantNumeric: 'tabular-nums'
+            },
+            '& td:last-of-type': {
+              borderRight: 0
+            }
           }}
         >
           <Box component="thead">
@@ -180,36 +233,20 @@ export default function NotebookHtmlTableOutput({
               ))}
             </Box>
           </Box>
-          <Box component="tbody">
-            {filteredRows.map((row, rowIndex) => (
-              <Box key={rowIndex} component="tr">
+          <tbody>
+            {renderedRows.map((row, rowIndex) => (
+              <tr key={rowIndex}>
                 {visibleColumnIndexes.map((columnIndex) => (
-                  <Box
+                  <td
                     key={columnIndex}
-                    component="td"
-                    sx={{
-                      p: '7px 10px',
-                      borderRight: 1,
-                      borderBottom: 1,
-                      borderColor: (theme) => alpha(theme.palette.text.primary, 0.08),
-                      color: 'text.primary',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      textAlign:
-                        table.columnTypes[columnIndex] === 'float64' ||
-                        table.columnTypes[columnIndex] === 'int64'
-                          ? 'right'
-                          : 'left',
-                      '&:last-of-type': { borderRight: 0 }
-                    }}
+                    data-numeric={numericColumns[columnIndex] ? 'true' : undefined}
                   >
                     {row[columnIndex] ?? ''}
-                  </Box>
+                  </td>
                 ))}
-              </Box>
+              </tr>
             ))}
-          </Box>
+          </tbody>
         </Box>
       </Box>
       <Box
@@ -218,6 +255,7 @@ export default function NotebookHtmlTableOutput({
           color: 'text.secondary',
           display: 'flex',
           fontSize: '0.75rem',
+          gap: 1,
           justifyContent: 'space-between',
           minHeight: 34,
           px: 1
@@ -226,9 +264,26 @@ export default function NotebookHtmlTableOutput({
         <Typography variant="caption" sx={{ color: 'text.secondary' }}>
           {analysisCopy.tableShape(filteredRows.length, visibleColumnIndexes.length)}
         </Typography>
-        <Typography variant="caption" sx={{ color: 'text.secondary', fontStyle: 'italic' }}>
-          {analysisCopy.noSelection}
-        </Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          {remainingRows > 0 ? (
+            <Button
+              size="small"
+              color="inherit"
+              onClick={() =>
+                setRowLimitState({
+                  scope: limitScope,
+                  limit: rowLimit + TABLE_ROW_LOAD_STEP
+                })
+              }
+              sx={{ minWidth: 0, px: 0.75, py: 0.125, fontSize: '0.74rem', textTransform: 'none' }}
+            >
+              +{Math.min(remainingRows, TABLE_ROW_LOAD_STEP)}
+            </Button>
+          ) : null}
+          <Typography variant="caption" sx={{ color: 'text.secondary', fontStyle: 'italic' }}>
+            {analysisCopy.noSelection}
+          </Typography>
+        </Box>
       </Box>
       <Menu
         anchorEl={columnsAnchor}
@@ -250,4 +305,6 @@ export default function NotebookHtmlTableOutput({
       </Menu>
     </Box>
   )
-}
+})
+
+export default NotebookHtmlTableOutput

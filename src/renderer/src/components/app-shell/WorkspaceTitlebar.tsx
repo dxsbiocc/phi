@@ -62,12 +62,16 @@ function fileTabSx(selected: boolean): SxProps<Theme> {
       color: 'text.primary'
     },
     '&:hover .workspace-file-tab-close, &:focus-within .workspace-file-tab-close': {
-      opacity: 1
+      opacity: 1,
+      pointerEvents: 'auto'
     }
   }
 }
 
-function fileTabCloseSx(selected: boolean): SxProps<Theme> {
+const FILE_TAB_SELECTED_SX = fileTabSx(true)
+const FILE_TAB_INACTIVE_SX = fileTabSx(false)
+
+function buildFileTabCloseSx(selected: boolean): SxProps<Theme> {
   return {
     display: 'inline-flex',
     alignItems: 'center',
@@ -79,6 +83,7 @@ function fileTabCloseSx(selected: boolean): SxProps<Theme> {
     borderRadius: '50%',
     color: 'text.disabled',
     opacity: selected ? 0.72 : 0,
+    pointerEvents: selected ? 'auto' : 'none',
     transition: 'opacity 120ms ease, background-color 120ms ease, color 120ms ease',
     WebkitAppRegion: 'no-drag',
     '&:hover': {
@@ -87,6 +92,9 @@ function fileTabCloseSx(selected: boolean): SxProps<Theme> {
     }
   }
 }
+
+const FILE_TAB_CLOSE_SELECTED_SX = buildFileTabCloseSx(true)
+const FILE_TAB_CLOSE_INACTIVE_SX = buildFileTabCloseSx(false)
 
 function activateFileTab(
   tab: WorkspaceFileTab,
@@ -129,7 +137,7 @@ const WorkspaceFileTabItem = memo(function WorkspaceFileTabItem({
         event.preventDefault()
         activate()
       }}
-      sx={fileTabSx(selected)}
+      sx={selected ? FILE_TAB_SELECTED_SX : FILE_TAB_INACTIVE_SX}
     >
       <FileIcon sx={{ flexShrink: 0, fontSize: 18, color: fileIcon.color }} />
       <Typography
@@ -167,7 +175,7 @@ const WorkspaceFileTabItem = memo(function WorkspaceFileTabItem({
           event.stopPropagation()
           onClose(tab)
         }}
-        sx={fileTabCloseSx(selected)}
+        sx={selected ? FILE_TAB_CLOSE_SELECTED_SX : FILE_TAB_CLOSE_INACTIVE_SX}
       >
         <PhiIcons.action.close sx={{ fontSize: 14 }} />
       </Box>
