@@ -204,25 +204,12 @@ function textFromContentParts(content: unknown): string {
     .join('')
 }
 
-function durationBetween(startedAt?: string, completedAt?: string): number | undefined {
-  if (!startedAt || !completedAt) return undefined
-  const start = Date.parse(startedAt)
-  const end = Date.parse(completedAt)
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined
-  return Math.max(0, end - start)
-}
-
-function createdAtField(createdAt?: string): { createdAt: string } | Record<string, never> {
-  return typeof createdAt === 'string' ? { createdAt } : {}
-}
-
-function completedAtField(completedAt?: string): { completedAt: string } | Record<string, never> {
-  return typeof completedAt === 'string' ? { completedAt } : {}
-}
-
-function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
-  return typeof runId === 'string' && runId ? { runId } : {}
-}
+import {
+  completedAtField,
+  createdAtField,
+  durationBetweenIso as durationBetween,
+  runIdField
+} from './chatItemFields'
 
 function finalizeRestoredRunningToolsForRun(
   state: RestoreState,

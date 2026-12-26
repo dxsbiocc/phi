@@ -2,7 +2,13 @@ import type { AgentEventSummary, ChatItem } from '../../../types'
 import { extractToolText } from '../../../lib/chatItems'
 import { outputPreviewText } from '../../../lib/toolOutputPresentation'
 import type { AgentEventReducerState } from '../../../lib/agentEventReducer'
-import { completedAtField, createdAtField, eventTimestampMs } from './agentEventTiming'
+import {
+  completedAtField,
+  createBlockId,
+  createdAtField,
+  findMessageIndexReverse
+} from '../../../lib/chatItemFields'
+import { eventTimestampMs } from './agentEventTiming'
 import {
   recordTranscriptContentRevision,
   recordTranscriptTailRevision
@@ -28,17 +34,6 @@ import {
 import { uiBlocksItemFromToolEvent, unavailableUiBlocksItemFromToolEvent } from './uiBlocks'
 
 export type AgentEventBlockState = Omit<AgentEventReducerState, 'messages'>
-
-function createBlockId(prefix: string, contentIndex: number, nextId: number): string {
-  return `${prefix}-${nextId}-${contentIndex}`
-}
-
-function findMessageIndexReverse(messages: readonly ChatItem[], id: string): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].id === id) return i
-  }
-  return -1
-}
 
 function createStreamingDeltaBlock(
   state: AgentEventBlockState,

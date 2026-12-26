@@ -11,6 +11,7 @@ import {
 } from 'react'
 import { startHorizontalResizeDrag } from '../../lib/horizontalResizeDrag'
 import { Box } from '@mui/material'
+import { AppResizeSeparator } from '../../components/app-shell/AppResizeSeparator'
 import { LeftRail, type LeftPanel } from './components/AnalysisLeftRail'
 import NotebookCanvas from './notebook/NotebookCanvas'
 import { NotebookJupyterStartDialog } from './notebook/NotebookJupyterStartDialog'
@@ -134,42 +135,6 @@ const uiLocaleForLanguage = (language: string): 'en-US' | 'zh-CN' =>
 const leftRailWidth = 300
 const minLeftRailWidth = 220
 const maxLeftRailWidth = 460
-
-function ResizeSeparator({
-  label,
-  onMouseDown
-}: {
-  label: string
-  onMouseDown: (event: MouseEvent<HTMLDivElement>) => void
-}): React.JSX.Element {
-  useUiLanguage()
-  return (
-    <Box
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={label}
-      onMouseDown={onMouseDown}
-      sx={{
-        width: '1px',
-        flexShrink: 0,
-        position: 'relative',
-        cursor: 'col-resize',
-        bgcolor: (theme) =>
-          theme.palette.mode === 'dark' ? 'rgba(241, 246, 246, 0.18)' : 'rgba(15, 42, 48, 0.18)',
-        zIndex: 5,
-        WebkitAppRegion: 'no-drag',
-        '&::before': {
-          content: '""',
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          left: -4,
-          right: -4
-        }
-      }}
-    />
-  )
-}
 
 export default function AnalysisView({
   notebookRegistry,
@@ -363,7 +328,11 @@ export default function AnalysisView({
         />
       ) : null}
       {showLeftRail && !leftCollapsed && !effectiveLeftSidebarFullscreen ? (
-        <ResizeSeparator label={analysisCopy.resizeAnalysisRail} onMouseDown={onStartLeftResize} />
+        <AppResizeSeparator
+          label={analysisCopy.resizeAnalysisRail}
+          onMouseDown={onStartLeftResize}
+          showDividerLine
+        />
       ) : null}
       {!effectiveLeftSidebarFullscreen ? (
         <WebLinkOpenContext.Provider value={onOpenWebUrl ?? null}>

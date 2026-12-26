@@ -1,17 +1,21 @@
 import { Box } from '@mui/material'
+import type { Theme } from '@mui/material/styles'
 import type { MouseEvent } from 'react'
+import { workspaceChromeDividerColor } from '../../lib/workspaceAtmosphere'
 
 /**
- * Draggable vertical splitter used between the main column and the docked
- * workspace side panel. The visible line is 1px; the hit area is widened by a
+ * Draggable vertical splitter used between workspace columns, sidebars, and
+ * docked side panels. The visible line is 1px; the hit area is widened by a
  * pseudo element so it stays easy to grab.
  */
 export function AppResizeSeparator({
   label,
-  onMouseDown
+  onMouseDown,
+  showDividerLine = false
 }: {
   label: string
-  onMouseDown: (event: MouseEvent<HTMLDivElement>) => void
+  onMouseDown?: (event: MouseEvent<HTMLDivElement>) => void
+  showDividerLine?: boolean
 }): React.JSX.Element {
   return (
     <Box
@@ -26,7 +30,9 @@ export function AppResizeSeparator({
         cursor: 'col-resize',
         zIndex: 5,
         WebkitAppRegion: 'no-drag',
-        backgroundColor: 'transparent',
+        backgroundColor: showDividerLine
+          ? (theme: Theme) => workspaceChromeDividerColor(theme)
+          : 'transparent',
         transition: 'background-color 160ms ease',
         '&:hover': {
           backgroundColor: 'primary.main'

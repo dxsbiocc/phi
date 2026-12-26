@@ -1,13 +1,14 @@
 import { useUiLanguage } from '../../lib/i18n'
 import { skillCopy } from './lib/skillCopy'
 import { resourceUi } from '../../lib/resourceUi'
-import { Fragment, useState, type MouseEvent, type ReactNode } from 'react'
-import { Box, Typography } from '@mui/material'
+import { Fragment, useState, type MouseEvent } from 'react'
 import type {
   PackageRegistryEntryView,
   PackageRegistryView
 } from '../../../../shared/packageManagerTypes'
 import type { SkillSummary } from '../../types'
+import { AppResizeSeparator } from '../../components/app-shell/AppResizeSeparator'
+import { ResourceWorkspaceDetailPage } from '../../components/ResourceWorkspaceDetailPage'
 import { SkillCatalogDialog, type SkillCatalogDialogProps } from './components/SkillCatalogDialog'
 import { SkillDetail, type SkillDetailProps } from './components/SkillDetail'
 import { SkillSidebar, type SkillSidebarProps } from './components/SkillSidebar'
@@ -37,79 +38,6 @@ export type SkillViewProps = {
   onReadRegistry?: (dir: string) => Promise<PackageRegistryView>
   onInstallPackage?: (registryDir: string, entry: PackageRegistryEntryView) => Promise<void> | void
   onRefresh?: () => Promise<void> | void
-}
-
-const isMac = typeof window !== 'undefined' && window.platform === 'darwin'
-const MAC_TITLEBAR_HEIGHT = 44
-
-function ResizeSeparator({
-  onMouseDown
-}: {
-  onMouseDown: (event: MouseEvent<HTMLDivElement>) => void
-}): React.JSX.Element {
-  useUiLanguage()
-
-  return (
-    <Box
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={skillCopy.resizeSidebar}
-      onMouseDown={onMouseDown}
-      sx={{
-        width: '1px',
-        flexShrink: 0,
-        position: 'relative',
-        cursor: 'col-resize',
-        bgcolor: (theme) =>
-          theme.palette.mode === 'dark' ? 'rgba(241, 246, 246, 0.18)' : 'rgba(15, 42, 48, 0.18)',
-        zIndex: 5,
-        WebkitAppRegion: 'no-drag',
-        '&::before': { content: '""', position: 'absolute', top: 0, bottom: 0, left: -4, right: -4 }
-      }}
-    />
-  )
-}
-
-function DetailPage({
-  title,
-  children
-}: {
-  title: string
-  children: ReactNode
-}): React.JSX.Element {
-  return (
-    <Box
-      component="main"
-      sx={{
-        flex: 1,
-        minWidth: 0,
-        height: '100vh',
-        overflow: 'hidden',
-        display: 'flex',
-        flexDirection: 'column'
-      }}
-    >
-      <Box
-        sx={{
-          height: MAC_TITLEBAR_HEIGHT,
-          flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          px: 2,
-          borderBottom: 1,
-          borderColor: 'divider',
-          backgroundColor: 'transparent',
-          WebkitAppRegion: isMac ? 'drag' : 'no-drag',
-          zIndex: 7
-        }}
-      >
-        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-          {title}
-        </Typography>
-      </Box>
-      {children}
-    </Box>
-  )
 }
 
 export default function SkillView({
@@ -161,8 +89,12 @@ export default function SkillView({
         }
         onOpenCatalog={() => setCatalogOpen(true)}
       />
-      <ResizeSeparator onMouseDown={onStartSidebarResize} />
-      <DetailPage title={selectedSkill?.name ?? resourceUi.skill}>
+      <AppResizeSeparator
+        label={skillCopy.resizeSidebar}
+        onMouseDown={onStartSidebarResize}
+        showDividerLine
+      />
+      <ResourceWorkspaceDetailPage title={selectedSkill?.name ?? resourceUi.skill}>
         <SkillDetail
           selectedSkill={selectedSkill}
           busySkillId={busySkillId}
@@ -174,7 +106,7 @@ export default function SkillView({
           onDeleteSkill={onDeleteSkill}
           onRefresh={onRefresh}
         />
-      </DetailPage>
+      </ResourceWorkspaceDetailPage>
       <SkillCatalogDialog
         open={catalogOpen}
         skills={skills}

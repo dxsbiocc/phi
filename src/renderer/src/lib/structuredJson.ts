@@ -1,3 +1,5 @@
+import { isInsideInlineCodeSpan } from './phiProtocolTags'
+
 export type JsonPrimitive = string | number | boolean | null
 export type JsonValue = JsonPrimitive | JsonObject | JsonArray
 export type JsonObject = { [key: string]: JsonValue }
@@ -347,26 +349,6 @@ function unwrapOptionalJsonFence(body: string): string {
   const match =
     /^(?:`{3,}|~{3,})[ \t]*(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n(?:`{3,}|~{3,})[ \t]*$/i.exec(trimmed)
   return match ? match[1].trim() : trimmed
-}
-
-function isInsideInlineCodeSpan(line: string, targetIndex: number): boolean {
-  let i = 0
-  let openTickLen = 0
-  while (i < targetIndex) {
-    if (line[i] === '`') {
-      let run = 0
-      while (i + run < line.length && line[i + run] === '`') run++
-      if (openTickLen === 0) {
-        openTickLen = run
-      } else if (run === openTickLen) {
-        openTickLen = 0
-      }
-      i += run
-      continue
-    }
-    i++
-  }
-  return openTickLen > 0
 }
 
 function hasCaseInsensitiveAsciiInRange(

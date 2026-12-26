@@ -1,11 +1,13 @@
 /**
  * Shared 32-bit ASCII character bitmask + exact 2-character Bigram Inverted Index
- * for sub-millisecond O(k) catalog, command, and invocation filtering.
+ * for sub-millisecond O(k) catalog, command, file-tree, and invocation filtering.
  *
  * Unlike a 32-bit Bloom filter (which saturates >98% on 150+ char descriptions),
  * exact 32-bit UTF-16 bigram postings (`(c0 << 16) | c1 -> Int32Array`) prune
  * non-matching items in O(1) and preserve input sort order without re-sorting.
  */
+const EMPTY_POSTING = new Int32Array(0)
+
 export function computeAsciiSearchMask(lowerText: string): number {
   let mask = 0
   for (let i = 0; i < lowerText.length; i += 1) {
@@ -94,6 +96,29 @@ export function buildBigramPostingCorpus<T>(
   }
 }
 
+function intersectSortedPostings(first: Int32Array, second: Int32Array): Int32Array {
+  const maxOut = Math.min(first.length, second.length)
+  const buf = new Int32Array(maxOut)
+  let out = 0
+  let i = 0
+  let j = 0
+  while (i < first.length && j < second.length) {
+    const a = first[i]
+    const b = second[j]
+    if (a === b) {
+      buf[out] = a
+      out += 1
+      i += 1
+      j += 1
+    } else if (a < b) {
+      i += 1
+    } else {
+      j += 1
+    }
+  }
+  return out === 0 ? EMPTY_POSTING : out === maxOut ? buf : buf.subarray(0, out)
+}
+
 export function selectNarrowestPosting<T>(
   corpus: BigramPostingCorpus<T>,
   lowerNeedle: string
@@ -101,11 +126,14 @@ export function selectNarrowestPosting<T>(
   const len = lowerNeedle.length
   if (len === 0) return null
   if (len === 1) {
-    return corpus.charPostings.get(lowerNeedle.charCodeAt(0)) ?? new Int32Array(0)
+    return corpus.charPostings.get(lowerNeedle.charCodeAt(0)) ?? EMPTY_POSTING
   }
 
   let narrowest: Int32Array | null = null
+  let narrowestBg = -1
+  let secondNarrowest: Int32Array | null = null
   let prev = -1
+
   for (let i = 0; i < len; i += 1) {
     const code = lowerNeedle.charCodeAt(i)
     if (code === 10 || code === 13) {
@@ -114,33 +142,73 @@ export function selectNarrowestPosting<T>(
     }
     if (prev !== -1) {
       const bg = ((prev & 0xffff) << 16) | (code & 0xffff)
-      const list = corpus.bigramPostings.get(bg)
-      if (!list) return new Int32Array(0)
-      if (!narrowest || list.length < narrowest.length) {
-        narrowest = list
-        if (narrowest.length <= 1) return narrowest
+      if (bg !== narrowestBg) {
+        const list = corpus.bigramPostings.get(bg)
+        if (!list) return EMPTY_POSTING
+        if (!narrowest || list.length < narrowest.length) {
+          secondNarrowest = narrowest
+          narrowest = list
+          narrowestBg = bg
+          if (narrowest.length <= 1) return narrowest
+        } else if (!secondNarrowest || list.length < secondNarrowest.length) {
+          secondNarrowest = list
+        }
       }
     }
     prev = code
   }
 
-  if (narrowest) return narrowest
-  return corpus.charPostings.get(lowerNeedle.charCodeAt(0)) ?? new Int32Array(0)
+  if (narrowest) {
+    if (narrowest.length > 128 && secondNarrowest && secondNarrowest.length < corpus.items.length) {
+      return intersectSortedPostings(narrowest, secondNarrowest)
+    }
+    return narrowest
+  }
+  return corpus.charPostings.get(lowerNeedle.charCodeAt(0)) ?? EMPTY_POSTING
+}
+
+export function queryBigramPostingIndices<T>(
+  corpus: BigramPostingCorpus<T>,
+  lowerNeedle: string
+): readonly number[] {
+  const { items, haystacks, asciiMasks } = corpus
+  if (items.length === 0 || !lowerNeedle) return []
+
+  const candidates = selectNarrowestPosting(corpus, lowerNeedle)
+  if (!candidates || candidates.length === 0) return []
+
+  const needleMask = computeAsciiSearchMask(lowerNeedle)
+  const matched: number[] = []
+  for (let k = 0; k < candidates.length; k += 1) {
+    const idx = candidates[k]
+    if ((asciiMasks[idx] & needleMask) !== needleMask) continue
+    if (haystacks[idx].includes(lowerNeedle)) {
+      matched.push(idx)
+    }
+  }
+  return matched
 }
 
 export function queryBigramPostingCorpus<T>(
   corpus: BigramPostingCorpus<T>,
   lowerNeedle: string,
-  predicate?: (item: T) => boolean
+  predicate?: (item: T) => boolean,
+  limit?: number
 ): T[] {
   const { items, haystacks, asciiMasks } = corpus
-  if (items.length === 0) return []
+  const hasLimit = typeof limit === 'number'
+  if (items.length === 0 || (hasLimit && limit <= 0)) return []
 
   if (!lowerNeedle) {
-    if (!predicate) return [...items]
+    if (!predicate) {
+      return hasLimit ? items.slice(0, limit) : [...items]
+    }
     const filtered: T[] = []
     for (let i = 0; i < items.length; i += 1) {
-      if (predicate(items[i])) filtered.push(items[i])
+      if (predicate(items[i])) {
+        filtered.push(items[i])
+        if (hasLimit && filtered.length >= limit) break
+      }
     }
     return filtered
   }
@@ -157,6 +225,7 @@ export function queryBigramPostingCorpus<T>(
     if (predicate && !predicate(item)) continue
     if (haystacks[idx].includes(lowerNeedle)) {
       matched.push(item)
+      if (hasLimit && matched.length >= limit) break
     }
   }
   return matched

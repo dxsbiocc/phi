@@ -133,7 +133,7 @@ function fenceEndAtOffset(fences: readonly CharRange[], offset: number): number 
   return -1
 }
 
-function isInsideInlineCodeSpan(text: string, offset: number): boolean {
+export function isInsideInlineCodeSpan(text: string, offset: number): boolean {
   const lineStart = text.lastIndexOf('\n', offset - 1) + 1
   const lineEndRaw = text.indexOf('\n', offset)
   const lineEnd = lineEndRaw === -1 ? text.length : lineEndRaw

@@ -1,6 +1,7 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { chatEventCopy } from '../features/chat/lib/chatEventCopy'
 import type { AgentEventSummary, ChatItem } from '../types'
+import { createBlockId, findMessageIndexReverse, runIdField } from './chatItemFields'
 import {
   chatItemFromPhiTimelineEvent,
   extractToolText,
@@ -102,14 +103,6 @@ function createSegmentedState(
   return next
 }
 
-function createBlockId(prefix: string, contentIndex: number, nextId: number): string {
-  return `${prefix}-${nextId}-${contentIndex}`
-}
-
-function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
-  return typeof runId === 'string' && runId ? { runId } : {}
-}
-
 function shouldFinalizeItemForRun(
   item: ChatItem,
   runId: string | undefined
@@ -173,13 +166,6 @@ export function updateAgentEventMessages(
     ...state,
     messages: updater(state.messages)
   }
-}
-
-function findMessageIndexReverse(messages: readonly ChatItem[], id: string): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].id === id) return i
-  }
-  return -1
 }
 
 /** Process ordered events for one session, committing one immutable transcript snapshot.

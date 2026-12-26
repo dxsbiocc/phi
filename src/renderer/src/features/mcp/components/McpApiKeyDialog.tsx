@@ -1,6 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
+import { memo, useState } from 'react'
 import {
   Alert,
   Button,
@@ -14,7 +15,7 @@ import {
 } from '@mui/material'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
 
-export function McpApiKeyDialog({
+export const McpApiKeyDialog = memo(function McpApiKeyDialog({
   connector,
   value,
   verified,
@@ -26,23 +27,53 @@ export function McpApiKeyDialog({
   onSubmit
 }: {
   connector: FeaturedMcpConnector | null
-  value: string
+  value?: string
   verified: boolean
   installed: boolean
   busy: boolean
   error: string | null
-  onChange: (value: string) => void
+  onChange?: (value: string) => void
   onClose: () => void
-  onSubmit: () => void
+  onSubmit: (submittedValue: string) => void
 }): React.JSX.Element {
   useUiLanguage()
 
+  const [activeConnectorId, setActiveConnectorId] = useState<string | null>(connector?.id ?? null)
+  const [localValue, setLocalValue] = useState('')
+  const currentConnectorId = connector?.id ?? null
+  if (currentConnectorId !== activeConnectorId) {
+    setActiveConnectorId(currentConnectorId)
+    setLocalValue('')
+  }
+
+  const effectiveValue = value ?? localValue
+  const handleChange = (nextValue: string): void => {
+    if (onChange) onChange(nextValue)
+    else setLocalValue(nextValue)
+  }
+
   const name = connector?.name ?? ''
   const canUseSavedKey = verified && !installed
-  const canSubmit = Boolean(value.trim()) || canUseSavedKey
+  const canSubmit = Boolean(effectiveValue.trim()) || canUseSavedKey
+
+  const handleClose = (): void => {
+    if (busy) return
+    if (!onChange) setLocalValue('')
+    onClose()
+  }
+
+  const handleSubmit = (): void => {
+    if (busy || !canSubmit) return
+    onSubmit(effectiveValue)
+  }
 
   return (
-    <Dialog open={Boolean(connector)} onClose={busy ? undefined : onClose} maxWidth="xs" fullWidth>
+    <Dialog
+      open={Boolean(connector)}
+      onClose={busy ? undefined : handleClose}
+      maxWidth="xs"
+      fullWidth
+    >
       <DialogTitle>
         {installed
           ? verified
@@ -75,14 +106,14 @@ export function McpApiKeyDialog({
             fullWidth
             type="password"
             label={connectorCopy.apiKeyLabel}
-            value={value}
-            onChange={(event) => onChange(event.target.value)}
+            value={effectiveValue}
+            onChange={(event) => handleChange(event.target.value)}
             autoComplete="off"
             onKeyDown={(event) => {
-              if (event.key === 'Enter' && canSubmit && !busy) onSubmit()
+              if (event.key === 'Enter' && canSubmit && !busy) handleSubmit()
             }}
           />
-          {canUseSavedKey && !value && (
+          {canUseSavedKey && !effectiveValue && (
             <Typography variant="body2" color="text.secondary">
               {connectorCopy.existingKeyHint}
             </Typography>
@@ -91,13 +122,13 @@ export function McpApiKeyDialog({
         </Stack>
       </DialogContent>
       <DialogActions sx={{ px: 3, pb: 2.5 }}>
-        <Button disabled={busy} onClick={onClose}>
+        <Button disabled={busy} onClick={handleClose}>
           {resourceUi.cancel}
         </Button>
-        <Button variant="contained" disabled={busy || !canSubmit} onClick={onSubmit}>
+        <Button variant="contained" disabled={busy || !canSubmit} onClick={handleSubmit}>
           {busy
             ? connectorCopy.verifying
-            : value.trim()
+            : effectiveValue.trim()
               ? installed
                 ? verified
                   ? connectorCopy.verifyUpdate
@@ -108,4 +139,4 @@ export function McpApiKeyDialog({
       </DialogActions>
     </Dialog>
   )
-}
+})

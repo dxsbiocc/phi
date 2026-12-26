@@ -29,12 +29,7 @@ import {
   localizeKernelHistoryMissingMessage
 } from './kernelErrorCopy'
 
-function createdAtField(createdAt?: string): { createdAt: string } | Record<string, never> {
-  return typeof createdAt === 'string' ? { createdAt } : {}
-}
-function runIdField(runId?: unknown): { runId: string } | Record<string, never> {
-  return typeof runId === 'string' && runId ? { runId } : {}
-}
+import { createdAtField, runIdField } from '../../../lib/chatItemFields'
 
 function parseOlderKernelBusyDetail(
   errorCode: unknown,

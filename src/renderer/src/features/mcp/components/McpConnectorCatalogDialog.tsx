@@ -1,7 +1,6 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
-import { resourceUi } from '../../../lib/resourceUi'
-import { resourceCategoryLabel } from '../../../lib/resourceUi'
+import { resourceUi, resourceCategoryLabel } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, Button, Dialog, Typography } from '@mui/material'
@@ -40,7 +39,11 @@ import {
 import { McpCatalogAuxiliaryDialogs } from './McpCatalogAuxiliaryDialogs'
 import { McpConnectorCatalogToolbar } from './McpConnectorCatalogToolbar'
 import { McpCatalogAddMenu } from './McpCatalogAddMenu'
-import { McpFeaturedConnectorCard, type ConnectorAuthStatus } from './McpFeaturedConnectorCard'
+import {
+  FeaturedConnectorGridItem,
+  type ConnectorAuthStatus,
+  type FeaturedConnectorGridAction
+} from './McpFeaturedConnectorCard'
 import { McpFeaturedConnectorDetails } from './McpFeaturedConnectorDetails'
 import { useCustomConnectorCatalogEntries } from '../hooks/useCustomConnectorCatalogEntries'
 import {
@@ -58,14 +61,18 @@ import { McpRemoveConfirmDialog, type McpRemoveConfirmTarget } from './McpRemove
 import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackgroundJobsData'
 import {
   apiKeyErrorMessage,
+  buildMatchedServersById,
+  buildMcpCatalogGroups,
+  buildMcpUpdateIds,
   ipcErrorMessage,
   matchingServer,
-  probeFeaturedConnectorAuthStatuses
+  probeFeaturedConnectorAuthStatuses,
+  useFeaturedConnectorCardHandlers
 } from '../lib/connectorCatalogHelpers'
 
 type CatalogPage = 'list' | 'detail'
 type CatalogGroup = (typeof mcpConnectorCategories)[number] | typeof CUSTOM_CONNECTOR_GROUP
-type ImportedConnectorAction = 'install' | 'oauth' | 'api-key'
+type ImportedConnectorAction = FeaturedConnectorGridAction
 
 export interface McpConnectorCatalogDialogProps {
   open: boolean
@@ -112,7 +119,6 @@ export function McpConnectorCatalogDialog({
     url: string
     oauth: RemoteMcpConnectorOptions['oauth'] | null
   } | null>(null)
-  const [apiKeyInput, setApiKeyInput] = useState('')
   const [apiKeyDialogId, setApiKeyDialogId] = useState<string | null>(null)
   const [apiKeyError, setApiKeyError] = useState<string | null>(null)
   const [busy, setBusy] = useState<string | null>(null)
@@ -168,28 +174,22 @@ export function McpConnectorCatalogDialog({
       }),
     [catalogConnectors, setupById]
   )
+  const mcpUpdateIds = useMemo(() => buildMcpUpdateIds(updates), [updates])
+  const matchedServersById = useMemo(
+    () => buildMatchedServersById(connectors, servers),
+    [connectors, servers]
+  )
   const catalogGroups = useMemo(() => {
     void uiLanguage
-    return [
-      ...mcpConnectorCategories
-        .map((category) => ({
-          id: category,
-          label: resourceCategoryLabel(category),
-          count: connectors.filter((entry) => entry.category === category).length
-        }))
-        .filter((entry) => entry.count > 0),
-      {
-        id: CUSTOM_CONNECTOR_GROUP,
-        label: resourceCategoryLabel(CUSTOM_CONNECTOR_GROUP),
-        count: customEntries.length
-      }
-    ]
+    return buildMcpCatalogGroups(connectors, customEntries.length)
   }, [connectors, customEntries.length, uiLanguage])
 
   const probeConnectorAuthStatuses = useCallback(
     (entries: readonly FeaturedMcpConnector[], isActive: () => boolean): void => {
       probeFeaturedConnectorAuthStatuses(entries, isActive, (id, status) =>
-        setAuthStatusById((current) => ({ ...current, [id]: status }))
+        setAuthStatusById((current) =>
+          current[id] === status ? current : { ...current, [id]: status }
+        )
       )
     },
     []
@@ -201,8 +201,6 @@ export function McpConnectorCatalogDialog({
     void Promise.resolve().then(() => {
       if (active) setCatalogLoading(true)
     })
-    // Updates and the content-source notices can wait on a slow website snapshot sync;
-    // they must never hold back the connector list itself.
     void window.api
       .listPackageUpdates()
       .catch(() => [])
@@ -245,7 +243,7 @@ export function McpConnectorCatalogDialog({
   const selectedAuthStatus = authStatusById[selectedId] ?? 'checking'
   const normalizedQuery = deferredQuery.trim().toLowerCase()
   const filteredFeatured = useMemo(() => {
-    void uiLanguage // Invalidate localized presentation.
+    void uiLanguage
     return group === CUSTOM_CONNECTOR_GROUP
       ? []
       : filterFeaturedConnectors(connectors, {
@@ -254,9 +252,18 @@ export function McpConnectorCatalogDialog({
           signIn: signInFilter,
           install: installFilter,
           sort,
-          isInstalled: (connector) => connector.added || Boolean(matchingServer(connector, servers))
+          isInstalled: (connector) => connector.added || matchedServersById.has(connector.id)
         })
-  }, [connectors, deferredQuery, group, installFilter, servers, signInFilter, sort, uiLanguage])
+  }, [
+    connectors,
+    deferredQuery,
+    group,
+    installFilter,
+    matchedServersById,
+    signInFilter,
+    sort,
+    uiLanguage
+  ])
   const showCardSkeleton = useDelayedLoading(catalogLoading && filteredFeatured.length === 0)
 
   async function refreshCatalog(): Promise<void> {
@@ -462,19 +469,20 @@ export function McpConnectorCatalogDialog({
 
   function openApiKeyDialog(connector: FeaturedMcpConnector): void {
     setApiKeyDialogId(connector.id)
-    setApiKeyInput('')
     setApiKeyError(null)
   }
 
   function closeApiKeyDialog(): void {
     setApiKeyDialogId(null)
-    setApiKeyInput('')
     setApiKeyError(null)
   }
 
-  async function connectApiKey(connector: FeaturedMcpConnector): Promise<void> {
+  async function connectApiKey(
+    connector: FeaturedMcpConnector,
+    submittedKey: string
+  ): Promise<void> {
     if (!connector.apiKey) return
-    const key = apiKeyInput.trim()
+    const key = submittedKey.trim()
     if (!key && authStatusById[connector.id] !== 'authenticated') return
     setBusy(connector.id)
     setApiKeyError(null)
@@ -482,7 +490,6 @@ export function McpConnectorCatalogDialog({
     try {
       if (key) {
         await window.api.setFeaturedMcpApiKey(connector.id, key)
-        setApiKeyInput('')
         setAuthStatusById((current) => ({ ...current, [connector.id]: 'authenticated' }))
       }
       clearFeaturedToolNames(connector.id)
@@ -521,7 +528,6 @@ export function McpConnectorCatalogDialog({
 
   function openDetail(connector: FeaturedMcpConnector, refresh = false): void {
     setSelectedId(connector.id)
-    setApiKeyInput('')
     setPage('detail')
     setError(null)
     if (!refresh) setToolNames(null)
@@ -600,7 +606,6 @@ export function McpConnectorCatalogDialog({
 
   function resetAfterClose(): void {
     setAuthStatusById({})
-    setApiKeyInput('')
     setApiKeyDialogId(null)
     setApiKeyError(null)
     setCustomOpen(false)
@@ -676,37 +681,17 @@ export function McpConnectorCatalogDialog({
     setPage('list')
     setQuery('')
     setError(null)
-    setApiKeyInput('')
     setPendingRemove(null)
   }
 
-  function connectorCard(connector: FeaturedMcpConnector, key = connector.id): React.JSX.Element {
-    const server = matchingServer(connector, servers)
-    const updateAvailable = updates.some(
-      (update) => update.type === 'mcp' && update.id === connector.id
-    )
-    return (
-      <McpFeaturedConnectorCard
-        key={key}
-        connector={connector}
-        installed={connector.added || Boolean(server)}
-        enabled={server?.enabled !== false}
-        updateAvailable={updateAvailable}
-        authStatus={authStatusById[connector.id] ?? 'checking'}
-        busy={busy !== null || connectorSetupActive(connector.setup)}
-        authorizing={authorizingId === connector.id}
-        onOpen={() => openDetail(connector)}
-        onRetry={() => openDetail(connector, true)}
-        onCancel={() => cancelOAuth(connector)}
-        onAdd={() => requestConnectorAction(connector, connector.apiKey ? 'api-key' : 'install')}
-        onAuthorize={() =>
-          requestConnectorAction(connector, connector.apiKey ? 'api-key' : 'oauth')
-        }
-        onBuildEnvironment={() => void buildEnvironment(connector)}
-        onEnable={server ? () => void setConnectorEnabled(server, true) : undefined}
-      />
-    )
-  }
+  const cardHandlers = useFeaturedConnectorCardHandlers({
+    openDetail,
+    cancelOAuth,
+    requestConnectorAction,
+    buildEnvironment,
+    setConnectorEnabled
+  })
+
   useAppSnackbarMessage(
     error && !(page === 'detail' && group === CUSTOM_CONNECTOR_GROUP) ? error : null,
     'error',
@@ -813,20 +798,18 @@ export function McpConnectorCatalogDialog({
         ) : page === 'detail' && selected ? (
           <McpFeaturedConnectorDetails
             connector={selected}
-            server={matchingServer(selected, servers)}
+            server={matchedServersById.get(selected.id)}
             authStatus={selectedAuthStatus}
             busy={busy !== null || connectorSetupActive(selected.setup)}
             authorizing={authorizingId === selected.id}
-            updateAvailable={updates.some(
-              (update) => update.type === 'mcp' && update.id === selected.id
-            )}
+            updateAvailable={mcpUpdateIds.has(selected.id)}
             onCancelAuthorize={() => cancelOAuth(selected)}
             toolNames={toolNames}
             toolsLoading={toolsLoading}
             toolsError={toolsError}
             onAdd={() => requestConnectorAction(selected, 'install')}
             onRemove={() => {
-              const server = matchingServer(selected, servers)
+              const server = matchedServersById.get(selected.id)
               if (server) {
                 setPendingRemove({
                   id: selected.id,
@@ -843,7 +826,7 @@ export function McpConnectorCatalogDialog({
             onApiKey={() => requestConnectorAction(selected, 'api-key')}
             onBuildEnvironment={() => void buildEnvironment(selected)}
             onEnabledChange={(enabled) => {
-              const server = matchingServer(selected, servers)
+              const server = matchedServersById.get(selected.id)
               if (server) void setConnectorEnabled(server, enabled)
             }}
             onRetry={() => openDetail(selected, true)}
@@ -868,7 +851,15 @@ export function McpConnectorCatalogDialog({
               <CatalogCardGrid active={open}>
                 {filteredFeatured.map((connector) => (
                   <CatalogRevealCardSlot key={connector.id}>
-                    {connectorCard(connector)}
+                    <FeaturedConnectorGridItem
+                      connector={connector}
+                      server={matchedServersById.get(connector.id)}
+                      updateAvailable={mcpUpdateIds.has(connector.id)}
+                      authStatus={authStatusById[connector.id] ?? 'checking'}
+                      busy={busy !== null || connectorSetupActive(connector.setup)}
+                      authorizing={authorizingId === connector.id}
+                      {...cardHandlers}
+                    />
                   </CatalogRevealCardSlot>
                 ))}
               </CatalogCardGrid>
@@ -936,20 +927,18 @@ export function McpConnectorCatalogDialog({
           runConnectorAction(pending.connector, pending.action)
         }}
         apiKeyConnector={apiKeyDialogConnector}
-        apiKeyInput={apiKeyInput}
         apiKeyVerified={
           apiKeyDialogConnector
             ? authStatusById[apiKeyDialogConnector.id] === 'authenticated'
             : false
         }
         apiKeyInstalled={
-          apiKeyDialogConnector ? Boolean(matchingServer(apiKeyDialogConnector, servers)) : false
+          apiKeyDialogConnector ? matchedServersById.has(apiKeyDialogConnector.id) : false
         }
         apiKeyError={apiKeyError ? apiKeyErrorMessage(apiKeyError) : null}
-        onApiKeyChange={setApiKeyInput}
         onCloseApiKey={closeApiKeyDialog}
-        onSubmitApiKey={() => {
-          if (apiKeyDialogConnector) void connectApiKey(apiKeyDialogConnector)
+        onSubmitApiKey={(submittedKey) => {
+          if (apiKeyDialogConnector) void connectApiKey(apiKeyDialogConnector, submittedKey)
         }}
       />
       <McpRemoveConfirmDialog

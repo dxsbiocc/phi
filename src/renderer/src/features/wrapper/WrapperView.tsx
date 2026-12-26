@@ -18,10 +18,12 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { useMemo, type MouseEvent, type ReactNode } from 'react'
+import { useMemo, type MouseEvent } from 'react'
 import type { WrapperCompositionCatalogItem } from '../../../../shared/wrapperCompositionManifestTypes'
 import type { WrapperRun } from '../../../../shared/wrapperTypes'
 import type { Project, ProjectRemoteConnection } from '../../types'
+import { AppResizeSeparator } from '../../components/app-shell/AppResizeSeparator'
+import { ResourceWorkspaceDetailPage } from '../../components/ResourceWorkspaceDetailPage'
 import { PhiIcons } from '../../icons'
 import { WrapperDetailBody } from './components/WrapperDetailBody'
 import { useWrapperDetailData } from './hooks/useWrapperDetailData'
@@ -47,7 +49,6 @@ export { WrapperSidebar, type WrapperSidebarProps } from './components/WrapperSi
 const ExportIcon = PhiIcons.action.download
 const CancelRunIcon = PhiIcons.action.cancel
 
-const macTitlebarHeight = 44
 export interface WrapperDetailProps {
   catalog: WrapperCompositionCatalogItem[]
   runs: WrapperRun[]
@@ -84,83 +85,6 @@ export interface WrapperViewContentProps extends WrapperDetailProps {
   onRefresh: () => Promise<void> | void
   busyPackageId?: string | null
   onStartSidebarResize?: (event: MouseEvent<HTMLDivElement>) => void
-}
-
-function ResizeSeparator({
-  onMouseDown
-}: {
-  onMouseDown?: (event: MouseEvent<HTMLDivElement>) => void
-}): React.JSX.Element {
-  useUiLanguage()
-  return (
-    <Box
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={wrapperCopy.resizeSidebar}
-      onMouseDown={onMouseDown}
-      sx={{
-        width: '1px',
-        flexShrink: 0,
-        position: 'relative',
-        cursor: 'col-resize',
-        bgcolor: (muiTheme) =>
-          muiTheme.palette.mode === 'dark' ? 'rgba(241, 246, 246, 0.18)' : 'rgba(15, 42, 48, 0.18)',
-        zIndex: 5,
-        WebkitAppRegion: 'no-drag',
-        '&::before': {
-          content: '""',
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          left: -4,
-          right: -4
-        }
-      }}
-    />
-  )
-}
-
-function DetailPage({
-  title,
-  children
-}: {
-  title: string
-  children: ReactNode
-}): React.JSX.Element {
-  useUiLanguage()
-  return (
-    <Box
-      component="main"
-      sx={{
-        flex: 1,
-        minWidth: 0,
-        height: '100vh',
-        overflow: 'hidden',
-        display: 'flex',
-        flexDirection: 'column'
-      }}
-    >
-      <Box
-        sx={{
-          height: macTitlebarHeight,
-          flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          px: 2,
-          borderBottom: 1,
-          borderColor: 'divider',
-          backgroundColor: 'transparent',
-          WebkitAppRegion: 'drag',
-          zIndex: 7
-        }}
-      >
-        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-          {title}
-        </Typography>
-      </Box>
-      {children}
-    </Box>
-  )
 }
 
 export function WrapperDetail({
@@ -510,8 +434,12 @@ export function WrapperViewContent({
         busyPackageId={busyPackageId}
         onSetPackageEnabled={onSetPackageEnabled}
       />
-      <ResizeSeparator onMouseDown={onStartSidebarResize} />
-      <DetailPage title={selected?.name ?? resourceUi.wrappers}>
+      <AppResizeSeparator
+        label={wrapperCopy.resizeSidebar}
+        onMouseDown={onStartSidebarResize}
+        showDividerLine
+      />
+      <ResourceWorkspaceDetailPage title={selected?.name ?? resourceUi.wrappers}>
         <WrapperDetail
           catalog={catalog}
           runs={runs}
@@ -532,7 +460,7 @@ export function WrapperViewContent({
           onRefresh={onRefresh}
           onNotify={onNotify}
         />
-      </DetailPage>
+      </ResourceWorkspaceDetailPage>
     </>
   )
 }

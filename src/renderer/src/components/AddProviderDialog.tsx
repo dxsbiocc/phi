@@ -26,7 +26,7 @@ import {
   TextField,
   Typography
 } from '@mui/material'
-import { useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useRef, useState, type RefObject } from 'react'
 import type {
   CustomProviderConfigInput,
   SavedCustomProviderConfig
@@ -117,7 +117,138 @@ function resolveInitialStep(
   return editingCustomProvider ? 'custom' : initialProviderId ? 'configure' : 'select'
 }
 
-function ProviderOAuthSection({
+const ProviderSelectionList = memo(function ProviderSelectionList({
+  visibleProviders,
+  listRef,
+  onSelectProvider,
+  onFocusOption
+}: {
+  visibleProviders: readonly ProviderAuthStatus[]
+  listRef: RefObject<HTMLUListElement | null>
+  onSelectProvider: (provider: ProviderAuthStatus) => void
+  onFocusOption: (index: number) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <Box
+      sx={{
+        border: 1,
+        borderColor: 'divider',
+        borderRadius: 1,
+        overflow: 'hidden'
+      }}
+    >
+      <List
+        ref={listRef}
+        aria-label={settingsUi.providerList}
+        sx={{ py: 0.5, maxHeight: 'min(42vh, 360px)', overflowY: 'auto' }}
+      >
+        {visibleProviders.map((provider, index) => (
+          <ListItem key={provider.providerId} disablePadding>
+            <ListItemButton
+              component="button"
+              type="button"
+              onClick={() => onSelectProvider(provider)}
+              onKeyDown={(event) => {
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                  event.preventDefault()
+                  onFocusOption(
+                    Math.max(
+                      0,
+                      Math.min(
+                        visibleProviders.length - 1,
+                        index + (event.key === 'ArrowDown' ? 1 : -1)
+                      )
+                    )
+                  )
+                }
+              }}
+              sx={{ minHeight: 52, mx: 0.5, px: 1.5, gap: 1 }}
+            >
+              <ListItemText
+                primary={provider.name}
+                secondary={`${provider.providerId} · ${providerCapabilityLabel(provider)}`}
+                slotProps={{
+                  primary: { sx: { fontWeight: 600, overflowWrap: 'anywhere' } },
+                  secondary: {
+                    sx: { fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }
+                  }
+                }}
+              />
+              {provider.configured ? (
+                <Chip label={settingsUi.configured} size="small" variant="outlined" />
+              ) : null}
+            </ListItemButton>
+          </ListItem>
+        ))}
+        {visibleProviders.length === 0 ? (
+          <ListItem sx={{ py: 3, justifyContent: 'center' }}>
+            <Typography variant="body2" color="text.secondary">
+              {settingsUi.noMatchingProviders}
+            </Typography>
+          </ListItem>
+        ) : null}
+      </List>
+    </Box>
+  )
+})
+
+const ProviderApiKeyForm = memo(function ProviderApiKeyForm({
+  providerId,
+  isProcessing,
+  apiKeyLoading,
+  onSubmitKey
+}: {
+  providerId: string
+  isProcessing: boolean
+  apiKeyLoading: boolean
+  onSubmitKey: (providerId: string, key: string) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const [apiKey, setApiKey] = useState('')
+
+  return (
+    <form
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (apiKey.trim()) {
+          onSubmitKey(providerId, apiKey)
+          setApiKey('')
+        }
+      }}
+    >
+      <TextField
+        size="small"
+        fullWidth
+        type="password"
+        value={apiKey}
+        onChange={(event) => {
+          setApiKey(event.target.value)
+        }}
+        placeholder={settingsUi.enterAPIKey2}
+        sx={{ ...fieldSx, mt: 1 }}
+        slotProps={{
+          input: {
+            sx: { fontFamily: 'var(--font-mono)' }
+          }
+        }}
+      />
+      <Button
+        type="submit"
+        fullWidth
+        variant="outlined"
+        aria-label={settingsUi.saveAPIKey}
+        startIcon={apiKeyLoading ? undefined : <KeyIcon />}
+        sx={{ ...actionButtonSx, mt: 1.25 }}
+        disabled={isProcessing || !apiKey.trim()}
+      >
+        {apiKeyLoading ? <CircularProgress size={18} color="inherit" /> : settingsUi.saveAPIKey}
+      </Button>
+    </form>
+  )
+})
+
+const ProviderOAuthSection = memo(function ProviderOAuthSection({
   provider,
   isProcessing,
   activeAction,
@@ -186,7 +317,7 @@ function ProviderOAuthSection({
       ) : null}
     </Stack>
   )
-}
+})
 
 function ProviderPromptSection({
   activePrompts,
@@ -285,7 +416,7 @@ function AddProviderDialog({
   onSubmitPrompt,
   onUpdatePromptValue
 }: AddProviderDialogProps): React.JSX.Element {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const targetSessionKey = resolveDialogSessionKey(editingCustomProvider, initialProviderId)
   const [wasOpen, setWasOpen] = useState(open)
   const [activeSessionKey, setActiveSessionKey] = useState(targetSessionKey)
@@ -295,7 +426,6 @@ function AddProviderDialog({
     resolveInitialStep(editingCustomProvider, initialProviderId)
   )
   const [selectedProviderId, setSelectedProviderId] = useState<string | null>(initialProviderId)
-  const [apiKey, setApiKey] = useState('')
   const [providerQuery, setProviderQuery] = useState('')
   const [pendingAction, setPendingAction] = useState<PendingAuthAction>(null)
   const [canSubmitCustom, setCanSubmitCustom] = useState(true)
@@ -307,7 +437,6 @@ function AddProviderDialog({
     setOpenSeq((seq) => seq + 1)
     setStep(resolveInitialStep(editingCustomProvider, initialProviderId))
     setSelectedProviderId(initialProviderId)
-    setApiKey('')
     setProviderQuery('')
     setPendingAction(null)
     setCanSubmitCustom(true)
@@ -315,8 +444,14 @@ function AddProviderDialog({
     setWasOpen(false)
   }
 
-  const selectedProvider = providers.find((item) => item.providerId === selectedProviderId) ?? null
-  const visibleProviders = filterProviders(providers, providerQuery)
+  const selectedProvider = useMemo(
+    () => providers.find((item) => item.providerId === selectedProviderId) ?? null,
+    [providers, selectedProviderId]
+  )
+  const visibleProviders = useMemo(() => {
+    void uiLanguage
+    return step === 'select' ? filterProviders(providers, providerQuery) : []
+  }, [providerQuery, providers, step, uiLanguage])
   const effectiveAction = isProcessing ? pendingAction : null
   const apiKeyLoading =
     isProcessing &&
@@ -324,18 +459,36 @@ function AddProviderDialog({
   const customLoading = isProcessing && effectiveAction === 'custom'
   const isCustomStep = step === 'custom'
 
-  const focusProviderOption = (index: number): void => {
+  const focusProviderOption = useCallback((index: number): void => {
     const options = providerListRef.current?.querySelectorAll<HTMLButtonElement>('button')
     options?.[index]?.focus()
-  }
+  }, [])
 
-  const selectProvider = (provider: ProviderAuthStatus): void => {
-    setSelectedProviderId(provider.providerId)
-    setStep('configure')
-    setPendingAction(null)
-    onSelectProvider(provider)
-    setApiKey('')
-  }
+  const selectProvider = useCallback(
+    (provider: ProviderAuthStatus): void => {
+      setSelectedProviderId(provider.providerId)
+      setStep('configure')
+      setPendingAction(null)
+      onSelectProvider(provider)
+    },
+    [onSelectProvider]
+  )
+
+  const handleTriggerOAuth = useCallback(
+    (targetProviderId: string, kind: 'oauth' | 'device'): void => {
+      setPendingAction(kind)
+      void onStartOAuth(targetProviderId)
+    },
+    [onStartOAuth]
+  )
+
+  const handleSubmitKey = useCallback(
+    (providerId: string, key: string): void => {
+      setPendingAction('api_key')
+      void onSubmitApiKey(providerId, key)
+    },
+    [onSubmitApiKey]
+  )
 
   return (
     <Dialog
@@ -423,66 +576,12 @@ function AddProviderDialog({
                 sx={{ ...fieldSx, mt: 0.75 }}
               />
             </Box>
-            <Box
-              sx={{
-                border: 1,
-                borderColor: 'divider',
-                borderRadius: 1,
-                overflow: 'hidden'
-              }}
-            >
-              <List
-                ref={providerListRef}
-                aria-label={settingsUi.providerList}
-                sx={{ py: 0.5, maxHeight: 'min(42vh, 360px)', overflowY: 'auto' }}
-              >
-                {visibleProviders.map((provider, index) => (
-                  <ListItem key={provider.providerId} disablePadding>
-                    <ListItemButton
-                      component="button"
-                      type="button"
-                      onClick={() => selectProvider(provider)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-                          event.preventDefault()
-                          focusProviderOption(
-                            Math.max(
-                              0,
-                              Math.min(
-                                visibleProviders.length - 1,
-                                index + (event.key === 'ArrowDown' ? 1 : -1)
-                              )
-                            )
-                          )
-                        }
-                      }}
-                      sx={{ minHeight: 52, mx: 0.5, px: 1.5, gap: 1 }}
-                    >
-                      <ListItemText
-                        primary={provider.name}
-                        secondary={`${provider.providerId} · ${providerCapabilityLabel(provider)}`}
-                        slotProps={{
-                          primary: { sx: { fontWeight: 600, overflowWrap: 'anywhere' } },
-                          secondary: {
-                            sx: { fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }
-                          }
-                        }}
-                      />
-                      {provider.configured ? (
-                        <Chip label={settingsUi.configured} size="small" variant="outlined" />
-                      ) : null}
-                    </ListItemButton>
-                  </ListItem>
-                ))}
-                {visibleProviders.length === 0 ? (
-                  <ListItem sx={{ py: 3, justifyContent: 'center' }}>
-                    <Typography variant="body2" color="text.secondary">
-                      {settingsUi.noMatchingProviders}
-                    </Typography>
-                  </ListItem>
-                ) : null}
-              </List>
-            </Box>
+            <ProviderSelectionList
+              visibleProviders={visibleProviders}
+              listRef={providerListRef}
+              onSelectProvider={selectProvider}
+              onFocusOption={focusProviderOption}
+            />
             {onSaveCustomProvider ? (
               <Button
                 variant="outlined"
@@ -531,58 +630,20 @@ function AddProviderDialog({
               provider={selectedProvider}
               isProcessing={isProcessing}
               activeAction={effectiveAction}
-              onTriggerOAuth={(targetProviderId, kind) => {
-                setPendingAction(kind)
-                void onStartOAuth(targetProviderId)
-              }}
+              onTriggerOAuth={handleTriggerOAuth}
             />
 
             <Typography variant="subtitle2" sx={{ mt: 2 }}>
               API Key
             </Typography>
             {selectedProvider.hasApiKey ? (
-              <form
-                onSubmit={(event) => {
-                  event.preventDefault()
-                  if (apiKey.trim()) {
-                    setPendingAction('api_key')
-                    void onSubmitApiKey(selectedProvider.providerId, apiKey)
-                    setApiKey('')
-                  }
-                }}
-              >
-                <TextField
-                  size="small"
-                  fullWidth
-                  type="password"
-                  value={apiKey}
-                  onChange={(event) => {
-                    setApiKey(event.target.value)
-                  }}
-                  placeholder={settingsUi.enterAPIKey2}
-                  sx={{ ...fieldSx, mt: 1 }}
-                  slotProps={{
-                    input: {
-                      sx: { fontFamily: 'var(--font-mono)' }
-                    }
-                  }}
-                />
-                <Button
-                  type="submit"
-                  fullWidth
-                  variant="outlined"
-                  aria-label={settingsUi.saveAPIKey}
-                  startIcon={apiKeyLoading ? undefined : <KeyIcon />}
-                  sx={{ ...actionButtonSx, mt: 1.25 }}
-                  disabled={isProcessing || !apiKey.trim()}
-                >
-                  {apiKeyLoading ? (
-                    <CircularProgress size={18} color="inherit" />
-                  ) : (
-                    settingsUi.saveAPIKey
-                  )}
-                </Button>
-              </form>
+              <ProviderApiKeyForm
+                key={`${openSeq}:${selectedProvider.providerId}`}
+                providerId={selectedProvider.providerId}
+                isProcessing={isProcessing}
+                apiKeyLoading={apiKeyLoading}
+                onSubmitKey={handleSubmitKey}
+              />
             ) : (
               <Alert severity="warning" sx={{ mt: 1 }}>
                 {settingsUi.aPIKeysAreNotEnabledForThisProvider}

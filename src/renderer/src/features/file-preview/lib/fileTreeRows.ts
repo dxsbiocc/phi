@@ -1,4 +1,10 @@
 import type { DirectoryListing, FileTreeEntry } from '../../../types'
+import {
+  buildBigramPostingCorpus,
+  computeAsciiSearchMask,
+  selectNarrowestPosting,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
 import { readableErrorMessage } from '../../../lib/sessionNotifications'
 import { filePreviewCopy } from './filePreviewUiCopy'
 
@@ -57,17 +63,390 @@ export function fileNameFromPath(path: string): string {
   )
 }
 
-function matchesQuery(entry: FileTreeEntry, normalizedQuery: string): boolean {
-  return (
-    entry.name.toLowerCase().includes(normalizedQuery) ||
-    entry.displayPath.toLowerCase().includes(normalizedQuery)
+const DIR_STATE_NONE = 0
+const DIR_STATE_READY = 1
+const DIR_STATE_ERROR = 2
+const MAX_TREE_QUERY_CACHE = 32
+
+interface PendingTruncatedMarker {
+  readonly subtreeEnd: number
+  readonly row: FileTreeRowDescriptor
+}
+
+interface ExpandedTreeSnapshot {
+  readonly expandedSize: number
+  readonly baseDepth: number
+  readonly rootStatus: 'missing_or_loading' | 'error' | 'ready'
+  readonly rootErrorRow: FileTreeRowDescriptor | null
+  readonly rootEmptyUnmatchedRow: FileTreeRowDescriptor | null
+  readonly rootTruncatedRow: FileTreeRowDescriptor | null
+  readonly unfilteredRows: FileTreeRowDescriptor[]
+  readonly entryRows: readonly (FileTreeRowDescriptor & { kind: 'entry' })[]
+  readonly corpus: BigramPostingCorpus<FileTreeEntry>
+  readonly parentEntryIdx: Int32Array
+  readonly subtreeEnd: Int32Array
+  readonly dirStateKind: Uint8Array
+  readonly dirRawEmpty: Uint8Array
+  readonly dirTruncated: Uint8Array
+  readonly dirErrorRows: ReadonlyMap<number, FileTreeRowDescriptor>
+  readonly directStamp: Int32Array
+  readonly includeStamp: Int32Array
+  readonly queryCache: Map<string, FileTreeRowDescriptor[]>
+  stamp: number
+}
+
+const treeSnapshotCache = new WeakMap<
+  Record<string, DirectoryLoadState>,
+  WeakMap<Set<string>, Map<string, ExpandedTreeSnapshot>>
+>()
+
+function buildExpandedTreeSnapshot(
+  rootPath: string,
+  baseDepth: number,
+  directories: Record<string, DirectoryLoadState>,
+  expandedPaths: Set<string>
+): ExpandedTreeSnapshot {
+  const rootState = directories[rootPath]
+  if (!rootState || rootState.status === 'loading') {
+    const emptyCorpus = buildBigramPostingCorpus<FileTreeEntry>([], () => '')
+    return {
+      expandedSize: expandedPaths.size,
+      baseDepth,
+      rootStatus: 'missing_or_loading',
+      rootErrorRow: null,
+      rootEmptyUnmatchedRow: null,
+      rootTruncatedRow: null,
+      unfilteredRows: [],
+      entryRows: [],
+      corpus: emptyCorpus,
+      parentEntryIdx: new Int32Array(0),
+      subtreeEnd: new Int32Array(0),
+      dirStateKind: new Uint8Array(0),
+      dirRawEmpty: new Uint8Array(0),
+      dirTruncated: new Uint8Array(0),
+      dirErrorRows: new Map(),
+      directStamp: new Int32Array(0),
+      includeStamp: new Int32Array(0),
+      queryCache: new Map(),
+      stamp: 0
+    }
+  }
+
+  if (rootState.status === 'error') {
+    const errRow: FileTreeRowDescriptor = {
+      id: `${rootPath}-error`,
+      kind: 'error',
+      path: rootPath,
+      message: rootState.message
+    }
+    const emptyCorpus = buildBigramPostingCorpus<FileTreeEntry>([], () => '')
+    return {
+      expandedSize: expandedPaths.size,
+      baseDepth,
+      rootStatus: 'error',
+      rootErrorRow: errRow,
+      rootEmptyUnmatchedRow: null,
+      rootTruncatedRow: null,
+      unfilteredRows: [errRow],
+      entryRows: [],
+      corpus: emptyCorpus,
+      parentEntryIdx: new Int32Array(0),
+      subtreeEnd: new Int32Array(0),
+      dirStateKind: new Uint8Array(0),
+      dirRawEmpty: new Uint8Array(0),
+      dirTruncated: new Uint8Array(0),
+      dirErrorRows: new Map(),
+      directStamp: new Int32Array(0),
+      includeStamp: new Int32Array(0),
+      queryCache: new Map(),
+      stamp: 0
+    }
+  }
+
+  const unfilteredRows: FileTreeRowDescriptor[] = []
+  const entries: FileTreeEntry[] = []
+  const entryRows: Array<FileTreeRowDescriptor & { kind: 'entry' }> = []
+  const parentList: number[] = []
+  const subtreeEndList: number[] = []
+  const dirStateList: number[] = []
+  const dirRawEmptyList: number[] = []
+  const dirTruncatedList: number[] = []
+  const dirErrorRows = new Map<number, FileTreeRowDescriptor>()
+
+  const visitReadyDirectory = (
+    dirPath: string,
+    listing: DirectoryListing,
+    depth: number,
+    parentIdx: number
+  ): void => {
+    const rawEntries = listing.entries
+    if (rawEntries.length === 0) {
+      unfilteredRows.push({
+        id: `${dirPath}-empty`,
+        kind: 'empty',
+        path: dirPath,
+        depth,
+        isEmpty: true
+      })
+      return
+    }
+
+    for (let i = 0; i < rawEntries.length; i += 1) {
+      const entry = rawEntries[i]
+      const nodeIdx = entries.length
+      const row: FileTreeRowDescriptor & { kind: 'entry' } = {
+        id: entry.path,
+        kind: 'entry',
+        entry,
+        depth
+      }
+      entries.push(entry)
+      entryRows.push(row)
+      parentList.push(parentIdx)
+      subtreeEndList.push(nodeIdx + 1)
+      dirStateList.push(DIR_STATE_NONE)
+      dirRawEmptyList.push(0)
+      dirTruncatedList.push(0)
+      unfilteredRows.push(row)
+
+      if (entry.kind === 'directory' && expandedPaths.has(entry.path)) {
+        const subState = directories[entry.path]
+        if (subState?.status === 'error') {
+          dirStateList[nodeIdx] = DIR_STATE_ERROR
+          const errRow: FileTreeRowDescriptor = {
+            id: `${entry.path}-error`,
+            kind: 'error',
+            path: entry.path,
+            message: subState.message
+          }
+          dirErrorRows.set(nodeIdx, errRow)
+          unfilteredRows.push(errRow)
+        } else if (subState?.status === 'ready') {
+          dirStateList[nodeIdx] = DIR_STATE_READY
+          dirRawEmptyList[nodeIdx] = subState.listing.entries.length === 0 ? 1 : 0
+          dirTruncatedList[nodeIdx] = subState.listing.truncated ? 1 : 0
+          visitReadyDirectory(entry.path, subState.listing, depth + 1, nodeIdx)
+        }
+        subtreeEndList[nodeIdx] = entries.length
+      }
+    }
+
+    if (listing.truncated) {
+      unfilteredRows.push({ id: `${dirPath}-truncated`, kind: 'truncated', path: dirPath })
+    }
+  }
+
+  visitReadyDirectory(rootPath, rootState.listing, baseDepth, -1)
+
+  const count = entries.length
+  const corpus = buildBigramPostingCorpus(entries, (entry) =>
+    `${entry.name}\n${entry.displayPath}`.toLowerCase()
   )
+
+  return {
+    expandedSize: expandedPaths.size,
+    baseDepth,
+    rootStatus: 'ready',
+    rootErrorRow: null,
+    rootEmptyUnmatchedRow: {
+      id: `${rootPath}-empty`,
+      kind: 'empty',
+      path: rootPath,
+      depth: baseDepth,
+      isEmpty: rootState.listing.entries.length === 0
+    },
+    rootTruncatedRow: rootState.listing.truncated
+      ? { id: `${rootPath}-truncated`, kind: 'truncated', path: rootPath }
+      : null,
+    unfilteredRows,
+    entryRows,
+    corpus,
+    parentEntryIdx: Int32Array.from(parentList),
+    subtreeEnd: Int32Array.from(subtreeEndList),
+    dirStateKind: Uint8Array.from(dirStateList),
+    dirRawEmpty: Uint8Array.from(dirRawEmptyList),
+    dirTruncated: Uint8Array.from(dirTruncatedList),
+    dirErrorRows,
+    directStamp: new Int32Array(count),
+    includeStamp: new Int32Array(count),
+    queryCache: new Map(),
+    stamp: 0
+  }
+}
+
+function getExpandedTreeSnapshot(
+  rootPath: string,
+  baseDepth: number,
+  directories: Record<string, DirectoryLoadState>,
+  expandedPaths: Set<string>
+): ExpandedTreeSnapshot {
+  let byExpanded = treeSnapshotCache.get(directories)
+  if (!byExpanded) {
+    byExpanded = new WeakMap()
+    treeSnapshotCache.set(directories, byExpanded)
+  }
+  let byKey = byExpanded.get(expandedPaths)
+  if (!byKey) {
+    byKey = new Map()
+    byExpanded.set(expandedPaths, byKey)
+  }
+  const cacheKey = `${baseDepth}:${rootPath}`
+  let snapshot = byKey.get(cacheKey)
+  if (!snapshot || snapshot.expandedSize !== expandedPaths.size) {
+    snapshot = buildExpandedTreeSnapshot(rootPath, baseDepth, directories, expandedPaths)
+    byKey.set(cacheKey, snapshot)
+  }
+  return snapshot
+}
+
+function rememberTreeQuery(
+  cache: Map<string, FileTreeRowDescriptor[]>,
+  query: string,
+  rows: FileTreeRowDescriptor[]
+): FileTreeRowDescriptor[] {
+  if (cache.size >= MAX_TREE_QUERY_CACHE) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(query, rows)
+  return rows
+}
+
+function queryExpandedTreeSnapshot(
+  snapshot: ExpandedTreeSnapshot,
+  normalizedQuery: string
+): FileTreeRowDescriptor[] {
+  if (snapshot.rootStatus === 'missing_or_loading') return []
+  if (snapshot.rootStatus === 'error') return [snapshot.rootErrorRow!]
+  if (!normalizedQuery) return snapshot.unfilteredRows
+
+  const cached = snapshot.queryCache.get(normalizedQuery)
+  if (cached !== undefined) return cached
+
+  const { corpus } = snapshot
+  if (corpus.items.length === 0) {
+    return rememberTreeQuery(snapshot.queryCache, normalizedQuery, [
+      snapshot.rootEmptyUnmatchedRow!
+    ])
+  }
+
+  const candidates = selectNarrowestPosting(corpus, normalizedQuery)
+  if (!candidates || candidates.length === 0) {
+    return rememberTreeQuery(snapshot.queryCache, normalizedQuery, [
+      snapshot.rootEmptyUnmatchedRow!
+    ])
+  }
+
+  const { haystacks, asciiMasks } = corpus
+  const needleMask = computeAsciiSearchMask(normalizedQuery)
+  const {
+    parentEntryIdx,
+    subtreeEnd,
+    dirStateKind,
+    dirRawEmpty,
+    dirTruncated,
+    dirErrorRows,
+    entryRows,
+    directStamp,
+    includeStamp
+  } = snapshot
+
+  snapshot.stamp = (snapshot.stamp + 1) | 0
+  if (snapshot.stamp <= 0) {
+    directStamp.fill(0)
+    includeStamp.fill(0)
+    snapshot.stamp = 1
+  }
+  const stamp = snapshot.stamp
+
+  // Collect touched DFS indices (ancestors top-down + matched node). Because DFS
+  // intervals nest strictly, unvisited ancestors of match m_i always lie strictly
+  // between m_{i-1} and m_i, so `touched` is naturally sorted in ascending DFS order!
+  const touched: number[] = []
+  const ancestorChain: number[] = []
+
+  for (let k = 0; k < candidates.length; k += 1) {
+    const idx = candidates[k]
+    if ((asciiMasks[idx] & needleMask) !== needleMask) continue
+    if (!haystacks[idx].includes(normalizedQuery)) continue
+
+    directStamp[idx] = stamp
+    if (includeStamp[idx] === stamp) continue
+
+    ancestorChain.length = 0
+    let cur = idx
+    while (cur !== -1 && includeStamp[cur] !== stamp) {
+      includeStamp[cur] = stamp
+      ancestorChain.push(cur)
+      cur = parentEntryIdx[cur]
+    }
+    for (let a = ancestorChain.length - 1; a >= 0; a -= 1) {
+      touched.push(ancestorChain[a])
+    }
+  }
+
+  if (touched.length === 0) {
+    return rememberTreeQuery(snapshot.queryCache, normalizedQuery, [
+      snapshot.rootEmptyUnmatchedRow!
+    ])
+  }
+
+  const rows: FileTreeRowDescriptor[] = []
+  const pendingTruncated: PendingTruncatedMarker[] = []
+
+  for (let t = 0; t < touched.length; t += 1) {
+    const u = touched[t]
+    while (
+      pendingTruncated.length > 0 &&
+      u >= pendingTruncated[pendingTruncated.length - 1].subtreeEnd
+    ) {
+      rows.push(pendingTruncated.pop()!.row)
+    }
+
+    const row = entryRows[u]
+    rows.push(row)
+
+    const dKind = dirStateKind[u]
+    if (dKind === DIR_STATE_ERROR) {
+      if (directStamp[u] === stamp) {
+        rows.push(dirErrorRows.get(u)!)
+      }
+    } else if (dKind === DIR_STATE_READY) {
+      const end = subtreeEnd[u]
+      const hasIncludedChild = t + 1 < touched.length && touched[t + 1] < end
+      if (!hasIncludedChild) {
+        if (directStamp[u] === stamp) {
+          rows.push({
+            id: `${row.entry.path}-empty`,
+            kind: 'empty',
+            path: row.entry.path,
+            depth: row.depth + 1,
+            isEmpty: dirRawEmpty[u] === 1
+          })
+        }
+      } else if (dirTruncated[u] === 1) {
+        pendingTruncated.push({
+          subtreeEnd: end,
+          row: { id: `${row.entry.path}-truncated`, kind: 'truncated', path: row.entry.path }
+        })
+      }
+    }
+  }
+
+  while (pendingTruncated.length > 0) {
+    rows.push(pendingTruncated.pop()!.row)
+  }
+
+  if (snapshot.rootTruncatedRow) {
+    rows.push(snapshot.rootTruncatedRow)
+  }
+
+  return rememberTreeQuery(snapshot.queryCache, normalizedQuery, rows)
 }
 
 // Flattens the (recursively expandable) directory tree into a single list of
-// row descriptors — data, not JSX — so the list can be windowed the same way
-// the chat and notebook lists are: only rows near the viewport get rendered,
-// with spacer boxes preserving the scrollable height for the rest.
+// row descriptors — data, not JSX — backed by a WeakMap-cached unified DFS
+// bigram corpus over `(directories, expandedPaths)`.
 export function flattenDirectoryRows(
   path: string,
   depth: number,
@@ -75,44 +454,8 @@ export function flattenDirectoryRows(
   expandedPaths: Set<string>,
   normalizedQuery: string
 ): FileTreeRowDescriptor[] {
-  const state = directories[path]
-  if (!state || state.status === 'loading') {
-    return []
-  }
-  if (state.status === 'error') {
-    return [{ id: `${path}-error`, kind: 'error', path, message: state.message }]
-  }
-
-  const entries = normalizedQuery
-    ? state.listing.entries.filter((entry) => matchesQuery(entry, normalizedQuery))
-    : state.listing.entries
-  if (entries.length === 0) {
-    return [
-      {
-        id: `${path}-empty`,
-        kind: 'empty',
-        path,
-        depth,
-        isEmpty: state.listing.entries.length === 0
-      }
-    ]
-  }
-
-  const rows: FileTreeRowDescriptor[] = []
-  for (const entry of entries) {
-    rows.push({ id: entry.path, kind: 'entry', entry, depth })
-    if (entry.kind === 'directory' && expandedPaths.has(entry.path)) {
-      rows.push(
-        ...flattenDirectoryRows(entry.path, depth + 1, directories, expandedPaths, normalizedQuery)
-      )
-    }
-  }
-
-  if (state.listing.truncated) {
-    rows.push({ id: `${path}-truncated`, kind: 'truncated', path })
-  }
-
-  return rows
+  const snapshot = getExpandedTreeSnapshot(path, depth, directories, expandedPaths)
+  return queryExpandedTreeSnapshot(snapshot, normalizedQuery)
 }
 
 export function flattenRootDirectoryRows(
@@ -125,5 +468,6 @@ export function flattenRootDirectoryRows(
   if (suppressRootError && directories[rootPath]?.status === 'error') {
     return []
   }
-  return flattenDirectoryRows(rootPath, 1, directories, expandedPaths, normalizedQuery)
+  const snapshot = getExpandedTreeSnapshot(rootPath, 1, directories, expandedPaths)
+  return queryExpandedTreeSnapshot(snapshot, normalizedQuery)
 }

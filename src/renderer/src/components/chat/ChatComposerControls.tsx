@@ -26,6 +26,7 @@ import { pickDefaultModelOption } from '../../useModelSelection'
 import { ThinkingLevelSlider } from './ComposerThinkingSlider'
 import { resolveThinkingSelection, thinkingLevelTextColor } from './composerThinkingLevel'
 import { SCROLL_UNROLL_TIMEOUT, ScrollUnrollUpTransition } from '../ScrollUnrollTransition'
+import { firstMatchingModelProviderId, groupModelsForQuery } from './composerModelSearch'
 import { ProviderModelIcon } from './ProviderModelIcon'
 import {
   COMPOSER_POPUP_MAX_HEIGHT_PX,
@@ -137,10 +138,6 @@ const COMPACT_TRIGGER_ERROR_SX = {
   '&.Mui-focusVisible': FOCUS_VISIBLE_SX
 } as const
 
-function modelMatchesQuery(option: ModelOption, query: string): boolean {
-  return `${option.name} ${option.providerId} ${option.modelId}`.toLowerCase().includes(query)
-}
-
 function useModelSelectorPopoverState({
   models,
   defaultProviderId,
@@ -184,18 +181,7 @@ function useModelSelectorPopoverState({
 
   const grouped = useMemo(() => {
     if (!popoverMounted) return EMPTY_GROUPED_MODELS
-    const normalizedQuery = query.trim().toLowerCase()
-    const filtered = normalizedQuery
-      ? models.filter((option) => modelMatchesQuery(option, normalizedQuery))
-      : models
-
-    const byProvider = new Map<string, ModelOption[]>()
-    for (const option of filtered) {
-      const group = byProvider.get(option.providerId) ?? []
-      group.push(option)
-      byProvider.set(option.providerId, group)
-    }
-    return [...byProvider.entries()]
+    return groupModelsForQuery(models, query)
   }, [models, popoverMounted, query])
 
   const handleOpen = useCallback(
@@ -220,13 +206,7 @@ function useModelSelectorPopoverState({
   const handleQueryChange = useCallback(
     (value: string): void => {
       setQuery(value)
-      const normalizedQuery = value.trim().toLowerCase()
-      setExpandedProviderId(
-        normalizedQuery
-          ? (models.find((option) => modelMatchesQuery(option, normalizedQuery))?.providerId ??
-              null)
-          : defaultProviderId
-      )
+      setExpandedProviderId(firstMatchingModelProviderId(models, value, defaultProviderId))
     },
     [defaultProviderId, models]
   )

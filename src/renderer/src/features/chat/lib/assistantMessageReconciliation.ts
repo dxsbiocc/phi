@@ -1,7 +1,12 @@
 import type { AgentEventSummary, ChatItem } from '../../../types'
 import { isDisplayableAssistantText } from '../../../lib/chatItems'
 import { isStreamedErrorText } from '../../../../../shared/streamErrorText'
-import { completedAtField, createdAtField } from './agentEventTiming'
+import {
+  completedAtField,
+  createBlockId,
+  createdAtField,
+  findMessageIndexReverse
+} from '../../../lib/chatItemFields'
 
 interface AuthoritativeTextPart {
   readonly partIndex: number
@@ -26,17 +31,6 @@ export interface ReconcileAssistantMessageParams {
   readonly nextId: number
   readonly isError: boolean
   readonly recovered: boolean
-}
-
-function createBlockId(prefix: string, contentIndex: number, nextId: number): string {
-  return `${prefix}-${nextId}-${contentIndex}`
-}
-
-function findMessageIndexReverse(messages: readonly ChatItem[], id: string): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].id === id) return i
-  }
-  return -1
 }
 
 function thinkingTextFromPart(part: { thinking?: unknown; text?: unknown }): string {

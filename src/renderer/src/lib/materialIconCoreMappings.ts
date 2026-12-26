@@ -53,9 +53,36 @@ export const MATERIAL_FILE_EXTENSION_ICON_OVERRIDES: Record<string, string> = {
   zarr: 'database'
 }
 
-const MATERIAL_FILE_EXTENSION_OVERRIDE_KEYS = Object.keys(
-  MATERIAL_FILE_EXTENSION_ICON_OVERRIDES
-).sort((a, b) => b.length - a.length)
+const MAX_ICON_RESOLUTION_CACHE_ENTRIES = 512
+const coreFileIconCache = new Map<string, string | null>()
+const fullFileIconCache = new WeakMap<MaterialIconManifestTables, Map<string, string>>()
+
+function lookupOwn(map: Record<string, string>, key: string): string | null {
+  return Object.hasOwn(map, key) ? map[key] : null
+}
+
+/**
+ * O(#dots) left-to-right dot-suffix hash lookup.
+ * Checking `normalized` itself followed by slices after each `.` from left to right
+ * visits candidate extensions in strictly descending length order — 100% identical
+ * to scanning keys sorted by `b.length - a.length`, without O(|extensions|) loops
+ * or per-extension `.${extension}` string allocations.
+ */
+function lookupExtensionByDotSuffixes(
+  normalizedFileName: string,
+  extensionMap: Record<string, string>
+): string | null {
+  const exact = lookupOwn(extensionMap, normalizedFileName)
+  if (exact) return exact
+  let dotIndex = normalizedFileName.indexOf('.')
+  while (dotIndex !== -1) {
+    const ext = normalizedFileName.slice(dotIndex + 1)
+    const hit = lookupOwn(extensionMap, ext)
+    if (hit) return hit
+    dotIndex = normalizedFileName.indexOf('.', dotIndex + 1)
+  }
+  return null
+}
 
 /**
  * Compact synchronous mapping for common filenames, extensions, and folders backed by the
@@ -213,10 +240,6 @@ export const CORE_MATERIAL_FILE_EXTENSION_ICONS: Record<string, string> = {
   zsh: 'console'
 }
 
-const CORE_MATERIAL_FILE_EXTENSION_KEYS = Object.keys(CORE_MATERIAL_FILE_EXTENSION_ICONS).sort(
-  (a, b) => b.length - a.length
-)
-
 export const CORE_MATERIAL_FOLDER_NAME_ICONS: Record<string, string> = {
   __tests__: 'folder-test',
   '.env': 'folder-environment',
@@ -281,7 +304,7 @@ export function buildMaterialIconManifestTables(manifest: Manifest): MaterialIco
   return {
     fileNames: lowerCaseRecord(manifest.fileNames),
     fileExtensions,
-    fileExtensionKeys: Object.keys(fileExtensions).sort((a, b) => b.length - a.length),
+    fileExtensionKeys: Object.keys(fileExtensions),
     folderNames: lowerCaseRecord(manifest.folderNames),
     folderNamesExpanded: lowerCaseRecord(manifest.folderNamesExpanded),
     rootFolderNames: lowerCaseRecord(manifest.rootFolderNames),
@@ -296,13 +319,13 @@ export function buildMaterialIconManifestTables(manifest: Manifest): MaterialIco
   }
 }
 
-function matchExtensionOverride(normalizedFileName: string): string | null {
-  for (const extension of MATERIAL_FILE_EXTENSION_OVERRIDE_KEYS) {
-    if (normalizedFileName === extension || normalizedFileName.endsWith(`.${extension}`)) {
-      return MATERIAL_FILE_EXTENSION_ICON_OVERRIDES[extension]
-    }
+function rememberBounded<V>(cache: Map<string, V>, key: string, value: V): V {
+  if (cache.size >= MAX_ICON_RESOLUTION_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
   }
-  return null
+  cache.set(key, value)
+  return value
 }
 
 /**
@@ -310,46 +333,39 @@ function matchExtensionOverride(normalizedFileName: string): string | null {
  * full Material Icon Theme manifest. Returns `null` when a name needs the deferred manifest.
  */
 export function resolveCoreFileMaterialIconName(fileName: string): string | null {
+  if (coreFileIconCache.has(fileName)) return coreFileIconCache.get(fileName) ?? null
+
   const normalized = fileName.toLowerCase()
-  const override = MATERIAL_FILE_NAME_ICON_OVERRIDES[normalized]
-  if (override) return override
+  const resolved =
+    lookupOwn(MATERIAL_FILE_NAME_ICON_OVERRIDES, normalized) ??
+    lookupOwn(CORE_MATERIAL_FILE_NAME_ICONS, normalized) ??
+    lookupExtensionByDotSuffixes(normalized, MATERIAL_FILE_EXTENSION_ICON_OVERRIDES) ??
+    lookupExtensionByDotSuffixes(normalized, CORE_MATERIAL_FILE_EXTENSION_ICONS)
 
-  const coreName = CORE_MATERIAL_FILE_NAME_ICONS[normalized]
-  if (coreName) return coreName
-
-  const extOverride = matchExtensionOverride(normalized)
-  if (extOverride) return extOverride
-
-  for (const extension of CORE_MATERIAL_FILE_EXTENSION_KEYS) {
-    if (normalized === extension || normalized.endsWith(`.${extension}`)) {
-      return CORE_MATERIAL_FILE_EXTENSION_ICONS[extension]
-    }
-  }
-
-  return null
+  return rememberBounded(coreFileIconCache, fileName, resolved)
 }
 
 export function resolveFullFileMaterialIconName(
   fileName: string,
   tables: MaterialIconManifestTables
 ): string {
-  const normalized = fileName.toLowerCase()
-  const override = MATERIAL_FILE_NAME_ICON_OVERRIDES[normalized]
-  if (override) return override
-
-  const fileNameIcon = tables.fileNames[normalized]
-  if (fileNameIcon) return fileNameIcon
-
-  const extOverride = matchExtensionOverride(normalized)
-  if (extOverride) return extOverride
-
-  for (const extension of tables.fileExtensionKeys) {
-    if (normalized === extension || normalized.endsWith(`.${extension}`)) {
-      return tables.fileExtensions[extension]
-    }
+  let tableCache = fullFileIconCache.get(tables)
+  if (!tableCache) {
+    tableCache = new Map<string, string>()
+    fullFileIconCache.set(tables, tableCache)
   }
+  const cached = tableCache.get(fileName)
+  if (cached !== undefined) return cached
 
-  return tables.defaultFile
+  const normalized = fileName.toLowerCase()
+  const resolved =
+    lookupOwn(MATERIAL_FILE_NAME_ICON_OVERRIDES, normalized) ??
+    lookupOwn(tables.fileNames, normalized) ??
+    lookupExtensionByDotSuffixes(normalized, MATERIAL_FILE_EXTENSION_ICON_OVERRIDES) ??
+    lookupExtensionByDotSuffixes(normalized, tables.fileExtensions) ??
+    tables.defaultFile
+
+  return rememberBounded(tableCache, fileName, resolved)
 }
 
 export function resolveCoreDirectoryMaterialIconName(
@@ -358,7 +374,7 @@ export function resolveCoreDirectoryMaterialIconName(
   root: boolean
 ): string | null {
   if (root) return expanded ? 'folder-root-open' : 'folder-root'
-  const baseIcon = CORE_MATERIAL_FOLDER_NAME_ICONS[directoryName.toLowerCase()]
+  const baseIcon = lookupOwn(CORE_MATERIAL_FOLDER_NAME_ICONS, directoryName.toLowerCase())
   if (!baseIcon) return null
   return expanded ? `${baseIcon}-open` : baseIcon
 }
@@ -371,9 +387,12 @@ export function resolveFullDirectoryMaterialIconName(
 ): string {
   const normalized = directoryName.toLowerCase()
   if (root) {
-    const named = (expanded ? tables.rootFolderNamesExpanded : tables.rootFolderNames)[normalized]
+    const named = lookupOwn(
+      expanded ? tables.rootFolderNamesExpanded : tables.rootFolderNames,
+      normalized
+    )
     return named ?? (expanded ? tables.defaultRootFolderExpanded : tables.defaultRootFolder)
   }
-  const named = (expanded ? tables.folderNamesExpanded : tables.folderNames)[normalized]
+  const named = lookupOwn(expanded ? tables.folderNamesExpanded : tables.folderNames, normalized)
   return named ?? (expanded ? tables.defaultFolderExpanded : tables.defaultFolder)
 }

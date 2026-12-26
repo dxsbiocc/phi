@@ -9,8 +9,7 @@ import {
   useMemo,
   useRef,
   useState,
-  type MouseEvent,
-  type ReactNode
+  type MouseEvent
 } from 'react'
 import {
   ANIMATED_LIST_VIEWPORT_STYLE,
@@ -28,6 +27,8 @@ import { McpDetailPanel as McpDetail, type McpDetailPanelProps } from './compone
 import { SidebarAccordionGroup } from '../../components/SidebarAccordionGroup'
 import { DiscoverButton } from '../../components/DiscoverButton'
 import { CatalogSidebar } from '../../components/CatalogSidebar'
+import { AppResizeSeparator } from '../../components/app-shell/AppResizeSeparator'
+import { ResourceWorkspaceDetailPage } from '../../components/ResourceWorkspaceDetailPage'
 import {
   createTrustedDialogRequestCoordinator,
   type TrustedOverlayRequest
@@ -60,7 +61,6 @@ export type McpSidebarProps = {
 
 export type McpDetailProps = McpDetailPanelProps
 
-const macTitlebarHeight = 44
 function selectedServerFromList(
   servers: McpServerSummary[],
   activeServerId: string | null
@@ -70,83 +70,6 @@ function selectedServerFromList(
 
 function serverCategory(server: McpServerSummary): string {
   return server.category ?? '其他'
-}
-
-function ResizeSeparator({
-  onMouseDown
-}: {
-  onMouseDown: (event: MouseEvent<HTMLDivElement>) => void
-}): React.JSX.Element {
-  useUiLanguage()
-
-  return (
-    <Box
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={connectorCopy.resizeSidebar}
-      onMouseDown={onMouseDown}
-      sx={{
-        width: '1px',
-        flexShrink: 0,
-        position: 'relative',
-        cursor: 'col-resize',
-        bgcolor: (muiTheme) =>
-          muiTheme.palette.mode === 'dark' ? 'rgba(241, 246, 246, 0.18)' : 'rgba(15, 42, 48, 0.18)',
-        zIndex: 5,
-        WebkitAppRegion: 'no-drag',
-        '&::before': {
-          content: '""',
-          position: 'absolute',
-          top: 0,
-          bottom: 0,
-          left: -4,
-          right: -4
-        }
-      }}
-    />
-  )
-}
-
-function DetailPage({
-  title,
-  children
-}: {
-  title: string
-  children: ReactNode
-}): React.JSX.Element {
-  return (
-    <Box
-      component="main"
-      sx={{
-        flex: 1,
-        minWidth: 0,
-        height: '100vh',
-        overflow: 'hidden',
-        display: 'flex',
-        flexDirection: 'column'
-      }}
-    >
-      <Box
-        sx={{
-          height: macTitlebarHeight,
-          flexShrink: 0,
-          display: 'flex',
-          alignItems: 'center',
-          px: 2,
-          borderBottom: 1,
-          borderColor: 'divider',
-          backgroundColor: 'transparent',
-          WebkitAppRegion: 'drag',
-          zIndex: 7
-        }}
-      >
-        <Typography variant="subtitle2" sx={{ fontWeight: 600 }}>
-          {title}
-        </Typography>
-      </Box>
-      {children}
-    </Box>
-  )
 }
 
 export function McpSidebar({
@@ -403,6 +326,7 @@ export default function McpView({
   onSelectServer,
   onStartSidebarResize
 }: McpViewProps): React.JSX.Element {
+  useUiLanguage()
   const selectedServer = selectedServerFromList(servers, activeServerId)
 
   return (
@@ -413,10 +337,14 @@ export default function McpView({
         sidebarWidth={sidebarWidth}
         onSelectServer={(server) => onSelectServer(server.id)}
       />
-      <ResizeSeparator onMouseDown={onStartSidebarResize} />
-      <DetailPage title={selectedServer?.name ?? 'MCP'}>
+      <AppResizeSeparator
+        label={connectorCopy.resizeSidebar}
+        onMouseDown={onStartSidebarResize}
+        showDividerLine
+      />
+      <ResourceWorkspaceDetailPage title={selectedServer?.name ?? 'MCP'}>
         <McpDetail selectedServer={selectedServer} />
-      </DetailPage>
+      </ResourceWorkspaceDetailPage>
     </>
   )
 }

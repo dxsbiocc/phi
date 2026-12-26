@@ -1,4 +1,7 @@
 import type { AgentEventSummary } from '../../../types'
+import { completedAtField, createdAtField } from '../../../lib/chatItemFields'
+
+export { completedAtField, createdAtField }
 
 export function eventTimestampMs(event: AgentEventSummary): number {
   if (typeof event.createdAt === 'string') {
@@ -14,14 +17,4 @@ export function durationBetween(startedAt?: string, event?: AgentEventSummary): 
   const end = eventTimestampMs(event)
   if (!Number.isFinite(start) || !Number.isFinite(end)) return undefined
   return Math.max(0, end - start)
-}
-
-export function createdAtField(createdAt?: string): { createdAt: string } | Record<string, never> {
-  return typeof createdAt === 'string' ? { createdAt } : {}
-}
-
-export function completedAtField(
-  completedAt?: string
-): { completedAt: string } | Record<string, never> {
-  return typeof completedAt === 'string' ? { completedAt } : {}
 }

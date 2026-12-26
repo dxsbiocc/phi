@@ -1,4 +1,9 @@
 import { chatEventCopy } from '../features/chat/lib/chatEventCopy'
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from './fastSubstringFilter'
 import { absoluteWorkspacePath } from './workspacePaths'
 import type { FileTreeEntry, PromptAgentSummary, SkillSummary } from '../types'
 import type { ChatResourceMention } from './chatResourceMentions'
@@ -443,22 +448,34 @@ export function formatInputFileReferenceTarget(entry: FileTreeEntry): string {
   return `${chatEventCopy.referencedFilesPrefix}${quotedPath(directoryPath)}`
 }
 
+const preparedFileCandidatesCache = new WeakMap<
+  readonly FileTreeEntry[],
+  BigramPostingCorpus<FileTreeEntry>
+>()
+
+function getPreparedFileCandidates(
+  entries: readonly FileTreeEntry[]
+): BigramPostingCorpus<FileTreeEntry> {
+  let cached = preparedFileCandidatesCache.get(entries)
+  if (!cached) {
+    const visibleEntries = entries.filter((entry) => !isHiddenInputFileReferenceEntry(entry))
+    cached = buildBigramPostingCorpus(visibleEntries, (entry) =>
+      `${entry.name}\n${entry.displayPath}`.toLowerCase()
+    )
+    preparedFileCandidatesCache.set(entries, cached)
+  }
+  return cached
+}
+
 export function filterInputFileReferenceCandidates(
   entries: FileTreeEntry[],
   query: string,
   limit = INPUT_FILE_REFERENCE_LIMIT
 ): FileTreeEntry[] {
+  if (entries.length === 0 || limit <= 0) return []
+  const corpus = getPreparedFileCandidates(entries)
   const normalizedQuery = query.trim().toLowerCase()
-  const visibleEntries = entries.filter((entry) => !isHiddenInputFileReferenceEntry(entry))
-  const candidates = normalizedQuery
-    ? visibleEntries.filter(
-        (entry) =>
-          entry.name.toLowerCase().includes(normalizedQuery) ||
-          entry.displayPath.toLowerCase().includes(normalizedQuery)
-      )
-    : visibleEntries
-
-  return candidates.slice(0, limit)
+  return queryBigramPostingCorpus(corpus, normalizedQuery, undefined, limit)
 }
 
 function isHiddenInputFileReferenceEntry(entry: FileTreeEntry): boolean {

@@ -35,13 +35,13 @@ interface McpCatalogAuxiliaryDialogsProps {
   onCancelImported: () => void
   onConfirmImported: () => void
   apiKeyConnector: FeaturedMcpConnector | null
-  apiKeyInput: string
+  apiKeyInput?: string
   apiKeyVerified: boolean
   apiKeyInstalled: boolean
   apiKeyError: string | null
-  onApiKeyChange: (value: string) => void
+  onApiKeyChange?: (value: string) => void
   onCloseApiKey: () => void
-  onSubmitApiKey: () => void
+  onSubmitApiKey: (submittedValue: string) => void
 }
 
 export function McpCatalogAuxiliaryDialogs(

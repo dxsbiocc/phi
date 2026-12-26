@@ -1,7 +1,7 @@
 import { settingsUi } from '../lib/settingsUi'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
-import { useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import {
   Button,
   Card,
@@ -70,6 +70,106 @@ function costLabel(access: WebSearchProviderOption['access']): string {
       : settingsUi.custom
 }
 
+export const SearchProviderApiKeyDialog = memo(function SearchProviderApiKeyDialog({
+  provider,
+  onClose,
+  onSave
+}: {
+  provider: WebSearchProviderOption | null
+  onClose: () => void
+  onSave: (providerId: string, key: string) => Promise<boolean>
+}): React.JSX.Element {
+  useUiLanguage()
+  const [activeProviderId, setActiveProviderId] = useState<string | null>(provider?.id ?? null)
+  const [key, setKey] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const currentProviderId = provider?.id ?? null
+  if (currentProviderId !== activeProviderId) {
+    setActiveProviderId(currentProviderId)
+    setKey('')
+    setSaving(false)
+  }
+
+  async function handleSave(): Promise<void> {
+    if (!provider || saving || !key.trim()) return
+    setSaving(true)
+    try {
+      const ok = await onSave(provider.id, key)
+      if (ok) {
+        setKey('')
+        onClose()
+      }
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleClose = (): void => {
+    if (saving) return
+    setKey('')
+    onClose()
+  }
+
+  return (
+    <Dialog
+      open={Boolean(provider)}
+      onClose={saving ? undefined : handleClose}
+      maxWidth="xs"
+      fullWidth
+    >
+      <DialogTitle>{provider?.label} API Key</DialogTitle>
+      <DialogContent>
+        <Stack spacing={1.5} sx={{ pt: 1 }}>
+          {provider?.apiKeyUrl && (
+            <Button
+              component="a"
+              href={provider.apiKeyUrl}
+              target="_blank"
+              rel="noreferrer"
+              size="small"
+              sx={{ alignSelf: 'flex-start', pl: 0 }}
+            >
+              {settingsUi.visit} {provider.label} {settingsUi.getAKey}
+            </Button>
+          )}
+          <TextField
+            autoFocus
+            fullWidth
+            type="password"
+            label="API Key"
+            value={key}
+            onChange={(event) => setKey(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === 'Enter' && !saving && key.trim()) {
+                event.preventDefault()
+                void handleSave()
+              }
+            }}
+            helperText={
+              provider?.apiKeyEnv
+                ? settingsUi.globalCredentialsYouCanAlsoSetValue(provider.apiKeyEnv)
+                : settingsUi.globalCredentials
+            }
+          />
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={saving} onClick={handleClose}>
+          {settingsUi.cancel}
+        </Button>
+        <Button
+          variant="contained"
+          disabled={saving || !key.trim()}
+          onClick={() => void handleSave()}
+        >
+          {settingsUi.save}
+        </Button>
+      </DialogActions>
+    </Dialog>
+  )
+})
+
 export function SearchProviderList({
   providers,
   enabledIds,
@@ -91,7 +191,7 @@ export function SearchProviderList({
   onClearApiKey?: (id: string) => Promise<WebSearchKeyStatus>
   onOpenProviderSettings?: () => void
 }): React.JSX.Element {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const [costFilter, setCostFilter] = useState<SearchProviderCostFilter>('all')
   const [enabledFilter, setEnabledFilter] = useState<SearchProviderEnabledFilter>('all')
   const [query, setQuery] = useState('')
@@ -100,18 +200,38 @@ export function SearchProviderList({
   const [menuAnchor, setMenuAnchor] = useState<HTMLElement | null>(null)
   const [menuProvider, setMenuProvider] = useState<WebSearchProviderOption | null>(null)
   const [keyProvider, setKeyProvider] = useState<WebSearchProviderOption | null>(null)
-  const [key, setKey] = useState('')
-  const [busy, setBusy] = useState(false)
+  const [clearingBusy, setClearingBusy] = useState(false)
   const [keyStatus, setKeyStatus] = useState<Record<string, WebSearchKeyStatus>>({})
 
-  const result = listSearchProviderPage(providers, enabledIds, {
-    cost: costFilter,
-    enabled: enabledFilter,
-    query,
-    page,
-    rowsPerPage
-  })
-  const menuIndex = menuProvider ? enabledIds.indexOf(menuProvider.id) : -1
+  const accessCounts = useMemo(() => {
+    let free = 0
+    let metered = 0
+    let selfHosted = 0
+    for (const provider of providers) {
+      if (provider.access === 'free') free += 1
+      else if (provider.access === 'metered') metered += 1
+      else if (provider.access === 'self-hosted') selfHosted += 1
+    }
+    return { all: providers.length, free, metered, selfHosted }
+  }, [providers])
+
+  const enabledIndexById = useMemo(
+    () => new Map(enabledIds.map((id, index) => [id, index])),
+    [enabledIds]
+  )
+
+  const result = useMemo(() => {
+    void uiLanguage
+    return listSearchProviderPage(providers, enabledIds, {
+      cost: costFilter,
+      enabled: enabledFilter,
+      query,
+      page,
+      rowsPerPage
+    })
+  }, [costFilter, enabledFilter, enabledIds, page, providers, query, rowsPerPage, uiLanguage])
+
+  const menuIndex = menuProvider ? (enabledIndexById.get(menuProvider.id) ?? -1) : -1
   const menuCanSetKey =
     menuProvider?.auth === 'api-key' ||
     menuProvider?.auth === 'oauth-or-key' ||
@@ -121,36 +241,40 @@ export function SearchProviderList({
     ? (keyStatus[menuProvider.id]?.apiKeyStored ?? menuProvider.apiKeyStored ?? false)
     : false
 
-  function closeMenu(): void {
+  const closeMenu = useCallback((): void => {
     setMenuAnchor(null)
     setMenuProvider(null)
-  }
+  }, [])
 
-  async function saveKey(): Promise<void> {
-    if (!keyProvider || !onSetApiKey) return
-    setBusy(true)
-    try {
-      const status = await onSetApiKey(keyProvider.id, key)
-      setKeyStatus((current) => ({ ...current, [keyProvider.id]: status }))
-      setKey('')
-      setKeyProvider(null)
-    } catch (cause) {
-      showAppSnackbar(formatUserFacingError(cause), 'error')
-    } finally {
-      setBusy(false)
-    }
-  }
+  const closeKeyDialog = useCallback((): void => {
+    setKeyProvider(null)
+  }, [])
+
+  const saveKey = useCallback(
+    async (providerId: string, nextKey: string): Promise<boolean> => {
+      if (!onSetApiKey) return false
+      try {
+        const status = await onSetApiKey(providerId, nextKey)
+        setKeyStatus((current) => ({ ...current, [providerId]: status }))
+        return true
+      } catch (cause) {
+        showAppSnackbar(formatUserFacingError(cause), 'error')
+        return false
+      }
+    },
+    [onSetApiKey]
+  )
 
   async function clearKey(provider: WebSearchProviderOption): Promise<void> {
     if (!onClearApiKey) return
-    setBusy(true)
+    setClearingBusy(true)
     try {
       const status = await onClearApiKey(provider.id)
       setKeyStatus((current) => ({ ...current, [provider.id]: status }))
     } catch (cause) {
       showAppSnackbar(formatUserFacingError(cause), 'error')
     } finally {
-      setBusy(false)
+      setClearingBusy(false)
     }
   }
 
@@ -168,35 +292,22 @@ export function SearchProviderList({
           aria-label={settingsUi.filterSearchProvidersByCost}
           sx={{ px: 3, borderBottom: 1, borderColor: 'divider' }}
         >
-          <Tab value="all" label={<TabLabel text={settingsUi.all} count={providers.length} />} />
+          <Tab value="all" label={<TabLabel text={settingsUi.all} count={accessCounts.all} />} />
           <Tab
             value="free"
             label={
-              <TabLabel
-                text={settingsUi.noCredentials}
-                count={providers.filter((provider) => provider.access === 'free').length}
-                tone="success"
-              />
+              <TabLabel text={settingsUi.noCredentials} count={accessCounts.free} tone="success" />
             }
           />
           <Tab
             value="metered"
             label={
-              <TabLabel
-                text={settingsUi.accountAPI}
-                count={providers.filter((provider) => provider.access === 'metered').length}
-                tone="warning"
-              />
+              <TabLabel text={settingsUi.accountAPI} count={accessCounts.metered} tone="warning" />
             }
           />
           <Tab
             value="self-hosted"
-            label={
-              <TabLabel
-                text={settingsUi.custom}
-                count={providers.filter((provider) => provider.access === 'self-hosted').length}
-              />
-            }
+            label={<TabLabel text={settingsUi.custom} count={accessCounts.selfHosted} />}
           />
         </Tabs>
         <Stack
@@ -264,7 +375,7 @@ export function SearchProviderList({
             </TableHead>
             <TableBody>
               {result.rows.map((provider) => {
-                const index = enabledIds.indexOf(provider.id)
+                const index = enabledIndexById.get(provider.id) ?? -1
                 const enabled = index >= 0
                 const canSetKey =
                   provider.auth === 'api-key' ||
@@ -324,7 +435,7 @@ export function SearchProviderList({
                           {canSetKey && onSetApiKey && (
                             <Button
                               size="small"
-                              disabled={disabled || busy}
+                              disabled={disabled || clearingBusy}
                               onClick={() => setKeyProvider(provider)}
                               sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 0.75 }}
                             >
@@ -336,7 +447,7 @@ export function SearchProviderList({
                               <span>
                                 <Button
                                   size="small"
-                                  disabled={disabled || busy}
+                                  disabled={disabled || clearingBusy}
                                   onClick={onOpenProviderSettings}
                                   sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 0.75 }}
                                 >
@@ -353,7 +464,7 @@ export function SearchProviderList({
                       <IconButton
                         size="small"
                         aria-label={settingsUi.moreActionsForValue(provider.label)}
-                        disabled={disabled || busy}
+                        disabled={disabled || clearingBusy}
                         onClick={(event) => {
                           setMenuProvider(provider)
                           setMenuAnchor(event.currentTarget)
@@ -458,64 +569,13 @@ export function SearchProviderList({
           <MenuItem disabled>{settingsUi.useTheSwitchToEnable}</MenuItem>
         )}
       </Menu>
-      <Dialog
-        open={Boolean(keyProvider)}
-        onClose={
-          busy
-            ? undefined
-            : () => {
-                setKeyProvider(null)
-                setKey('')
-              }
-        }
-        maxWidth="xs"
-        fullWidth
-      >
-        <DialogTitle>{keyProvider?.label} API Key</DialogTitle>
-        <DialogContent>
-          <Stack spacing={1.5} sx={{ pt: 1 }}>
-            {keyProvider?.apiKeyUrl && (
-              <Button
-                component="a"
-                href={keyProvider.apiKeyUrl}
-                target="_blank"
-                rel="noreferrer"
-                size="small"
-                sx={{ alignSelf: 'flex-start', pl: 0 }}
-              >
-                {settingsUi.visit} {keyProvider.label} {settingsUi.getAKey}
-              </Button>
-            )}
-            <TextField
-              autoFocus
-              fullWidth
-              type="password"
-              label="API Key"
-              value={key}
-              onChange={(event) => setKey(event.target.value)}
-              helperText={
-                keyProvider?.apiKeyEnv
-                  ? settingsUi.globalCredentialsYouCanAlsoSetValue(keyProvider.apiKeyEnv)
-                  : settingsUi.globalCredentials
-              }
-            />
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button
-            disabled={busy}
-            onClick={() => {
-              setKeyProvider(null)
-              setKey('')
-            }}
-          >
-            {settingsUi.cancel}
-          </Button>
-          <Button variant="contained" disabled={busy || !key.trim()} onClick={() => void saveKey()}>
-            {settingsUi.save}
-          </Button>
-        </DialogActions>
-      </Dialog>
+      {onSetApiKey ? (
+        <SearchProviderApiKeyDialog
+          provider={keyProvider}
+          onClose={closeKeyDialog}
+          onSave={saveKey}
+        />
+      ) : null}
     </>
   )
 }

@@ -1,18 +1,21 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
+import { memo } from 'react'
 import { Box, Chip, CircularProgress, IconButton, Stack, Typography } from '@mui/material'
 import { GoKey, GoLock, GoPlay, GoPlus, GoSync } from 'react-icons/go'
 import { catalogCardActionButtonSx } from '../../../components/catalog/catalogMotion'
 import { ConnectorAddedMark, ConnectorCatalogCardFrame } from './ConnectorCatalogCardFrame'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
+import type { McpServerSummary } from '../../../types'
 import { ConnectorIcon } from './ConnectorIcon'
 import { connectorSetupActive, connectorSetupLabel } from '../lib/connectorSetupPresentation'
 import { McpConnectorSourceBadges } from './McpConnectorSourceBadges'
 
 export type ConnectorAuthStatus = 'checking' | 'authenticated' | 'unauthenticated' | 'unavailable'
+export type FeaturedConnectorGridAction = 'install' | 'oauth' | 'api-key'
 
-export function McpFeaturedConnectorCard({
+export const McpFeaturedConnectorCard = memo(function McpFeaturedConnectorCard({
   connector,
   installed,
   enabled = true,
@@ -258,4 +261,49 @@ export function McpFeaturedConnectorCard({
       </Stack>
     </ConnectorCatalogCardFrame>
   )
-}
+})
+
+export const FeaturedConnectorGridItem = memo(function FeaturedConnectorGridItem({
+  connector,
+  server,
+  updateAvailable,
+  authStatus,
+  busy,
+  authorizing,
+  onOpenDetail,
+  onCancelOAuth,
+  onRequestAction,
+  onBuildEnvironment,
+  onEnableServer
+}: {
+  connector: FeaturedMcpConnector
+  server: McpServerSummary | undefined
+  updateAvailable: boolean
+  authStatus: ConnectorAuthStatus
+  busy: boolean
+  authorizing: boolean
+  onOpenDetail: (connector: FeaturedMcpConnector, refresh?: boolean) => void
+  onCancelOAuth: (connector: FeaturedMcpConnector) => void
+  onRequestAction: (connector: FeaturedMcpConnector, action: FeaturedConnectorGridAction) => void
+  onBuildEnvironment: (connector: FeaturedMcpConnector) => void
+  onEnableServer: (server: McpServerSummary) => void
+}): React.JSX.Element {
+  return (
+    <McpFeaturedConnectorCard
+      connector={connector}
+      installed={connector.added || Boolean(server)}
+      enabled={server?.enabled !== false}
+      updateAvailable={updateAvailable}
+      authStatus={authStatus}
+      busy={busy}
+      authorizing={authorizing}
+      onOpen={() => onOpenDetail(connector)}
+      onRetry={() => onOpenDetail(connector, true)}
+      onCancel={() => onCancelOAuth(connector)}
+      onAdd={() => onRequestAction(connector, connector.apiKey ? 'api-key' : 'install')}
+      onAuthorize={() => onRequestAction(connector, connector.apiKey ? 'api-key' : 'oauth')}
+      onBuildEnvironment={() => onBuildEnvironment(connector)}
+      onEnable={server ? () => onEnableServer(server) : undefined}
+    />
+  )
+})

@@ -43,9 +43,11 @@ export interface PreparedInvocationCorpus {
   allCandidates: InputInvocationReferenceCandidate[]
   charPostings: Map<number, Int32Array>
   bigramPostings: Map<number, Int32Array>
+  queryCache: Map<string, InputInvocationReferenceCandidate[]>
 }
 
 const DEFAULT_NAME_COLLATOR = new Intl.Collator(undefined)
+const MAX_INVOCATION_QUERY_CACHE = 32
 
 const preparedSkillsCache = new WeakMap<readonly SkillSummary[], PreparedInvocationCorpus>()
 const preparedAgentsCache = new WeakMap<readonly PromptAgentSummary[], PreparedInvocationCorpus>()
@@ -102,7 +104,8 @@ function buildInvocationCorpus(entries: PreparedInvocationEntry[]): PreparedInvo
     entries,
     allCandidates,
     charPostings,
-    bigramPostings
+    bigramPostings,
+    queryCache: new Map()
   }
 }
 
@@ -166,30 +169,38 @@ export function prepareAgentInvocationCandidates(
   return cached
 }
 
+const EMPTY_CANDIDATES: InputInvocationReferenceCandidate[] = []
+
 /**
  * Inverted bigram/character posting lookup over pre-sorted candidates:
- * - empty query: O(1) slice of pre-sorted `allCandidates`
+ * - empty query: O(1) reference to pre-sorted `allCandidates`
  * - non-empty query: selects the shortest bigram/char posting list (already in
- *   alphabetical order) and partitions `startsWith` vs `includes` in O(k) without `.sort()`.
+ *   alphabetical order), partitions `startsWith` vs `includes` in O(k) without `.sort()`,
+ *   and caches bounded prefix queries per corpus lifetime.
  */
 export function filterPreparedInvocationCandidates(
   corpus: PreparedInvocationCorpus,
   query: string
 ): InputInvocationReferenceCandidate[] {
   const { entries } = corpus
-  if (entries.length === 0) return []
+  if (entries.length === 0) return EMPTY_CANDIDATES
   const normalizedQuery = query.trim().toLowerCase()
   if (!normalizedQuery) return corpus.allCandidates
+
+  const cached = corpus.queryCache.get(normalizedQuery)
+  if (cached !== undefined) return cached
 
   let narrowest: Int32Array | undefined
   if (normalizedQuery.length === 1) {
     narrowest = corpus.charPostings.get(normalizedQuery.charCodeAt(0))
-    if (!narrowest) return []
   } else {
     for (let j = 1; j < normalizedQuery.length; j += 1) {
       const bg = (normalizedQuery.charCodeAt(j - 1) << 16) | normalizedQuery.charCodeAt(j)
       const posting = corpus.bigramPostings.get(bg)
-      if (!posting) return []
+      if (!posting) {
+        narrowest = undefined
+        break
+      }
       if (!narrowest || posting.length < narrowest.length) {
         narrowest = posting
         if (narrowest.length <= 1) break
@@ -197,24 +208,43 @@ export function filterPreparedInvocationCandidates(
     }
   }
 
-  if (!narrowest || narrowest.length === 0) return []
+  let result: InputInvocationReferenceCandidate[]
+  if (!narrowest || narrowest.length === 0) {
+    result = EMPTY_CANDIDATES
+  } else {
+    const needleMask = computeAsciiSearchMask(normalizedQuery)
+    const prefixMatches: InputInvocationReferenceCandidate[] = []
+    let substringMatches: InputInvocationReferenceCandidate[] | null = null
 
-  const needleMask = computeAsciiSearchMask(normalizedQuery)
-  const prefixMatches: InputInvocationReferenceCandidate[] = []
-  const substringMatches: InputInvocationReferenceCandidate[] = []
+    for (let k = 0; k < narrowest.length; k += 1) {
+      const entry = entries[narrowest[k]]
+      if ((entry.asciiMask & needleMask) !== needleMask) continue
+      const idx = entry.lowerName.indexOf(normalizedQuery)
+      if (idx === 0) prefixMatches.push(entry.candidate)
+      else if (idx > 0) {
+        substringMatches ??= []
+        substringMatches.push(entry.candidate)
+      }
+    }
 
-  for (let k = 0; k < narrowest.length; k += 1) {
-    const entry = entries[narrowest[k]]
-    if ((entry.asciiMask & needleMask) !== needleMask) continue
-    const idx = entry.lowerName.indexOf(normalizedQuery)
-    if (idx === -1) continue
-    if (idx === 0) prefixMatches.push(entry.candidate)
-    else substringMatches.push(entry.candidate)
+    if (!substringMatches) {
+      result = prefixMatches.length === 0 ? EMPTY_CANDIDATES : prefixMatches
+    } else if (prefixMatches.length === 0) {
+      result = substringMatches
+    } else {
+      for (let i = 0; i < substringMatches.length; i += 1) {
+        prefixMatches.push(substringMatches[i])
+      }
+      result = prefixMatches
+    }
   }
 
-  if (substringMatches.length === 0) return prefixMatches
-  if (prefixMatches.length === 0) return substringMatches
-  return [...prefixMatches, ...substringMatches]
+  if (corpus.queryCache.size >= MAX_INVOCATION_QUERY_CACHE) {
+    const oldest = corpus.queryCache.keys().next().value
+    if (oldest !== undefined) corpus.queryCache.delete(oldest)
+  }
+  corpus.queryCache.set(normalizedQuery, result)
+  return result
 }
 
 export function useInputInvocationReferenceMenu({

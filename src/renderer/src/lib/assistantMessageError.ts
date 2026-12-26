@@ -4,17 +4,7 @@ import { mergeEquivalentErrorDetail } from './chatItems'
 import { parseProviderErrorDetail } from '../../../shared/providerErrors'
 import { isStreamedErrorText } from '../../../shared/streamErrorText'
 
-function createBlockId(prefix: string, contentIndex: number, nextId: number): string {
-  return `${prefix}-${nextId}-${contentIndex}`
-}
-
-function createdAtField(createdAt?: string): { createdAt: string } | Record<string, never> {
-  return typeof createdAt === 'string' ? { createdAt } : {}
-}
-
-function completedAtField(completedAt?: string): { completedAt: string } | Record<string, never> {
-  return typeof completedAt === 'string' ? { completedAt } : {}
-}
+import { completedAtField, createBlockId, createdAtField } from './chatItemFields'
 
 /** True when the failed attempt this message represents was superseded by a successful retry. */
 export function assistantMessageWasRecovered(
