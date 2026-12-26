@@ -11,7 +11,7 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { alpha } from '@mui/material/styles'
+import { alpha, type Theme } from '@mui/material/styles'
 import { PhiIcons } from '../../icons'
 import { SETTINGS_RADIUS } from '../../features/settings/lib/settingsRadius'
 import { MOTION_EASE_OUT } from '../../lib/motionTokens'
@@ -26,6 +26,229 @@ export interface CatalogBrowseGroup {
   label: string
   count: number
 }
+
+const CATALOG_SHELL_SX = {
+  display: 'grid',
+  gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '216px minmax(0, 1fr)' },
+  // Fixed header track: list title (h5) vs detail back-button must not resize row 1,
+  // or the whole browse shell (left rail + content) jumps vertically together.
+  gridTemplateRows: { xs: '72px auto minmax(0, 1fr)', md: '72px minmax(0, 1fr)' },
+  height: '100%',
+  minHeight: 0
+} as const
+
+const CATALOG_RAIL_HEADER_SX = (theme: Theme): Record<string, unknown> => ({
+  gridColumn: 1,
+  gridRow: 1,
+  display: { xs: 'none', md: 'flex' },
+  alignItems: 'center',
+  height: 72,
+  boxSizing: 'border-box',
+  px: 2.5,
+  borderRight: 1,
+  borderColor: workspaceChromeDividerColor(theme),
+  bgcolor: 'transparent'
+})
+
+const CATALOG_HEADER_STACK_SX = {
+  gridColumn: { xs: 1, md: 2 },
+  gridRow: 1,
+  alignItems: 'center',
+  height: 72,
+  boxSizing: 'border-box',
+  px: 3
+} as const
+
+const CATALOG_CLOSE_BUTTON_SX = {
+  width: 32,
+  height: 32,
+  p: 0,
+  flexShrink: 0,
+  borderRadius: '50%',
+  color: 'text.secondary',
+  transition: `background-color 150ms ease, color 150ms ease, transform 160ms ${MOTION_EASE_OUT}`,
+  '&:hover:not(.Mui-disabled)': {
+    color: 'text.primary',
+    bgcolor: 'action.hover',
+    transform: 'scale(1.06)'
+  },
+  '&:active:not(.Mui-disabled)': {
+    transform: 'scale(0.94)'
+  },
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none',
+    '&:hover:not(.Mui-disabled), &:active:not(.Mui-disabled)': { transform: 'none' }
+  }
+} as const
+
+function buildCatalogRefreshButtonSx(loading: boolean): Record<string, unknown> {
+  return {
+    width: 32,
+    height: 32,
+    p: 0,
+    flexShrink: 0,
+    borderRadius: '50%',
+    color: loading ? 'primary.main' : 'text.secondary',
+    transition: `background-color 150ms ease, color 150ms ease, transform 160ms ${MOTION_EASE_OUT}`,
+    '&:hover:not(.Mui-disabled)': {
+      color: 'text.primary',
+      bgcolor: 'action.hover',
+      transform: 'scale(1.06)',
+      '& svg': {
+        transform: loading ? undefined : 'rotate(36deg)'
+      }
+    },
+    '&:active:not(.Mui-disabled)': {
+      transform: 'scale(0.94)'
+    },
+    '&.Mui-disabled': {
+      color: loading ? 'primary.main' : 'action.disabled',
+      opacity: loading ? 0.88 : 1
+    },
+    '@keyframes phi-catalog-refresh-spin': {
+      from: { transform: 'rotate(0deg)' },
+      to: { transform: 'rotate(360deg)' }
+    },
+    '& svg': {
+      transition: `transform 220ms ${MOTION_EASE_OUT}`,
+      animation: loading ? 'phi-catalog-refresh-spin 0.9s linear infinite' : 'none'
+    },
+    '@media (prefers-reduced-motion: reduce)': {
+      transition: 'none',
+      '& svg': { transition: 'none' },
+      '&:hover:not(.Mui-disabled), &:active:not(.Mui-disabled)': {
+        transform: 'none',
+        '& svg': { transform: 'none' }
+      }
+    }
+  }
+}
+
+const CATALOG_REFRESH_IDLE_SX = buildCatalogRefreshButtonSx(false)
+const CATALOG_REFRESH_LOADING_SX = buildCatalogRefreshButtonSx(true)
+
+const CATALOG_RAIL_NAV_SX = (theme: Theme): Record<string, unknown> => ({
+  gridColumn: 1,
+  gridRow: 2,
+  minHeight: 0,
+  overflow: 'auto',
+  px: 1.5,
+  pb: 1.5,
+  borderRightWidth: { xs: 0, md: 1 },
+  borderRightStyle: 'solid',
+  borderColor: workspaceChromeDividerColor(theme),
+  bgcolor: 'transparent'
+})
+
+const CATALOG_GROUP_ROW_SX = (theme: Theme): Record<string, unknown> => ({
+  position: 'relative',
+  borderRadius: SETTINGS_RADIUS.navRow,
+  mb: { xs: 0, md: 0.5 },
+  flexShrink: 0,
+  gap: 1,
+  transition: `background-color 160ms ease, color 160ms ease, transform 160ms ${MOTION_EASE_OUT}`,
+  '&::before': {
+    content: '""',
+    position: 'absolute',
+    left: 0,
+    top: '22%',
+    bottom: '22%',
+    width: 3,
+    borderRadius: 999,
+    bgcolor: 'primary.main',
+    opacity: 0,
+    transform: 'scaleY(0.4)',
+    transition: `opacity 160ms ease, transform 180ms ${MOTION_EASE_OUT}`
+  },
+  '&:hover:not(.Mui-selected)': {
+    bgcolor:
+      theme.palette.mode === 'dark'
+        ? alpha(theme.palette.common.white, 0.05)
+        : alpha(theme.palette.common.black, 0.04),
+    transform: 'translateX(2px)'
+  },
+  '&:active': {
+    transform: 'scale(0.985)'
+  },
+  '&.Mui-selected': {
+    bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.16 : 0.11),
+    color: 'primary.main',
+    '&::before': {
+      opacity: 1,
+      transform: 'scaleY(1)'
+    },
+    '&:hover': {
+      bgcolor: alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.22 : 0.16)
+    }
+  },
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none',
+    '&::before': { transition: 'none' },
+    '&:hover:not(.Mui-selected), &:active': { transform: 'none' }
+  }
+})
+
+const CATALOG_SEARCH_FIELD_SX = (theme: Theme): Record<string, unknown> => ({
+  '& .MuiOutlinedInput-root': {
+    borderRadius: SETTINGS_RADIUS.control,
+    bgcolor:
+      theme.palette.mode === 'dark'
+        ? alpha(theme.palette.common.white, 0.03)
+        : alpha(theme.palette.common.white, 0.58),
+    transition: 'background-color 160ms ease, border-color 160ms ease, box-shadow 180ms ease',
+    '& .MuiOutlinedInput-notchedOutline': {
+      borderColor: workspacePanelCardBorderColor(theme),
+      transition: 'border-color 160ms ease'
+    },
+    '&:hover': {
+      bgcolor:
+        theme.palette.mode === 'dark'
+          ? alpha(theme.palette.common.white, 0.048)
+          : alpha(theme.palette.common.white, 0.78)
+    },
+    '&.Mui-focused': {
+      bgcolor:
+        theme.palette.mode === 'dark'
+          ? alpha(theme.palette.common.white, 0.055)
+          : alpha(theme.palette.common.white, 0.92),
+      boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.14)}`
+    }
+  }
+})
+
+const CATALOG_CONTENT_COLUMN_SX = {
+  gridColumn: { xs: 1, md: 2 },
+  gridRow: { xs: 3, md: 2 },
+  minWidth: 0,
+  minHeight: 0,
+  display: 'flex',
+  flexDirection: 'column'
+} as const
+
+const CATALOG_RESULTS_SCROLL_SX = {
+  flex: 1,
+  width: '100%',
+  minWidth: 0,
+  minHeight: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  overflow: 'auto',
+  px: 3,
+  pt: 1,
+  pb: 2.5
+} as const
+
+const CATALOG_RESULTS_HIDDEN_SX = {
+  ...CATALOG_RESULTS_SCROLL_SX,
+  overflow: 'hidden'
+} as const
+
+const CATALOG_STAGE_SX = {
+  flex: 1,
+  minHeight: 0,
+  display: 'flex',
+  flexDirection: 'column'
+} as const
 
 export function CatalogBrowseLayout({
   title,
@@ -86,49 +309,13 @@ export function CatalogBrowseLayout({
   const selected = groups.find((group) => group.id === selectedGroupId) ?? groups[0]
 
   return (
-    <Box
-      data-phi-catalog-browser={title}
-      sx={{
-        display: 'grid',
-        gridTemplateColumns: { xs: 'minmax(0, 1fr)', md: '216px minmax(0, 1fr)' },
-        // Fixed header track: list title (h5) vs detail back-button must not resize row 1,
-        // or the whole browse shell (left rail + content) jumps vertically together.
-        gridTemplateRows: { xs: '72px auto minmax(0, 1fr)', md: '72px minmax(0, 1fr)' },
-        height: '100%',
-        minHeight: 0
-      }}
-    >
-      <Box
-        data-phi-catalog-rail-header="true"
-        sx={(theme) => ({
-          gridColumn: 1,
-          gridRow: 1,
-          display: { xs: 'none', md: 'flex' },
-          alignItems: 'center',
-          height: 72,
-          boxSizing: 'border-box',
-          px: 2.5,
-          borderRight: 1,
-          borderColor: workspaceChromeDividerColor(theme),
-          bgcolor: 'transparent'
-        })}
-      >
+    <Box data-phi-catalog-browser={title} sx={CATALOG_SHELL_SX}>
+      <Box data-phi-catalog-rail-header="true" sx={CATALOG_RAIL_HEADER_SX}>
         <Typography variant="h6" sx={{ fontWeight: 700 }}>
           {title}
         </Typography>
       </Box>
-      <Stack
-        direction="row"
-        spacing={1}
-        sx={{
-          gridColumn: { xs: 1, md: 2 },
-          gridRow: 1,
-          alignItems: 'center',
-          height: 72,
-          boxSizing: 'border-box',
-          px: 3
-        }}
-      >
+      <Stack direction="row" spacing={1} sx={CATALOG_HEADER_STACK_SX}>
         <Box sx={{ flex: 1, minWidth: 0 }}>
           {heading != null && typeof heading !== 'string' ? (
             heading
@@ -150,46 +337,7 @@ export function CatalogBrowseLayout({
                 data-phi-catalog-refresh-button="true"
                 data-phi-catalog-refresh-spinning={loading ? 'true' : 'false'}
                 onClick={onRefresh}
-                sx={{
-                  width: 32,
-                  height: 32,
-                  p: 0,
-                  flexShrink: 0,
-                  borderRadius: '50%',
-                  color: loading ? 'primary.main' : 'text.secondary',
-                  transition: `background-color 150ms ease, color 150ms ease, transform 160ms ${MOTION_EASE_OUT}`,
-                  '&:hover:not(.Mui-disabled)': {
-                    color: 'text.primary',
-                    bgcolor: 'action.hover',
-                    transform: 'scale(1.06)',
-                    '& svg': {
-                      transform: loading ? undefined : 'rotate(36deg)'
-                    }
-                  },
-                  '&:active:not(.Mui-disabled)': {
-                    transform: 'scale(0.94)'
-                  },
-                  '&.Mui-disabled': {
-                    color: loading ? 'primary.main' : 'action.disabled',
-                    opacity: loading ? 0.88 : 1
-                  },
-                  '@keyframes phi-catalog-refresh-spin': {
-                    from: { transform: 'rotate(0deg)' },
-                    to: { transform: 'rotate(360deg)' }
-                  },
-                  '& svg': {
-                    transition: `transform 220ms ${MOTION_EASE_OUT}`,
-                    animation: loading ? 'phi-catalog-refresh-spin 0.9s linear infinite' : 'none'
-                  },
-                  '@media (prefers-reduced-motion: reduce)': {
-                    transition: 'none',
-                    '& svg': { transition: 'none' },
-                    '&:hover:not(.Mui-disabled), &:active:not(.Mui-disabled)': {
-                      transform: 'none',
-                      '& svg': { transform: 'none' }
-                    }
-                  }
-                }}
+                sx={loading ? CATALOG_REFRESH_LOADING_SX : CATALOG_REFRESH_IDLE_SX}
               >
                 <PhiIcons.action.refresh size={17} />
               </IconButton>
@@ -202,27 +350,7 @@ export function CatalogBrowseLayout({
           aria-label={closeLabel}
           disabled={busy}
           onClick={onClose}
-          sx={{
-            width: 32,
-            height: 32,
-            p: 0,
-            flexShrink: 0,
-            borderRadius: '50%',
-            color: 'text.secondary',
-            transition: `background-color 150ms ease, color 150ms ease, transform 160ms ${MOTION_EASE_OUT}`,
-            '&:hover:not(.Mui-disabled)': {
-              color: 'text.primary',
-              bgcolor: 'action.hover',
-              transform: 'scale(1.06)'
-            },
-            '&:active:not(.Mui-disabled)': {
-              transform: 'scale(0.94)'
-            },
-            '@media (prefers-reduced-motion: reduce)': {
-              transition: 'none',
-              '&:hover:not(.Mui-disabled), &:active:not(.Mui-disabled)': { transform: 'none' }
-            }
-          }}
+          sx={CATALOG_CLOSE_BUTTON_SX}
         >
           <PhiIcons.action.close size={20} />
         </IconButton>
@@ -231,115 +359,46 @@ export function CatalogBrowseLayout({
         component="nav"
         data-phi-catalog-rail="true"
         aria-label={resourceCatalogCopy.groups(title)}
-        sx={(theme) => ({
-          gridColumn: 1,
-          gridRow: 2,
-          minHeight: 0,
-          overflow: 'auto',
-          px: 1.5,
-          pb: 1.5,
-          borderRightWidth: { xs: 0, md: 1 },
-          borderRightStyle: 'solid',
-          borderColor: workspaceChromeDividerColor(theme),
-          bgcolor: 'transparent'
-        })}
+        sx={CATALOG_RAIL_NAV_SX}
       >
         <List disablePadding sx={{ display: { xs: 'flex', md: 'block' } }}>
-          {groups.map((group) => (
-            <ListItemButton
-              key={group.id}
-              disableRipple
-              selected={selectedGroupId === group.id}
-              aria-pressed={selectedGroupId === group.id}
-              onClick={() => onGroupChange(group.id)}
-              sx={(theme) => ({
-                position: 'relative',
-                borderRadius: SETTINGS_RADIUS.navRow,
-                mb: { xs: 0, md: 0.5 },
-                flexShrink: 0,
-                gap: 1,
-                transition: `background-color 160ms ease, color 160ms ease, transform 160ms ${MOTION_EASE_OUT}`,
-                '&::before': {
-                  content: '""',
-                  position: 'absolute',
-                  left: 0,
-                  top: '22%',
-                  bottom: '22%',
-                  width: 3,
-                  borderRadius: 999,
-                  bgcolor: 'primary.main',
-                  opacity: 0,
-                  transform: 'scaleY(0.4)',
-                  transition: `opacity 160ms ease, transform 180ms ${MOTION_EASE_OUT}`
-                },
-                '&:hover:not(.Mui-selected)': {
-                  bgcolor:
-                    theme.palette.mode === 'dark'
-                      ? alpha(theme.palette.common.white, 0.05)
-                      : alpha(theme.palette.common.black, 0.04),
-                  transform: 'translateX(2px)'
-                },
-                '&:active': {
-                  transform: 'scale(0.985)'
-                },
-                '&.Mui-selected': {
-                  bgcolor: alpha(
-                    theme.palette.primary.main,
-                    theme.palette.mode === 'dark' ? 0.16 : 0.11
-                  ),
-                  color: 'primary.main',
-                  '&::before': {
-                    opacity: 1,
-                    transform: 'scaleY(1)'
-                  },
-                  '&:hover': {
-                    bgcolor: alpha(
-                      theme.palette.primary.main,
-                      theme.palette.mode === 'dark' ? 0.22 : 0.16
-                    )
-                  }
-                },
-                '@media (prefers-reduced-motion: reduce)': {
-                  transition: 'none',
-                  '&::before': { transition: 'none' },
-                  '&:hover:not(.Mui-selected), &:active': { transform: 'none' }
-                }
-              })}
-            >
-              <Typography
-                variant="body2"
-                noWrap
-                sx={{ flex: 1, fontWeight: selectedGroupId === group.id ? 600 : 500 }}
-                title={group.label}
+          {groups.map((group) => {
+            const isSelected = selectedGroupId === group.id
+            return (
+              <ListItemButton
+                key={group.id}
+                disableRipple
+                selected={isSelected}
+                aria-pressed={isSelected}
+                onClick={() => onGroupChange(group.id)}
+                sx={CATALOG_GROUP_ROW_SX}
               >
-                {group.label}
-              </Typography>
-              <Typography
-                variant="caption"
-                color={selectedGroupId === group.id ? 'primary.main' : 'text.secondary'}
-                sx={{
-                  flexShrink: 0,
-                  fontVariantNumeric: 'tabular-nums',
-                  opacity: selectedGroupId === group.id ? 0.92 : 0.78,
-                  transition: 'color 150ms ease, opacity 150ms ease'
-                }}
-              >
-                {group.count}
-              </Typography>
-            </ListItemButton>
-          ))}
+                <Typography
+                  variant="body2"
+                  noWrap
+                  sx={{ flex: 1, fontWeight: isSelected ? 600 : 500 }}
+                  title={group.label}
+                >
+                  {group.label}
+                </Typography>
+                <Typography
+                  variant="caption"
+                  color={isSelected ? 'primary.main' : 'text.secondary'}
+                  sx={{
+                    flexShrink: 0,
+                    fontVariantNumeric: 'tabular-nums',
+                    opacity: isSelected ? 0.92 : 0.78,
+                    transition: 'color 150ms ease, opacity 150ms ease'
+                  }}
+                >
+                  {group.count}
+                </Typography>
+              </ListItemButton>
+            )
+          })}
         </List>
       </Box>
-      <Box
-        sx={{
-          gridColumn: { xs: 1, md: 2 },
-          gridRow: { xs: 3, md: 2 },
-          minWidth: 0,
-          minHeight: 0,
-          display: 'flex',
-          flexDirection: 'column'
-        }}
-      >
+      <Box sx={CATALOG_CONTENT_COLUMN_SX}>
         {hideSearch ? null : (
           <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', px: 3, pb: 1 }}>
             <TextField
@@ -348,34 +407,7 @@ export function CatalogBrowseLayout({
               value={query}
               placeholder={searchLabel}
               onChange={(event) => onQueryChange(event.target.value)}
-              sx={(theme) => ({
-                '& .MuiOutlinedInput-root': {
-                  borderRadius: SETTINGS_RADIUS.control,
-                  bgcolor:
-                    theme.palette.mode === 'dark'
-                      ? alpha(theme.palette.common.white, 0.03)
-                      : alpha(theme.palette.common.white, 0.58),
-                  transition:
-                    'background-color 160ms ease, border-color 160ms ease, box-shadow 180ms ease',
-                  '& .MuiOutlinedInput-notchedOutline': {
-                    borderColor: workspacePanelCardBorderColor(theme),
-                    transition: 'border-color 160ms ease'
-                  },
-                  '&:hover': {
-                    bgcolor:
-                      theme.palette.mode === 'dark'
-                        ? alpha(theme.palette.common.white, 0.048)
-                        : alpha(theme.palette.common.white, 0.78)
-                  },
-                  '&.Mui-focused': {
-                    bgcolor:
-                      theme.palette.mode === 'dark'
-                        ? alpha(theme.palette.common.white, 0.055)
-                        : alpha(theme.palette.common.white, 0.92),
-                    boxShadow: `0 0 0 3px ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.14)}`
-                  }
-                }
-              })}
+              sx={CATALOG_SEARCH_FIELD_SX}
               slotProps={{
                 htmlInput: { 'aria-label': searchLabel },
                 input: {
@@ -393,28 +425,9 @@ export function CatalogBrowseLayout({
         <Box
           ref={resultsRef}
           data-phi-catalog-scroll-root="true"
-          sx={{
-            flex: 1,
-            width: '100%',
-            minWidth: 0,
-            minHeight: 0,
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: scrollContent ? 'auto' : 'hidden',
-            px: 3,
-            pt: 1,
-            pb: 2.5
-          }}
+          sx={scrollContent ? CATALOG_RESULTS_SCROLL_SX : CATALOG_RESULTS_HIDDEN_SX}
         >
-          <Box
-            data-phi-catalog-stage="true"
-            sx={{
-              flex: 1,
-              minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column'
-            }}
-          >
+          <Box data-phi-catalog-stage="true" sx={CATALOG_STAGE_SX}>
             {children}
           </Box>
         </Box>

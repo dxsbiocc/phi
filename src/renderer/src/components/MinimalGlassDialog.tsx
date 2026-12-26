@@ -3,13 +3,14 @@ import {
   forwardRef,
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   type CSSProperties,
   type ReactElement,
   type ReactNode
 } from 'react'
 import { Box, Dialog, Typography, type DialogProps } from '@mui/material'
-import { alpha } from '@mui/material/styles'
+import { alpha, type Theme } from '@mui/material/styles'
 import { Transition } from 'react-transition-group'
 import type { TransitionProps } from '@mui/material/transitions'
 import { LuX } from 'react-icons/lu'
@@ -238,6 +239,97 @@ export interface MinimalGlassDialogProps {
   dialogProps?: Partial<Omit<DialogProps, 'open' | 'onClose' | 'children'>>
 }
 
+const GLASS_DIALOG_SLOTS = { transition: GlassDialogTransition } as const
+const GLASS_BACKDROP_SLOT = { timeout: { enter: 180, exit: 150 } } as const
+
+const GLASS_BACKDROP_CLEAR_SX = {
+  '& .MuiBackdrop-root': {
+    backgroundColor: 'transparent',
+    backdropFilter: 'none',
+    WebkitBackdropFilter: 'none'
+  }
+} as const
+
+const GLASS_BACKDROP_DIM_SX = (theme: Theme): Record<string, unknown> => ({
+  '& .MuiBackdrop-root': {
+    backgroundColor:
+      theme.palette.mode === 'dark' ? 'rgba(0, 0, 0, 0.36)' : 'rgba(15, 23, 42, 0.14)',
+    backdropFilter: 'none',
+    WebkitBackdropFilter: 'none'
+  }
+})
+
+const GLASS_HEADER_SX = {
+  position: 'relative',
+  display: 'flex',
+  alignItems: 'flex-start',
+  justifyContent: 'space-between',
+  gap: 2
+} as const
+
+const GLASS_CLOSE_BUTTON_SX = (theme: Theme): Record<string, unknown> => {
+  const isDark = theme.palette.mode === 'dark'
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    justifyContent: 'center',
+    width: 28,
+    height: 28,
+    p: 0,
+    border: 0,
+    borderRadius: '50%',
+    cursor: 'pointer',
+    bgcolor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.055)',
+    color: isDark ? 'rgba(255, 255, 255, 0.68)' : 'rgba(23, 23, 23, 0.58)',
+    transition: 'background-color 140ms ease, color 140ms ease, transform 120ms ease',
+    '&:hover': {
+      bgcolor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.1)',
+      color: isDark ? '#ffffff' : '#171717'
+    },
+    '&:active': {
+      transform: 'scale(0.94)'
+    },
+    '&:focus-visible': {
+      outline: '2px solid',
+      outlineColor: 'primary.main',
+      outlineOffset: 2
+    }
+  }
+}
+
+const GLASS_BODY_SX = {
+  position: 'relative',
+  mt: 2,
+  fontSize: '0.875rem',
+  lineHeight: 1.6,
+  color: 'text.primary'
+} as const
+
+const GLASS_FOOTER_SX = {
+  position: 'relative',
+  mt: 2.5,
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'flex-end',
+  gap: 1.25,
+  flexWrap: 'wrap'
+} as const
+
+const GLASS_DEFAULT_HALO_SX = (theme: Theme): Record<string, unknown> => {
+  const isDark = theme.palette.mode === 'dark'
+  const haloColor = isDark ? 'rgba(255, 255, 255, 0.12)' : 'rgba(255, 255, 255, 0.62)'
+  return {
+    pointerEvents: 'none',
+    position: 'absolute',
+    top: -120,
+    left: '50%',
+    width: 440,
+    height: 240,
+    transform: 'translateX(-50%)',
+    background: `radial-gradient(ellipse 52% 52% at 50% 50%, ${haloColor} 0%, transparent 72%)`
+  }
+}
+
 /**
  * Apple liquid-glass inspired minimal modal built on MUI Dialog + WAAPI spring
  * physics. Harmonizes with Phi's light/dark theme and workspace atmosphere
@@ -292,6 +384,67 @@ export function MinimalGlassDialog({
     [closeOnOverlayClick, onClose, triggerBlockedShake]
   )
 
+  const extraDialogSx = dialogProps?.sx
+  const dialogSx = useMemo(() => {
+    const base = backdropTone === 'dim' ? GLASS_BACKDROP_DIM_SX : GLASS_BACKDROP_CLEAR_SX
+    if (!extraDialogSx) return base
+    return [base, ...(Array.isArray(extraDialogSx) ? extraDialogSx : [extraDialogSx])]
+  }, [backdropTone, extraDialogSx])
+
+  const dialogSlotProps = useMemo(
+    () => ({
+      backdrop: GLASS_BACKDROP_SLOT,
+      paper: {
+        sx: (theme: Theme) => {
+          const isDark = theme.palette.mode === 'dark'
+          return {
+            position: 'relative',
+            width: '100%',
+            maxWidth,
+            m: { xs: 2, sm: 3 },
+            p: 3,
+            borderRadius: '24px',
+            overflow: 'hidden',
+            backgroundImage: 'none',
+            // Keep true translucency (~72% alpha) so sharp background content
+            // visibly refracts through the glass while preserving high text contrast.
+            backgroundColor: isDark
+              ? 'color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, #18181b) 38%, #16161a) 72%, transparent)'
+              : 'color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, #ffffff) 34%, #ffffff) 72%, transparent)',
+            border: isDark
+              ? '1px solid rgba(255, 255, 255, 0.16)'
+              : '1px solid rgba(255, 255, 255, 0.72)',
+            boxShadow: isDark
+              ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 28px 70px -12px rgba(0, 0, 0, 0.76), 0 8px 24px -4px rgba(0, 0, 0, 0.42), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
+              : '0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 24px 64px -12px rgba(15, 23, 42, 0.2), 0 6px 20px -4px rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.92)',
+            backdropFilter: `blur(${blurPx}px) saturate(1.8)`,
+            WebkitBackdropFilter: `blur(${blurPx}px) saturate(1.8)`
+          }
+        }
+      }
+    }),
+    [blurPx, maxWidth]
+  )
+
+  const haloSx = useMemo(() => {
+    if (!accentColor) return GLASS_DEFAULT_HALO_SX
+    return (theme: Theme) => {
+      const isDark = theme.palette.mode === 'dark'
+      const inner = isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(255, 255, 255, 0.52)'
+      const outer = alpha(accentColor, isDark ? 0.22 : 0.18)
+      return {
+        pointerEvents: 'none',
+        position: 'absolute',
+        top: -120,
+        left: '50%',
+        width: 440,
+        height: 240,
+        transform: 'translateX(-50%)',
+        background: `radial-gradient(ellipse 32% 36% at 50% 48%, ${inner} 0%, transparent 70%), radial-gradient(ellipse 52% 52% at 50% 50%, ${outer} 0%, transparent 72%)`
+      }
+    }
+  }, [accentColor])
+
   return (
     <Dialog
       data-phi-glass-dialog="true"
@@ -300,120 +453,15 @@ export function MinimalGlassDialog({
       onClose={handleDialogClose}
       maxWidth={false}
       fullWidth
-      slots={{ transition: GlassDialogTransition }}
-      sx={[
-        (theme) => {
-          const isDark = theme.palette.mode === 'dark'
-          const backgroundColor =
-            backdropTone === 'dim'
-              ? isDark
-                ? 'rgba(0, 0, 0, 0.36)'
-                : 'rgba(15, 23, 42, 0.14)'
-              : 'transparent'
-          return {
-            // Override MuiDialog's theme `'& .MuiBackdrop-root'` rule at matching
-            // selector specificity so the transparent backdrop is never tinted grey.
-            '& .MuiBackdrop-root': {
-              backgroundColor,
-              backdropFilter: 'none',
-              WebkitBackdropFilter: 'none'
-            }
-          }
-        },
-        ...(Array.isArray(dialogProps?.sx)
-          ? dialogProps.sx
-          : dialogProps?.sx
-            ? [dialogProps.sx]
-            : [])
-      ]}
-      slotProps={{
-        backdrop: {
-          timeout: { enter: 180, exit: 150 }
-        },
-        paper: {
-          sx: (theme) => {
-            const isDark = theme.palette.mode === 'dark'
-            return {
-              position: 'relative',
-              width: '100%',
-              maxWidth,
-              m: { xs: 2, sm: 3 },
-              p: 3,
-              borderRadius: '24px',
-              overflow: 'hidden',
-              backgroundImage: 'none',
-              // Keep true translucency (~72% alpha) so sharp background content
-              // visibly refracts through the glass while preserving high text contrast.
-              backgroundColor: isDark
-                ? 'color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, #18181b) 38%, #16161a) 72%, transparent)'
-                : 'color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, #ffffff) 34%, #ffffff) 72%, transparent)',
-              border: isDark
-                ? '1px solid rgba(255, 255, 255, 0.16)'
-                : '1px solid rgba(255, 255, 255, 0.72)',
-              boxShadow: isDark
-                ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 28px 70px -12px rgba(0, 0, 0, 0.76), 0 8px 24px -4px rgba(0, 0, 0, 0.42), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
-                : '0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 24px 64px -12px rgba(15, 23, 42, 0.2), 0 6px 20px -4px rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.92)',
-              backdropFilter: `blur(${blurPx}px) saturate(1.8)`,
-              WebkitBackdropFilter: `blur(${blurPx}px) saturate(1.8)`
-            }
-          }
-        }
-      }}
+      slots={GLASS_DIALOG_SLOTS}
+      sx={dialogSx}
+      slotProps={dialogSlotProps}
     >
-      {/* Top ambient specular highlight glow */}
-      <Box
-        aria-hidden="true"
-        sx={(theme) => {
-          const isDark = theme.palette.mode === 'dark'
-          return {
-            pointerEvents: 'none',
-            position: 'absolute',
-            top: -96,
-            left: '50%',
-            width: 300,
-            height: 160,
-            transform: 'translateX(-50%)',
-            borderRadius: '9999px',
-            filter: 'blur(48px)',
-            bgcolor: accentColor
-              ? alpha(accentColor, isDark ? 0.18 : 0.15)
-              : isDark
-                ? 'rgba(255, 255, 255, 0.1)'
-                : 'rgba(255, 255, 255, 0.55)'
-          }
-        }}
-      />
-      {accentColor ? (
-        <Box
-          aria-hidden="true"
-          sx={(theme) => ({
-            pointerEvents: 'none',
-            position: 'absolute',
-            top: -88,
-            left: '50%',
-            width: 180,
-            height: 112,
-            transform: 'translateX(-50%)',
-            borderRadius: '9999px',
-            filter: 'blur(36px)',
-            bgcolor:
-              theme.palette.mode === 'dark'
-                ? 'rgba(255, 255, 255, 0.07)'
-                : 'rgba(255, 255, 255, 0.5)'
-          })}
-        />
-      ) : null}
+      {/* Top ambient specular highlight halo (pure radial gradient, zero GPU blur pass) */}
+      <Box aria-hidden="true" sx={haloSx} />
 
       {/* Header */}
-      <Box
-        sx={{
-          position: 'relative',
-          display: 'flex',
-          alignItems: 'flex-start',
-          justifyContent: 'space-between',
-          gap: 2
-        }}
-      >
+      <Box sx={GLASS_HEADER_SX}>
         <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1.5, minWidth: 0, flex: 1 }}>
           {headerIcon ? <Box sx={{ flexShrink: 0, pt: 0.15 }}>{headerIcon}</Box> : null}
           <Box sx={{ minWidth: 0, flex: 1 }}>
@@ -472,35 +520,7 @@ export function MinimalGlassDialog({
             type="button"
             onClick={onClose}
             aria-label={closeLabel}
-            sx={(theme) => {
-              const isDark = theme.palette.mode === 'dark'
-              return {
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                width: 28,
-                height: 28,
-                p: 0,
-                border: 0,
-                borderRadius: '50%',
-                cursor: 'pointer',
-                bgcolor: isDark ? 'rgba(255, 255, 255, 0.1)' : 'rgba(0, 0, 0, 0.055)',
-                color: isDark ? 'rgba(255, 255, 255, 0.68)' : 'rgba(23, 23, 23, 0.58)',
-                transition: 'background-color 140ms ease, color 140ms ease, transform 120ms ease',
-                '&:hover': {
-                  bgcolor: isDark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(0, 0, 0, 0.1)',
-                  color: isDark ? '#ffffff' : '#171717'
-                },
-                '&:active': {
-                  transform: 'scale(0.94)'
-                },
-                '&:focus-visible': {
-                  outline: '2px solid',
-                  outlineColor: 'primary.main',
-                  outlineOffset: 2
-                }
-              }
-            }}
+            sx={GLASS_CLOSE_BUTTON_SX}
           >
             <LuX size={14} />
           </Box>
@@ -508,35 +528,12 @@ export function MinimalGlassDialog({
       </Box>
 
       {/* Body */}
-      <Box
-        ref={bodyRef}
-        sx={{
-          position: 'relative',
-          mt: 2,
-          fontSize: '0.875rem',
-          lineHeight: 1.6,
-          color: 'text.primary'
-        }}
-      >
+      <Box ref={bodyRef} sx={GLASS_BODY_SX}>
         {children}
       </Box>
 
       {/* Footer */}
-      {footer ? (
-        <Box
-          sx={{
-            position: 'relative',
-            mt: 2.5,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'flex-end',
-            gap: 1.25,
-            flexWrap: 'wrap'
-          }}
-        >
-          {footer}
-        </Box>
-      ) : null}
+      {footer ? <Box sx={GLASS_FOOTER_SX}>{footer}</Box> : null}
     </Dialog>
   )
 }

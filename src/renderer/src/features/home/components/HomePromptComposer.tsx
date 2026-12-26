@@ -77,16 +77,20 @@ const projectRowSx = { display: 'flex', mb: 1 } as const
 function composerFormGlassSx(theme: Theme): Record<string, unknown> {
   const dark = theme.palette.mode === 'dark'
   return {
-    '& > .MuiPaper-root, & > div > .MuiPaper-root': {
-      bgcolor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.44),
-      backdropFilter: 'blur(24px) saturate(165%)',
-      borderColor: dark
-        ? alpha(theme.palette.common.white, 0.14)
-        : alpha(theme.palette.common.black, 0.09),
-      boxShadow: dark
-        ? '0 18px 48px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-        : '0 16px 40px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)'
-    }
+    '& > .MuiPaper-root:not([data-phi-drag-active="true"]), & > div > .MuiPaper-root:not([data-phi-drag-active="true"])':
+      {
+        bgcolor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.44),
+        backdropFilter: 'blur(24px) saturate(165%)',
+        WebkitBackdropFilter: 'blur(24px) saturate(165%)',
+        '&:not(:focus-within)': {
+          borderColor: dark
+            ? alpha(theme.palette.common.white, 0.14)
+            : alpha(theme.palette.common.black, 0.09),
+          boxShadow: dark
+            ? '0 18px 48px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+            : '0 16px 40px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)'
+        }
+      }
   }
 }
 

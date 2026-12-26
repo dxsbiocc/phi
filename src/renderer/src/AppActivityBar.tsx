@@ -115,8 +115,9 @@ function createActivityBarReactIcon(Icon: IconType): ActivityBarIconComponent {
   }
 }
 
-function createActivityBarButtonSx(active: boolean): SxProps<Theme> {
+function createActivityBarButtonSx(active: boolean, mb?: number): SxProps<Theme> {
   return {
+    ...(mb !== undefined ? { mb } : null),
     WebkitAppRegion: 'no-drag',
     borderRadius: 1.5,
     color: active ? 'primary.main' : 'text.secondary',
@@ -151,7 +152,7 @@ function createActivityBarButtonSx(active: boolean): SxProps<Theme> {
 
 const ACTIVITY_BAR_BUTTON_SX_ACTIVE = createActivityBarButtonSx(true)
 const ACTIVITY_BAR_BUTTON_SX_INACTIVE = createActivityBarButtonSx(false)
-const ACTIVITY_BAR_SETTINGS_BUTTON_SX: SxProps<Theme> = [ACTIVITY_BAR_BUTTON_SX_INACTIVE, { mb: 1 }]
+const ACTIVITY_BAR_SETTINGS_BUTTON_SX = createActivityBarButtonSx(false, 1)
 
 function activityBarButtonSx(active: boolean): SxProps<Theme> {
   return active ? ACTIVITY_BAR_BUTTON_SX_ACTIVE : ACTIVITY_BAR_BUTTON_SX_INACTIVE

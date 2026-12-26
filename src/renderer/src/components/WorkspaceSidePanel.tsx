@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useState, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { GoScreenFull, GoScreenNormal, GoSync, GoX } from 'react-icons/go'
@@ -391,24 +391,26 @@ interface WorkspaceSidePanelProps {
   ) => ReactNode
 }
 
+const SIDE_PANEL_CONTAINER_SX_CACHE = new Map<string, SxProps<Theme>>()
+
 function sidePanelContainerSx({
-  width,
   isMaximized,
   hasVisibleSlots,
   columnCount,
   rowCount,
   isResizing
 }: {
-  width: number | string
   isMaximized: boolean
   hasVisibleSlots: boolean
   columnCount: number
   rowCount: number
   isResizing: boolean
 }): SxProps<Theme> {
+  const cacheKey = `${isMaximized ? 1 : 0}:${hasVisibleSlots ? 1 : 0}:${columnCount}:${rowCount}:${isResizing ? 1 : 0}`
+  const cached = SIDE_PANEL_CONTAINER_SX_CACHE.get(cacheKey)
+  if (cached) return cached
   const height = isMaximized ? '100%' : '100vh'
-  return {
-    width,
+  const next: SxProps<Theme> = {
     flex: isMaximized ? 1 : undefined,
     height,
     maxHeight: height,
@@ -432,32 +434,14 @@ function sidePanelContainerSx({
       transition: 'none'
     }
   }
+  SIDE_PANEL_CONTAINER_SX_CACHE.set(cacheKey, next)
+  return next
 }
 
-export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
-  width,
-  slots,
-  columns,
-  maximized,
-  singleVisibleMode = null,
-  isResizing = false,
-  translucentHome = false,
-  retainMountedSlots = false,
-  onCloseSlot,
-  onClearJobs,
-  onRefreshJobs,
-  onToggleMaximized,
-  renderSlot
-}: WorkspaceSidePanelProps): React.JSX.Element {
-  useUiLanguage()
-  const selectedMode = maximized ?? singleVisibleMode
-  const visibleSlots = selectedMode ? slots.filter((mode) => mode === selectedMode) : slots
-  const visibleColumns = selectedMode ? undefined : columns
-  const isMaximized = maximized !== null
-  const columnCount = visibleSlots.length > 2 ? 2 : 1
-  const rowCount = Math.min(2, visibleSlots.length)
-  const hasVisibleSlots = visibleSlots.length > 0
-
+function useRetainedSidePanelModes(
+  visibleSlots: readonly WorkspaceSidePanelMode[],
+  retainMountedSlots: boolean
+): readonly WorkspaceSidePanelMode[] {
   const [retainedModes, setRetainedModes] = useState<WorkspaceSidePanelMode[]>(() =>
     retainMountedSlots ? [...visibleSlots] : []
   )
@@ -512,6 +496,38 @@ export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
     }
   }, [retainMountedSlots])
 
+  return retainMountedSlots ? effectiveRetainedModes : visibleSlots
+}
+
+export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
+  width,
+  slots,
+  columns,
+  maximized,
+  singleVisibleMode = null,
+  isResizing = false,
+  translucentHome = false,
+  retainMountedSlots = false,
+  onCloseSlot,
+  onClearJobs,
+  onRefreshJobs,
+  onToggleMaximized,
+  renderSlot
+}: WorkspaceSidePanelProps): React.JSX.Element {
+  useUiLanguage()
+  const selectedMode = maximized ?? singleVisibleMode
+  const visibleSlots = useMemo(
+    () => (selectedMode ? slots.filter((mode) => mode === selectedMode) : slots),
+    [selectedMode, slots]
+  )
+  const visibleColumns = selectedMode ? undefined : columns
+  const isMaximized = maximized !== null
+  const columnCount = visibleSlots.length > 2 ? 2 : 1
+  const rowCount = Math.min(2, visibleSlots.length)
+  const hasVisibleSlots = visibleSlots.length > 0
+
+  const renderedModes = useRetainedSidePanelModes(visibleSlots, retainMountedSlots)
+
   const registerSlotElement = useWorkspaceSidePanelFlip({
     visibleSlots,
     columnCount,
@@ -520,7 +536,14 @@ export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
     isResizing
   })
 
-  const renderedModes = retainMountedSlots ? effectiveRetainedModes : visibleSlots
+  const rootStyle = useMemo(() => ({ width }), [width])
+  const containerSx = sidePanelContainerSx({
+    isMaximized,
+    hasVisibleSlots,
+    columnCount,
+    rowCount,
+    isResizing
+  })
 
   return (
     <Box
@@ -531,14 +554,8 @@ export const WorkspaceSidePanel = memo(function WorkspaceSidePanel({
       data-phi-workspace-side-panel-translucent={
         translucentHome && !isMaximized ? 'true' : undefined
       }
-      sx={sidePanelContainerSx({
-        width,
-        isMaximized,
-        hasVisibleSlots,
-        columnCount,
-        rowCount,
-        isResizing
-      })}
+      style={rootStyle}
+      sx={containerSx}
     >
       {renderedModes.map((mode) => {
         const visibleIndex = visibleSlots.indexOf(mode)

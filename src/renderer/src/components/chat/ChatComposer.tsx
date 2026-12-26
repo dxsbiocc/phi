@@ -585,6 +585,7 @@ export function ChatComposer({
         onPaste={allowPaste ? onPaste : undefined}
         aria-label={ariaLabel}
         data-phi-highest-effort={highestEffort ? 'true' : undefined}
+        data-phi-drag-active={allowFileDrop && interactions.isDragActive ? 'true' : undefined}
         data-phi-file-drop-target={allowFileDrop ? 'chat-composer' : undefined}
         sx={composerSurfaceSx({
           compact: effectiveCompact,

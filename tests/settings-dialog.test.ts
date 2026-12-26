@@ -499,10 +499,7 @@ test('settings dialog uses a calm single-layer compositor transition without rip
   assert.doesNotMatch(markup, /data-phi-settings-bloom-aura/)
 
   const transitionSource = readFileSync(
-    new URL(
-      '../src/renderer/src/features/settings/components/SettingsBloomTransition.tsx',
-      import.meta.url
-    ),
+    new URL('../src/renderer/src/components/DialogBloomTransition.tsx', import.meta.url),
     'utf8'
   )
   assert.doesNotMatch(transitionSource, /ellipse\(|rotate\(/)

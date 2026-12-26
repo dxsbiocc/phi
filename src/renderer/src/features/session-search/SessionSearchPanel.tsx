@@ -23,7 +23,7 @@ import {
   Typography
 } from '@mui/material'
 import type { TransitionProps } from '@mui/material/transitions'
-import { alpha, type Theme } from '@mui/material/styles'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { GoSearch } from 'react-icons/go'
 import type { SearchScope } from '../../../../shared/searchTypes'
 import { setUiLanguage, useUiLanguage } from '../../lib/i18n'
@@ -37,8 +37,8 @@ import {
 } from '../../lib/motionTokens'
 import { navigationCopy } from '../../lib/navigationCopy'
 import {
-  workspaceCanvasSurface,
-  workspacePanelCardBorderColor
+  workspaceGlassBackdropSx,
+  workspaceGlassDialogSurface
 } from '../../lib/workspaceAtmosphere'
 import { useSearchJumpStore } from '../../lib/searchJumpStore'
 import type { Project, SessionSummary } from '../../types'
@@ -270,6 +270,78 @@ const SearchDialogTransition = forwardRef(function SearchDialogTransition(
   )
 })
 
+const SEARCH_DIALOG_SLOTS = { transition: SearchDialogTransition } as const
+const SEARCH_TRANSITION_DURATION = {
+  enter: MOTION_SEARCH_SCROLL_ENTER_MS,
+  exit: MOTION_SEARCH_SCROLL_EXIT_MS
+} as const
+
+const SEARCH_PAPER_BASE_SX = {
+  position: 'relative',
+  mt: 'min(10vh, 90px)',
+  mx: 2,
+  borderRadius: 3,
+  overflow: 'hidden'
+} as const
+
+const SEARCH_DIALOG_SX_TRANSLUCENT = {
+  '& .MuiBackdrop-root': (theme: Theme) => ({
+    backgroundColor:
+      theme.palette.mode === 'dark' ? 'rgba(4, 8, 22, 0.30)' : 'rgba(15, 23, 42, 0.12)',
+    backdropFilter: 'none',
+    WebkitBackdropFilter: 'none'
+  }),
+  '& .MuiDialog-container': { alignItems: 'flex-start' },
+  '& .MuiDialog-paper': (theme: Theme) => {
+    const dark = theme.palette.mode === 'dark'
+    return {
+      ...SEARCH_PAPER_BASE_SX,
+      backgroundImage: 'none',
+      backgroundColor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.48),
+      backdropFilter: 'blur(28px) saturate(170%)',
+      WebkitBackdropFilter: 'blur(28px) saturate(170%)',
+      border: 1,
+      borderColor: dark
+        ? alpha(theme.palette.common.white, 0.14)
+        : alpha(theme.palette.common.black, 0.09),
+      boxShadow: dark
+        ? '0 24px 60px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
+        : '0 20px 50px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.68)'
+    }
+  }
+} as const
+
+const SEARCH_DIALOG_SX_GLASS = {
+  '& .MuiBackdrop-root': (theme: Theme) => workspaceGlassBackdropSx(theme),
+  '& .MuiDialog-container': { alignItems: 'flex-start' },
+  '& .MuiDialog-paper': (theme: Theme) => ({
+    ...SEARCH_PAPER_BASE_SX,
+    ...workspaceGlassDialogSurface(theme)
+  })
+} as const
+
+const SEARCH_ROLLER_SX: SxProps<Theme> = (theme) => ({
+  position: 'absolute',
+  inset: 0,
+  pointerEvents: 'none',
+  zIndex: 2,
+  opacity: 0,
+  backgroundImage: `linear-gradient(180deg, transparent 0%, ${alpha(
+    theme.palette.mode === 'dark' ? theme.palette.common.white : theme.palette.text.primary,
+    theme.palette.mode === 'dark' ? 0.08 : 0.045
+  )} 88%, ${alpha(
+    theme.palette.common.white,
+    theme.palette.mode === 'dark' ? 0.16 : 0.45
+  )} 97%, transparent 100%)`
+})
+
+const SEARCH_TRANSLUCENT_DIVIDER_SX = {
+  borderColor: (theme: Theme) =>
+    theme.palette.mode === 'dark'
+      ? alpha(theme.palette.common.white, 0.1)
+      : alpha(theme.palette.common.black, 0.08)
+} as const
+
 type SessionSearchPanelProps = {
   open?: boolean
   translucent?: boolean
@@ -432,10 +504,12 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
   useEffect(() => {
     if (!open || selectedIndex < 0) return
     const container = resultScrollRef.current
+    if (!container) return
+    if (effectiveSelectedIndex === 0 && container.scrollTop === 0) return
     const selectedEl = resultListRef.current?.querySelector(
       '[data-phi-search-selected="true"]'
     ) as HTMLElement | null
-    if (!container || !selectedEl) return
+    if (!selectedEl) return
     const itemTop = selectedEl.offsetTop
     const itemBottom = itemTop + selectedEl.offsetHeight
     if (itemTop < container.scrollTop) {
@@ -444,6 +518,22 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
       container.scrollTop = itemBottom - container.clientHeight
     }
   }, [effectiveSelectedIndex, open, selectedIndex, unifiedRows])
+
+  const dialogSlotProps = useMemo(
+    () => ({
+      transition: {
+        onEntered: () => {
+          inputRef.current?.focus({ preventScroll: true })
+        },
+        onExited: () => {
+          setQuery('')
+          setSelectedIndex(-1)
+          setSelectionError(null)
+        }
+      }
+    }),
+    []
+  )
 
   const activateRow = async (row: UnifiedSearchRow): Promise<void> => {
     if (openingItem) return
@@ -497,82 +587,13 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
       aria-label={navigationCopy.findConversations}
       fullWidth
       maxWidth="sm"
-      slots={{ transition: SearchDialogTransition }}
-      transitionDuration={{
-        enter: MOTION_SEARCH_SCROLL_ENTER_MS,
-        exit: MOTION_SEARCH_SCROLL_EXIT_MS
-      }}
-      slotProps={{
-        transition: {
-          onEntered: () => {
-            inputRef.current?.focus({ preventScroll: true })
-          },
-          onExited: () => {
-            setQuery('')
-            setSelectedIndex(-1)
-            setSelectionError(null)
-          }
-        }
-      }}
+      slots={SEARCH_DIALOG_SLOTS}
+      transitionDuration={SEARCH_TRANSITION_DURATION}
+      slotProps={dialogSlotProps}
       data-phi-session-search-dialog="true"
-      sx={{
-        '& .MuiBackdrop-root': (theme: Theme) =>
-          translucent
-            ? {
-                backgroundColor:
-                  theme.palette.mode === 'dark' ? 'rgba(4, 8, 22, 0.30)' : 'rgba(15, 23, 42, 0.12)'
-              }
-            : {},
-        '& .MuiDialog-container': { alignItems: 'flex-start' },
-        '& .MuiDialog-paper': (theme: Theme) => {
-          const dark = theme.palette.mode === 'dark'
-          return {
-            position: 'relative',
-            mt: 'min(10vh, 90px)',
-            mx: 2,
-            borderRadius: 3,
-            overflow: 'hidden',
-            ...(translucent
-              ? {
-                  backgroundImage: 'none',
-                  backgroundColor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.48),
-                  backdropFilter: 'blur(28px) saturate(170%)',
-                  WebkitBackdropFilter: 'blur(28px) saturate(170%)',
-                  border: 1,
-                  borderColor: dark
-                    ? alpha(theme.palette.common.white, 0.14)
-                    : alpha(theme.palette.common.black, 0.09),
-                  boxShadow: dark
-                    ? '0 24px 60px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-                    : '0 20px 50px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.68)'
-                }
-              : {
-                  ...workspaceCanvasSurface(theme),
-                  border: 1,
-                  borderColor: workspacePanelCardBorderColor(theme)
-                })
-          }
-        }
-      }}
+      sx={translucent ? SEARCH_DIALOG_SX_TRANSLUCENT : SEARCH_DIALOG_SX_GLASS}
     >
-      <Box
-        aria-hidden
-        data-phi-search-scroll-roller="true"
-        sx={(theme) => ({
-          position: 'absolute',
-          inset: 0,
-          pointerEvents: 'none',
-          zIndex: 2,
-          opacity: 0,
-          backgroundImage: `linear-gradient(180deg, transparent 0%, ${alpha(
-            theme.palette.mode === 'dark' ? theme.palette.common.white : theme.palette.text.primary,
-            theme.palette.mode === 'dark' ? 0.08 : 0.045
-          )} 88%, ${alpha(
-            theme.palette.common.white,
-            theme.palette.mode === 'dark' ? 0.16 : 0.45
-          )} 97%, transparent 100%)`
-        })}
-      />
+      <Box aria-hidden data-phi-search-scroll-roller="true" sx={SEARCH_ROLLER_SX} />
       <Box sx={{ px: 2.25, pt: 2, pb: 1.25 }}>
         <TextField
           inputRef={inputRef}
@@ -643,18 +664,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
           </Stack>
         )}
       </Box>
-      <Divider
-        sx={
-          translucent
-            ? {
-                borderColor: (theme) =>
-                  theme.palette.mode === 'dark'
-                    ? alpha(theme.palette.common.white, 0.1)
-                    : alpha(theme.palette.common.black, 0.08)
-              }
-            : undefined
-        }
-      />
+      <Divider sx={translucent ? SEARCH_TRANSLUCENT_DIVIDER_SX : undefined} />
       <Box
         ref={resultScrollRef}
         data-phi-search-scroll-body="true"

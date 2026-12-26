@@ -100,18 +100,24 @@ export function resolveWorkspaceAtmosphere(
   }
 }
 
+const canvasSurfaceCache = new WeakMap<Theme, WorkspaceSurfaceStyle>()
+
 /**
  * Unified workspace & dialog canvas surface. Reads live CSS custom properties
  * synced by `WorkspaceAtmosphereSync` on `:root` so every panel and dialog
  * (including MUI portals) updates seamlessly without rebuilding `muiTheme`.
  */
 export function workspaceCanvasSurface(theme: Theme): WorkspaceSurfaceStyle {
+  const cached = canvasSurfaceCache.get(theme)
+  if (cached) return cached
   const dark = theme.palette.mode === 'dark'
   const base = dark ? theme.palette.background.default : theme.palette.background.paper
-  return {
+  const style: WorkspaceSurfaceStyle = {
     backgroundColor: `var(--phi-workspace-bg-color, ${base})`,
     backgroundImage: `var(--phi-workspace-bg-image, ${buildThemeCanvasImage(theme)})`
   }
+  canvasSurfaceCache.set(theme, style)
+  return style
 }
 
 export interface WorkspaceGlassDialogSurfaceStyle extends WorkspaceSurfaceStyle {
@@ -151,18 +157,25 @@ export function workspaceGlassDialogSurface(theme: Theme): WorkspaceGlassDialogS
   return style
 }
 
+const DARK_GLASS_BACKDROP_SX: Readonly<Record<string, string>> = Object.freeze({
+  backgroundColor: 'rgba(4, 10, 20, 0.34)',
+  backdropFilter: 'none',
+  WebkitBackdropFilter: 'none'
+})
+
+const LIGHT_GLASS_BACKDROP_SX: Readonly<Record<string, string>> = Object.freeze({
+  backgroundColor: 'rgba(15, 23, 42, 0.16)',
+  backdropFilter: 'none',
+  WebkitBackdropFilter: 'none'
+})
+
 /**
  * Unblurred scrim behind frosted-glass modal shells (Settings & Catalogs) so
  * the dialog's own `backdrop-filter` refracts crisp background content without
  * double-blur compositing.
  */
-export function workspaceGlassBackdropSx(theme: Theme): Record<string, string> {
-  return {
-    backgroundColor:
-      theme.palette.mode === 'dark' ? 'rgba(4, 10, 20, 0.34)' : 'rgba(15, 23, 42, 0.16)',
-    backdropFilter: 'none',
-    WebkitBackdropFilter: 'none'
-  }
+export function workspaceGlassBackdropSx(theme: Theme): Readonly<Record<string, string>> {
+  return theme.palette.mode === 'dark' ? DARK_GLASS_BACKDROP_SX : LIGHT_GLASS_BACKDROP_SX
 }
 
 /**
@@ -178,19 +191,33 @@ export function workspaceSidebarRailBgColor(theme: Theme, translucentHome: boole
   return alpha(theme.palette.background.paper, dark ? 0.24 : 0.32)
 }
 
+const TRANSPARENT_PANEL_CARD_SURFACE: WorkspaceSurfaceStyle = Object.freeze({
+  backgroundColor: 'transparent',
+  backgroundImage: 'none'
+})
+
 export function workspacePanelCardSurface(): WorkspaceSurfaceStyle {
-  return {
-    backgroundColor: 'transparent',
-    backgroundImage: 'none'
-  }
+  return TRANSPARENT_PANEL_CARD_SURFACE
 }
+
+const panelCardBorderColorCache = new WeakMap<Theme, string>()
 
 export function workspacePanelCardBorderColor(theme: Theme): string {
+  const cached = panelCardBorderColorCache.get(theme)
+  if (cached) return cached
   const dark = theme.palette.mode === 'dark'
-  return `var(--phi-workspace-border-color, ${alpha(theme.palette.text.primary, dark ? 0.13 : 0.09)})`
+  const value = `var(--phi-workspace-border-color, ${alpha(theme.palette.text.primary, dark ? 0.13 : 0.09)})`
+  panelCardBorderColorCache.set(theme, value)
+  return value
 }
 
+const chromeDividerColorCache = new WeakMap<Theme, string>()
+
 export function workspaceChromeDividerColor(theme: Theme): string {
+  const cached = chromeDividerColorCache.get(theme)
+  if (cached) return cached
   const dark = theme.palette.mode === 'dark'
-  return `var(--phi-workspace-divider-color, ${alpha(theme.palette.text.primary, dark ? 0.14 : 0.1)})`
+  const value = `var(--phi-workspace-divider-color, ${alpha(theme.palette.text.primary, dark ? 0.14 : 0.1)})`
+  chromeDividerColorCache.set(theme, value)
+  return value
 }

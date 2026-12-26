@@ -23,6 +23,7 @@ import {
 } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
 import { PhiIcons } from '../../../icons'
+import { composerPopupGlassStyles } from '../../../components/chat/composerControlStyles'
 import { preloadNewProjectDialog } from '../../../lib/app-shell/sidePanelPreload'
 import type { Project } from '../../../types'
 
@@ -30,6 +31,7 @@ const projectChipSx = (theme: Theme): Record<string, unknown> => {
   const dark = theme.palette.mode === 'dark'
   return {
     minHeight: 36,
+    maxWidth: 220,
     px: 1.25,
     color: 'text.secondary',
     textTransform: 'none',
@@ -47,6 +49,44 @@ const projectChipSx = (theme: Theme): Record<string, unknown> => {
     }
   }
 }
+
+const PROJECT_MENU_SLOTS = { transition: ScrollUnrollDownTransition } as const
+const PROJECT_MENU_ANCHOR_ORIGIN = { vertical: 'bottom', horizontal: 'left' } as const
+const PROJECT_MENU_TRANSFORM_ORIGIN = { vertical: 'top', horizontal: 'left' } as const
+const PROJECT_MENU_LIST_SLOT = { sx: { py: 0.5 } } as const
+
+const projectMenuPaperSx = (theme: Theme): Record<string, unknown> => {
+  const dark = theme.palette.mode === 'dark'
+  return {
+    '&&': {
+      mt: 1,
+      width: 256,
+      maxWidth: 'calc(100vw - 24px)',
+      borderRadius: '16px',
+      ...composerPopupGlassStyles(theme),
+      transformOrigin: '50% 0%'
+    },
+    '& .MuiMenuItem-root': {
+      mx: 0.75,
+      my: 0.25,
+      borderRadius: 1.5,
+      transition: 'background-color 140ms ease'
+    },
+    '& .MuiMenuItem-root:hover': {
+      bgcolor: dark
+        ? alpha(theme.palette.common.white, 0.09)
+        : alpha(theme.palette.common.black, 0.05)
+    },
+    '& .MuiMenuItem-root.Mui-selected': {
+      bgcolor: alpha(theme.palette.primary.main, dark ? 0.2 : 0.12)
+    },
+    '& .MuiMenuItem-root.Mui-selected:hover': {
+      bgcolor: alpha(theme.palette.primary.main, dark ? 0.28 : 0.18)
+    }
+  }
+}
+
+const PROJECT_MENU_PAPER_SLOT = { sx: projectMenuPaperSx } as const
 
 const menuLabelSlot = {
   primary: {
@@ -248,7 +288,7 @@ export const HomeProjectMenu = memo(function HomeProjectMenu({
             }}
           />
         }
-        sx={{ ...projectChipSx, maxWidth: 220 }}
+        sx={projectChipSx}
       >
         <Box
           component="span"
@@ -262,57 +302,16 @@ export const HomeProjectMenu = memo(function HomeProjectMenu({
           anchorEl={anchor}
           open={open && Boolean(anchor)}
           onClose={close}
-          slots={{ transition: ScrollUnrollDownTransition }}
+          slots={PROJECT_MENU_SLOTS}
           transitionDuration={SCROLL_UNROLL_TIMEOUT}
-          anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
-          transformOrigin={{ vertical: 'top', horizontal: 'left' }}
+          anchorOrigin={PROJECT_MENU_ANCHOR_ORIGIN}
+          transformOrigin={PROJECT_MENU_TRANSFORM_ORIGIN}
           slotProps={{
             transition: {
               onExited: () => setAnchor(null)
             },
-            paper: {
-              sx: (theme: Theme) => {
-                const dark = theme.palette.mode === 'dark'
-                return {
-                  '&&': {
-                    mt: 1,
-                    width: 256,
-                    maxWidth: 'calc(100vw - 24px)',
-                    borderRadius: 2.5,
-                    border: 1,
-                    borderColor: dark
-                      ? alpha(theme.palette.common.white, 0.14)
-                      : alpha(theme.palette.common.black, 0.09),
-                    backgroundImage: 'none',
-                    backgroundColor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.46),
-                    backdropFilter: 'blur(26px) saturate(165%)',
-                    WebkitBackdropFilter: 'blur(26px) saturate(165%)',
-                    boxShadow: dark
-                      ? '0 18px 48px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-                      : '0 16px 38px rgba(15, 23, 42, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.65)',
-                    transformOrigin: '50% 0%'
-                  },
-                  '& .MuiMenuItem-root': {
-                    mx: 0.75,
-                    my: 0.25,
-                    borderRadius: 1.5,
-                    transition: 'background-color 140ms ease'
-                  },
-                  '& .MuiMenuItem-root:hover': {
-                    bgcolor: dark
-                      ? alpha(theme.palette.common.white, 0.09)
-                      : alpha(theme.palette.common.black, 0.05)
-                  },
-                  '& .MuiMenuItem-root.Mui-selected': {
-                    bgcolor: alpha(theme.palette.primary.main, dark ? 0.2 : 0.12)
-                  },
-                  '& .MuiMenuItem-root.Mui-selected:hover': {
-                    bgcolor: alpha(theme.palette.primary.main, dark ? 0.28 : 0.18)
-                  }
-                }
-              }
-            },
-            list: { sx: { py: 0.5 } }
+            paper: PROJECT_MENU_PAPER_SLOT,
+            list: PROJECT_MENU_LIST_SLOT
           }}
         >
           <ProjectMenuListContent

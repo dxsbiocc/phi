@@ -798,8 +798,8 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
         data-phi-sidebar-translucent={translucentHome ? 'true' : undefined}
         aria-hidden={!isSidebarOpen || undefined}
         inert={!isSidebarOpen}
+        style={{ width: isSidebarOpen ? sidebarWidth : 0 }}
         sx={{
-          width: isSidebarOpen ? sidebarWidth : 0,
           minWidth: 0,
           height: '100%',
           overflow: 'hidden',
@@ -817,11 +817,11 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
       >
         <Box
           ref={panelRef}
+          style={{ width: sidebarWidth }}
           sx={(muiTheme) => ({
             position: 'absolute',
             left: 0,
             top: 0,
-            width: sidebarWidth,
             height: '100%',
             zIndex: 8,
             overflow: 'hidden',
