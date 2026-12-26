@@ -27,19 +27,39 @@ function buildThemeCanvasImage(theme: Theme): string {
   ].join(', ')
 }
 
+function clampDarkSkyStop(rgb: SkyRgb, maxLuma: number): SkyRgb {
+  const luma = 0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]
+  if (luma <= maxLuma || luma <= 0) return rgb
+  const scale = maxLuma / luma
+  return [Math.round(rgb[0] * scale), Math.round(rgb[1] * scale), Math.round(rgb[2] * scale)]
+}
+
+function rgbCss(rgb: SkyRgb): string {
+  return `rgb(${rgb[0]}, ${rgb[1]}, ${rgb[2]})`
+}
+
+function resolveDarkSkyStops(skyStops: HomeSkyRgbStops): HomeSkyRgbStops {
+  return {
+    top: clampDarkSkyStop(skyStops.top, 42),
+    mid: clampDarkSkyStop(skyStops.mid, 48),
+    hor: clampDarkSkyStop(skyStops.hor, 56)
+  }
+}
+
 function buildSkyCanvasImage(dark: boolean, skyStops: HomeSkyRgbStops): string {
-  const { top, mid, hor } = skyStops
   if (dark) {
+    const { top, mid, hor } = resolveDarkSkyStops(skyStops)
     return [
-      `radial-gradient(68% 46% at 72% -6%, ${rgbaRgb(hor, 0.16)} 0%, transparent 72%)`,
-      `radial-gradient(52% 38% at 16% 0%, ${rgbaRgb(mid, 0.18)} 0%, transparent 72%)`,
-      `linear-gradient(180deg, ${rgbaRgb(top, 0.42)} 0%, ${rgbaRgb(mid, 0.28)} 48%, ${rgbaRgb(hor, 0.16)} 100%)`
+      `radial-gradient(68% 46% at 72% -6%, ${rgbaRgb(hor, 0.22)} 0%, transparent 72%)`,
+      `radial-gradient(52% 38% at 16% 0%, ${rgbaRgb(mid, 0.24)} 0%, transparent 72%)`,
+      `linear-gradient(180deg, ${rgbaRgb(top, 0.94)} 0%, ${rgbaRgb(mid, 0.9)} 46%, ${rgbaRgb(hor, 0.86)} 86%, ${rgbaRgb(top, 0.92)} 100%)`
     ].join(', ')
   }
+  const { top, mid, hor } = skyStops
   return [
-    `radial-gradient(70% 45% at 72% -6%, ${rgbaRgb(top, 0.2)} 0%, transparent 72%)`,
-    `radial-gradient(54% 38% at 16% 0%, ${rgbaRgb(mid, 0.16)} 0%, transparent 72%)`,
-    `linear-gradient(180deg, ${rgbaRgb(top, 0.28)} 0%, ${rgbaRgb(mid, 0.22)} 48%, ${rgbaRgb(hor, 0.18)} 100%)`
+    `radial-gradient(70% 45% at 72% -6%, ${rgbaRgb(top, 0.28)} 0%, transparent 72%)`,
+    `radial-gradient(54% 38% at 16% 0%, ${rgbaRgb(mid, 0.22)} 0%, transparent 72%)`,
+    `linear-gradient(180deg, ${rgbaRgb(top, 0.56)} 0%, ${rgbaRgb(mid, 0.46)} 48%, ${rgbaRgb(hor, 0.34)} 100%)`
   ].join(', ')
 }
 
@@ -63,8 +83,9 @@ export function resolveWorkspaceAtmosphere(
   const base = dark ? theme.palette.background.default : theme.palette.background.paper
 
   if (backgroundStyle === 'sky' && skyStops) {
+    const skyBase = dark ? rgbCss(resolveDarkSkyStops(skyStops).mid) : base
     return {
-      backgroundColor: base,
+      backgroundColor: skyBase,
       backgroundImage: buildSkyCanvasImage(dark, skyStops),
       borderColor: alpha(theme.palette.text.primary, dark ? 0.13 : 0.09),
       dividerColor: alpha(theme.palette.text.primary, dark ? 0.14 : 0.1)
@@ -91,6 +112,70 @@ export function workspaceCanvasSurface(theme: Theme): WorkspaceSurfaceStyle {
     backgroundColor: `var(--phi-workspace-bg-color, ${base})`,
     backgroundImage: `var(--phi-workspace-bg-image, ${buildThemeCanvasImage(theme)})`
   }
+}
+
+export interface WorkspaceGlassDialogSurfaceStyle extends WorkspaceSurfaceStyle {
+  border: string
+  boxShadow: string
+  backdropFilter: string
+  WebkitBackdropFilter: string
+}
+
+const glassDialogSurfaceCache = new WeakMap<Theme, WorkspaceGlassDialogSurfaceStyle>()
+
+/**
+ * Atmospheric frosted-glass surface for large modal shells (Settings and the
+ * 4 Catalog dialogs). Aligns with `MinimalGlassDialog`'s liquid-glass rim,
+ * blur, and saturation at ~62% dark / ~64% light fill so the live sky and
+ * underlying workspace clearly refract through the glass while keeping dense
+ * tables and settings forms crisp.
+ */
+export function workspaceGlassDialogSurface(theme: Theme): WorkspaceGlassDialogSurfaceStyle {
+  const cached = glassDialogSurfaceCache.get(theme)
+  if (cached) return cached
+  const dark = theme.palette.mode === 'dark'
+  const base = dark ? theme.palette.background.default : theme.palette.background.paper
+  const style: WorkspaceGlassDialogSurfaceStyle = {
+    backgroundImage: 'none',
+    backgroundColor: dark
+      ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 56%, #121622) 62%, transparent)`
+      : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 38%, #ffffff) 64%, transparent)`,
+    border: dark ? '1px solid rgba(255, 255, 255, 0.18)' : '1px solid rgba(255, 255, 255, 0.76)',
+    boxShadow: dark
+      ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 28px 70px -12px rgba(0, 0, 0, 0.72), 0 8px 24px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
+      : '0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 24px 64px -12px rgba(15, 23, 42, 0.18), 0 6px 20px -4px rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.92)',
+    backdropFilter: 'blur(28px) saturate(1.9)',
+    WebkitBackdropFilter: 'blur(28px) saturate(1.9)'
+  }
+  glassDialogSurfaceCache.set(theme, style)
+  return style
+}
+
+/**
+ * Unblurred scrim behind frosted-glass modal shells (Settings & Catalogs) so
+ * the dialog's own `backdrop-filter` refracts crisp background content without
+ * double-blur compositing.
+ */
+export function workspaceGlassBackdropSx(theme: Theme): Record<string, string> {
+  return {
+    backgroundColor:
+      theme.palette.mode === 'dark' ? 'rgba(4, 10, 20, 0.34)' : 'rgba(15, 23, 42, 0.16)',
+    backdropFilter: 'none',
+    WebkitBackdropFilter: 'none'
+  }
+}
+
+/**
+ * Shared surface tint for the open left workspace sidebar and its docked
+ * activity rail so both stay unified across Home (`translucentHome`) and
+ * non-Home workspace views (chat, detail pages, notebooks, file previews).
+ */
+export function workspaceSidebarRailBgColor(theme: Theme, translucentHome: boolean): string {
+  const dark = theme.palette.mode === 'dark'
+  if (translucentHome) {
+    return alpha(theme.palette.background.paper, dark ? 0.34 : 0.38)
+  }
+  return alpha(theme.palette.background.paper, dark ? 0.24 : 0.32)
 }
 
 export function workspacePanelCardSurface(): WorkspaceSurfaceStyle {

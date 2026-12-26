@@ -56,7 +56,7 @@ export function CodePreview({
         minWidth: 0,
         minHeight: 0,
         overflow: 'auto',
-        bgcolor: 'background.default',
+        bgcolor: 'transparent',
         fontFamily: 'var(--font-mono)',
         fontSize: '0.82rem',
         lineHeight: 1.55

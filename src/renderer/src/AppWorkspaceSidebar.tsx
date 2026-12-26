@@ -22,7 +22,7 @@ import {
   MOTION_PANEL_OPEN_MS,
   prefersReducedMotion
 } from './lib/motionTokens'
-import { workspaceChromeDividerColor } from './lib/workspaceAtmosphere'
+import { workspaceChromeDividerColor, workspaceSidebarRailBgColor } from './lib/workspaceAtmosphere'
 import type { ProjectExpansionOverrides } from './lib/projectSidebar'
 import type { ProjectSidebarScrollTarget } from './lib/app-shell/useWorkspaceSidebar'
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
@@ -829,15 +829,8 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
             transformOrigin: 'center center',
             visibility: retainedSidebarOpen ? 'visible' : 'hidden',
             opacity: isSidebarOpen ? 1 : 0,
-            ...(translucentHome
-              ? {
-                  backgroundColor: alpha(
-                    muiTheme.palette.background.paper,
-                    muiTheme.palette.mode === 'dark' ? 0.34 : 0.38
-                  ),
-                  backgroundImage: 'none'
-                }
-              : { backgroundColor: 'transparent', backgroundImage: 'none' }),
+            backgroundColor: workspaceSidebarRailBgColor(muiTheme, translucentHome),
+            backgroundImage: 'none',
             backdropFilter: isSidebarOpen && translucentHome ? 'blur(24px) saturate(165%)' : 'none',
             '& .app-sidebar-surface': { backgroundColor: 'transparent !important' },
             transform: isSidebarOpen

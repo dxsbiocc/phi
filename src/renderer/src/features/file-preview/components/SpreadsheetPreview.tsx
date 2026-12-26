@@ -29,7 +29,7 @@ export function SpreadsheetPreview({
         minHeight: 0,
         display: 'flex',
         flexDirection: 'column',
-        bgcolor: 'background.default'
+        bgcolor: 'transparent'
       }}
     >
       <Box
@@ -179,7 +179,7 @@ export function SpreadsheetPreview({
                       borderRight: 1,
                       borderBottom: 1,
                       borderColor: 'divider',
-                      bgcolor: 'background.default',
+                      bgcolor: 'transparent',
                       color: 'text.primary',
                       whiteSpace: 'nowrap',
                       overflow: 'hidden',

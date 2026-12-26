@@ -160,7 +160,7 @@ export function SourceTextEditor(props: SourceTextEditorProps): React.JSX.Elemen
           '.cm-content': { padding: '12px 0', caretColor: theme.palette.text.primary },
           '.cm-line': { padding: '0 16px' },
           '.cm-gutters': {
-            backgroundColor: theme.palette.background.paper,
+            backgroundColor: 'transparent',
             color: theme.palette.text.disabled,
             border: 'none',
             borderRight: `1px solid ${alpha(theme.palette.divider, 0.7)}`

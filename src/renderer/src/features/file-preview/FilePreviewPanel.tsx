@@ -441,7 +441,7 @@ function FilePreviewPanel({
             : filePreviewPaneLayoutSx),
           borderLeft: layout === 'workspace' ? 0 : 1,
           borderColor: 'divider',
-          bgcolor: 'background.paper',
+          bgcolor: 'transparent',
           display: 'flex',
           flexDirection: 'column',
           minHeight: 0,

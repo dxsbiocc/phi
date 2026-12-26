@@ -11,7 +11,6 @@ import {
 } from 'react'
 import { startHorizontalResizeDrag } from '../../lib/horizontalResizeDrag'
 import { Box } from '@mui/material'
-import { type Theme } from '@mui/material/styles'
 import { LeftRail, type LeftPanel } from './components/AnalysisLeftRail'
 import NotebookCanvas from './notebook/NotebookCanvas'
 import { NotebookJupyterStartDialog } from './notebook/NotebookJupyterStartDialog'
@@ -340,8 +339,7 @@ export default function AnalysisView({
         display: 'flex',
         position: 'relative',
         overflow: 'hidden',
-        bgcolor: (theme: Theme) =>
-          theme.palette.mode === 'dark' ? theme.palette.background.default : '#FFFFFF'
+        bgcolor: 'transparent'
       }}
     >
       {showLeftRail ? (

@@ -38,21 +38,27 @@ export function composerPopupRowSx(
   }
 }
 
+const composerPopupGlassCache = new WeakMap<Theme, Record<string, unknown>>()
+
 export function composerPopupGlassStyles(theme: Theme): Record<string, unknown> {
+  const cached = composerPopupGlassCache.get(theme)
+  if (cached) return cached
   const dark = theme.palette.mode === 'dark'
-  return {
+  const styles: Record<string, unknown> = {
     backgroundImage: 'none',
-    backgroundColor: alpha(theme.palette.background.paper, dark ? 0.56 : 0.74),
+    backgroundColor: alpha(theme.palette.background.paper, dark ? 0.34 : 0.48),
     backdropFilter: 'blur(28px) saturate(175%)',
     WebkitBackdropFilter: 'blur(28px) saturate(175%)',
     border: '1px solid',
     borderColor: dark
-      ? alpha(theme.palette.common.white, 0.15)
-      : alpha(theme.palette.common.black, 0.09),
+      ? alpha(theme.palette.common.white, 0.16)
+      : alpha(theme.palette.common.white, 0.65),
     boxShadow: dark
-      ? '0 20px 52px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
-      : '0 18px 44px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.72)'
+      ? '0 20px 52px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+      : '0 18px 44px rgba(15, 23, 42, 0.12), 0 0 0 0.5px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.8)'
   }
+  composerPopupGlassCache.set(theme, styles)
+  return styles
 }
 
 export function composerPopupPaperSx(
@@ -78,6 +84,8 @@ export function composerFocusRingShadow(theme: Theme): string {
   ].join(', ')
 }
 
+const COMPOSER_SURFACE_SX_CACHE: Array<SxProps<Theme> | undefined> = new Array(16)
+
 export function composerSurfaceSx({
   compact,
   dragActive,
@@ -89,7 +97,12 @@ export function composerSurfaceSx({
   highestEffort?: boolean
   disabled?: boolean
 }): SxProps<Theme> {
-  return {
+  const cacheKey =
+    (compact ? 1 : 0) | (dragActive ? 2 : 0) | (highestEffort ? 4 : 0) | (disabled ? 8 : 0)
+  const cached = COMPOSER_SURFACE_SX_CACHE[cacheKey]
+  if (cached) return cached
+
+  const sx: SxProps<Theme> = {
     position: 'relative',
     isolation: 'isolate',
     overflow: 'hidden',
@@ -107,14 +120,18 @@ export function composerSurfaceSx({
     bgcolor: (theme) =>
       dragActive
         ? alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.1 : 0.06)
-        : 'background.paper',
+        : alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.42 : 0.62),
+    backdropFilter: 'blur(20px) saturate(160%)',
+    WebkitBackdropFilter: 'blur(20px) saturate(160%)',
     backgroundImage: highestEffort
       ? 'radial-gradient(140% 120% at 0% 100%, rgba(179, 157, 255, 0.17), transparent 62%)'
       : 'none',
     boxShadow: (theme) =>
       dragActive
         ? `0 0 0 3px ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.12)}`
-        : 'none',
+        : theme.palette.mode === 'dark'
+          ? '0 8px 24px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
+          : '0 8px 24px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.7)',
     transition: 'border-color 200ms, background-color 200ms, box-shadow 200ms',
     '& > :not(canvas)': { position: 'relative', zIndex: 1 },
     ...(disabled
@@ -128,6 +145,8 @@ export function composerSurfaceSx({
         }),
     '& .MuiButton-root:hover, & .MuiIconButton-root:hover': { transform: 'none' }
   }
+  COMPOSER_SURFACE_SX_CACHE[cacheKey] = sx
+  return sx
 }
 
 export const compactComposerIconButtonSx = {

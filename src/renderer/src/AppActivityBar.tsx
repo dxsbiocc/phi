@@ -19,6 +19,7 @@ import {
   GoWorkflow
 } from 'react-icons/go'
 import { PhiIcons } from './icons'
+import { workspaceSidebarRailBgColor } from './lib/workspaceAtmosphere'
 import type { WorkspaceSidebarMode } from './lib/workspaceSidebar'
 import { resourceUi } from './lib/resourceUi'
 
@@ -114,7 +115,7 @@ function createActivityBarReactIcon(Icon: IconType): ActivityBarIconComponent {
   }
 }
 
-function activityBarButtonSx(active: boolean): SxProps<Theme> {
+function createActivityBarButtonSx(active: boolean): SxProps<Theme> {
   return {
     WebkitAppRegion: 'no-drag',
     borderRadius: 1.5,
@@ -146,6 +147,14 @@ function activityBarButtonSx(active: boolean): SxProps<Theme> {
       color: 'inherit'
     }
   }
+}
+
+const ACTIVITY_BAR_BUTTON_SX_ACTIVE = createActivityBarButtonSx(true)
+const ACTIVITY_BAR_BUTTON_SX_INACTIVE = createActivityBarButtonSx(false)
+const ACTIVITY_BAR_SETTINGS_BUTTON_SX: SxProps<Theme> = [ACTIVITY_BAR_BUTTON_SX_INACTIVE, { mb: 1 }]
+
+function activityBarButtonSx(active: boolean): SxProps<Theme> {
+  return active ? ACTIVITY_BAR_BUTTON_SX_ACTIVE : ACTIVITY_BAR_BUTTON_SX_INACTIVE
 }
 
 interface CachedRailButton {
@@ -318,9 +327,14 @@ export type AppActivityBarProps = {
   sidebarOpen?: boolean
 }
 
+const ACTIVITY_BAR_SX_CACHE: Array<SxProps<Theme> | undefined> = new Array(4)
+
 function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxProps<Theme> {
+  const key = (translucentHome ? 1 : 0) | (sidebarOpen ? 2 : 0)
+  const cached = ACTIVITY_BAR_SX_CACHE[key]
+  if (cached) return cached
   const unifiedGlass = translucentHome && sidebarOpen
-  return (muiTheme) => ({
+  const sx: SxProps<Theme> = (muiTheme) => ({
     width: activityBarWidth,
     height: '100vh',
     flexShrink: 0,
@@ -331,15 +345,10 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
     flexDirection: 'column',
     alignItems: 'center',
     gap: 0.5,
-    ...(unifiedGlass
-      ? {
-          backgroundColor: alpha(
-            muiTheme.palette.background.paper,
-            muiTheme.palette.mode === 'dark' ? 0.34 : 0.38
-          ),
-          backgroundImage: 'none'
-        }
-      : { backgroundColor: 'transparent', backgroundImage: 'none' }),
+    backgroundColor: sidebarOpen
+      ? workspaceSidebarRailBgColor(muiTheme, translucentHome)
+      : 'transparent',
+    backgroundImage: 'none',
     backdropFilter: unifiedGlass ? 'blur(24px) saturate(165%)' : 'none',
     borderRight: 'none',
     transition: 'background-color 320ms ease',
@@ -349,6 +358,8 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
       zIndex: 8
     }
   })
+  ACTIVITY_BAR_SX_CACHE[key] = sx
+  return sx
 }
 
 function useActivePillRef(
@@ -455,7 +466,7 @@ function AppActivityBarImpl({
           ref={(node) => registerButton('settings', node)}
           size="small"
           aria-label={navigationCopy.settings}
-          sx={{ ...activityBarButtonSx(false), mb: 1 }}
+          sx={ACTIVITY_BAR_SETTINGS_BUTTON_SX}
           onPointerEnter={preloadSettingsDialog}
           onPointerDown={preloadSettingsDialog}
           onFocus={preloadSettingsDialog}

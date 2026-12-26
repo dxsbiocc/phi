@@ -2941,8 +2941,8 @@ test('all composer popups share translucent frosted-glass surface, full-width ov
     string,
     unknown
   >
-  assert.match(String(darkPaper.backgroundColor), /0\.56\)$/)
-  assert.match(String(lightPaper.backgroundColor), /0\.74\)$/)
+  assert.match(String(darkPaper.backgroundColor), /0\.34\)$/)
+  assert.match(String(lightPaper.backgroundColor), /0\.48\)$/)
   assert.equal(darkPaper.backdropFilter, 'blur(28px) saturate(175%)')
   assert.equal(darkPaper.borderRadius, '16px')
 

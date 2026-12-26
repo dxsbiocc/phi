@@ -38,7 +38,7 @@ function PdfPreview({ file }: { file: Extract<FilePreview, { kind: 'pdf' }> }): 
         flex: 1,
         minWidth: 0,
         minHeight: 0,
-        bgcolor: 'background.default',
+        bgcolor: 'transparent',
         display: 'flex'
       }}
     >
@@ -81,7 +81,7 @@ export function MediaPreview({
           minHeight: 0,
           overflow: 'auto',
           p: 2,
-          bgcolor: 'background.default',
+          bgcolor: 'transparent',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'center'

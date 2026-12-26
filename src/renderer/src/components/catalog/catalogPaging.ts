@@ -3,8 +3,8 @@ import { DialogBloomTransition } from '../DialogBloomTransition'
 import { MOTION_DIALOG_BLOOM_ENTER_MS, MOTION_DIALOG_BLOOM_EXIT_MS } from '../../lib/motionTokens'
 import { SETTINGS_RADIUS } from '../../features/settings/lib/settingsRadius'
 import {
-  workspaceCanvasSurface,
-  workspacePanelCardBorderColor
+  workspaceGlassBackdropSx,
+  workspaceGlassDialogSurface
 } from '../../lib/workspaceAtmosphere'
 
 export const CATALOG_DEFAULT_PAGE_SIZE = 10
@@ -22,13 +22,10 @@ export const catalogDialogBackdropSlotProps = {
     enter: MOTION_DIALOG_BLOOM_ENTER_MS,
     exit: MOTION_DIALOG_BLOOM_EXIT_MS
   },
-  sx: (theme: Theme) => ({
-    backgroundColor:
-      theme.palette.mode === 'dark' ? 'rgba(4, 10, 20, 0.48)' : 'rgba(15, 23, 42, 0.22)'
-  })
+  sx: workspaceGlassBackdropSx
 } as const
 
-/** Shared dialog shell so plugin, skill, connector, and wrapper catalogs match Settings' atmospheric chrome. */
+/** Shared frosted-glass dialog shell so plugin, skill, connector, and wrapper catalogs match Settings and MinimalGlassDialog. */
 export const catalogDialogPaperSx: SxProps<Theme> = (theme) => ({
   width: 'min(1120px, calc(100vw - 96px))',
   height: 'min(720px, calc(100vh - 96px))',
@@ -36,10 +33,8 @@ export const catalogDialogPaperSx: SxProps<Theme> = (theme) => ({
   maxWidth: 'calc(100vw - 96px)',
   maxHeight: 'calc(100vh - 96px)',
   borderRadius: SETTINGS_RADIUS.shell,
-  border: 1,
-  borderColor: workspacePanelCardBorderColor(theme),
   WebkitAppRegion: 'no-drag',
-  ...workspaceCanvasSurface(theme),
+  ...workspaceGlassDialogSurface(theme),
   // MUI Dialog paper defaults to overflowY:auto; the longhand would otherwise beat
   // `overflow` and let short/tall catalog pages resize the centered paper.
   overflow: 'hidden',

@@ -23,7 +23,7 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { alpha, type Theme } from '@mui/material/styles'
+import { alpha } from '@mui/material/styles'
 import { GoSync } from 'react-icons/go'
 import { PhiIcons } from '../../icons'
 import { jupyterServerMessage } from '../analysis/lib/analysisUiCopy'
@@ -65,8 +65,7 @@ const runtimeSidebarSurfaceSx = {
   width: '100%',
   minWidth: 0,
   flexShrink: 0,
-  backgroundColor: (muiTheme: Theme) =>
-    muiTheme.palette.mode === 'dark' ? muiTheme.palette.background.default : '#FFFFFF',
+  backgroundColor: 'transparent',
   height: '100%',
   display: 'flex',
   flexDirection: 'column',

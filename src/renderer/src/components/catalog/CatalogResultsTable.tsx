@@ -50,9 +50,10 @@ function catalogHeaderCellSx(extra?: Record<string, unknown>): SxProps<Theme> {
     return {
       py: 1.25,
       px: 2,
-      // Sticky header needs an opaque atmospheric base so scrolling rows never bleed through
-      // while matching the active workspace canvas color temperature.
-      backgroundColor: `var(--phi-workspace-bg-color, ${base})`,
+      // Sticky header uses a slightly denser atmospheric tint instead of a nested
+      // backdrop-filter (which would force 4 extra GPU readbacks per scroll frame
+      // inside the already-blurred catalog glass dialog).
+      backgroundColor: `color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) ${dark ? '84%' : '82%'}, transparent)`,
       backgroundImage: `linear-gradient(${tint}, ${tint})`,
       color: 'text.secondary',
       fontWeight: 600,

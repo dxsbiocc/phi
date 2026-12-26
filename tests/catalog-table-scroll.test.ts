@@ -69,8 +69,12 @@ test('catalog dialogs share atmospheric surfaces, bloom transitions, and reduced
     'src/renderer/src/features/mcp/components/McpConnectorCatalogDialog.tsx',
     'utf8'
   )
-  assert.match(paging, /workspaceCanvasSurface/)
-  assert.match(paging, /workspacePanelCardBorderColor/)
+  const settingsDialog = readFileSync('src/renderer/src/components/SettingsDialog.tsx', 'utf8')
+  const atmosphere = readFileSync('src/renderer/src/lib/workspaceAtmosphere.ts', 'utf8')
+  assert.match(paging, /workspaceGlassDialogSurface/)
+  assert.match(settingsDialog, /workspaceGlassDialogSurface/)
+  assert.match(atmosphere, /backdropFilter: 'blur\(28px\) saturate\(1\.9\)'/)
+  assert.match(atmosphere, /clampDarkSkyStop/)
   assert.match(paging, /DialogBloomTransition/)
   assert.match(motion, /cubic-bezier\(0\.22, 1, 0\.36, 1\)/)
   assert.match(motion, /translate3d\(0, -6px, 0\)/)

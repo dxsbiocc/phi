@@ -63,10 +63,11 @@ import {
   MOTION_DIALOG_BLOOM_EXIT_MS
 } from '../lib/motionTokens'
 import {
-  workspaceCanvasSurface,
   workspaceChromeDividerColor,
-  workspacePanelCardBorderColor
+  workspaceGlassBackdropSx,
+  workspaceGlassDialogSurface
 } from '../lib/workspaceAtmosphere'
+import type { Theme } from '@mui/material/styles'
 
 const CloseIcon = PhiIcons.action.close
 const PaletteIcon = PhiIcons.settings.appearance
@@ -77,6 +78,43 @@ const ShieldIcon = PhiIcons.settings.permissions
 const MemoryIcon = PhiIcons.settings.memory
 const RemoteExecutionIcon = PhiIcons.settings.remoteExecution
 const GeneralIcon = PhiIcons.nav.settings
+
+const SETTINGS_DIALOG_SLOT_PROPS = {
+  backdrop: {
+    timeout: {
+      enter: MOTION_DIALOG_BLOOM_ENTER_MS,
+      exit: MOTION_DIALOG_BLOOM_EXIT_MS
+    },
+    sx: workspaceGlassBackdropSx
+  },
+  paper: {
+    sx: (theme: Theme) => ({
+      width: 'min(1120px, calc(100vw - 96px))',
+      height: 'min(720px, calc(100vh - 96px))',
+      maxHeight: 'calc(100vh - 96px)',
+      borderRadius: SETTINGS_RADIUS.shell,
+      overflow: 'hidden',
+      position: 'relative',
+      ...workspaceGlassDialogSurface(theme),
+      // Suppress Material ink-ripple wave expansion across all controls inside Settings
+      // so interactions feel calm and crisp without ripple rings or clipping seams.
+      '& .MuiTouchRipple-root': {
+        display: 'none'
+      },
+      // Enforce 4-tier concentric shape semantics across all 9 Settings categories:
+      // L1 cards = 12px, L2 interactive filter/preset chips = 8px, L3 read-only badges = 6px.
+      '& .MuiCard-root.MuiPaper-root': {
+        borderRadius: SETTINGS_RADIUS.card
+      },
+      '& .MuiChip-root:not(.MuiChip-clickable):not(.MuiChip-deletable)': {
+        borderRadius: SETTINGS_RADIUS.badge
+      },
+      '& .MuiChip-root.MuiChip-clickable, & .MuiChip-root.MuiChip-deletable': {
+        borderRadius: SETTINGS_RADIUS.control
+      }
+    })
+  }
+} as const
 
 export type SettingsCategory =
   | 'general'
@@ -577,47 +615,7 @@ const SettingsDialog = memo(function SettingsDialog({
         exit: MOTION_DIALOG_BLOOM_EXIT_MS
       }}
       data-phi-settings-dialog="true"
-      slotProps={{
-        backdrop: {
-          timeout: {
-            enter: MOTION_DIALOG_BLOOM_ENTER_MS,
-            exit: MOTION_DIALOG_BLOOM_EXIT_MS
-          },
-          sx: (theme) => ({
-            backgroundColor:
-              theme.palette.mode === 'dark' ? 'rgba(4, 10, 20, 0.48)' : 'rgba(15, 23, 42, 0.22)'
-          })
-        },
-        paper: {
-          sx: (theme) => ({
-            width: 'min(1120px, calc(100vw - 96px))',
-            height: 'min(720px, calc(100vh - 96px))',
-            maxHeight: 'calc(100vh - 96px)',
-            borderRadius: SETTINGS_RADIUS.shell,
-            border: 1,
-            borderColor: workspacePanelCardBorderColor(theme),
-            overflow: 'hidden',
-            position: 'relative',
-            ...workspaceCanvasSurface(theme),
-            // Suppress Material ink-ripple wave expansion across all controls inside Settings
-            // so interactions feel calm and crisp without ripple rings or clipping seams.
-            '& .MuiTouchRipple-root': {
-              display: 'none'
-            },
-            // Enforce 4-tier concentric shape semantics across all 9 Settings categories:
-            // L1 cards = 12px, L2 interactive filter/preset chips = 8px, L3 read-only badges = 6px.
-            '& .MuiCard-root.MuiPaper-root': {
-              borderRadius: SETTINGS_RADIUS.card
-            },
-            '& .MuiChip-root:not(.MuiChip-clickable):not(.MuiChip-deletable)': {
-              borderRadius: SETTINGS_RADIUS.badge
-            },
-            '& .MuiChip-root.MuiChip-clickable, & .MuiChip-root.MuiChip-deletable': {
-              borderRadius: SETTINGS_RADIUS.control
-            }
-          })
-        }
-      }}
+      slotProps={SETTINGS_DIALOG_SLOT_PROPS}
     >
       <IconButton
         disableRipple

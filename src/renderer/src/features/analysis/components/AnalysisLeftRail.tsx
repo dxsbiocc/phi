@@ -260,8 +260,7 @@ export function LeftRail({
         display: 'flex',
         minHeight: 0,
         flexDirection: 'column',
-        bgcolor: (theme) =>
-          theme.palette.mode === 'dark' ? theme.palette.background.default : '#FFFFFF'
+        bgcolor: 'transparent'
       }}
     >
       {isMac ? (
