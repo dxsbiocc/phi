@@ -19,13 +19,12 @@ import {
 } from './components/HomePrompt'
 import { useSessionBackgroundActivity } from '../jobs/hooks/useBackgroundJobsData'
 import { withSessionBackgroundActivity } from '../jobs/lib/sessionBackgroundActivity'
-import { useSessionStore } from '../../stores/sessionStore'
 import { useHomeActivity } from './hooks/useHomeActivity'
+import { useHomeProjectWork } from './hooks/useHomeProjectWork'
 import type { HomeProjectSelection } from './hooks/useHomePrompt'
 import {
   rankHomeWrapperRuns,
   selectHomeRecentWork,
-  type HomeRecentWorkItem,
   type HomeResourceCounts
 } from './lib/homeOverview'
 
@@ -87,18 +86,16 @@ export function HomeView({
   const muiTheme = useTheme()
   const darkTheme = muiTheme.palette.mode === 'dark'
   const prefersReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
-  const storeRefreshSequence = useSessionStore((state) => state.projectSessionRefreshSequence)
-  const effectiveRefreshKey = projectSessionRefreshKey + storeRefreshSequence
-  const projectScopeKey = `${effectiveRefreshKey}|${projects.map((project) => project.id).join('|')}`
-  const [projectResult, setProjectResult] = useState<{
-    key: string
-    work: HomeRecentWorkItem[]
-    incomplete: boolean
-  } | null>(null)
-  const projectResultIsCurrent = projectResult?.key === projectScopeKey
-  const projectWork = projectResultIsCurrent ? projectResult.work : []
-  const projectConversationsLoading = projects.length > 0 && !projectResultIsCurrent
-  const projectConversationsIncomplete = projectResultIsCurrent ? projectResult.incomplete : false
+  const {
+    effectiveRefreshKey,
+    projectWork,
+    projectConversationsLoading,
+    projectConversationsIncomplete
+  } = useHomeProjectWork({
+    projects,
+    projectSessionRefreshKey,
+    onFetchProjectSessions
+  })
 
   const [resourcesLoaded, setResourcesLoaded] = useState(false)
   useEffect(() => {
@@ -111,26 +108,6 @@ export function HomeView({
       active = false
     }
   }, [onLoadResources])
-
-  useEffect(() => {
-    let active = true
-    void Promise.allSettled(
-      projects.map(async (project): Promise<HomeRecentWorkItem[]> => {
-        const projectSessions = await onFetchProjectSessions(project)
-        return projectSessions.map((session) => ({ session, project }))
-      })
-    ).then((results) => {
-      if (!active) return
-      setProjectResult({
-        key: projectScopeKey,
-        work: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
-        incomplete: results.some((result) => result.status === 'rejected')
-      })
-    })
-    return () => {
-      active = false
-    }
-  }, [onFetchProjectSessions, projectScopeKey, projects])
 
   const refreshKey = `${effectiveRefreshKey}|${sessions
     .map(

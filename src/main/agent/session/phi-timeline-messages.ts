@@ -1,6 +1,6 @@
 import {
   findPhiSessionById,
-  listPhiSessions,
+  listPhiSessionsForCwd,
   readSessionEvents,
   type PhiSessionManifest
 } from './session-store'
@@ -17,16 +17,17 @@ export function readPhiTimelineMessages(
   // file. Only genuine runtime paths may associate more than one manifest.
   const pathSessionId = runtimeSessionPath ? phiSessionIdFromPath(runtimeSessionPath) : null
   if (runtimeSessionPath && !pathSessionId) {
-    // A legacy runtime can be associated with multiple Phi sessions. Resolve both
-    // identities in the same scan so that no historical timeline is omitted.
-    let selected: PhiSessionManifest | undefined
-    for (const manifest of listPhiSessions()) {
-      if (manifest.sessionId === phiSessionId) selected = manifest
-      if (manifest.cwd === cwd && manifest.runtimeSessionPath === runtimeSessionPath) {
+    // A legacy runtime can be associated with multiple Phi sessions in the same cwd.
+    // Query the cwd-indexed bucket instead of scanning every session across all projects.
+    for (const manifest of listPhiSessionsForCwd(cwd)) {
+      if (manifest.runtimeSessionPath === runtimeSessionPath) {
         manifestsById.set(manifest.sessionId, manifest)
       }
     }
-    if (selected) manifestsById.set(selected.sessionId, selected)
+    if (phiSessionId && !manifestsById.has(phiSessionId)) {
+      const selected = findPhiSessionById(phiSessionId, { requireRegistryDirectory: true })
+      if (selected) manifestsById.set(selected.sessionId, selected)
+    }
   } else {
     // The canonical Phi identity identifies its manifest directly, independent
     // of the number of sessions retained in the registry.
