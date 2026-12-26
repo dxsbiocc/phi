@@ -155,7 +155,20 @@ export function mergeVirtualRowHeights(
       merged[key] = pending[key]
     }
   }
-  return pruneVirtualRowHeights(merged, validKeys, maxEntries)
+  // `prunedBase` already excluded stale keys and `pending` only added valid keys,
+  // so a second full prune pass is only needed when the total key count exceeds `cap`.
+  const cap =
+    Number.isFinite(maxEntries) && maxEntries >= 0
+      ? Math.floor(maxEntries)
+      : Number.POSITIVE_INFINITY
+  const mergedKeys = Object.keys(merged)
+  if (mergedKeys.length <= cap) return merged
+  const capped: Record<string, number> = {}
+  for (let i = mergedKeys.length - cap; i < mergedKeys.length; i += 1) {
+    const key = mergedKeys[i]
+    capped[key] = merged[key]
+  }
+  return capped
 }
 
 export function shallowEqualStringArray(a: readonly string[], b: readonly string[]): boolean {

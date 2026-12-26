@@ -103,6 +103,7 @@ export function useChatRunControl(deps: ChatRunControlDeps): ChatRunControl {
       sessionPath: stoppedSession.activeSessionPath,
       sessionGeneration: stoppedSession.activeSessionGeneration
     }
+    clearPendingInteractions()
     await rendererApi.stopGeneration()
     const current = useSessionStore.getState()
     if (
@@ -113,7 +114,6 @@ export function useChatRunControl(deps: ChatRunControlDeps): ChatRunControl {
     ) {
       isSendingRef.current = false
       setIsSendingMessage(false)
-      clearPendingInteractions()
     }
   }, [clearPendingInteractions, isSendingRef, rendererApi, sendRequestRef, setIsSendingMessage])
 

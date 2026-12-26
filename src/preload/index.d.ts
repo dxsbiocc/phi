@@ -1219,7 +1219,10 @@ declare global {
         request: SessionHistoryPageRequest
       ) => Promise<SessionHistoryPage | null>
       acknowledgeSession: (path: string) => Promise<PreloadSessionSummary | null>
-      deleteSession: (path: string, confirmed?: true) => Promise<SessionDeleteResult<CurrentSession>>
+      deleteSession: (
+        path: string,
+        confirmed?: true
+      ) => Promise<SessionDeleteResult<CurrentSession>>
       renameSession: (path: string, name: string) => Promise<void>
       generateSessionTitle: (path: string) => Promise<string>
       exportSession: (sessionId: string) => Promise<SessionExportResult | null>
@@ -1541,7 +1544,7 @@ declare global {
       importPackage: (path: string) => Promise<InstalledPackageView[]>
       listPackageUpdates: () => Promise<PackageUpdateView[]>
       applyPackageUpdate: (type: PackageManagerType, id: string) => Promise<InstalledPackageView[]>
-      applyAllPackageUpdates: () => Promise<InstalledPackageView[]>
+      applyAllPackageUpdates: (type?: PackageManagerType) => Promise<InstalledPackageView[]>
       onPackageUpdatesAvailable: (cb: (updates: PackageUpdateView[]) => void) => () => void
       planPackageInstall: (
         dir: string,

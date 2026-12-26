@@ -13,6 +13,14 @@ import {
 import { createMainSessionExtensions } from '../src/main/agent/engine/phi-extension'
 import { createOsSandboxRuntime } from '../src/main/agent/engine/phi-extension/lib/os-sandbox'
 import { assessToolCallRisk } from '../src/main/agent/engine/phi-extension/lib/risk-classifier'
+import {
+  protectedShellWrite,
+  shellCommandWritesMatchingPath
+} from '../src/main/agent/engine/phi-extension/lib/shell-protected-paths'
+import {
+  classifyPathTrustZone,
+  createTrustZoneClassifier
+} from '../src/main/agent/engine/phi-extension/lib/trust-zones'
 
 type Hook = (event: { toolCallId: string; toolName: string; input: unknown }) => Promise<unknown>
 
@@ -719,6 +727,47 @@ test('shell cd and explicit input.cwd relative writes cannot bypass protected, m
       ).level,
       'moderate'
     )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('protectedShellWrite, shellCommandWritesMatchingPath, and createTrustZoneClassifier close wrapper bypasses and preserve zone parity', () => {
+  assert.ok(protectedShellWrite('sudo -u root rm ~/.ssh/authorized_keys'))
+  assert.ok(protectedShellWrite('env -i rm ~/.zshrc'))
+  assert.ok(protectedShellWrite('</dev/null rm ~/.ssh/id_rsa'))
+
+  const isSsh = (word: string): boolean => word.includes('.ssh')
+  for (const cmd of [
+    'bash +e -c "rm -rf ~/.ssh"',
+    'bash --rcfile /dev/null -c "rm -rf ~/.ssh"',
+    'bash -O extglob -c "rm -rf ~/.ssh"',
+    'ksh -c "rm -rf ~/.ssh"'
+  ]) {
+    assert.ok(shellCommandWritesMatchingPath(cmd, isSsh), `expected scan match for: ${cmd}`)
+  }
+
+  const root = mkdtempSync(join(tmpdir(), 'phi-tz-parity-'))
+  try {
+    const projectDir = join(root, 'proj')
+    const agentDir = join(root, 'agent')
+    mkdirSync(join(projectDir, 'sub'), { recursive: true })
+    mkdirSync(join(agentDir, 'runtime', 'envs'), { recursive: true })
+    const ctx = { cwd: projectDir, agentDir, homeDir: homedir() }
+    const classify = createTrustZoneClassifier(ctx)
+    const probes: Array<[string, 'read' | 'write']> = [
+      [join(projectDir, 'sub', 'a.txt'), 'write'],
+      [join(agentDir, 'runtime', 'envs', 'x'), 'write'],
+      [join(agentDir, 'auth.json'), 'read'],
+      ['~/.ssh/id_rsa', 'write'],
+      ['/tmp/scratch.txt', 'write'],
+      ['/data/external/out.txt', 'write']
+    ]
+    for (const [p, access] of probes) {
+      assert.equal(classify(p, access), classifyPathTrustZone(p, ctx, access))
+      // Second call hits memoized cache and returns identical result.
+      assert.equal(classify(p, access), classifyPathTrustZone(p, ctx, access))
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

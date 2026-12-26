@@ -42,6 +42,11 @@ import {
   readManagedEnvironmentCache,
   refreshManagedEnvironmentCache
 } from './lib/managedEnvironmentApi'
+import {
+  readRemoteReadyHostsCache,
+  refreshRemoteReadyHostsCache,
+  type RemoteReadyHostsSummary
+} from '../../lib/remoteEnvironmentCache'
 
 type PendingAction =
   | { kind: 'build'; environment: ManagedEnvironmentEntry }
@@ -56,6 +61,7 @@ export type EnvironmentSettingsPanelProps = {
   redetecting: boolean
   onRedetect: () => Promise<void>
   onSavePath: (toolId: EnvironmentToolId, path: string | null) => Promise<void>
+  onOpenRemoteSettings?: () => void
   onNotify?: (severity: SnackbarSeverity, message: string) => void
 }
 
@@ -170,19 +176,38 @@ export function EnvironmentSettingsPanel({
   redetecting,
   onRedetect,
   onSavePath,
+  onOpenRemoteSettings,
   onNotify
 }: EnvironmentSettingsPanelProps): React.JSX.Element {
   useUiLanguage()
   const projectCwd = useSessionStore((state) =>
     state.activeProjectLocation?.kind === 'local' ? state.activeCwd || undefined : undefined
   )
+  const activeRemoteHostId = useSessionStore((state) =>
+    state.activeProjectLocation?.kind === 'ssh'
+      ? state.activeProjectLocation.hostProfileId
+      : undefined
+  )
   const cachedManaged = readManagedEnvironmentCache(projectCwd)
+  const cachedRemote = readRemoteReadyHostsCache(activeRemoteHostId)
   const requestRef = useRef(0)
+  const remoteRequestRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      remoteRequestRef.current += 1
+    }
+  }, [])
   const [managed, setManaged] = useState<ManagedEnvironmentEntry[]>(() => [
     ...(cachedManaged ?? [])
   ])
   const [managedLoading, setManagedLoading] = useState(() => !cachedManaged)
   const [managedError, setManagedError] = useState<(() => string) | null>(null)
+  const [remoteSummary, setRemoteSummary] = useState<RemoteReadyHostsSummary>(
+    () => cachedRemote ?? { hostCount: 0, byRef: {} }
+  )
   const [pendingAction, setPendingAction] = useState<PendingAction | null>(null)
   const [actionWorking, setActionWorking] = useState(false)
   const [busyEnvId, setBusyEnvId] = useState<string | null>(null)
@@ -255,6 +280,37 @@ export function EnvironmentSettingsPanel({
     }
   }, [loadManaged, projectCwd])
 
+  const probeRemoteReadyHosts = useCallback(
+    async (force: boolean): Promise<void> => {
+      if (
+        typeof window.api.listRemoteHosts !== 'function' ||
+        typeof window.api.listRemoteManagedEnvironments !== 'function'
+      ) {
+        return
+      }
+      const seq = ++remoteRequestRef.current
+      try {
+        const summary = await refreshRemoteReadyHostsCache(
+          {
+            listRemoteHosts: window.api.listRemoteHosts,
+            listRemoteManagedEnvironments: window.api.listRemoteManagedEnvironments
+          },
+          { activeRemoteHostId, force }
+        )
+        if (mountedRef.current && seq === remoteRequestRef.current) {
+          setRemoteSummary(summary)
+        }
+      } catch {
+        // Remote host discovery is best-effort and must never disrupt local environment management.
+      }
+    },
+    [activeRemoteHostId]
+  )
+
+  useEffect(() => {
+    void probeRemoteReadyHosts(false)
+  }, [probeRemoteReadyHosts])
+
   const sections = buildEnvironmentSections(managed)
   const managedEnvironments = sections[0].items
   const selectedEnvironment = selectedEnvironmentId
@@ -269,6 +325,7 @@ export function EnvironmentSettingsPanel({
     try {
       await onRedetect()
       await loadManaged({ force: true })
+      await probeRemoteReadyHosts(true)
     } catch (cause) {
       notify('error', environmentUi.detectionFailedValue(formatUserFacingError(cause)))
     }
@@ -519,6 +576,9 @@ export function EnvironmentSettingsPanel({
         checkingEnvId={checkingEnvId}
         trimmingCache={trimmingCache}
         checkResults={checkResults}
+        remoteReadyHostsByRef={remoteSummary.byRef}
+        remoteHostCount={remoteSummary.hostCount}
+        onOpenRemoteSettings={onOpenRemoteSettings}
         onBuild={(environment) => setPendingAction({ kind: 'build', environment })}
         onCheck={(environment) => void checkEnvironment(environment)}
         onRebuild={(environment) => void rebuild(environment)}

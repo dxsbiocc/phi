@@ -17,6 +17,7 @@ import {
 } from '../lib/wrapperSuiteAction'
 import type { WrapperCatalogChoice } from '../lib/wrapperCatalog'
 import { installCatalogPackage } from '../../../lib/contentCatalog'
+import { refreshPackageUpdatesNow } from '../../messages/hooks/useMessages'
 
 export interface PendingSuiteInstall {
   suite: string
@@ -149,10 +150,10 @@ export function useWrapperSuiteActions({
         for (const choice of targets) {
           await window.api.applyPackageUpdate('wrapper', choice.id)
         }
-        await refresh()
       } catch (cause) {
         onError(formatUserFacingError(cause))
       } finally {
+        await Promise.all([refresh(), refreshPackageUpdatesNow()]).catch(() => undefined)
         busy.finish(key)
       }
     },

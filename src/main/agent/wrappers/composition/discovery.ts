@@ -105,6 +105,7 @@ interface CachedCatalog {
   entries: WrapperCompositionEntry[]
   packageEnabled: Map<string, boolean>
   packageSelected: Set<string>
+  packageVersion: Map<string, string>
 }
 
 let cachedCatalog: CachedCatalog | undefined
@@ -176,6 +177,7 @@ function loadCatalog(agentDir: string, projectDir?: string): CachedCatalog {
   const packageByPath = new Map<string, string>()
   const packageEnabled = new Map<string, boolean>()
   const packageSelected = new Set<string>()
+  const packageVersion = new Map<string, string>()
   const enablement = getEnablementSnapshot({ agentDir, ...(projectDir ? { projectDir } : {}) })
   const configured = (id: string): boolean | undefined =>
     enablement.project[`wrapper:${id}`] ?? enablement.global[`wrapper:${id}`]
@@ -186,6 +188,7 @@ function loadCatalog(agentDir: string, projectDir?: string): CachedCatalog {
     const value = configured(id)
     packageEnabled.set(id, value ?? !wasAutomaticallyInstalled)
     if (value !== undefined || !wasAutomaticallyInstalled) packageSelected.add(id)
+    if (state.manifest.version) packageVersion.set(id, state.manifest.version)
     for (const path of state.paths) packageByPath.set(path, id)
   }
 
@@ -255,7 +258,7 @@ function loadCatalog(agentDir: string, projectDir?: string): CachedCatalog {
   const entries = [...packaged, ...custom].sort((left, right) =>
     left.manifest.id.localeCompare(right.manifest.id)
   )
-  return { agentDir, projectDir, entries, packageEnabled, packageSelected }
+  return { agentDir, projectDir, entries, packageEnabled, packageSelected, packageVersion }
 }
 
 function catalogFor(options: WrapperCompositionDiscoveryOptions = {}): CachedCatalog {
@@ -281,7 +284,8 @@ function catalogFor(options: WrapperCompositionDiscoveryOptions = {}): CachedCat
             left.manifest.id.localeCompare(right.manifest.id)
           ),
           packageEnabled: new Map(),
-          packageSelected: new Set()
+          packageSelected: new Set(),
+          packageVersion: new Map()
         }
       : loadCatalog(agentDir, projectDir)
     cachedCatalog.revision = revision
@@ -322,11 +326,13 @@ export function listWrapperCompositionCatalogStatus(
         entry.componentDir,
         ...(entry.familyDir ? [entry.familyDir] : [])
       ]) ?? fallbackWrapperIcon(entry, catalog.packageSelected)
+    const packageVersion = entry.packageId ? catalog.packageVersion.get(entry.packageId) : undefined
     return {
       ...entry.manifest,
       ...(icon ? { icon } : {}),
       ...(entry.toolFamily ? { toolFamily: entry.toolFamily } : {}),
       ...(entry.packageId ? { packageId: entry.packageId } : {}),
+      ...(packageVersion ? { packageVersion } : {}),
       ...(entry.enablementId
         ? {
             enablementId: entry.enablementId,

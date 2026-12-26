@@ -577,7 +577,7 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
         await prepareContentPackageInstall(
           preRegistry,
           { type, id, version: preUpdate.newVersion },
-          officialContentSourceOptions()
+          { ...officialContentSourceOptions(), allowDependencyUpgrades: true }
         )
       }
       return await runPackageMutation(async () => {
@@ -589,7 +589,10 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
         if (!update) throw new Error(`No update available: ${type}:${id}`)
         const result = await applyPackageUpdate(update, preloaded.registries, {
           preparePackage: async (registry, request) => {
-            await prepareContentPackageInstall(registry, request, officialContentSourceOptions())
+            await prepareContentPackageInstall(registry, request, {
+              ...officialContentSourceOptions(),
+              allowDependencyUpgrades: true
+            })
           },
           agentDir: AGENT_DIR,
           appVersion: app.getVersion(),
@@ -635,34 +638,50 @@ function registerAllPackageUpdatesIpc(context: PackagesIpcContext): void {
   const replaceCachedPackageUpdates = options.updates.replaceCachedPackageUpdates
   ipcMain.handle(
     IPC.packages.applyAllUpdates,
-    serializedPackageMutation(async () => {
+    serializedPackageMutation(async (_event, rawType?: unknown) => {
+      if (
+        rawType !== undefined &&
+        rawType !== 'skill' &&
+        rawType !== 'plugin' &&
+        rawType !== 'wrapper' &&
+        rawType !== 'mcp'
+      ) {
+        throw new Error('Invalid package update type filter')
+      }
       const loaded = await loadPackageRegistries()
-      const updates = listPackageUpdates(loaded.registries, {
+      const allUpdates = listPackageUpdates(loaded.registries, {
         agentDir: AGENT_DIR,
         appVersion: app.getVersion()
       })
-      const result = await applyPackageUpdates(updates, loaded.registries, {
-        preparePackage: async (registry, request) => {
-          await prepareContentPackageInstall(registry, request, officialContentSourceOptions())
-        },
-        agentDir: AGENT_DIR,
-        appVersion: app.getVersion(),
-        runtimeRoot: getRuntimeRoot(),
-        names: await installedPluginNamespace(),
-        build: (descriptor, buildOptions) => environmentBuilds.start(descriptor, buildOptions)
-      })
-      if (updates.some((update) => update.type === 'wrapper')) {
-        resetWrapperCompositionCatalogCache()
-      }
-      replaceCachedPackageUpdates(
-        listPackageUpdates(loaded.registries, {
+      const updates = rawType ? allUpdates.filter((item) => item.type === rawType) : allUpdates
+      const hasWrapperUpdates = updates.some((update) => update.type === 'wrapper')
+      try {
+        return await applyPackageUpdates(updates, loaded.registries, {
+          preparePackage: async (registry, request) => {
+            await prepareContentPackageInstall(registry, request, {
+              ...officialContentSourceOptions(),
+              allowDependencyUpgrades: true
+            })
+          },
           agentDir: AGENT_DIR,
-          appVersion: app.getVersion()
+          appVersion: app.getVersion(),
+          runtimeRoot: getRuntimeRoot(),
+          names: await installedPluginNamespace(),
+          build: (descriptor, buildOptions) => environmentBuilds.start(descriptor, buildOptions)
         })
-      )
-      await invalidateAgentSession()
-      options.lifecycle.notifyResourcesChanged?.()
-      return result
+      } finally {
+        if (hasWrapperUpdates) {
+          resetWrapperCompositionCatalogCache()
+        }
+        replaceCachedPackageUpdates(
+          listPackageUpdates(loaded.registries, {
+            agentDir: AGENT_DIR,
+            appVersion: app.getVersion()
+          })
+        )
+        await invalidateAgentSession()
+        options.lifecycle.notifyResourcesChanged?.()
+      }
     })
   )
 }

@@ -86,45 +86,59 @@ function filterCandidates(
   })
 }
 
+interface ScoredSessionHit extends SessionSearchHit {
+  lastActivityMs: number
+}
+
+function parseTimestampMs(isoTimestamp: string): number {
+  const parsed = Date.parse(isoTimestamp)
+  return Number.isFinite(parsed) ? parsed : 0
+}
+
+function recencyBoostFromMs(timestampMs: number, nowMs: number): number {
+  if (timestampMs <= 0) return 0
+  return 1.5 / (1 + Math.max(0, nowMs - timestampMs) / RECENCY_HALF_LIFE_MS)
+}
+
 function scoreMetadataCandidates(
   candidates: readonly IndexedSessionRow[],
   projectNameById: Map<string, string>,
   parsed: ParsedSearchQuery,
   scope: SearchScope,
   nowMs: number
-): Map<string, SessionSearchHit> {
-  const hitsBySessionId = new Map<string, SessionSearchHit>()
+): Map<string, ScoredSessionHit> {
+  const hitsBySessionId = new Map<string, ScoredSessionHit>()
   if (parsed.roleFilter) return hitsBySessionId
+  const isTitleOnly = scope === 'title_only' || parsed.titleOnly
 
   for (const row of candidates) {
     const liveProjectName = resolveLiveProjectName(row, projectNameById)
     const title = displayTitle(row)
     const titleScore = scoreFieldMatch(title, parsed) * 4.0
-    const projectScore = liveProjectName ? scoreFieldMatch(liveProjectName, parsed) * 2.5 : 0
-    const firstMsgScore =
-      scope !== 'title_only' && !parsed.titleOnly
-        ? scoreFieldMatch(row.firstMessage, parsed) * 1.5
-        : 0
-    const combinedMeta = `${title} ${liveProjectName ?? ''}`.trim()
+    const projectScore =
+      !isTitleOnly && liveProjectName ? scoreFieldMatch(liveProjectName, parsed) * 2.5 : 0
+    const firstMsgScore = !isTitleOnly ? scoreFieldMatch(row.firstMessage, parsed) * 1.5 : 0
     const crossFieldScore =
-      titleScore === 0 && projectScore === 0 ? scoreFieldMatch(combinedMeta, parsed) * 2.2 : 0
+      !isTitleOnly && titleScore === 0 && projectScore === 0 && liveProjectName
+        ? scoreFieldMatch(`${title} ${liveProjectName}`.trim(), parsed) * 2.2
+        : 0
 
     const metaScore = Math.max(titleScore, projectScore, firstMsgScore, crossFieldScore)
     if (metaScore <= 0) continue
 
+    const lastActivityMs = parseTimestampMs(row.lastActivityAt)
     hitsBySessionId.set(row.sessionId, {
       sessionPath: row.sessionPath,
       sessionId: row.sessionId,
       title,
-      titleHighlights: computeHighlightRanges(title, parsed.terms, parsed.phrases),
+      titleHighlights: [],
       projectId: row.projectId,
       projectName: liveProjectName,
-      projectNameHighlights: liveProjectName
-        ? computeHighlightRanges(liveProjectName, parsed.terms, parsed.phrases)
-        : [],
+      projectNameHighlights: [],
       lastActivityAt: row.lastActivityAt,
+      lastActivityMs,
       status: row.status,
-      score: metaScore + recencyBoost(row.lastActivityAt, nowMs)
+      score: metaScore + recencyBoostFromMs(lastActivityMs, nowMs)
     })
   }
   return hitsBySessionId
@@ -173,7 +187,7 @@ function groupMessageMatches(
 
 function mergeFullTextMatches(
   db: SearchDatabase,
-  hitsBySessionId: Map<string, SessionSearchHit>,
+  hitsBySessionId: Map<string, ScoredSessionHit>,
   candidates: readonly IndexedSessionRow[],
   projectNameById: Map<string, string>,
   parsed: ParsedSearchQuery,
@@ -222,19 +236,19 @@ function mergeFullTextMatches(
 
     const liveProjectName = resolveLiveProjectName(row, projectNameById)
     const title = displayTitle(row)
+    const lastActivityMs = parseTimestampMs(row.lastActivityAt)
     hitsBySessionId.set(sessionId, {
       sessionPath: row.sessionPath,
       sessionId: row.sessionId,
       title,
-      titleHighlights: computeHighlightRanges(title, parsed.terms, parsed.phrases),
+      titleHighlights: [],
       projectId: row.projectId,
       projectName: liveProjectName,
-      projectNameHighlights: liveProjectName
-        ? computeHighlightRanges(liveProjectName, parsed.terms, parsed.phrases)
-        : [],
+      projectNameHighlights: [],
       lastActivityAt: row.lastActivityAt,
+      lastActivityMs,
       status: row.status,
-      score: group.bestScore + recencyBoost(row.lastActivityAt, nowMs),
+      score: group.bestScore + recencyBoostFromMs(lastActivityMs, nowMs),
       snippet
     })
   }
@@ -330,14 +344,29 @@ export function createSearchService(options: SearchServiceOptions): SearchServic
       )
 
       const sortedHits = [...hitsBySessionId.values()].sort(
-        (a, b) =>
-          b.score - a.score ||
-          (Date.parse(b.lastActivityAt) || 0) - (Date.parse(a.lastActivityAt) || 0)
+        (a, b) => b.score - a.score || b.lastActivityMs - a.lastActivityMs
       )
+      const isTitleOnly = scope === 'title_only' || parsed.titleOnly
+      const topHits: SessionSearchHit[] = sortedHits.slice(0, limit).map((hit) => ({
+        sessionPath: hit.sessionPath,
+        sessionId: hit.sessionId,
+        title: hit.title,
+        titleHighlights: computeHighlightRanges(hit.title, parsed.terms, parsed.phrases),
+        projectId: hit.projectId,
+        projectName: hit.projectName,
+        projectNameHighlights:
+          !isTitleOnly && hit.projectName
+            ? computeHighlightRanges(hit.projectName, parsed.terms, parsed.phrases)
+            : [],
+        lastActivityAt: hit.lastActivityAt,
+        status: hit.status,
+        score: hit.score,
+        ...(hit.snippet ? { snippet: hit.snippet } : {})
+      }))
 
       return {
         requestId,
-        hits: sortedHits.slice(0, limit),
+        hits: topHits,
         totalMatched: sortedHits.length,
         indexStatus: indexer.getStatus(),
         unavailableProjectCount: 0

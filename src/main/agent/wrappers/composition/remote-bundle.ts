@@ -138,10 +138,7 @@ function isSkipped(
   if (name.startsWith('.nextflow')) return true
   if (isDirectory) {
     // Preserve Nextflow config directories such as `workflows/nf-core/quantms/conf/tests`.
-    if (
-      name === 'tests' &&
-      (parentRelDir.endsWith('/conf') || parentRelDir.includes('/conf/'))
-    ) {
+    if (name === 'tests' && (parentRelDir.endsWith('/conf') || parentRelDir.includes('/conf/'))) {
       return false
     }
     return SKIPPED_DIRS.has(name)
@@ -419,7 +416,9 @@ exit 0;
 `
 
 async function touchBundleAccess(session: RemoteSshSession, bundleDir: string): Promise<void> {
-  await session.exec(`touch ${shellQuote(`${bundleDir}/${COMPLETE_MARKER}`)} 2>/dev/null || true`).catch(() => undefined)
+  await session
+    .exec(`touch ${shellQuote(`${bundleDir}/${COMPLETE_MARKER}`)} 2>/dev/null || true`)
+    .catch(() => undefined)
 }
 
 async function pruneStaleBundles(

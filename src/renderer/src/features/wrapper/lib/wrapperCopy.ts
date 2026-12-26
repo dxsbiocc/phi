@@ -92,7 +92,8 @@ const english = {
   module: 'Module',
   subworkflow: 'Subworkflow',
   workflow: 'Workflow',
-  packageLabel: (id: string) => `Package · ${id}`,
+  packageLabel: (id: string, version?: string) =>
+    version ? `Package · ${id} · v${version}` : `Package · ${id}`,
   enablePackage: (id: string) => `Enable package ${id}`,
   backToCatalog: 'Back to Wrapper catalog',
   skippedManifests: (count: number) =>
@@ -129,8 +130,7 @@ const english = {
   removedPackage: (name: string) => `Removed ${name}.`,
   removedSuite: (suite: string) => `Removed the ${suite} tool group.`,
   searchWrappers: 'Search Wrappers',
-  sidebarSummary: (count: number, enabled: number) =>
-    `${count} tool${count === 1 ? '' : 's'} · ${enabled} enabled`,
+  sidebarSummary: (count: number, enabled: number) => `${enabled}/${count} enabled`,
   noWrappers: 'No Wrappers added yet. Select Discover to browse the catalog.',
   chooseOneInput: 'Select or drop one file or directory for each Wrapper input.',
   missingUploadTarget: 'This Wrapper plan has no available SSH project upload destination.',
@@ -260,7 +260,18 @@ const english = {
   serverNotReady: 'The server connection is not ready. Reconnect before submitting.',
   remoteTargetChanged: 'The remote connection or working directory has changed. Create a new plan.',
   progress: (started: number, total?: number) =>
-    total ? `${started}/${total} steps` : `${started} steps started`
+    total ? `${started}/${total} steps` : `${started} steps started`,
+  updatesAvailableBanner: (count: number) => `${count} update${count === 1 ? '' : 's'}`,
+  updatesOnlyFilter: 'Updates only',
+  showAllWrappers: 'Show all',
+  updateAllWrappers: 'Update all',
+  updatingAllWrappers: 'Updating…',
+  updateToVersion: (version: string) => `Update to ${version}`,
+  updateBadge: 'Update',
+  updateFailed: 'Could not update Wrapper. Please try again.',
+  updatedWrappersSuccess: (count: number) =>
+    `Updated ${count} Wrapper package${count === 1 ? '' : 's'}.`,
+  noUpdatesPending: 'No Wrapper updates pending.'
 } as const
 
 const chinese: LocalizedCopy<typeof english> = {
@@ -445,7 +456,8 @@ const chinese: LocalizedCopy<typeof english> = {
   installTitle: (title: string) => `安装 ${title}`,
   installDependencies: (count: number, size: string) =>
     `将一并安装 ${count} 个必需的 Wrapper 软件包（共 ${size}）。`,
-  packageLabel: (id: string) => `软件包 · ${id}`,
+  packageLabel: (id: string, version?: string) =>
+    version ? `软件包 · ${id} · v${version}` : `软件包 · ${id}`,
   enablePackage: (id: string) => `启用软件包 ${id}`,
   skippedManifests: (count: number) => `已跳过 ${count} 个无法解析的 Wrapper 清单。`,
   packageTools: (family: string) => `${family} 软件包工具`,
@@ -453,7 +465,7 @@ const chinese: LocalizedCopy<typeof english> = {
   viewOutput: (id: string) => `查看${id === 'report' ? '报告' : id}`,
   loadMore: (count: number) => `还有 ${count} 项 · 滚动加载`,
   emptyTier: (tier: string) => `${tier}中暂无 Wrapper`,
-  sidebarSummary: (count: number, enabled: number) => `${count} 个工具 · 已启用 ${enabled} 个`,
+  sidebarSummary: (count: number, enabled: number) => `已启用 ${enabled}/${count}`,
   confirmUpload: (count: number, gib: string) => `上传 ${count} 个文件（${gib} GiB）？`,
   confirmUploadTitle: '确认上传',
   confirmUploadAction: '上传',
@@ -509,7 +521,17 @@ const chinese: LocalizedCopy<typeof english> = {
   resources: (cpus: number | undefined, memory: string | undefined, time: string | undefined) =>
     `资源：${cpus ?? '-'} CPU · ${memory ?? '-'} · ${time ?? '-'}`,
   progress: (started: number, total?: number) =>
-    total ? `${started}/${total} 步` : `已启动 ${started} 步`
+    total ? `${started}/${total} 步` : `已启动 ${started} 步`,
+  updatesAvailableBanner: (count: number) => `${count} 项更新`,
+  updatesOnlyFilter: '仅看可更新',
+  showAllWrappers: '显示全部',
+  updateAllWrappers: '全部更新',
+  updatingAllWrappers: '更新中…',
+  updateToVersion: (version: string) => `更新至 ${version}`,
+  updateBadge: '可更新',
+  updateFailed: '更新 Wrapper 失败，请重试。',
+  updatedWrappersSuccess: (count: number) => `已更新 ${count} 个 Wrapper 软件包。`,
+  noUpdatesPending: '当前没有可更新的 Wrapper。'
 }
 
 export const wrapperCopy = defineCopy(english, chinese)

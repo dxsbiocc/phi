@@ -1527,9 +1527,21 @@ test('chatItemsFromSessionMessages restores the notice for a finished background
   assert.equal(items.length, 1)
   assert.equal(items[0].role, 'warning')
   assert.equal(items[0].id, 'event-wrapper-done')
-  assert.deepEqual((items[0] as { backgroundJobNotice?: unknown }).backgroundJobNotice, {
-    state: 'completed'
-  })
+  const notice = (
+    items[0] as {
+      backgroundJobNotice?: {
+        state: string
+        wrapperId?: string
+        exitCode?: number
+        summaryLine?: string
+        formatSummaryLine?: (attemptCount?: number) => string
+      }
+    }
+  ).backgroundJobNotice
+  assert.equal(notice?.state, 'completed')
+  assert.equal(notice?.wrapperId, 'nf-core/modules/fastqc')
+  assert.equal(notice?.exitCode, 0)
+  assert.equal(typeof notice?.formatSummaryLine, 'function')
   const content = (items[0] as { content: string }).content
   assert.match(content, /^Wrapper 运行已完成\n/)
   assert.match(content, /nf-core\/modules\/fastqc/)

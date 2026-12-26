@@ -226,7 +226,7 @@ test('ManagedEnvShimController routes python3 + Rscript + host CLI in one bash c
   const promptBlock = controller.formatPromptBlock()
   assert.match(promptBlock, /<phi_runtime_environments>/)
   assert.match(promptBlock, /python3 -> project managed \(phi-python-x1\)/)
-  assert.match(promptBlock, /Rscript -> host \(managed phi-r not installed\)/)
+  assert.match(promptBlock, /Rscript -> host \(no project-bound phi-r yet;/)
   // Stale Rscript shim must have been removed on sync.
   assert.equal(existsSync(join(controller.sync().shimDir!, 'Rscript')), false)
 

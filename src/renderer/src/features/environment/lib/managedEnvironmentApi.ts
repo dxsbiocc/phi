@@ -6,6 +6,7 @@ import type {
   ManagedEnvironmentRemoveResult,
   ManagedEnvironmentTrimCacheResult
 } from '../../../../../shared/environmentTypes'
+import { clearRemoteReadyHostsCache } from '../../../lib/remoteEnvironmentCache'
 
 export type ManagedEnvironmentRendererApi = {
   listManagedEnvironments: (
@@ -78,4 +79,5 @@ export async function refreshManagedEnvironmentCache(
 export function clearManagedEnvironmentCache(): void {
   managedEnvironmentCache.clear()
   managedEnvironmentRefreshes.clear()
+  clearRemoteReadyHostsCache()
 }

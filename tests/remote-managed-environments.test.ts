@@ -85,6 +85,29 @@ test('parseRemoteManagedEnvironmentListOutput decodes uv, r.yaml, incomplete env
   assert.deepEqual(snapshot.environments[0]?.rPackages, ['DESeq2', 'gelnet', 'tidyestimate'])
   assert.deepEqual(snapshot.environments[0]?.aliases, ['plugin:bulk-rna-seq:bulk-rna-seq'])
 
+  const rSourceOnlyId = 'd'.repeat(64)
+  const rSourceMarker = Buffer.from(
+    JSON.stringify({
+      ref: 'project:remote-r-src',
+      baseRef: 'phi:r@1',
+      envId: rSourceOnlyId,
+      name: 'remote-r-src',
+      prefix: `/home/user/.phi/runtime/envs/${rSourceOnlyId}`,
+      packages: ['r-base=4.4.1'],
+      added: [],
+      channels: ['conda-forge'],
+      sourcePackages: [
+        { language: 'r', name: 'CustomBioPkg', url: 'https://example.org/pkg.tar.gz' }
+      ]
+    })
+  ).toString('base64')
+  const rSourceSnap = parseRemoteManagedEnvironmentListOutput(
+    'ssh-config:gpu',
+    '~/.phi/runtime',
+    `ROOT\t/home/user/.phi/runtime\nCACHE\t0\nENV\t${rSourceOnlyId}\t1024\t1\t${rSourceMarker}\n`
+  )
+  assert.deepEqual(rSourceSnap.environments[0]?.rPackages, ['CustomBioPkg'])
+
   assert.equal(snapshot.environments[1]?.envId, UV_ENV_ID)
   assert.equal(snapshot.environments[1]?.backend, 'uv')
   assert.equal(snapshot.environments[1]?.runtimeKind, 'python')
@@ -107,6 +130,10 @@ test('listRemoteManagedEnvironments handles missing runtimeRoot cleanly', async 
     execWithInput
   })
   assert.equal(seenScripts.length, 1)
+  assert.match(seenScripts[0] ?? '', /cache\/r-spec/)
+  assert.match(seenScripts[0] ?? '', /sources/)
+  assert.match(seenScripts[0] ?? '', /\.phi-uv-ready\.json/)
+  assert.match(seenScripts[0] ?? '', /conda-meta\/history/)
   assert.equal(snapshot.environments.length, 0)
   assert.equal(snapshot.cacheBytes, 0)
 })
@@ -158,6 +185,8 @@ test('trimRemoteManagedEnvironmentCache parses freed bytes', async () => {
   })
   assert.equal(result.bytesFreed, 8192 * 1024)
   assert.match(capturedScript, /cache\/uv/)
+  assert.match(capturedScript, /cache\/r-spec/)
+  assert.match(capturedScript, /sources/)
   assert.match(capturedScript, /pkgs/)
 })
 

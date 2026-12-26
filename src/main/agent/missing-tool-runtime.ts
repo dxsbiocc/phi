@@ -688,7 +688,9 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
         )
       )
     }
-    const isRuntimeCheckBlocking = (currentReport: Awaited<ReturnType<typeof remoteDoctor>>): boolean => {
+    const isRuntimeCheckBlocking = (
+      currentReport: Awaited<ReturnType<typeof remoteDoctor>>
+    ): boolean => {
       const hpc = input.resolved.target.hpc ?? { scheduler: 'local' as const }
       const isDirectHost = hpc.scheduler === 'local'
       const deferTools = Boolean(hpc.setupCommands?.length)
@@ -721,7 +723,10 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
       if (runtimeUnavailable) {
         if (tried.size > 1) {
           try {
-            invalidateCapabilityProfilesForHost(input.resolved.target.connection.host, deps.agentDir)
+            invalidateCapabilityProfilesForHost(
+              input.resolved.target.connection.host,
+              deps.agentDir
+            )
           } catch {
             // Best-effort cache invalidation when cached-available runtimes failed doctor.
           }

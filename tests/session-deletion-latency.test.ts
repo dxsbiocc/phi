@@ -182,7 +182,10 @@ test('sessionStore optimistic local deletion clears active identity, suppresses 
     assert.equal(useSessionStore.getState().activeSessionPath, s1.path)
     assert.equal(useSessionStore.getState().activePhiSessionId, s1.phiSessionId)
     assert.deepEqual(
-      useSessionStore.getState().sessions.map((s) => s.path).sort(),
+      useSessionStore
+        .getState()
+        .sessions.map((s) => s.path)
+        .sort(),
       [s1.path, s2.path].sort()
     )
 

@@ -1,4 +1,3 @@
-import { markdownCopy } from './markdown/markdownUiCopy'
 import { useUiLanguage } from '../lib/i18n'
 import { Box, Divider, Typography } from '@mui/material'
 import {
@@ -12,12 +11,14 @@ import {
   useEffect,
   useMemo,
   useRef,
-  useState,
   type ReactNode
 } from 'react'
 import { defaultUrlTransform, type Components } from 'react-markdown'
 import { useMarkdownPlugins } from '../lib/markdownMathPlugins'
-import { splitMarkdownStreamingBlocks } from '../lib/markdownStreamingBlocks'
+import {
+  resolveStreamingMarkdownBlocks,
+  type StreamingMarkdownBlocksState
+} from '../lib/markdownStreamingBlocks'
 import { MemoizedMarkdownBlock } from './markdown/MemoizedMarkdownBlock'
 import {
   remotePathWithinProjectUri,
@@ -28,16 +29,17 @@ import {
   type RemoteProjectFileContextValue
 } from '../lib/remoteProjectFileContext'
 import { tokenizeLocalPaths } from '../lib/localPaths'
-import { resolveMarkdownPathReferences } from '../lib/markdownBlockPathCache'
+import {
+  resolveStreamingMarkdownPathReferences,
+  type StreamingMarkdownPathCacheState
+} from '../lib/markdownBlockPathCache'
 import { smilesExpressionFromInlineCode } from '../lib/moleculeExpressions'
-import type { FilePreview } from '../types'
 import {
   inlineCodeBareFilePath,
   inlineCodeFilePath,
   isInlinePreviewImagePath,
   isLocalPathHref,
   localHrefToPath,
-  localPathKindForReference,
   matchedBareFileReference,
   matchedRemoteProjectPathReference,
   stripLineReference,
@@ -57,13 +59,10 @@ import {
   MarkdownColorTokenView
 } from './markdown/MarkdownColorToken'
 import { LocalPathButton } from './markdown/LocalPathButton'
+import { MarkdownImage, renderableLocalPath } from './markdown/MarkdownImage'
 import { MarkdownSmilesTokenView } from './markdown/MarkdownSmilesToken'
 import { WebLinkOpenContext } from './markdown/WebLinkOpenContext'
-import {
-  canStatLocalPaths,
-  useLocalPathKinds,
-  useRemotePathKinds
-} from '../lib/markdownLocalPathPreview'
+import { useLocalPathKinds, useRemotePathKinds } from '../lib/markdownLocalPathPreview'
 import { MarkdownWebLink } from './markdown/MarkdownWebLink'
 import { MarkdownCodeBlock } from './markdown/MarkdownCodeBlock'
 import { rehypeClosedCodeFences } from '../lib/markdownCodeLanguage'
@@ -81,6 +80,25 @@ export type { LocalPathKind } from '../lib/markdownLocalPathReferences'
  * `null` means there is no owning block (headings, table cells, inline fragments): keep chips inline.
  */
 const MarkdownBlockTextContext = createContext<string | null>(null)
+
+const MARKDOWN_ROOT_BASE_SX = {
+  fontSize: '0.95rem',
+  lineHeight: 1.7,
+  minWidth: 0,
+  maxWidth: '100%',
+  overflowWrap: 'anywhere',
+  wordBreak: 'break-word',
+  '& > :first-of-type': { mt: 0 },
+  '& > :last-child': { mb: 0 }
+} as const
+const MARKDOWN_BLOCK_ROOT_SX = {
+  ...MARKDOWN_ROOT_BASE_SX,
+  textAlign: 'left'
+} as const
+const MARKDOWN_INLINE_ROOT_SX = {
+  ...MARKDOWN_ROOT_BASE_SX,
+  display: 'inline'
+} as const
 
 const STANDALONE_PUNCTUATION_EDGE = /^[\s\p{P}]+/u
 const STANDALONE_PUNCTUATION_END = /[\s\p{P}]+$/u
@@ -133,205 +151,6 @@ function listPaletteColors(children: ReactNode): string[] {
     leftover.push(text)
   }
   return paletteColorsFromText(leftover.join('\n'))
-}
-
-function normalizeDirectoryPath(path: string): string {
-  return path.replace(/\/+$/, '')
-}
-
-function isPathInsideDirectory(path: string, directory: string): boolean {
-  const normalizedDirectory = normalizeDirectoryPath(directory)
-  if (!normalizedDirectory) return false
-  return path === normalizedDirectory || path.startsWith(`${normalizedDirectory}/`)
-}
-
-function renderableLocalPath(
-  text: string,
-  absolutePath: string,
-  cwd: string,
-  localPathKinds: ReadonlyMap<string, LocalPathKind>,
-  remoteProject?: RemoteProjectFileContextValue | null
-): { absolutePath: string; pathKind: LocalPathKind } | null {
-  if (remoteProject) {
-    return matchedRemoteProjectPathReference(text, absolutePath, cwd, remoteProject, localPathKinds)
-  }
-  const confirmedKind = localPathKinds.get(absolutePath)
-  if (confirmedKind) return { absolutePath, pathKind: confirmedKind }
-  if (canStatLocalPaths()) return null
-  let pathKind: LocalPathKind
-  if (isPathInsideDirectory(absolutePath, cwd)) {
-    pathKind = localPathKindForReference(text, absolutePath, cwd, true)
-  } else {
-    pathKind = localPathKindForReference(text, absolutePath, cwd, false)
-  }
-  return { absolutePath, pathKind }
-}
-
-function MarkdownImage({
-  src,
-  alt,
-  cwd,
-  localPathKinds,
-  onOpenLocalPath
-}: {
-  src?: string
-  alt?: string
-  cwd: string
-  localPathKinds: ReadonlyMap<string, LocalPathKind>
-  onOpenLocalPath?: (absolutePath: string, pathKind: LocalPathKind) => void
-}): React.JSX.Element | null {
-  useUiLanguage()
-  const remoteProject = useRemoteProjectFileContext()
-  const explicitRemotePath =
-    remoteProject && src
-      ? remotePathWithinProjectUri(src, remoteProject.hostAlias, remoteProject.canonicalRoot)
-      : null
-  const localPath = explicitRemotePath ?? localHrefToPath(src, cwd)
-  const renderablePath = localPath
-    ? renderableLocalPath(src || localPath, localPath, cwd, localPathKinds, remoteProject)
-    : null
-  const pathKind = renderablePath?.pathKind ?? null
-  const [previewState, setPreviewState] = useState<{ path: string; preview: FilePreview } | null>(
-    null
-  )
-  const preview = previewState?.path === localPath ? previewState.preview : null
-  const bundledTemplatePreview = Boolean(
-    localPath
-      ?.replaceAll('\\', '/')
-      .match(/\/skills\/omics-visualization\/scripts\/[^/]+\/[^/]+\/preview\.png$/)
-  )
-
-  useEffect(() => {
-    if (
-      remoteProject ||
-      !localPath ||
-      pathKind !== 'file' ||
-      typeof window === 'undefined' ||
-      !window.api?.previewFile
-    ) {
-      return
-    }
-
-    let cancelled = false
-
-    window.api
-      .previewFile(localPath)
-      .then((result) => {
-        if (!cancelled) setPreviewState({ path: localPath, preview: result })
-      })
-      .catch((error) => {
-        console.error('Failed to preview markdown image:', error)
-      })
-
-    return () => {
-      cancelled = true
-    }
-  }, [localPath, pathKind, remoteProject])
-
-  if (remoteProject) {
-    return renderablePath ? (
-      <LocalPathButton
-        text={alt || src || renderablePath.absolutePath}
-        absolutePath={renderablePath.absolutePath}
-        pathKind={renderablePath.pathKind}
-      />
-    ) : (
-      <InlineCodeShell>{alt || src || ''}</InlineCodeShell>
-    )
-  }
-
-  if (!localPath) {
-    if (!src) return null
-    if (isLocalPathHref(src)) return <InlineCodeShell>{alt || src}</InlineCodeShell>
-    return (
-      <Box
-        component="img"
-        src={src}
-        alt={alt ?? ''}
-        sx={{
-          display: 'block',
-          maxWidth: '100%',
-          maxHeight: 360,
-          my: 1,
-          borderRadius: 1,
-          objectFit: 'contain'
-        }}
-      />
-    )
-  }
-
-  if (!pathKind) {
-    return <InlineCodeShell>{alt || localPath}</InlineCodeShell>
-  }
-
-  const fallback = (
-    <LocalPathButton
-      text={alt || localPath}
-      absolutePath={localPath}
-      pathKind={pathKind}
-      onOpenLocalPath={onOpenLocalPath}
-    />
-  )
-
-  return (
-    <Box
-      component="span"
-      data-phi-slot="local-markdown-image"
-      data-phi-path={localPath}
-      data-phi-example-preview={bundledTemplatePreview || undefined}
-      sx={{ display: 'block', my: 1, maxWidth: '100%' }}
-    >
-      {preview?.kind === 'image' ? (
-        <Box
-          component="button"
-          type="button"
-          aria-label={markdownCopy.openFileAt(localPath)}
-          onClick={() => {
-            if (onOpenLocalPath) {
-              onOpenLocalPath(localPath, 'file')
-              return
-            }
-
-            void window.api.revealPath(localPath).catch((error) => {
-              console.error('Failed to reveal markdown image:', error)
-            })
-          }}
-          sx={{
-            display: 'block',
-            p: 0,
-            maxWidth: '100%',
-            border: 0,
-            bgcolor: 'transparent',
-            cursor: 'pointer',
-            textAlign: 'left',
-            '&:focus-visible': {
-              outline: '2px solid',
-              outlineColor: 'primary.main',
-              outlineOffset: 2
-            }
-          }}
-        >
-          <Box
-            component="img"
-            src={preview.dataUrl}
-            alt={alt ?? preview.name}
-            sx={{
-              display: 'block',
-              maxWidth: '100%',
-              maxHeight: 360,
-              objectFit: 'contain',
-              borderRadius: 1,
-              border: 1,
-              borderColor: 'divider',
-              bgcolor: bundledTemplatePreview ? '#fff' : 'background.default'
-            }}
-          />
-        </Box>
-      ) : (
-        fallback
-      )}
-    </Box>
-  )
 }
 
 function LocalPathReference({
@@ -601,6 +420,8 @@ type MarkdownContentProps = {
   allowCodeActions?: boolean
   /** Render one inline sentence, e.g. a changelog bullet, without block wrappers. */
   inline?: boolean
+  /** Enables O(1) append-only block anchor verification during live token streaming. */
+  isStreaming?: boolean
 }
 
 function MarkdownContentImpl({
@@ -611,7 +432,8 @@ function MarkdownContentImpl({
   enableMath = false,
   showColorPalettes = false,
   allowCodeActions = false,
-  inline = false
+  inline = false,
+  isStreaming = false
 }: MarkdownContentProps): React.JSX.Element {
   const uiLanguage = useUiLanguage()
   const inheritedOpenWebUrl = useContext(WebLinkOpenContext)
@@ -631,17 +453,30 @@ function MarkdownContentImpl({
         : undefined,
     [hasOnOpenLocalPath]
   )
-  const blocks = useMemo(() => splitMarkdownStreamingBlocks(text, { inline }), [inline, text])
-  const pathReferencePaths = useMemo(
-    () =>
-      resolveMarkdownPathReferences({
-        text,
-        blocks,
-        cwd,
-        remoteProject
-      }),
-    [blocks, cwd, remoteProject, text]
-  )
+  const blocksCacheRef = useRef<StreamingMarkdownBlocksState | null>(null)
+  /* eslint-disable react-hooks/refs -- Intentional render-time incremental caches for streaming Markdown blocks and path references. */
+  const blockState = useMemo(() => {
+    const nextState = resolveStreamingMarkdownBlocks(text, blocksCacheRef.current, {
+      inline,
+      appendOnlyHint: isStreaming
+    })
+    blocksCacheRef.current = nextState
+    return nextState
+  }, [inline, isStreaming, text])
+  const blocks = blockState.blocks
+  const pathCacheRef = useRef<StreamingMarkdownPathCacheState | null>(null)
+  const pathReferencePaths = useMemo(() => {
+    const nextPathState = resolveStreamingMarkdownPathReferences({
+      blocks: blockState.blocks,
+      frozenBlocks: blockState.frozenBlocks,
+      cwd,
+      remoteProject,
+      previousState: pathCacheRef.current
+    })
+    pathCacheRef.current = nextPathState
+    return nextPathState.paths
+  }, [blockState, cwd, remoteProject])
+  /* eslint-enable react-hooks/refs */
   const localStatPathKinds = useLocalPathKinds(cwd, pathReferencePaths, !remoteProject)
   const remoteStatPathKinds = useRemotePathKinds(remoteProject, pathReferencePaths)
   const localPathKinds = remoteProject ? remoteStatPathKinds : localStatPathKinds
@@ -936,18 +771,7 @@ function MarkdownContentImpl({
   return (
     <Box
       component={inline ? 'span' : 'div'}
-      sx={{
-        display: inline ? 'inline' : undefined,
-        fontSize: '0.95rem',
-        lineHeight: 1.7,
-        minWidth: 0,
-        maxWidth: '100%',
-        textAlign: inline ? undefined : 'left',
-        overflowWrap: 'anywhere',
-        wordBreak: 'break-word',
-        '& > :first-of-type': { mt: 0 },
-        '& > :last-child': { mb: 0 }
-      }}
+      sx={inline ? MARKDOWN_INLINE_ROOT_SX : MARKDOWN_BLOCK_ROOT_SX}
     >
       {blocks.map((block, index) => (
         <MemoizedMarkdownBlock
@@ -964,11 +788,6 @@ function MarkdownContentImpl({
   )
 }
 
-// `onOpenLocalPath` is intentionally excluded from the comparison: callers
-// often pass a fresh closure each render, but it doesn't capture render-local
-// state that would go stale, and including it would defeat memoization for
-// every historical chat message while a later one streams in. The web opener
-// is included because adding or removing it changes the anchor click behavior.
 function markdownContentPropsEqual(
   prev: MarkdownContentProps,
   next: MarkdownContentProps
@@ -980,7 +799,8 @@ function markdownContentPropsEqual(
     prev.enableMath === next.enableMath &&
     prev.allowCodeActions === next.allowCodeActions &&
     prev.showColorPalettes === next.showColorPalettes &&
-    prev.inline === next.inline
+    prev.inline === next.inline &&
+    prev.isStreaming === next.isStreaming
   )
 }
 

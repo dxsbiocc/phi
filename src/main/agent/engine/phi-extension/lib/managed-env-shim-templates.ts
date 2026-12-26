@@ -258,7 +258,7 @@ export function formatManagedRuntimeEnvironmentsBlock(
     if (res.source === 'managed' && res.envName) {
       return `- ${primary} -> managed (${res.envName})${lockNote}${fallbackNote}`
     }
-    return `- ${primary} -> host (managed ${res.baseName} not installed)${fallbackNote}`
+    return `- ${primary} -> host (no project-bound ${res.baseName} yet; call \`env_diagnose(topic="managed", package="<pkg>")\` to check existing managed envs or \`env_request\` to bind/provision)${fallbackNote}`
   })
   return [
     '<phi_runtime_environments>',

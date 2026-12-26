@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync, rmSync, type Dirent } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, rmSync, statSync, type Dirent } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, extname, join, resolve } from 'node:path'
 import type { SkillContent, SkillSourceCategory, SkillSummary } from '../../shared/skillTypes'
@@ -72,37 +72,80 @@ interface CatalogSkillEntry {
   }
 }
 
+type ParsedCatalogSkillMeta = Pick<CatalogSkillEntry, 'name' | 'description' | 'metadata'>
+
+const catalogSkillFileCache = new Map<
+  string,
+  {
+    ino: number
+    mtimeMs: number
+    ctimeMs: number
+    size: number
+    meta: ParsedCatalogSkillMeta
+  }
+>()
+
+function extractSkillMetadata(fm: UnknownRecord): CatalogSkillEntry['metadata'] | undefined {
+  const phi = isRecord(fm.phi) ? fm.phi : undefined
+  const meta = isRecord(fm.metadata) ? fm.metadata : undefined
+  const deprecated = stringValue(phi?.deprecated)
+  const environment = stringValue(phi?.environment)
+  const version = stringValue(meta?.version)
+  if (!deprecated && !environment && !version) return undefined
+  return {
+    ...(deprecated ? { deprecated } : {}),
+    ...(environment ? { environment } : {}),
+    ...(version ? { version } : {})
+  }
+}
+
+function parseCatalogSkillMeta(filePath: string, raw: string): ParsedCatalogSkillMeta {
+  const parsed = parseSkillFile(raw)
+  if (parsed.ok) {
+    const fm = parsed.frontmatter
+    const name = stringValue(fm.name) ?? basename(dirname(filePath))
+    const description = stringValue(fm.description) ?? ''
+    const metadata = extractSkillMetadata(fm)
+    return { name, description, ...(metadata ? { metadata } : {}) }
+  }
+  const name = configLineValue(raw, 'name') ?? basename(dirname(filePath))
+  const description = configLineValue(raw, 'description') ?? ''
+  return { name, description }
+}
+
 function readCatalogSkillFile(
   filePath: string,
   sourceInfo: CatalogSkillEntry['sourceInfo']
 ): CatalogSkillEntry | null {
-  if (!existsSync(filePath)) return null
+  let st: ReturnType<typeof statSync>
   try {
-    const raw = readFileSync(filePath, 'utf-8')
-    const parsed = parseSkillFile(raw)
-    if (parsed.ok) {
-      const fm = parsed.frontmatter
-      const name = stringValue(fm.name) ?? basename(dirname(filePath))
-      const description = stringValue(fm.description) ?? ''
-      const phi = isRecord(fm.phi) ? fm.phi : undefined
-      const meta = isRecord(fm.metadata) ? fm.metadata : undefined
-      const deprecated = stringValue(phi?.deprecated)
-      const environment = stringValue(phi?.environment)
-      const version = stringValue(meta?.version)
-      const metadata =
-        deprecated || environment || version
-          ? {
-              ...(deprecated ? { deprecated } : {}),
-              ...(environment ? { environment } : {}),
-              ...(version ? { version } : {})
-            }
-          : undefined
-      return { name, description, filePath, ...(metadata ? { metadata } : {}), sourceInfo }
-    }
-    const name = configLineValue(raw, 'name') ?? basename(dirname(filePath))
-    const description = configLineValue(raw, 'description') ?? ''
-    return { name, description, filePath, sourceInfo }
+    st = statSync(filePath)
   } catch {
+    catalogSkillFileCache.delete(filePath)
+    return null
+  }
+  const cached = catalogSkillFileCache.get(filePath)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs &&
+    cached.size === st.size
+  ) {
+    return { ...cached.meta, filePath, sourceInfo }
+  }
+  try {
+    const meta = parseCatalogSkillMeta(filePath, readFileSync(filePath, 'utf-8'))
+    catalogSkillFileCache.set(filePath, {
+      ino: st.ino,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      size: st.size,
+      meta
+    })
+    return { ...meta, filePath, sourceInfo }
+  } catch {
+    catalogSkillFileCache.delete(filePath)
     return null
   }
 }

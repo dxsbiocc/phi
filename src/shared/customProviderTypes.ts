@@ -171,9 +171,7 @@ function boundedFiniteNumber(value: unknown, min: number, max: number): number |
     : undefined
 }
 
-export function normalizeCustomModelSampling(
-  raw: unknown
-): CustomModelSamplingParams | undefined {
+export function normalizeCustomModelSampling(raw: unknown): CustomModelSamplingParams | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const record = raw as Record<string, unknown>
   const temperature = boundedFiniteNumber(record.temperature, 0, 2)
@@ -181,7 +179,8 @@ export function normalizeCustomModelSampling(
   const topP = rawTopP !== undefined && rawTopP > 0 ? rawTopP : undefined
   const presencePenalty = boundedFiniteNumber(record.presencePenalty, -2, 2)
   const rawRepetition = boundedFiniteNumber(record.repetitionPenalty, 0, 100)
-  const repetitionPenalty = rawRepetition !== undefined && rawRepetition > 0 ? rawRepetition : undefined
+  const repetitionPenalty =
+    rawRepetition !== undefined && rawRepetition > 0 ? rawRepetition : undefined
   const normalized: CustomModelSamplingParams = {
     ...(temperature !== undefined ? { temperature } : {}),
     ...(topP !== undefined ? { topP } : {}),

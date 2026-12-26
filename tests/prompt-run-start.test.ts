@@ -84,8 +84,7 @@ function createDeps(): {
       setActiveRun: (key, run) => {
         calls.push(`set-active:${key}:${run.runId}`)
         active.push(run)
-      },
-      activeRuns: () => active
+      }
     },
     continuations: {
       delete: (phiSessionId) => calls.push(`continuation-delete:${phiSessionId}`)
@@ -108,16 +107,12 @@ function createDeps(): {
     },
     cleanup: {
       deleteActiveRun: (key, run) => calls.push(`delete-active:${key}:${run.runId}`)
-    },
-    notify: {
-      parallelRun: (generation, path, cwd, count) =>
-        calls.push(`parallel:${generation}:${path}:${cwd}:${count}`)
     }
   }
   return { deps, calls, state: { active } }
 }
 
-test('allocatePromptRun sets up the run state and counts other project runs', () => {
+test('allocatePromptRun sets up the run state', () => {
   const { deps, calls } = createDeps()
   const start = createPromptRunStart(deps)
   const context = start.allocate(
@@ -133,7 +128,6 @@ test('allocatePromptRun sets up the run state and counts other project runs', ()
   )
 
   assert.equal(context.runGeneration, 5)
-  assert.equal(context.otherActiveProjectRuns, 1)
   assert.equal(context.promptRun.generation, 5)
   assert.equal(context.promptRun.sessionGeneration, 3)
   assert.equal(context.promptRun.projectId, 'project-1')
@@ -166,7 +160,6 @@ test('automatic prompts keep the continuation count and do not count as user mes
 
   assert.ok(!calls.some((call) => call.startsWith('continuation-delete')))
   assert.ok(!calls.some((call) => call.startsWith('append:')))
-  assert.ok(!calls.some((call) => call.startsWith('parallel:')))
 })
 
 test('a continuation copies only its supplied prior delivery receipts into the new run', () => {
@@ -187,7 +180,7 @@ test('a continuation copies only its supplied prior delivery receipts into the n
   assert.equal(start.allocate(admitted()).promptRun.priorPresentedDeliverables, undefined)
 })
 
-test('preparePromptRunForQueue records user and retry messages and reports parallel runs', () => {
+test('preparePromptRunForQueue records user and retry messages', () => {
   const { deps, calls } = createDeps()
   const start = createPromptRunStart(deps)
   const retry: PromptTargetInput = {
@@ -211,7 +204,6 @@ test('preparePromptRunForQueue records user and retry messages and reports paral
   start.prepare(context)
 
   assert.ok(calls.includes('append:phi-1:user_message_retry'))
-  assert.ok(calls.includes('parallel:3:/phi/phi-1:/work:1'))
 })
 
 test('preparePromptRunForQueue captures the durable user message id for the renderer', () => {
@@ -254,5 +246,4 @@ test('a failed user-message append removes the active run and rethrows', () => {
 
   assert.throws(() => start.prepare(context), /write failed/)
   assert.ok(calls.includes('delete-active:/canonical:run-1'))
-  assert.ok(!calls.some((call) => call.startsWith('parallel:')))
 })

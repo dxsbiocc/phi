@@ -234,7 +234,8 @@ async function synchronize(options: OfficialRegistryOptions): Promise<LocalRegis
 export async function prepareOfficialPackageInstall(
   registry: LocalRegistry,
   request: PackageRequest,
-  options: OfficialRegistryOptions & Pick<InstallerOptions, 'appVersion'> = {}
+  options: OfficialRegistryOptions &
+    Pick<InstallerOptions, 'appVersion'> & { allowDependencyUpgrades?: boolean } = {}
 ): Promise<LocalRegistry> {
   const agentDir = options.agentDir ?? getPhiAgentDir()
   if (registry.id !== OFFICIAL_REGISTRY_ID && !isOfficialRegistryDirectory(registry.dir, agentDir))

@@ -325,6 +325,9 @@ const remoteHostManagedEnvironmentSchema = z
     dirName: nonEmptyStringSchema,
     name: nonEmptyStringSchema,
     ref: nonEmptyStringSchema.optional(),
+    baseRef: nonEmptyStringSchema.optional(),
+    addedPackages: z.array(nonEmptyStringSchema).optional(),
+    packages: z.array(nonEmptyStringSchema).optional(),
     path: nonEmptyStringSchema,
     interpreters: z.array(nonEmptyStringSchema)
   })
@@ -486,7 +489,8 @@ const environmentDiagnosticReportSchema = z
       })
       .strict()
       .optional(),
-    remoteHost: environmentDiagnosticRemoteHostProbeSchema.optional()
+    remoteHost: environmentDiagnosticRemoteHostProbeSchema.optional(),
+    packageQuery: nonEmptyStringSchema.max(256).optional()
   })
   .strict()
 
@@ -496,6 +500,8 @@ const environmentBuildResultSchema = z
     ref: z.string(),
     envId: z.string().optional(),
     runtime: z.enum(['native', 'wsl2']).optional(),
+    backend: z.enum(['conda', 'uv', 'r-yaml']).optional(),
+    pythonPath: nonEmptyStringSchema.max(4096).optional(),
     message: nonEmptyStringSchema,
     guidance: environmentIssueGuidanceSchema.optional()
   })
@@ -980,9 +986,10 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
       .object({
         runtimeSessionId: boundedIdSchema,
         cwd: nonEmptyStringSchema.max(8192),
-        topic: z.enum(['all', 'nextflow', 'wsl', 'managed', 'remote']).optional(),
+        topic: z.enum(['all', 'nextflow', 'wsl', 'managed', 'remote', 'scheduler']).optional(),
         ref: nonEmptyStringSchema.optional(),
         profile: nonEmptyStringSchema.optional(),
+        package: nonEmptyStringSchema.max(256).optional(),
         remoteSessionId: boundedIdSchema.optional(),
         projectId: boundedIdSchema.optional()
       })

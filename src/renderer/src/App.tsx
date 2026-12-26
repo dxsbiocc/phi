@@ -183,7 +183,6 @@ import {
   normalizeRemoteInputDirectoryListing,
   resolveRemoteInputDirectoryPath
 } from './lib/remoteInputDirectory'
-import { RemoteConnectionNotice } from './features/project/components/RemoteConnectionNotice'
 import { useRemoteConnectionRetry } from './features/project/hooks/useRemoteConnectionRetry'
 import { shouldRetryRemoteReads } from './features/project/lib/remoteConnectionUi'
 import {
@@ -594,6 +593,7 @@ function App(): React.JSX.Element {
     exportWrapperReproducibility,
     setPackageEnabled
   } = useWrapperCatalog()
+  const [wrapperUpdatesOnly, setWrapperUpdatesOnly] = useState(false)
 
   const archiveSnackbarNotice = useCallback((notice: SnackbarNotice | null): void => {
     if (!notice?.message) return
@@ -4154,6 +4154,25 @@ function App(): React.JSX.Element {
     [openHomeForNewConversation]
   )
 
+  const onSelectProjectFromSearch = useCallback(
+    (project: Project): void => {
+      setIsConversationDocked(false)
+      setWorkspaceSidebarMode('projects')
+      setIsSidebarOpen(true)
+      setProjectExpansionOverrides((previous) => ({ ...previous, [project.id]: true }))
+      requestScrollToProject(project.id)
+      openHomeForNewConversation(project.id)
+    },
+    [
+      openHomeForNewConversation,
+      requestScrollToProject,
+      setIsConversationDocked,
+      setIsSidebarOpen,
+      setProjectExpansionOverrides,
+      setWorkspaceSidebarMode
+    ]
+  )
+
   const startPlaceholderProjectSession = useCallback((): void => {
     const [project] = orderProjectsForSessionSelection(
       projectsRef.current,
@@ -4250,6 +4269,8 @@ function App(): React.JSX.Element {
             onUpdateProjectRemoteDefaults={onUpdateProjectRemoteDefaults}
             onOpenRemoteSettings={handleOpenRemoteSettings}
             onSelectWrapper={onOpenWrapperTab}
+            onRefresh={refreshWrappers}
+            onNotify={showSnackbar}
           />
         ) : null
       ) : (
@@ -4267,7 +4288,6 @@ function App(): React.JSX.Element {
       busySkillId,
       cancelWrapperRun,
       exportWrapperReproducibility,
-      handleOpenRemoteSettings,
       onDeleteSkill,
       onOpenLocalPath,
       onOpenPhiPluginTab,
@@ -4285,7 +4305,9 @@ function App(): React.JSX.Element {
       phiPluginsState,
       refreshMcpServers,
       refreshSkills,
+      refreshWrappers,
       setPackageEnabled,
+      showSnackbar,
       updatingRemoteProjectId,
       wrapperCatalog,
       wrapperError,
@@ -4525,6 +4547,26 @@ function App(): React.JSX.Element {
       rendererApi
     ]
   )
+  const activeRemoteConnectionNotice = useMemo(
+    () =>
+      activeProjectLocation?.kind === 'ssh' &&
+      activeRemoteConnection &&
+      !['unchecked', 'reachable'].includes(activeRemoteConnection.phase)
+        ? {
+            hostAlias: activeProject?.remoteHostAlias,
+            connection: activeRemoteConnection,
+            onRetry: onRetryRemoteConnection,
+            onOpenRemoteSettings: handleOpenRemoteSettings
+          }
+        : null,
+    [
+      activeProject?.remoteHostAlias,
+      activeProjectLocation?.kind,
+      activeRemoteConnection,
+      handleOpenRemoteSettings,
+      onRetryRemoteConnection
+    ]
+  )
   const chatHistoryLoadingFull = historyPagingStatus?.loadingMode === 'full'
   const activeChatView = useMemo(
     () =>
@@ -4539,16 +4581,6 @@ function App(): React.JSX.Element {
               position: 'relative'
             }}
           >
-            {activeProjectLocation?.kind === 'ssh' &&
-            activeRemoteConnection &&
-            !['unchecked', 'reachable'].includes(activeRemoteConnection.phase) ? (
-              <RemoteConnectionNotice
-                hostAlias={activeProject?.remoteHostAlias}
-                connection={activeRemoteConnection}
-                onRetry={onRetryRemoteConnection}
-                onOpenRemoteSettings={handleOpenRemoteSettings}
-              />
-            ) : null}
             <Suspense
               fallback={
                 <Box
@@ -4564,6 +4596,7 @@ function App(): React.JSX.Element {
             >
               <ChatView
                 sessionId={isSessionChanging ? undefined : (activePhiSessionId ?? undefined)}
+                remoteConnection={activeRemoteConnectionNotice}
                 onOpenAgentSession={onOpenAgentSession}
                 legacyRemoteSession={activeLegacyRemoteSession}
                 onCreateSessionInProject={handleCreateSessionInProject}
@@ -4693,10 +4726,9 @@ function App(): React.JSX.Element {
       activeDraftKey,
       activeLegacyRemoteSession,
       activePhiSessionId,
-      activeProject?.remoteHostAlias,
       activeProjectId,
       activeProjectLocation?.kind,
-      activeRemoteConnection,
+      activeRemoteConnectionNotice,
       activeSessionName,
       activeSessionRuntimeState.currentRunId,
       activeSessionRuntimeState.currentRunStartedAt,
@@ -4751,7 +4783,6 @@ function App(): React.JSX.Element {
       onRespondAgentUserInteraction,
       onRespondToolApproval,
       onResumeOlderKernelPrompt,
-      onRetryRemoteConnection,
       onRetryUserMessage,
       onRunChatBash,
       onSelectThinkingLevel,
@@ -5302,7 +5333,16 @@ function App(): React.JSX.Element {
         )
       }
       if (mode === 'messages') {
-        return <PreloadedMessagesPanel visible={slotContext.visible} />
+        return (
+          <PreloadedMessagesPanel
+            visible={slotContext.visible}
+            onOpenWrapperUpdates={() => {
+              setWrapperUpdatesOnly(true)
+              setWorkspaceSidebarMode('wrappers')
+              setIsSidebarOpen(true)
+            }}
+          />
+        )
       }
       if (mode === 'browser') {
         return (
@@ -5345,7 +5385,9 @@ function App(): React.JSX.Element {
       rendererApi.terminal,
       requestedBackgroundJobKey,
       requestedConnectorJobId,
-      requestedTerminalInput
+      requestedTerminalInput,
+      setIsSidebarOpen,
+      setWorkspaceSidebarMode
     ]
   )
 
@@ -5604,6 +5646,8 @@ function App(): React.JSX.Element {
           onRefreshWrappers={refreshWrappers}
           busyWrapperPackageId={busyWrapperPackageId}
           onSetWrapperPackageEnabled={setPackageEnabled}
+          wrapperUpdatesOnly={wrapperUpdatesOnly}
+          onWrapperUpdatesOnlyChange={setWrapperUpdatesOnly}
           onNotify={showSnackbar}
           sessions={sessions}
           activeSessionPath={sidebarSelectedSessionPath}
@@ -5836,6 +5880,7 @@ function App(): React.JSX.Element {
             activeCwd={activeCwd}
             onFetchProjectSessions={onFetchProjectSessions}
             onSelectSession={onOpenSessionFromSidebar}
+            onSelectProject={onSelectProjectFromSearch}
             onOpenWorkspaceFile={onOpenWorkspaceFileFromSidebar}
             onNewConversation={onNewChatFromSidebar}
             onOpenSettings={handleOpenDefaultSettings}

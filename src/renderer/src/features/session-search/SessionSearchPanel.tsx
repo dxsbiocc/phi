@@ -2,6 +2,7 @@ import {
   cloneElement,
   forwardRef,
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -54,10 +55,15 @@ import {
   type MatchedPaletteCommand,
   type PaletteCommandItem
 } from './lib/commandRegistry'
+import { filterMatchedProjects, type MatchedProject } from './lib/projectSearch'
 import { readRecentSearchQueries, saveRecentSearchQuery } from './lib/recentSearchQueries'
 
 const EMPTY_MATCHED_COMMANDS: MatchedPaletteCommand[] = []
 const EMPTY_UNIFIED_ROWS: UnifiedSearchRow[] = []
+const MAX_PROJECT_RESULTS = 8
+const MAX_PROJECTS_ONLY_RESULTS = 20
+
+type PanelSearchScope = SearchScope | 'projects'
 
 /**
  * Top-down hanging-scroll unfurl transition for the Search dialog.
@@ -356,6 +362,7 @@ type SessionSearchPanelProps = {
     projectId?: string
   ) => Promise<SessionSummary[]>
   onSelectSession: (path: string) => Promise<void>
+  onSelectProject?: (project: Project) => void | Promise<void>
   onOpenWorkspaceFile?: (path: string) => void | Promise<void>
   onNewConversation?: () => void | Promise<void>
   onOpenSettings?: () => void
@@ -413,6 +420,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
   activeCwd = '',
   onFetchProjectSessions,
   onSelectSession,
+  onSelectProject,
   onOpenWorkspaceFile,
   onNewConversation,
   onOpenSettings,
@@ -423,7 +431,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
   const clearSearchJump = useSearchJumpStore((state) => state.clearSearchJump)
 
   const [query, setQuery] = useState('')
-  const [scope, setScope] = useState<SearchScope>('all')
+  const [scope, setScope] = useState<PanelSearchScope>('all')
   const [isComposing, setIsComposing] = useState(false)
   const [selectedIndex, setSelectedIndex] = useState(-1)
   const [recentQueries, setRecentQueries] = useState<string[]>(() => readRecentSearchQueries())
@@ -432,8 +440,17 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
   const resultScrollRef = useRef<HTMLDivElement | null>(null)
   const resultListRef = useRef<HTMLUListElement | null>(null)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const openingItemRef = useRef(false)
 
   const { mode, innerQuery } = useMemo(() => parseDomainPrefix(query), [query])
+  const canFilterProjects = projects.length > 0 && Boolean(onSelectProject)
+  const effectiveScope: PanelSearchScope =
+    (scope === 'current_project' && !activeProjectId) ||
+    (scope === 'projects' && (!canFilterProjects || mode === 'sessions'))
+      ? 'all'
+      : scope
+  const isProjectsOnly = mode === 'unified' && effectiveScope === 'projects'
+
   const { sessionHits, fileHits, indexStatus, hasPendingFallback, hasUnavailableProjects } =
     useSessionSearchData({
       open,
@@ -443,7 +460,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
       activeCwd,
       mode,
       innerQuery,
-      scope,
+      scope: effectiveScope,
       canOpenWorkspaceFile: Boolean(onOpenWorkspaceFile),
       onFetchProjectSessions
     })
@@ -456,14 +473,34 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
     [commands, onNewConversation, onOpenSettings, uiLanguage]
   )
 
+  const matchedProjects = useMemo<MatchedProject[]>(() => {
+    if (!open || !onSelectProject || mode !== 'unified') return []
+    if (effectiveScope === 'current_project' || effectiveScope === 'title_only') return []
+    const limit = isProjectsOnly ? MAX_PROJECTS_ONLY_RESULTS : MAX_PROJECT_RESULTS
+    if (!innerQuery.trim()) {
+      if (!isProjectsOnly) return []
+      return projects.slice(0, limit).map((project) => ({
+        project,
+        nameHighlights: [],
+        score: 1
+      }))
+    }
+    return filterMatchedProjects(projects, innerQuery, limit)
+  }, [effectiveScope, innerQuery, isProjectsOnly, mode, onSelectProject, open, projects])
+
   const matchedCommands = useMemo<MatchedPaletteCommand[]>(() => {
     if (!open || resolvedCommands.length === 0) return EMPTY_MATCHED_COMMANDS
     if (mode === 'commands') return filterPaletteCommands(resolvedCommands, innerQuery)
-    if (mode === 'unified' && innerQuery.trim().length >= 2) {
+    if (
+      mode === 'unified' &&
+      !isProjectsOnly &&
+      effectiveScope !== 'title_only' &&
+      innerQuery.trim().length >= 2
+    ) {
       return filterPaletteCommands(resolvedCommands, innerQuery).slice(0, 3)
     }
     return EMPTY_MATCHED_COMMANDS
-  }, [innerQuery, mode, open, resolvedCommands])
+  }, [effectiveScope, innerQuery, isProjectsOnly, mode, open, resolvedCommands])
 
   const unifiedRows = useMemo<UnifiedSearchRow[]>(() => {
     if (!open) return EMPTY_UNIFIED_ROWS
@@ -473,11 +510,15 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
     if (mode === 'files') {
       return fileHits.map((hit) => ({ kind: 'file', id: `file:${hit.path}`, hit }))
     }
-    const rows: UnifiedSearchRow[] = sessionHits.map((hit) => ({
-      kind: 'session',
-      id: `session:${hit.sessionPath}`,
-      hit
-    }))
+    const rows: UnifiedSearchRow[] = []
+    if (mode === 'unified') {
+      for (const hit of matchedProjects) {
+        rows.push({ kind: 'project', id: `project:${hit.project.id}`, hit })
+      }
+    }
+    for (const hit of sessionHits) {
+      rows.push({ kind: 'session', id: `session:${hit.sessionPath}`, hit })
+    }
     if (mode === 'unified') {
       for (const hit of fileHits) rows.push({ kind: 'file', id: `file:${hit.path}`, hit })
       for (const hit of matchedCommands) {
@@ -485,7 +526,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
       }
     }
     return rows
-  }, [fileHits, matchedCommands, mode, open, sessionHits])
+  }, [fileHits, matchedCommands, matchedProjects, mode, open, sessionHits])
 
   const effectiveSelectedIndex =
     unifiedRows.length === 0
@@ -528,6 +569,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
         },
         onExited: () => {
           setQuery('')
+          setScope('all')
           setSelectedIndex(-1)
           setSelectionError(null)
         }
@@ -536,47 +578,77 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
     []
   )
 
-  const activateRow = async (row: UnifiedSearchRow): Promise<void> => {
-    if (openingItem) return
-    setOpeningItem(true)
-    setSelectionError(null)
-    try {
-      if (query.trim().length >= 2 && mode !== 'commands') {
-        setRecentQueries(saveRecentSearchQuery(query))
-      }
-      if (row.kind === 'session') {
-        if (row.hit.snippet?.eventId) {
-          requestSearchJump({
-            sessionPath: row.hit.sessionPath,
-            eventId: row.hit.snippet.eventId,
-            highlightQuery: innerQuery.trim()
-          })
+  const activateRow = useCallback(
+    async (row: UnifiedSearchRow): Promise<void> => {
+      if (openingItemRef.current) return
+      openingItemRef.current = true
+      setOpeningItem(true)
+      setSelectionError(null)
+      try {
+        if (query.trim().length >= 2 && mode !== 'commands') {
+          setRecentQueries(saveRecentSearchQuery(query))
         }
-        await onSelectSession(row.hit.sessionPath)
-        onClose()
-      } else if (row.kind === 'file' && onOpenWorkspaceFile) {
-        await onOpenWorkspaceFile(row.hit.path)
-        onClose()
-      } else if (row.kind === 'command') {
-        await row.hit.command.run()
-        onClose()
+        if (row.kind === 'project' && onSelectProject) {
+          await onSelectProject(row.hit.project)
+          onClose()
+        } else if (row.kind === 'session') {
+          if (row.hit.snippet?.eventId) {
+            requestSearchJump({
+              sessionPath: row.hit.sessionPath,
+              eventId: row.hit.snippet.eventId,
+              highlightQuery: innerQuery.trim()
+            })
+          }
+          await onSelectSession(row.hit.sessionPath)
+          onClose()
+        } else if (row.kind === 'file' && onOpenWorkspaceFile) {
+          await onOpenWorkspaceFile(row.hit.path)
+          onClose()
+        } else if (row.kind === 'command') {
+          await row.hit.command.run()
+          onClose()
+        }
+      } catch (error) {
+        if (row.kind === 'session') clearSearchJump()
+        setSelectionError(formatUserFacingError(error, navigationCopy.unableToOpenConversation))
+      } finally {
+        openingItemRef.current = false
+        setOpeningItem(false)
       }
-    } catch (error) {
-      if (row.kind === 'session') clearSearchJump()
-      setSelectionError(formatUserFacingError(error, navigationCopy.unableToOpenConversation))
-    } finally {
-      setOpeningItem(false)
-    }
-  }
+    },
+    [
+      clearSearchJump,
+      innerQuery,
+      mode,
+      onClose,
+      onOpenWorkspaceFile,
+      onSelectProject,
+      onSelectSession,
+      query,
+      requestSearchJump
+    ]
+  )
 
-  const scopes: Array<{ value: SearchScope; label: string; disabled?: boolean }> = [
+  const handleActivateRow = useCallback(
+    (row: UnifiedSearchRow): void => {
+      void activateRow(row)
+    },
+    [activateRow]
+  )
+
+  const scopes: Array<{ value: PanelSearchScope; label: string; disabled?: boolean }> = [
     { value: 'all', label: navigationCopy.scopeAll },
     {
       value: 'current_project',
       label: navigationCopy.scopeCurrentProject,
       disabled: !activeProjectId
     },
-    { value: 'title_only', label: navigationCopy.scopeTitleOnly }
+    { value: 'title_only', label: navigationCopy.scopeTitleOnly },
+    {
+      value: 'projects',
+      label: navigationCopy.scopeProjectsOnly,
+      disabled: !canFilterProjects
+    }
   ]
 
   return (
@@ -650,9 +722,12 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
                 size="small"
                 label={item.label}
                 disabled={item.disabled}
-                color={scope === item.value ? 'primary' : 'default'}
-                variant={scope === item.value ? 'filled' : 'outlined'}
+                color={effectiveScope === item.value ? 'primary' : 'default'}
+                variant={effectiveScope === item.value ? 'filled' : 'outlined'}
                 onClick={() => {
+                  if (item.value === 'projects' && mode === 'sessions') {
+                    setQuery(innerQuery)
+                  }
                   setScope(item.value)
                   setSelectedIndex(0)
                   setSelectionError(null)
@@ -699,7 +774,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
             </Stack>
           </Box>
         )}
-        {indexStatus?.state === 'indexing' && (
+        {indexStatus?.state === 'indexing' && !isProjectsOnly && (
           <Typography
             variant="caption"
             color="text.secondary"
@@ -715,20 +790,23 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
           <SearchResultRows
             mode={mode}
             innerQuery={innerQuery}
+            projectHits={matchedProjects}
             sessionHits={sessionHits}
             fileHits={fileHits}
             commandHits={matchedCommands}
             selectedIndex={effectiveSelectedIndex}
             openingItem={openingItem}
             onSelectIndex={setSelectedIndex}
-            onActivateRow={(row) => void activateRow(row)}
+            onActivateRow={handleActivateRow}
           />
         </List>
         {unifiedRows.length === 0 && (
           <Typography variant="body2" color="text.secondary" sx={{ px: 1.5, py: 2 }}>
-            {hasPendingFallback
-              ? navigationCopy.findingProjectConversations
-              : navigationCopy.noMatchingConversations}
+            {isProjectsOnly
+              ? navigationCopy.noMatchingProjects
+              : hasPendingFallback
+                ? navigationCopy.findingProjectConversations
+                : navigationCopy.noMatchingConversations}
           </Typography>
         )}
         {hasUnavailableProjects && (
@@ -742,7 +820,7 @@ export const SessionSearchPanel = memo(function SessionSearchPanel({
           </Typography>
         )}
       </Box>
-      <Divider />
+      <Divider sx={translucent ? SEARCH_TRANSLUCENT_DIVIDER_SX : undefined} />
       <Box sx={{ px: 2, py: 0.85, bgcolor: 'action.hover' }}>
         <Typography variant="caption" color="text.secondary" sx={{ fontSize: '0.72rem' }}>
           {navigationCopy.searchTips}

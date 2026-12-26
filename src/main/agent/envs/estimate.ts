@@ -1,4 +1,4 @@
-import { readdirSync, statSync } from 'node:fs'
+import { type Dirent, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type {
@@ -83,22 +83,81 @@ function countLinkedPackages(condaMetaDir: string): number {
   return count
 }
 
+function readDirectoryEntries(dir: string): Map<string, Dirent> | undefined {
+  let dirents: Dirent[]
+  try {
+    dirents = readdirSync(dir, { withFileTypes: true })
+  } catch (error) {
+    const code = errorCode(error)
+    if (code === 'ENOENT' || code === 'ENOTDIR') return undefined
+    throw error
+  }
+  const present = new Map<string, Dirent>()
+  for (const dirent of dirents) {
+    present.set(dirent.name, dirent)
+  }
+  return present
+}
+
+function cachedArchiveBytes(
+  pkgs: string,
+  present: ReadonlyMap<string, Dirent>,
+  filename: string
+): number | undefined {
+  const dirent = present.get(filename)
+  if (!dirent || (!dirent.isFile() && !dirent.isSymbolicLink())) return undefined
+  return fileSize(join(pkgs, filename))
+}
+
+function hasExtractedDir(
+  pkgs: string,
+  present: ReadonlyMap<string, Dirent>,
+  extractDir: string
+): boolean {
+  const dirent = present.get(extractDir)
+  if (!dirent) return false
+  return dirent.isDirectory() || (dirent.isSymbolicLink() && isDirectory(join(pkgs, extractDir)))
+}
+
 function cacheProgress(
   pkgs: string,
   entries: readonly ParsedPackageEntry[],
   share: number | undefined
 ): { cachedPackages: number; cachedBytes: number } {
+  const present = readDirectoryEntries(pkgs)
+  if (!present) return { cachedPackages: 0, cachedBytes: 0 }
+
   let cachedPackages = 0
   let cachedBytes = 0
   for (const entry of entries) {
-    const archiveSize = fileSize(join(pkgs, entry.filename))
-    const extractedOnly = archiveSize === undefined && isDirectory(join(pkgs, entry.extractDir))
-    if (archiveSize === undefined && !extractedOnly) continue
-    cachedPackages += 1
-    if (archiveSize !== undefined) cachedBytes += archiveSize
-    else if (share !== undefined) cachedBytes += share
+    const archiveSize = cachedArchiveBytes(pkgs, present, entry.filename)
+    if (archiveSize !== undefined) {
+      cachedPackages += 1
+      cachedBytes += archiveSize
+    } else if (hasExtractedDir(pkgs, present, entry.extractDir)) {
+      cachedPackages += 1
+      if (share !== undefined) cachedBytes += share
+    }
   }
   return { cachedPackages, cachedBytes: Math.round(cachedBytes) }
+}
+
+function buildEntriesFromLock(
+  lockText: string,
+  parsedEntries: ReadonlyArray<{ url: string }>
+): {
+  entries: ParsedPackageEntry[]
+  downloadBytes: number | undefined
+  share: number | undefined
+} {
+  const downloadBytes = parseLockDownloadBytes(lockText)
+  const entries: ParsedPackageEntry[] = parsedEntries.map((entry) => {
+    const filename = packageArchiveName(entry.url)
+    return { filename, extractDir: packageExtractDir(filename) }
+  })
+  const share =
+    downloadBytes !== undefined && entries.length > 0 ? downloadBytes / entries.length : undefined
+  return { entries, downloadBytes, share }
 }
 
 function parseEntries(lockText: string): {
@@ -108,19 +167,16 @@ function parseEntries(lockText: string): {
 } {
   const parsed = parseExplicitLock(lockText)
   if (!parsed.ok) throw new Error(parsed.errors.join('\n'))
-  const downloadBytes = parseLockDownloadBytes(lockText)
-  const entries: ParsedPackageEntry[] = parsed.entries.map((entry) => {
-    const filename = packageArchiveName(entry.url)
-    return { filename, extractDir: packageExtractDir(filename) }
-  })
-  const share =
-    downloadBytes !== undefined && entries.length > 0 ? downloadBytes / entries.length : undefined
-  return { entries, downloadBytes, share }
+  return buildEntriesFromLock(lockText, parsed.entries)
 }
 
-/** An extracted package with no archive counts as its share of the total download size. */
-export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'): BuildEstimate {
-  const { entries, downloadBytes, share } = parseEntries(lockText)
+function estimateFromParsed(
+  root: string,
+  lockText: string,
+  parsedEntries: ReadonlyArray<{ url: string }>,
+  runtime?: 'wsl2'
+): BuildEstimate {
+  const { entries, downloadBytes, share } = buildEntriesFromLock(lockText, parsedEntries)
   const packages = entries.length
   // The WSL cache belongs to the guest. Avoid synchronous scans over its network share.
   const { cachedPackages, cachedBytes } =
@@ -135,6 +191,121 @@ export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'):
   return estimate
 }
 
+/** An extracted package with no archive counts as its share of the total download size. */
+export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'): BuildEstimate {
+  const parsed = parseExplicitLock(lockText)
+  if (!parsed.ok) throw new Error(parsed.errors.join('\n'))
+  return estimateFromParsed(root, lockText, parsed.entries, runtime)
+}
+
+function countUvLockPackages(text: string): number {
+  let packages = 0
+  let virtualRoots = 0
+  let inPackageTopLevel = false
+  let pos = 0
+  const len = text.length
+  while (pos < len) {
+    let end = text.indexOf('\n', pos)
+    if (end === -1) end = len
+    const lineEnd = end > pos && text.charCodeAt(end - 1) === 13 ? end - 1 : end
+    const line = text.slice(pos, lineEnd).trim()
+    pos = end + 1
+    if (!line || line.startsWith('#')) continue
+    if (line === '[[package]]') {
+      packages += 1
+      inPackageTopLevel = true
+    } else if (line.startsWith('[')) {
+      inPackageTopLevel = false
+    } else if (
+      inPackageTopLevel &&
+      line.startsWith('source') &&
+      /^source\s*=\s*\{\s*(?:virtual|editable)\s*=/.test(line)
+    ) {
+      virtualRoots += 1
+    }
+  }
+  return packages > 0 ? Math.max(0, packages - virtualRoots) : 0
+}
+
+function countInlineYamlArray(inlineValue: string): number | undefined {
+  const withoutComment = inlineValue.replace(/\s+#.*$/, '').trim()
+  if (!withoutComment.startsWith('[') || !withoutComment.endsWith(']')) return undefined
+  const inner = withoutComment.slice(1, -1).trim()
+  if (!inner) return 0
+  return inner
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean).length
+}
+
+function countRYamlPackages(text: string): number {
+  let inPackages = false
+  let packagesIndent = -1
+  let itemIndent = -1
+  let count = 0
+  let pos = 0
+  const len = text.length
+  while (pos < len) {
+    let end = text.indexOf('\n', pos)
+    if (end === -1) end = len
+    const lineEnd = end > pos && text.charCodeAt(end - 1) === 13 ? end - 1 : end
+    const raw = text.slice(pos, lineEnd)
+    const trimmed = raw.trim()
+    pos = end + 1
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const indent = raw.length - raw.trimStart().length
+    if (!inPackages) {
+      if (!trimmed.startsWith('packages:')) continue
+      const inlineCount = countInlineYamlArray(trimmed.slice('packages:'.length).trim())
+      if (inlineCount !== undefined) return inlineCount
+      inPackages = true
+      packagesIndent = indent
+      itemIndent = -1
+      continue
+    }
+    if (indent <= packagesIndent && !trimmed.startsWith('-')) {
+      inPackages = false
+      itemIndent = -1
+      continue
+    }
+    const isListItem = trimmed.startsWith('-') && (trimmed.length === 1 || /\s/.test(trimmed[1]))
+    if (!isListItem) continue
+    if (itemIndent === -1) itemIndent = indent
+    if (indent === itemIndent) count += 1
+  }
+  return count
+}
+
+function countModernLockPackages(lockText: string): number {
+  const trimmed = lockText.trim()
+  if (!trimmed) return 0
+  // uv.lock TOML: single-pass scan without regex array allocations.
+  if (trimmed.includes('[[package]]')) {
+    return countUvLockPackages(trimmed)
+  }
+  // r.lock.json (renv/JSON lock): count array or map of packages.
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as {
+        packages?: unknown
+        Packages?: unknown
+      }
+      if (Array.isArray(parsed.packages)) return parsed.packages.length
+      if (parsed.packages && typeof parsed.packages === 'object') {
+        return Object.keys(parsed.packages).length
+      }
+      if (parsed.Packages && typeof parsed.Packages === 'object') {
+        return Object.keys(parsed.Packages).length
+      }
+    } catch {
+      // Ignore malformed JSON and fall through to 0.
+    }
+    return 0
+  }
+  // r.yaml / declarative YAML package list fallback.
+  return countRYamlPackages(trimmed)
+}
+
 /**
  * Best-effort build estimate for environments that may use modern non-conda locks
  * (uv.lock, r.lock.json, r.yaml) where `@EXPLICIT` conda lines do not apply.
@@ -142,9 +313,9 @@ export function estimateBuild(root: string, lockText: string, runtime?: 'wsl2'):
 export function tryEstimateBuild(root: string, lockText: string, runtime?: 'wsl2'): BuildEstimate {
   const parsed = parseExplicitLock(lockText)
   if (!parsed.ok) {
-    return { packages: 0, cachedPackages: 0 }
+    return { packages: countModernLockPackages(lockText), cachedPackages: 0 }
   }
-  return estimateBuild(root, lockText, runtime)
+  return estimateFromParsed(root, lockText, parsed.entries, runtime)
 }
 
 /**

@@ -95,7 +95,8 @@ export async function syncPreferredOfficialRegistry(
 export async function prepareOfficialWebsitePackageInstall(
   registry: LocalRegistry,
   request: PackageRequest,
-  options: OfficialRegistryOptions & Pick<InstallerOptions, 'appVersion'> = {}
+  options: OfficialRegistryOptions &
+    Pick<InstallerOptions, 'appVersion'> & { allowDependencyUpgrades?: boolean } = {}
 ): Promise<LocalRegistry> {
   const agentDir = options.agentDir ?? getPhiAgentDir()
   if (!isWebsiteRegistry(registry, agentDir)) return registry

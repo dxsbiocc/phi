@@ -18,6 +18,11 @@ import { getContext, modelBySelector } from './runtime-context'
 import { isModelEnabled, readModelAvailability } from '../../model-availability'
 import { resolveCustomModelSampling } from '../../custom-providers'
 import { mergeCustomModelSamplingOptions } from '../../../../shared/customProviderTypes'
+import {
+  coerceRecoveryReasoningForModel,
+  contextHasThinkingRecoveryClampMarker,
+  stripSyntheticRedactedThinkingFromMessages
+} from '../phi-extension/lib/thinking-loop-guard'
 import { GatewayInputError, readGatewayJson, validateGatewayPayload } from './model-gateway-request'
 import {
   boundedGatewayStream,
@@ -570,20 +575,47 @@ export class ModelGatewayManager {
       // Already admitted streams keep their captured model until their own completion/stop.
       if (!isModelEnabled(readModelAvailability(state.context.agentDir), model.provider, model.id))
         return failure(403)
+      // Defense-in-depth: strip any synthetic empty `redactedThinking` sentinel blocks if a
+      // side-stream or non-projected request replays an interrupted assistant turn.
+      const contextMessages = Array.isArray(payload.context.messages)
+        ? payload.context.messages.slice()
+        : undefined
+      const strippedSyntheticBlocks =
+        contextMessages !== undefined && stripSyntheticRedactedThinkingFromMessages(contextMessages)
+      const effectiveContext = strippedSyntheticBlocks
+        ? { ...payload.context, messages: contextMessages }
+        : payload.context
       const savedSampling = resolveCustomModelSampling(
         model.provider,
         model.id,
         state.context.agentDir
       )
-      const effectivePayload = savedSampling
-        ? {
-            ...payload,
-            options: mergeCustomModelSamplingOptions(
-              savedSampling,
-              payload.options as Record<string, unknown>
-            )
-          }
-        : payload
+      let mergedOptions = savedSampling
+        ? mergeCustomModelSamplingOptions(savedSampling, payload.options as Record<string, unknown>)
+        : (payload.options as Record<string, unknown>)
+      if (
+        mergedOptions &&
+        typeof mergedOptions.reasoning === 'string' &&
+        contextHasThinkingRecoveryClampMarker(effectiveContext)
+      ) {
+        const coercedReasoning = coerceRecoveryReasoningForModel(mergedOptions.reasoning, model)
+        if (coercedReasoning !== mergedOptions.reasoning) {
+          const restOptions = { ...mergedOptions }
+          delete restOptions.reasoning
+          mergedOptions =
+            coercedReasoning !== undefined
+              ? { ...restOptions, reasoning: coercedReasoning }
+              : restOptions
+        }
+      }
+      const effectivePayload =
+        mergedOptions !== (payload.options as unknown) || effectiveContext !== payload.context
+          ? {
+              ...payload,
+              ...(effectiveContext !== payload.context ? { context: effectiveContext } : {}),
+              ...(mergedOptions !== (payload.options as unknown) ? { options: mergedOptions } : {})
+            }
+          : payload
       const scope: RequestScope = {
         model,
         controller,

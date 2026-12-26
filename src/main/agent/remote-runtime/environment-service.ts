@@ -5,7 +5,11 @@ import {
   type EnvironmentRequestConfirm,
   type EnvRequestResult
 } from '../content/env-request'
-import type { EnvBuildRpcResult } from '../content/env-build-tool'
+import {
+  formatEnvBuildReadyMessage,
+  normalizePluginEnvironmentRef,
+  type EnvBuildRpcResult
+} from '../content/env-build-tool'
 import { broadcastEnvSetupState } from '../envs/env-setup-events'
 import { remoteMicromambaPath } from '../../../shared/remoteMicromambaTypes'
 import type { CommandResult } from '../workspace-host/types'
@@ -14,7 +18,7 @@ import type {
   RemoteEnvironmentHandle,
   RemoteRuntimeWorkspace
 } from './types'
-import { untilAbort } from './abort-wait'
+import { untilAbort, withAbortableLock } from './abort-wait'
 import type { RpcAgentEnvironmentDescriptor } from '../engine/rpc/subagents/types'
 import {
   remoteBaseEnvironmentPlatform,
@@ -38,6 +42,7 @@ import {
   recordDigest,
   requireRecord,
   requireText,
+  resolveRemoteEnvPythonPath,
   safeId,
   sameEnvironmentMetadata,
   storedRecordAsBase,
@@ -56,6 +61,7 @@ import {
   publishEnvironmentMarker
 } from './environment-transport'
 import { diagnoseRemoteCommandFailure, type RemoteWriteProbeFailure } from './write-diagnostics'
+import { findReusableRemoteSuperset, formatSupersetReuseNotice } from './superset-reuse'
 
 import { shellQuote } from '../wrappers/remote-ssh-session'
 const DEFAULT_TIMEOUT_MS = 10 * 60_000
@@ -102,6 +108,7 @@ interface SharedBuildConfirmation {
 interface ActiveRemoteBuild {
   promise: Promise<void>
   succeeded?: boolean
+  reusedRecord?: EnvironmentRecord
   error?: string
   aborted?: boolean
 }
@@ -361,27 +368,32 @@ export class RemoteEnvironmentService {
       typeof record.runtimeSessionId === 'string' && record.runtimeSessionId.trim()
         ? record.runtimeSessionId.trim()
         : ''
-    const ref = typeof record.ref === 'string' && record.ref.trim() ? record.ref.trim() : ''
-    const pluginId =
+    const rawRef = typeof record.ref === 'string' && record.ref.trim() ? record.ref.trim() : ''
+    const rawPluginId =
       typeof record.pluginId === 'string' && record.pluginId.trim()
         ? record.pluginId.trim()
         : undefined
     const reason =
       typeof record.reason === 'string' && record.reason.trim()
         ? record.reason.trim().slice(0, 500)
-        : `Prepare managed environment ${ref}`
+        : `Prepare managed environment ${rawRef}`
     const requestId = optionalRequestId(record)
 
-    if (!ref) {
+    if (!rawRef) {
       return { status: 'notReady', ref: '', message: 'ref is required' }
     }
     if (!runtimeSessionId) {
-      return { status: 'notReady', ref, message: 'runtimeSessionId is required' }
+      return { status: 'notReady', ref: rawRef, message: 'runtimeSessionId is required' }
     }
+    let ref: string
+    let pluginId: string | undefined
     try {
+      const normalized = normalizePluginEnvironmentRef(rawRef, rawPluginId)
+      ref = normalized.ref
+      pluginId = normalized.pluginId
       assertRemoteBaseEnvironmentRef(ref, pluginId)
     } catch (error) {
-      return { status: 'notReady', ref, runtime: 'native', message: errorText(error) }
+      return { status: 'notReady', ref: rawRef, runtime: 'native', message: errorText(error) }
     }
 
     const controller = this.begin(requestId)
@@ -415,13 +427,24 @@ export class RemoteEnvironmentService {
           message: result.message
         }
       }
-      const { envId } = result.handle
+      const { envId, prefix, backend: handleBackend, runtimeKind, packages } = result.handle
+      const backend: 'uv' | 'conda' = handleBackend === 'uv' ? 'uv' : 'conda'
+      const pythonPath = resolveRemoteEnvPythonPath({ ref, prefix, backend, runtimeKind, packages })
       return {
         status: 'ready',
         ref,
         ...(envId ? { envId } : {}),
         runtime: 'native',
-        message: envId ? `远程环境 ${ref} 已就绪（${envId}）。` : `远程环境 ${ref} 已就绪。`
+        backend,
+        ...(pythonPath ? { pythonPath } : {}),
+        message: formatEnvBuildReadyMessage({
+          ref,
+          envId,
+          remote: true,
+          runtime: 'native',
+          backend,
+          pythonPath
+        })
       }
     } catch (error) {
       if (controller.signal.aborted) {
@@ -678,7 +701,9 @@ export class RemoteEnvironmentService {
         ? previous.added
         : []
     const record = buildExpectedRecord(workspace, input, base, previousUvAdded)
+    let activeRecord = record
     let usedLocalCache = false
+    let reusedNotice: string | undefined
     const buildKey = this.buildLockKey(workspace, record.envId)
     let buildDone = previous?.envId === record.envId
     while (!buildDone) {
@@ -687,12 +712,14 @@ export class RemoteEnvironmentService {
       if (inFlight) {
         await untilAbort(inFlight.promise, signal)
         if (inFlight.succeeded) {
+          if (inFlight.reusedRecord) {
+            activeRecord = inFlight.reusedRecord
+            reusedNotice = formatSupersetReuseNotice(activeRecord.envId)
+          }
           buildDone = true
           break
         }
-        if (!inFlight.aborted && inFlight.error) {
-          throw new Error(inFlight.error)
-        }
+        if (!inFlight.aborted && inFlight.error) throw new Error(inFlight.error)
         if (await this.environmentReady(workspace, record, signal)) {
           buildDone = true
           break
@@ -702,14 +729,24 @@ export class RemoteEnvironmentService {
       // Register synchronously before any await so same-tick concurrent callers join this flight.
       let resolveBuild = (): void => undefined
       const activeBuild: ActiveRemoteBuild = {
-        promise: new Promise<void>((resolve) => {
-          resolveBuild = resolve
+        promise: new Promise<void>((r) => {
+          resolveBuild = r
         })
       }
       this.activeBuilds.set(buildKey, activeBuild)
       try {
         if (!(await this.environmentReady(workspace, record, signal))) {
-          usedLocalCache = await this.createEnvironment(workspace, record, base, signal)
+          const reusable =
+            !input.environment.startsWith('plugin:') && input.packages.length > 0
+              ? await findReusableRemoteSuperset(workspace, record, signal)
+              : undefined
+          if (reusable) {
+            activeRecord = reusable
+            activeBuild.reusedRecord = reusable
+            reusedNotice = formatSupersetReuseNotice(reusable.envId)
+          } else {
+            usedLocalCache = await this.createEnvironment(workspace, record, base, signal)
+          }
         }
         activeBuild.succeeded = true
         buildDone = true
@@ -718,20 +755,19 @@ export class RemoteEnvironmentService {
         else activeBuild.error = errorText(error)
         throw error
       } finally {
-        if (this.activeBuilds.get(buildKey) === activeBuild) {
-          this.activeBuilds.delete(buildKey)
-        }
+        if (this.activeBuilds.get(buildKey) === activeBuild) this.activeBuilds.delete(buildKey)
         resolveBuild()
       }
     }
     signal.throwIfAborted()
-    await this.writeAliases(workspace, input.environment, record, signal)
+    await this.writeAliases(workspace, input.environment, activeRecord, signal)
+    const notice = reusedNotice ?? (usedLocalCache ? 'Used the local cache' : undefined)
     return {
-      ref: record.ref,
-      envId: record.envId,
-      name: record.name,
-      added: record.added,
-      ...(usedLocalCache ? { notice: 'Used the local cache' } : {})
+      ref: activeRecord.ref,
+      envId: activeRecord.envId,
+      name: activeRecord.name,
+      added: reusedNotice ? [...input.packages] : activeRecord.added,
+      ...(notice ? { notice } : {})
     }
   }
 
@@ -784,7 +820,6 @@ export class RemoteEnvironmentService {
       }
       let prefixTouched = false
       try {
-        prefixTouched = true
         await materializeRemoteUvEnvironment(workspace, {
           envId: record.envId,
           envName,
@@ -804,6 +839,7 @@ export class RemoteEnvironmentService {
           onProgress: (percent, message) => publish('preparing', percent, message),
           onCommandFailure: (res) => this.throwDiagnosedFailure(workspace, res, signal)
         })
+        prefixTouched = true
         signal.throwIfAborted()
         await publishEnvironmentMarker(workspace, record.envId, json(record), signal)
         publish('done', 100, `Remote environment ${envName} is ready`)
@@ -946,26 +982,6 @@ export class RemoteEnvironmentService {
     signal: AbortSignal,
     operation: () => Promise<T>
   ): Promise<T> {
-    const previous = this.locks.get(key) ?? Promise.resolve()
-    let release = (): void => undefined
-    const held = new Promise<void>((resolve) => {
-      release = resolve
-    })
-    const tail = previous.then(() => held)
-    this.locks.set(key, tail)
-    try {
-      await untilAbort(previous, signal)
-    } catch (error) {
-      release()
-      if (this.locks.get(key) === tail) this.locks.delete(key)
-      throw error
-    }
-    try {
-      signal.throwIfAborted()
-      return await operation()
-    } finally {
-      release()
-      if (this.locks.get(key) === tail) this.locks.delete(key)
-    }
+    return withAbortableLock(this.locks, key, signal, operation)
   }
 }

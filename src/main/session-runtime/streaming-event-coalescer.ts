@@ -80,6 +80,44 @@ function compactToolcallDeltaPayload(
   return { ...payload, message, assistantMessageEvent }
 }
 
+/**
+ * Strips O(accumulated_message) `message.content` and `assistantMessageEvent.partial`
+ * from `text_delta` / `thinking_delta` IPC frames while preserving non-content metadata,
+ * turning O(N^2) Electron structured-clone IPC traffic on long streams into O(N).
+ */
+function compactTextOrThinkingDeltaPayload(
+  payload: Record<string, unknown>,
+  ame: Record<string, unknown>,
+  deltaType: 'text_delta' | 'thinking_delta',
+  delta: string
+): Record<string, unknown> {
+  const rawPartial = isRecord(ame.partial) ? ame.partial : undefined
+  const hasPartialContent = rawPartial !== undefined && Array.isArray(rawPartial.content)
+  let nextAme: Record<string, unknown>
+  if (hasPartialContent) {
+    const restAme = { ...ame }
+    delete restAme.partial
+    nextAme = { ...restAme, type: deltaType, delta }
+  } else if (ame.delta === delta && ame.type === deltaType) {
+    nextAme = ame
+  } else {
+    nextAme = { ...ame, type: deltaType, delta }
+  }
+
+  const rawMessage = isRecord(payload.message) ? payload.message : undefined
+  const hasMessageContent =
+    rawMessage !== undefined && Array.isArray(rawMessage.content) && rawMessage.content.length > 0
+  if (!hasMessageContent && nextAme === ame) {
+    return payload
+  }
+  const nextMessage = hasMessageContent ? { ...rawMessage, content: [] } : payload.message
+  return {
+    ...payload,
+    ...(nextMessage !== payload.message ? { message: nextMessage } : {}),
+    ...(nextAme !== ame ? { assistantMessageEvent: nextAme } : {})
+  }
+}
+
 function isCoalesceableDeltaType(value: unknown): value is CoalesceableDeltaType {
   return value === 'text_delta' || value === 'thinking_delta' || value === 'toolcall_delta'
 }
@@ -157,6 +195,20 @@ function matchesSessionTarget(
   return targetGeneration === undefined || entry.sessionGeneration === targetGeneration
 }
 
+function compactSingleDeltaPayload(
+  payload: Record<string, unknown>,
+  deltaInfo: CoalesceableDeltaInfo
+): Record<string, unknown> {
+  return deltaInfo.deltaType === 'toolcall_delta'
+    ? compactToolcallDeltaPayload(payload, deltaInfo.assistantMessageEvent)
+    : compactTextOrThinkingDeltaPayload(
+        payload,
+        deltaInfo.assistantMessageEvent,
+        deltaInfo.deltaType,
+        deltaInfo.delta
+      )
+}
+
 function materializePendingPayload(pending: PendingDeltaBuffer): Record<string, unknown> {
   if (pending.deltaType === 'toolcall_delta') {
     return compactToolcallDeltaPayload(pending.latestPayload, pending.latestAssistantMessageEvent, {
@@ -164,14 +216,13 @@ function materializePendingPayload(pending: PendingDeltaBuffer): Record<string, 
       toolName: pending.toolName
     })
   }
-  if (pending.chunks.length === 1) return pending.latestPayload
-  return {
-    ...pending.latestPayload,
-    assistantMessageEvent: {
-      ...pending.latestAssistantMessageEvent,
-      delta: pending.chunks.join('')
-    }
-  }
+  const mergedDelta = pending.chunks.length === 1 ? pending.chunks[0] : pending.chunks.join('')
+  return compactTextOrThinkingDeltaPayload(
+    pending.latestPayload,
+    pending.latestAssistantMessageEvent,
+    pending.deltaType,
+    mergedDelta
+  )
 }
 
 /**
@@ -289,12 +340,12 @@ export class StreamingEventCoalescer {
   }
 
   publish(payload: Record<string, unknown>, sessionKey?: string): void {
+    const deltaInfo = extractCoalesceableDelta(payload)
     if (this.intervalMs <= 0) {
-      this.onEmit(payload)
+      this.onEmit(deltaInfo ? compactSingleDeltaPayload(payload, deltaInfo) : payload)
       return
     }
 
-    const deltaInfo = extractCoalesceableDelta(payload)
     if (!deltaInfo) {
       this.flush()
       this.lastEmitted = null
@@ -340,11 +391,7 @@ export class StreamingEventCoalescer {
         : this.intervalMs
 
     if (elapsed < 0 || elapsed >= this.intervalMs) {
-      const immediatePayload =
-        deltaInfo.deltaType === 'toolcall_delta'
-          ? compactToolcallDeltaPayload(payload, deltaInfo.assistantMessageEvent)
-          : payload
-      this.emitImmediateDelta(immediatePayload, stream, nowMs)
+      this.emitImmediateDelta(compactSingleDeltaPayload(payload, deltaInfo), stream, nowMs)
       return
     }
 

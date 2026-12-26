@@ -37,6 +37,28 @@ export interface RemoteProjectConnectionState {
   checkedAt?: string
 }
 
+/** True when two connection states render identically (ignoring `checkedAt` timestamps). */
+export function isSameRemoteConnectionPresentation(
+  a: RemoteProjectConnectionState | undefined,
+  b: RemoteProjectConnectionState | undefined
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  if (a.phase !== b.phase || a.message !== b.message || a.suggestion !== b.suggestion) {
+    return false
+  }
+  const pa = a.startupProgress
+  const pb = b.startupProgress
+  if (pa === pb) return true
+  if (!pa || !pb) return false
+  return (
+    pa.kind === pb.kind &&
+    pa.attempt === pb.attempt &&
+    pa.bytesReceived === pb.bytesReceived &&
+    pa.totalBytes === pb.totalBytes
+  )
+}
+
 export interface RemoteProjectConnectionChange {
   projectId: string
   state: RemoteProjectConnectionState

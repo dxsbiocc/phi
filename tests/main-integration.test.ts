@@ -48,11 +48,13 @@ import { agentRunHostHandlers } from '../src/main/agent/agents/run-host'
 import * as agentRunCompletions from '../src/main/agent/plan/execution/agent-run-completions'
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import * as path from 'node:path'
+import * as zlib from 'node:zlib'
 import test from 'node:test'
+import { sanitizeToolResultForSession } from '../src/main/agent/session/tool-result-details'
 import ts from 'typescript'
 import * as notebookCodeGeneration from '../src/main/agent/notebook/notebook-code-generation'
 import * as notebookCompletion from '../src/main/agent/notebook/notebook-completion'
@@ -1800,8 +1802,9 @@ async function harness(
     './application-menu': {
       installApplicationMenu: () => ({ rebuild: () => undefined })
     },
-    'node:crypto': { createHash, randomUUID },
+    'node:crypto': { createHash, randomBytes, randomUUID },
     'node:path': path,
+    'node:zlib': zlib,
     semver: { gt: (left: string, right: string): boolean => left > right },
     './agent-env': {},
     './app-quit': { createBeforeQuitHandler },
@@ -1922,9 +1925,12 @@ async function harness(
           }),
           ''
         )
+      },
+      spawn: (): never => {
+        throw new Error('Unexpected spawn in main-integration')
       }
     },
-    'node:os': { homedir: (): string => '/fake-home' },
+    'node:os': { homedir: (): string => '/fake-home', tmpdir: (): string => '/tmp' },
     'node:fs': {
       existsSync: (filePath: string): boolean => {
         const target = path.resolve(filePath)
@@ -2009,6 +2015,17 @@ async function harness(
           size: content?.byteLength ?? 0
         }
       }
+    },
+    'node:fs/promises': {
+      lstat: async (): Promise<never> => {
+        throw new Error('ENOENT')
+      },
+      readFile: async (): Promise<never> => {
+        throw new Error('ENOENT')
+      },
+      rename: async (): Promise<void> => undefined,
+      unlink: async (): Promise<void> => undefined,
+      writeFile: async (): Promise<void> => undefined
     },
     path,
     electron: {
@@ -3051,6 +3068,22 @@ async function harness(
         kind: resume ? 'open' : 'persistent',
         cwd,
         ...(resume ? { path: `phi-session:${phiSessionId}` } : {})
+      }),
+      createRemoteStartupDiagnostics: () => () => undefined,
+      createRemoteHostConnectionHandlers: (handlerOptions: {
+        noteHostDisconnected: (projectId: string, error?: Error) => void
+        noteHostConnected: (hostProfileId: string) => void
+        invalidateRemoteHostSessions: (hostProfileId: string, filter?: unknown) => Promise<unknown>
+      }) => ({
+        onHostDisconnected: ({ projectIds, error }: { projectIds: string[]; error?: Error }) =>
+          projectIds.forEach((id) => handlerOptions.noteHostDisconnected(id, error)),
+        onHostConnected: ({ hostKey }: { hostKey: string }) => {
+          if (!hostKey.startsWith('ssh:')) return
+          handlerOptions.noteHostConnected(hostKey.slice(4))
+        },
+        reclaimRemoteHost: async (hostProfileId: string) => {
+          await handlerOptions.invalidateRemoteHostSessions(hostProfileId)
+        }
       }),
       installAppRemoteSessionRouting: (input: Record<string, unknown>): (() => void) => {
         remoteRoutingOptions.push(input)
@@ -4863,6 +4896,7 @@ async function harness(
     },
     './agent/session/session-store': {
       toolResultDetailsForSession: (): undefined => undefined,
+      sanitizeToolResultForSession,
       appendSessionEvent: (sessionId: string, event: Record<string, unknown>) => {
         appendedSessionEvents.push({ sessionId, event })
         return { sessionId, eventId: `event-${appendedSessionEvents.length}`, ...event }
@@ -4988,6 +5022,11 @@ async function harness(
       }
     },
     './agent/session/permission-mode-control': permissionModeControl,
+    './agent/session/session-trash': {
+      drainPendingTrashRemovals: async () => undefined,
+      sweepPhiTrashInBackground: noop,
+      moveToTrashAndScheduleDelete: noop
+    },
     './agent/engine/session-routing-engine': {
       SessionRoutingEngine: class SessionRoutingEngine {}
     },
@@ -5130,6 +5169,7 @@ async function harness(
     './agent/engine/phi-extension/lib/trust-zones',
     './agent/engine/phi-extension/lib/eval-boundary',
     './agent/engine/phi-extension/lib/project-path',
+    './agent/engine/phi-extension/lib/thinking-loop-guard',
     './agent/outside-project-session-grants',
     './agent/remote-workspace-tool-input',
     './agent/session/session-event-payload-projection',
@@ -5162,7 +5202,24 @@ async function harness(
     '../shared/uiLanguage',
     '../shared/providerErrors',
     './agent/persona-prompt',
-    './agent/session/compaction-and-retry-event-persistence'
+    './agent/session/compaction-and-retry-event-persistence',
+    './agent/session/tool-result-details',
+    './agent/session/a2ui-output-redaction',
+    './agent/a2ui-interaction-tool',
+    '../shared/a2uiTypes',
+    '../shared/uiBlockTypes',
+    '../shared/kernel-protocol/a2ui-compiled-plan',
+    '../shared/kernel-protocol/a2ui-data-parsers',
+    '../shared/kernel-protocol/a2ui-default-slots',
+    '../shared/kernel-protocol/a2ui-defaults',
+    '../shared/kernel-protocol/a2ui-guards',
+    '../shared/kernel-protocol/a2ui-host-verification',
+    '../shared/kernel-protocol/a2ui-leaf-parsers',
+    '../shared/kernel-protocol/a2ui-runtime-validation',
+    '../shared/kernel-protocol/a2ui-schemas',
+    '../shared/kernel-protocol/a2ui-segments',
+    '../shared/kernel-protocol/a2ui-submission',
+    '../shared/kernel-protocol/a2ui-visibility'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -6011,7 +6068,7 @@ test('main browser cleanup restores idle metadata without loading pages after wi
     url: 'https://delete.example'
   })
   const deletedView = app.browserViews[0]
-  assert.deepEqual(await app.invoke('sessions:delete', current.path), { status: 'deleted' })
+  assert.equal((await app.invoke('sessions:delete', current.path)).status, 'deleted')
   assert.equal(deletedView.webContents.closeCalls, 1)
   assert.deepEqual(app.deleted, [current.path])
 
@@ -7984,6 +8041,8 @@ const expectedStartupRegistrationOrder = [
   'app:openReleasesPage',
   'app:openWebUrl',
   'app:homeWeather',
+  'app:homeWeatherSearchCities',
+  'app:homeWeatherSystemLocation',
   'settings:get',
   'models:availability',
   'models:setEnabled',
@@ -13868,7 +13927,7 @@ test('main IPC: saved retired Kimi Code model selection migrates before promptin
 })
 
 test(
-  'main IPC: starting another session in the same project emits one parallel warning',
+  'main IPC: starting another session in the same project runs cleanly without emitting a parallel warning',
   { timeout: 3000 },
   async () => {
     const app = await harness(async (_cwd, file) => {
@@ -13890,14 +13949,7 @@ test(
         event.channel === 'agent:event' &&
         (event.data as { type?: string }).type === 'project_parallel_warning'
     )
-    assert.equal(warnings.length, 1)
-    assert.deepEqual(warnings[0].data, {
-      type: 'project_parallel_warning',
-      sessionGeneration: 0,
-      sessionPath: 'phi-session:phi-2',
-      cwd: '/projects/parallel',
-      activeCount: 1
-    })
+    assert.equal(warnings.length, 0)
 
     app.sessions.forEach((session) => session.finish.resolve())
     await Promise.all([first, second])
@@ -14910,7 +14962,7 @@ test('main IPC: legacy SSH history stays readable and all prompt IPC variants fa
   assert.deepEqual(await app.invoke('sessions:delete', created.path), {
     status: 'confirmation-required'
   })
-  assert.deepEqual(await app.invoke('sessions:delete', created.path, true), { status: 'deleted' })
+  assert.equal((await app.invoke('sessions:delete', created.path, true)).status, 'deleted')
 })
 
 test('main IPC: offline remote deletion leaves the selected conversation intact', async () => {

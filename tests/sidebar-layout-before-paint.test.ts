@@ -5,24 +5,37 @@ import test from 'node:test'
 import ts from 'typescript'
 import { SIDEBAR_GROUP_HEADER_HEIGHT } from '../src/renderer/src/components/SidebarAccordionGroup'
 
-function layoutHarness(path: string): {
+const SHARED_HOOK_PATH = 'src/renderer/src/lib/useSidebarExpandedBodyMaxHeight.ts'
+
+function layoutHarness(): {
   paint: (visible: boolean, height: number) => { first: number; settled: number }
 } {
-  const syntax = ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true)
+  const syntax = ts.createSourceFile(
+    SHARED_HOOK_PATH,
+    readFileSync(SHARED_HOOK_PATH, 'utf8'),
+    ts.ScriptTarget.Latest,
+    true
+  )
   const declaration = syntax.statements.find(
     (node): node is ts.FunctionDeclaration =>
-      ts.isFunctionDeclaration(node) && node.name?.text === 'useExpandedBodyMaxHeight'
+      ts.isFunctionDeclaration(node) && node.name?.text === 'useSidebarExpandedBodyMaxHeight'
   )
   assert.ok(declaration)
   const constants = syntax.statements.filter(
     (node) =>
       ts.isVariableStatement(node) &&
       node.declarationList.declarations.some((item) =>
-        ['LIST_VERTICAL_PADDING', 'EXPANDED_BODY_MIN_HEIGHT'].includes(item.name.getText(syntax))
+        [
+          'SIDEBAR_LIST_VERTICAL_PADDING',
+          'SIDEBAR_EXPANDED_BODY_MIN_HEIGHT',
+          'LIST_VERTICAL_PADDING',
+          'EXPANDED_BODY_MIN_HEIGHT'
+        ].includes(item.name.getText(syntax))
       )
   )
+  const fnText = declaration.getText(syntax).replace(/^export\s+/, '')
   const code = ts.transpileModule(
-    `${constants.map((node) => node.getText(syntax)).join('\n')}\n${declaration.getText(syntax)}\nuseExpandedBodyMaxHeight`,
+    `${constants.map((node) => node.getText(syntax)).join('\n')}\n${fnText}\nuseSidebarExpandedBodyMaxHeight`,
     { compilerOptions: { target: ts.ScriptTarget.ES2022 } }
   ).outputText
   let state: number | undefined
@@ -36,6 +49,9 @@ function layoutHarness(path: string): {
   const ref = {
     current: {
       get offsetHeight() {
+        return height
+      },
+      get clientHeight() {
         return height
       }
     }
@@ -59,9 +75,10 @@ function layoutHarness(path: string): {
       state ??= initial
       return [
         state,
-        (next: number) => {
-          dirty = !Object.is(state, next)
-          state = next
+        (next: number | ((prev: number) => number)) => {
+          const resolved = typeof next === 'function' ? next(state as number) : next
+          dirty = !Object.is(state, resolved)
+          state = resolved
         }
       ]
     },
@@ -119,7 +136,9 @@ for (const [label, path] of [
   ['wrapper', 'src/renderer/src/features/wrapper/components/WrapperSidebar.tsx']
 ] as const) {
   test(`${label} sidebar measures before its first paint and remeasures after hidden resize`, () => {
-    const harness = layoutHarness(path)
+    const sidebarSource = readFileSync(path, 'utf8')
+    assert.match(sidebarSource, /useSidebarExpandedBodyMaxHeight\(/)
+    const harness = layoutHarness()
     const initial = harness.paint(true, 640)
     assert.equal(initial.first, initial.settled, 'first paint must not use a temporary minimum')
     assert.ok(initial.first > 100)

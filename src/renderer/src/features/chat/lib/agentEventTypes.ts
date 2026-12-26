@@ -23,6 +23,7 @@ export interface AgentMessage {
     type?: string
     text?: string
     thinking?: string
+    duration?: number
     id?: string
     name?: string
     arguments?: unknown
@@ -54,6 +55,7 @@ export interface AgentEventSummary {
   assistantMessageEvent?: {
     type?: string
     delta?: string
+    content?: string
     contentIndex?: number
     toolCallId?: string
     toolName?: string
@@ -76,7 +78,6 @@ export interface AgentEventSummary {
   outputTruncated?: boolean
   outputArtifact?: { kind: 'tool_output'; path: string; bytes: number }
   details?: unknown
-  activeCount?: number
   partialResult?: unknown
   result?: unknown
   isError?: boolean

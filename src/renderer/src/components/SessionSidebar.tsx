@@ -296,7 +296,51 @@ function SessionSidebarImpl({
   // Elapsed time is only rendered inside hovered SessionRow tooltips
   // (SessionHoverStatusText), which owns its own live clock subscription
   // while open — avoiding 1Hz full-sidebar re-renders during active runs.
+  const sessionRowActionsCacheRef = useRef<{
+    deps: readonly [
+      typeof onSelectSession,
+      typeof onRenameSession,
+      typeof requestSessionDelete,
+      typeof onExportSession,
+      typeof togglePinSession
+    ]
+    entries: Map<
+      string,
+      {
+        session: SessionSummary
+        actions: {
+          onSelect: () => void
+          onRename: (name: string) => void | Promise<void>
+          onDelete: () => void
+          onExport: () => void
+          onTogglePin: () => void
+        }
+      }
+    >
+  } | null>(null)
+  /* eslint-disable react-hooks/refs -- Intentional render-time incremental cache to preserve per-session action callback identity. */
   const sessionRowActionsByPath = useMemo(() => {
+    const prev = sessionRowActionsCacheRef.current
+    const depsSame =
+      prev !== null &&
+      prev.deps[0] === onSelectSession &&
+      prev.deps[1] === onRenameSession &&
+      prev.deps[2] === requestSessionDelete &&
+      prev.deps[3] === onExportSession &&
+      prev.deps[4] === togglePinSession
+    const nextEntries = new Map<
+      string,
+      {
+        session: SessionSummary
+        actions: {
+          onSelect: () => void
+          onRename: (name: string) => void | Promise<void>
+          onDelete: () => void
+          onExport: () => void
+          onTogglePin: () => void
+        }
+      }
+    >()
     const map = new Map<
       string,
       {
@@ -308,15 +352,31 @@ function SessionSidebarImpl({
       }
     >()
     for (const session of orderedSessions) {
-      map.set(session.path, {
-        onSelect: () => {
-          void onSelectSession(session.path)
-        },
-        onRename: (name) => onRenameSession(session.path, name),
-        onDelete: () => requestSessionDelete(session),
-        onExport: () => onExportSession(session),
-        onTogglePin: () => togglePinSession(session)
-      })
+      const cached = depsSame ? prev.entries.get(session.path) : undefined
+      const actions =
+        cached && cached.session === session
+          ? cached.actions
+          : {
+              onSelect: () => {
+                void onSelectSession(session.path)
+              },
+              onRename: (name: string) => onRenameSession(session.path, name),
+              onDelete: () => requestSessionDelete(session),
+              onExport: () => onExportSession(session),
+              onTogglePin: () => togglePinSession(session)
+            }
+      nextEntries.set(session.path, { session, actions })
+      map.set(session.path, actions)
+    }
+    sessionRowActionsCacheRef.current = {
+      deps: [
+        onSelectSession,
+        onRenameSession,
+        requestSessionDelete,
+        onExportSession,
+        togglePinSession
+      ],
+      entries: nextEntries
     }
     return map
   }, [
@@ -327,6 +387,7 @@ function SessionSidebarImpl({
     requestSessionDelete,
     togglePinSession
   ])
+  /* eslint-enable react-hooks/refs */
 
   useEffect(() => () => trustedDialogs.dispose(), [trustedDialogs])
 
@@ -366,7 +427,39 @@ function SessionSidebarImpl({
     [onSelectSession, setProjectExpansionOverrides]
   )
 
+  const projectRowActionsCacheRef = useRef<{
+    deps: readonly [typeof onStartProjectChat, typeof toggleProjectExpanded, typeof trustedDialogs]
+    entries: Map<
+      string,
+      {
+        project: Project
+        actions: {
+          onToggleExpanded: () => void
+          onStartChat: () => void
+          onDeleteProject: () => void
+        }
+      }
+    >
+  } | null>(null)
+  /* eslint-disable react-hooks/refs -- Intentional render-time incremental cache to preserve per-project action callback identity. */
   const projectRowActionsById = useMemo(() => {
+    const prev = projectRowActionsCacheRef.current
+    const depsSame =
+      prev !== null &&
+      prev.deps[0] === onStartProjectChat &&
+      prev.deps[1] === toggleProjectExpanded &&
+      prev.deps[2] === trustedDialogs
+    const nextEntries = new Map<
+      string,
+      {
+        project: Project
+        actions: {
+          onToggleExpanded: () => void
+          onStartChat: () => void
+          onDeleteProject: () => void
+        }
+      }
+    >()
     const map = new Map<
       string,
       {
@@ -376,18 +469,29 @@ function SessionSidebarImpl({
       }
     >()
     for (const project of projects) {
-      map.set(project.id, {
-        onToggleExpanded: () => toggleProjectExpanded(project.id),
-        onStartChat: () => onStartProjectChat(project),
-        onDeleteProject: () => {
-          trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
-            setDeleteProjectTarget(project)
-          })
-        }
-      })
+      const cached = depsSame ? prev.entries.get(project.id) : undefined
+      const actions =
+        cached && cached.project === project
+          ? cached.actions
+          : {
+              onToggleExpanded: () => toggleProjectExpanded(project.id),
+              onStartChat: () => onStartProjectChat(project),
+              onDeleteProject: () => {
+                trustedDialogs.request(PROJECT_DELETE_OVERLAY_KEY, () => {
+                  setDeleteProjectTarget(project)
+                })
+              }
+            }
+      nextEntries.set(project.id, { project, actions })
+      map.set(project.id, actions)
+    }
+    projectRowActionsCacheRef.current = {
+      deps: [onStartProjectChat, toggleProjectExpanded, trustedDialogs],
+      entries: nextEntries
     }
     return map
   }, [onStartProjectChat, projects, toggleProjectExpanded, trustedDialogs])
+  /* eslint-enable react-hooks/refs */
 
   const isProjectsMode = mode === 'projects'
   const isConversationsMode = mode === 'conversations'
@@ -500,18 +604,19 @@ function SessionSidebarImpl({
                 <SortableContext items={projectIds} strategy={verticalListSortingStrategy}>
                   {projects.map((project) => {
                     const projectActions = projectRowActionsById.get(project.id)!
+                    const isExpanded = expandedProjectIds.has(project.id)
                     return (
                       <SortableProjectRow
                         key={project.id}
                         project={project}
                         deleteArmed={projectDragOutDelete.dragDeleteId === project.id}
                         sidebarBoundsRef={listRef}
-                        expanded={expandedProjectIds.has(project.id)}
+                        expanded={isExpanded}
                         isContextTarget={deleteProjectTarget?.id === project.id}
-                        deleteTargetSessionPath={deleteTarget?.path ?? null}
+                        deleteTargetSessionPath={isExpanded ? (deleteTarget?.path ?? null) : null}
                         refreshKey={projectSessionRefreshKey}
                         onToggleExpanded={projectActions.onToggleExpanded}
-                        activeSessionPath={activeSessionPath}
+                        activeSessionPath={isExpanded ? activeSessionPath : null}
                         onStartChat={projectActions.onStartChat}
                         onSelectSession={selectProjectSession}
                         onRenameSession={onRenameSession}
@@ -539,17 +644,18 @@ function SessionSidebarImpl({
             ) : (
               projects.map((project) => {
                 const projectActions = projectRowActionsById.get(project.id)!
+                const isExpanded = expandedProjectIds.has(project.id)
                 return (
                   <ProjectRow
                     key={project.id}
                     project={project}
                     sidebarBoundsRef={listRef}
-                    expanded={expandedProjectIds.has(project.id)}
+                    expanded={isExpanded}
                     isContextTarget={deleteProjectTarget?.id === project.id}
-                    deleteTargetSessionPath={deleteTarget?.path ?? null}
+                    deleteTargetSessionPath={isExpanded ? (deleteTarget?.path ?? null) : null}
                     refreshKey={projectSessionRefreshKey}
                     onToggleExpanded={projectActions.onToggleExpanded}
-                    activeSessionPath={activeSessionPath}
+                    activeSessionPath={isExpanded ? activeSessionPath : null}
                     onStartChat={projectActions.onStartChat}
                     onSelectSession={selectProjectSession}
                     onRenameSession={onRenameSession}

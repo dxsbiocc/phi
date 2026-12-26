@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 
 import type { PhiAppSettings, PhiAppSettingsPatch } from '../../shared/appSettingsTypes'
@@ -58,13 +59,51 @@ export function getAppSettingsPath(agentDir = getPhiAgentDir()): string {
   return join(agentDir, 'settings.json')
 }
 
+const rawSettingsCache = new Map<
+  string,
+  {
+    ino: number
+    mtimeMs: number
+    ctimeMs: number
+    size: number
+    raw: Record<string, unknown>
+  }
+>()
+
 function readRawSettings(agentDir: string, options: { strict: boolean }): Record<string, unknown> {
   const path = getAppSettingsPath(agentDir)
-  if (!existsSync(path)) return {}
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(path)
+  } catch {
+    rawSettingsCache.delete(path)
+    return {}
+  }
+  if (!options.strict) {
+    const cached = rawSettingsCache.get(path)
+    if (
+      cached &&
+      cached.ino === st.ino &&
+      cached.mtimeMs === st.mtimeMs &&
+      cached.ctimeMs === st.ctimeMs &&
+      cached.size === st.size
+    ) {
+      return { ...cached.raw }
+    }
+  }
   try {
     const parsed: unknown = JSON.parse(readFileSync(path, 'utf8'))
-    return isRecord(parsed) ? parsed : {}
+    const raw = isRecord(parsed) ? parsed : {}
+    rawSettingsCache.set(path, {
+      ino: st.ino,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      size: st.size,
+      raw
+    })
+    return { ...raw }
   } catch (error) {
+    rawSettingsCache.delete(path)
     if (options.strict)
       throw new Error(`settings.json 不是合法 JSON，无法保存设置: ${errorMessage(error)}`)
     return {}
@@ -74,7 +113,10 @@ function readRawSettings(agentDir: string, options: { strict: boolean }): Record
 function writeRawSettings(raw: Record<string, unknown>, agentDir: string): void {
   const path = getAppSettingsPath(agentDir)
   mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify(raw, null, 2)}\n`, 'utf8')
+  const tmpPath = `${path}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmpPath, `${JSON.stringify(raw, null, 2)}\n`, 'utf8')
+  renameSync(tmpPath, path)
+  rawSettingsCache.delete(path)
 }
 
 /** Called once after Electron is ready, before the splash or settings are read. */

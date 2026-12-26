@@ -1,4 +1,8 @@
-import { handleEnvironmentBuildRequest, inferPluginOwner } from './env-build-tool'
+import {
+  handleEnvironmentBuildRequest,
+  inferPluginOwner,
+  normalizePluginEnvironmentRef
+} from './env-build-tool'
 import { handleEnvironmentDiagnoseRequest } from './env-diagnose-tool'
 import { requestProjectEnvironment } from './env-request'
 import { handleEnvironmentStorageConfigureRequest } from './env-storage-tool'
@@ -64,6 +68,31 @@ export function dispatchEnvironmentStorageConfigure(
   })
 }
 
+function normalizeRemoteBuildParams(params: unknown, agentDir: string): unknown {
+  if (!params || typeof params !== 'object' || Array.isArray(params)) return params
+  const record = params as Record<string, unknown>
+  const rawRef = typeof record.ref === 'string' ? record.ref.trim() : ''
+  if (!rawRef) return params
+  const explicitPluginId =
+    typeof record.pluginId === 'string' && record.pluginId.trim()
+      ? record.pluginId.trim()
+      : undefined
+  let normalized: { ref: string; pluginId?: string }
+  try {
+    normalized = normalizePluginEnvironmentRef(rawRef, explicitPluginId)
+  } catch {
+    // Pass original params so buildRemote surfaces the validation error in EnvBuildRpcResult shape.
+    return params
+  }
+  const resolvedPluginId = normalized.pluginId ?? inferPluginOwner(normalized.ref, agentDir)
+  if (normalized.ref === rawRef && resolvedPluginId === explicitPluginId) return params
+  return {
+    ...record,
+    ref: normalized.ref,
+    ...(resolvedPluginId ? { pluginId: resolvedPluginId } : {})
+  }
+}
+
 export async function dispatchEnvironmentBuild(
   params: unknown,
   deps: {
@@ -77,20 +106,7 @@ export async function dispatchEnvironmentBuild(
 ): Promise<unknown> {
   if (deps.ownsRemote(params)) {
     try {
-      const record =
-        params && typeof params === 'object' && !Array.isArray(params)
-          ? (params as Record<string, unknown>)
-          : undefined
-      const ref = typeof record?.ref === 'string' ? record.ref.trim() : ''
-      const explicitPluginId =
-        typeof record?.pluginId === 'string' && record.pluginId.trim()
-          ? record.pluginId.trim()
-          : undefined
-      const inferredPluginId =
-        !explicitPluginId && ref ? inferPluginOwner(ref, deps.agentDir) : undefined
-      const buildParams =
-        record && inferredPluginId ? { ...record, pluginId: inferredPluginId } : params
-      return await deps.buildRemote(buildParams)
+      return await deps.buildRemote(normalizeRemoteBuildParams(params, deps.agentDir))
     } finally {
       clearRemoteDiagnoseCache()
     }

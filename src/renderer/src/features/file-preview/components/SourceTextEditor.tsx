@@ -163,7 +163,16 @@ export function SourceTextEditor(props: SourceTextEditorProps): React.JSX.Elemen
             backgroundColor: 'transparent',
             color: theme.palette.text.disabled,
             border: 'none',
-            borderRight: `1px solid ${alpha(theme.palette.divider, 0.7)}`
+            borderRight: `1px solid ${alpha(theme.palette.divider, 0.7)}`,
+            transition: 'background-color 140ms ease'
+          },
+          '&[data-phi-scrolled-x="true"] .cm-gutters': {
+            backgroundColor: alpha(
+              theme.palette.background.paper,
+              theme.palette.mode === 'dark' ? 0.88 : 0.94
+            ),
+            backdropFilter: 'blur(16px)',
+            WebkitBackdropFilter: 'blur(16px)'
           },
           '.cm-lineNumbers .cm-gutterElement': { padding: '0 8px 0 12px', minWidth: '36px' },
           '.cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground':
@@ -263,6 +272,15 @@ export function SourceTextEditor(props: SourceTextEditorProps): React.JSX.Elemen
       })
     })
     viewRef.current = view
+    let scrolledX = false
+    const syncHorizontalScroll = (): void => {
+      const next = view.scrollDOM.scrollLeft > 0
+      if (next === scrolledX) return
+      scrolledX = next
+      if (next) view.dom.dataset.phiScrolledX = 'true'
+      else delete view.dom.dataset.phiScrolledX
+    }
+    view.scrollDOM.addEventListener('scroll', syncHorizontalScroll, { passive: true })
     syncRef.current = () => {
       if (view.compositionStarted) return
       const current = propsRef.current
@@ -285,6 +303,7 @@ export function SourceTextEditor(props: SourceTextEditorProps): React.JSX.Elemen
     }
     syncRef.current()
     return () => {
+      view.scrollDOM.removeEventListener('scroll', syncHorizontalScroll)
       cancelAnimationFrame(compositionFrame)
       syncRef.current = () => {}
       viewRef.current = null

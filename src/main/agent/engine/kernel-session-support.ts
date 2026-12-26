@@ -376,6 +376,8 @@ export interface KernelSessionFactoryOptions {
     readonly projectIds: readonly string[]
     readonly error?: Error
   }) => void
+  /** Called when a host establishes or re-establishes an active kernel controller connection. */
+  readonly onHostConnected?: (info: { readonly hostKey: string }) => void
   /** A kernel plan finished; the desktop persists its card and wakes the conversation. */
   readonly onPlanRunFinished?: (phiSessionId: string, event: PlanRunFinishedEvent) => void
   readonly onResearchPlanUpdate?: (

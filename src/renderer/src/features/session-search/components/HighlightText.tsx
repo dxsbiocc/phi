@@ -1,5 +1,5 @@
 import { Box } from '@mui/material'
-import { Fragment } from 'react'
+import { Fragment, memo } from 'react'
 import type { HighlightRange } from '../../../../../shared/searchTypes'
 
 interface HighlightTextProps {
@@ -7,7 +7,10 @@ interface HighlightTextProps {
   highlights?: readonly HighlightRange[]
 }
 
-export function HighlightText({ text, highlights }: HighlightTextProps): React.JSX.Element {
+export const HighlightText = memo(function HighlightText({
+  text,
+  highlights
+}: HighlightTextProps): React.JSX.Element {
   if (!text || !highlights || highlights.length === 0) {
     return <>{text}</>
   }
@@ -54,4 +57,4 @@ export function HighlightText({ text, highlights }: HighlightTextProps): React.J
       )}
     </>
   )
-}
+})

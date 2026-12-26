@@ -444,10 +444,21 @@ test(
 
       await engine.sessions.abort({ sessionId: logicalSessionId })
 
-      const containersAfter = JSON.parse(readFileSync(fakeDocker.statePath, 'utf8')) as Array<{
+      const dockerCleanupDeadline = Date.now() + 5_000
+      let containersAfter = JSON.parse(readFileSync(fakeDocker.statePath, 'utf8')) as Array<{
         stopped: boolean
         removed: boolean
       }>
+      while (
+        (!containersAfter[0]?.stopped || !containersAfter[0]?.removed) &&
+        Date.now() < dockerCleanupDeadline
+      ) {
+        await new Promise((r) => setTimeout(r, 25))
+        containersAfter = JSON.parse(readFileSync(fakeDocker.statePath, 'utf8')) as Array<{
+          stopped: boolean
+          removed: boolean
+        }>
+      }
       assert.equal(containersAfter[0]!.stopped, true, 'session abort must stop docker container')
       assert.equal(containersAfter[0]!.removed, true, 'session abort must remove docker container')
 
@@ -481,10 +492,18 @@ test(
       })
       orphanPid = await waitForPid(orphanPidFile)
       assert.ok(orphanPid && isProcessAlive(orphanPid), 'foreground detached process must be alive')
-      await store.refresh()
-      const orphanJob = store
+      // Poll past PROCESS_SNAPSHOT_COALESCE_MS (500ms) since step 6's agent_end refresh cached the OS snapshot.
+      const orphanAppearDeadline = Date.now() + 3000
+      let orphanJob = store
         .getSnapshot()
         .data.shellJobs.find((item) => item.jobId === `proc:${orphanPid}`)
+      while (!orphanJob && Date.now() < orphanAppearDeadline) {
+        await store.refresh()
+        orphanJob = store
+          .getSnapshot()
+          .data.shellJobs.find((item) => item.jobId === `proc:${orphanPid}`)
+        if (!orphanJob) await new Promise((r) => setTimeout(r, 100))
+      }
       assert.ok(
         orphanJob && orphanJob.state === 'running',
         'orphaned non-async detached process must surface in UI shellJobs'

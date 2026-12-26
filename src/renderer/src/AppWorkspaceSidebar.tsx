@@ -373,6 +373,8 @@ type AppWorkspaceSidebarProps = {
   onRefreshWrappers: () => void | Promise<void>
   busyWrapperPackageId?: string | null
   onSetWrapperPackageEnabled: (packageId: string, enabled: boolean) => Promise<boolean>
+  wrapperUpdatesOnly?: boolean
+  onWrapperUpdatesOnlyChange?: (value: boolean) => void
   /** App-level snackbar presenter for sidebar operations such as wrapper removal. */
   onNotify?: (message: string, severity?: SnackbarSeverity) => void
 
@@ -480,6 +482,8 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
   onRefreshWrappers,
   busyWrapperPackageId,
   onSetWrapperPackageEnabled,
+  wrapperUpdatesOnly,
+  onWrapperUpdatesOnlyChange,
   onNotify,
   sessions,
   activeSessionPath,
@@ -765,6 +769,8 @@ const AppWorkspaceSidebar = memo(function AppWorkspaceSidebar({
         onRefresh={onRefreshWrappers}
         busyPackageId={busyWrapperPackageId}
         onSetPackageEnabled={onSetWrapperPackageEnabled}
+        showUpdatesOnly={wrapperUpdatesOnly}
+        onShowUpdatesOnlyChange={onWrapperUpdatesOnlyChange}
         onNotify={onNotify}
         requestTrustedOverlay={requestTrustedOverlay}
         cancelTrustedOverlay={cancelTrustedOverlay}

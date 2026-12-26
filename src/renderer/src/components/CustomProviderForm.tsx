@@ -25,12 +25,12 @@ import {
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { PhiIcons } from '../icons'
 import { useUiLanguage } from '../lib/i18n'
+import { CustomProviderSamplingFields } from './CustomProviderSamplingFields'
 import {
-  CustomProviderSamplingFields,
   createSamplingDraft,
   samplingDraftToParams,
   type SamplingDraft
-} from './CustomProviderSamplingFields'
+} from '../lib/customProviderSamplingDraft'
 
 export const CUSTOM_PROVIDER_FORM_ID = 'custom-provider-form'
 

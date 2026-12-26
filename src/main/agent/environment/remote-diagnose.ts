@@ -21,7 +21,7 @@ export const REMOTE_DIAGNOSE_END_SENTINEL = '__PHI_REMOTE_DIAGNOSE_END__'
 export const DEFAULT_REMOTE_PROBE_TIMEOUT_MS = 8_000
 export const REMOTE_DIAGNOSE_CACHE_TTL_MS = 30_000
 export const REMOTE_DIAGNOSE_CACHE_MAX_ENTRIES = 32
-const REMOTE_PROBE_MAX_OUTPUT_BYTES = 64 * 1024
+const REMOTE_PROBE_MAX_OUTPUT_BYTES = 512 * 1024
 
 export type RemoteHostRuntimeToolId =
   'nextflow' | 'docker' | 'singularity' | 'apptainer' | 'micromamba' | 'conda' | 'mamba'
@@ -50,6 +50,9 @@ export interface RemoteHostManagedEnvironmentEntry {
   dirName: string
   name: string
   ref?: string
+  baseRef?: string
+  addedPackages?: string[]
+  packages?: string[]
   path: string
   interpreters: string[]
 }
@@ -132,6 +135,8 @@ function cloneProbe(
     tools: probe.tools.map((tool) => ({ ...tool })),
     managedEnvironments: probe.managedEnvironments.map((env) => ({
       ...env,
+      ...(env.addedPackages ? { addedPackages: [...env.addedPackages] } : {}),
+      ...(env.packages ? { packages: [...env.packages] } : {}),
       interpreters: [...env.interpreters]
     })),
     ...(probe.cluster
@@ -315,6 +320,15 @@ export function buildRemoteHostProbeScript(input: {
     '  phi_mm=$(command -v micromamba 2>/dev/null || true)',
     'fi',
     'phi_check_tool micromamba "$phi_mm" --version',
+    'phi_fs_target="${phi_ws:-$HOME}"',
+    'phi_fs=$(stat -f -c %T "$phi_fs_target" 2>/dev/null || stat -f %T "$phi_fs_target" 2>/dev/null || true)',
+    'case "$phi_fs" in',
+    '  nfs*|NFS*|cifs*|smb*|afs*|lustre*|gpfs*|panfs*|ceph*|fuse.sshfs*) phi_emit storage.shared 1 ;;',
+    '  ext*|xfs*|btrfs*|tmpfs*|overlay*|apfs*|ufs*) phi_emit storage.shared 0 ;;',
+    'esac',
+    CLUSTER_FAST_PROBE_SNIPPET,
+    CLUSTER_SLOW_PROBE_SNIPPET,
+    'phi_probe_cluster',
     'if [ -n "$phi_rt" ] && [ -d "$phi_rt/envs" ]; then',
     '  phi_env_count=0',
     '  for phi_ed in "$phi_rt"/envs/*; do',
@@ -330,26 +344,15 @@ export function buildRemoteHostProbeScript(input: {
     '    if [ -x "$phi_ed/bin/R" ] || [ -x "$phi_ed/bin/Rscript" ]; then phi_bins="${phi_bins}R,"; fi',
     '    if [ -x "$phi_ed/bin/nextflow" ]; then phi_bins="${phi_bins}nextflow,"; fi',
     '    if [ "$phi_has_marker" -eq 0 ] && [ ! -d "$phi_ed/bin" ] && [ ! -d "$phi_ed/venv/bin" ] && [ -z "$phi_bins" ]; then continue; fi',
-    '    phi_mname=""',
-    '    phi_mref=""',
+    '    phi_mjson=""',
     '    if [ "$phi_has_marker" -eq 1 ]; then',
-    `      phi_mname=$(sed -n 's/.*"name"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$phi_ed/.phi-remote-env.json" 2>/dev/null | head -n 1 || true)`,
-    `      phi_mref=$(sed -n 's/.*"ref"[[:space:]]*:[[:space:]]*"\\([^"]*\\)".*/\\1/p' "$phi_ed/.phi-remote-env.json" 2>/dev/null | head -n 1 || true)`,
+    `      phi_mjson=$(head -c 65536 "$phi_ed/.phi-remote-env.json" 2>/dev/null | tr '\\r\\n\\t' '   ' || true)`,
     '    fi',
-    `    printf 'ENV=%s\\t%s\\t%s\\t%s\\t%s\\n' "$phi_ename" "$phi_mname" "$phi_mref" "$phi_ed" "\${phi_bins%,}"`,
+    `    printf 'ENV=%s\\t\\t\\t%s\\t%s\\t\\t\\t\\t%s\\n' "$phi_ename" "$phi_ed" "\${phi_bins%,}" "$phi_mjson"`,
     '    phi_env_count=$((phi_env_count + 1))',
     '    [ "$phi_env_count" -ge 64 ] && break',
     '  done',
     'fi',
-    'phi_fs_target="${phi_ws:-$HOME}"',
-    'phi_fs=$(stat -f -c %T "$phi_fs_target" 2>/dev/null || stat -f %T "$phi_fs_target" 2>/dev/null || true)',
-    'case "$phi_fs" in',
-    '  nfs*|NFS*|cifs*|smb*|afs*|lustre*|gpfs*|panfs*|ceph*|fuse.sshfs*) phi_emit storage.shared 1 ;;',
-    '  ext*|xfs*|btrfs*|tmpfs*|overlay*|apfs*|ufs*) phi_emit storage.shared 0 ;;',
-    'esac',
-    CLUSTER_FAST_PROBE_SNIPPET,
-    CLUSTER_SLOW_PROBE_SNIPPET,
-    'phi_probe_cluster',
     `printf '%s\\n' ${shellQuote(REMOTE_DIAGNOSE_END_SENTINEL)}`
   ].join('\n')
 }
@@ -425,16 +428,102 @@ function parseToolRow(value: string): RemoteHostRuntimeToolStatus | undefined {
   }
 }
 
+function parseCsvField(raw: string): string[] {
+  return raw
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  return value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+}
+
+function namedObjectList(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const names: string[] = []
+  for (const item of value) {
+    if (item && typeof item === 'object' && !Array.isArray(item)) {
+      const name = (item as Record<string, unknown>).name
+      if (typeof name === 'string' && name.trim().length > 0) names.push(name.trim())
+    }
+  }
+  return names
+}
+
+function parseEnvMarkerJson(raw: string):
+  | {
+      name?: string
+      ref?: string
+      baseRef?: string
+      addedPackages: string[]
+      packages: string[]
+    }
+  | undefined {
+  const trimmed = raw.trim()
+  if (!trimmed.startsWith('{')) return undefined
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    return undefined
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+  const obj = parsed as Record<string, unknown>
+  const str = (key: string): string | undefined => {
+    const val = obj[key]
+    return typeof val === 'string' && val.trim().length > 0 ? val.trim() : undefined
+  }
+  const rSpec =
+    obj.rSpec && typeof obj.rSpec === 'object' && !Array.isArray(obj.rSpec)
+      ? (obj.rSpec as Record<string, unknown>)
+      : undefined
+  const mergedPackages = [
+    ...new Set([
+      ...stringList(obj.packages),
+      ...stringList(rSpec?.packages),
+      ...namedObjectList(rSpec?.archived),
+      ...namedObjectList(rSpec?.github),
+      ...namedObjectList(obj.sourcePackages)
+    ])
+  ]
+  return {
+    name: str('name'),
+    ref: str('ref'),
+    baseRef: str('baseRef'),
+    addedPackages: stringList(obj.added),
+    packages: mergedPackages
+  }
+}
+
 function parseEnvRow(value: string): RemoteHostManagedEnvironmentEntry | undefined {
-  const [rawDir = '', rawName = '', rawRef = '', rawPath = '', rawBins = ''] = value.split('\t')
+  const [
+    rawDir = '',
+    rawName = '',
+    rawRef = '',
+    rawPath = '',
+    rawBins = '',
+    rawBase = '',
+    rawAdded = '',
+    rawPkgs = '',
+    rawMarkerJson = ''
+  ] = value.split('\t')
   const dirName = rawDir.trim()
   const path = rawPath.trim()
   if (!dirName || !path) return undefined
-  const markerRef = rawRef.trim()
+  const fromJson = rawMarkerJson ? parseEnvMarkerJson(rawMarkerJson) : undefined
+  const markerRef = fromJson?.ref ?? rawRef.trim()
+  const baseRef = fromJson?.baseRef ?? rawBase.trim()
+  const addedPackages = fromJson ? fromJson.addedPackages : parseCsvField(rawAdded)
+  const packages = fromJson ? fromJson.packages : parseCsvField(rawPkgs)
   return {
     dirName,
-    name: rawName.trim() || dirName,
+    name: fromJson?.name ?? (rawName.trim() || dirName),
     ...(markerRef ? { ref: markerRef } : {}),
+    ...(baseRef ? { baseRef } : {}),
+    ...(addedPackages.length > 0 ? { addedPackages } : {}),
+    ...(packages.length > 0 ? { packages } : {}),
     path,
     interpreters: rawBins
       .split(',')

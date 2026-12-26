@@ -6,6 +6,7 @@ import type { EnvSetupRuntimeKind } from '../../../shared/envSetupTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import type { CommandResult } from '../workspace-host/types'
 import type { RemoteEnvironmentBackend, ResolvedRemoteBaseEnvironment } from './base-environment'
+import { classifyRemoteBuildFailure, formatRemoteBuildFailure } from './build-failure-diagnostics'
 import type { ValidRemoteEnvironmentRequest } from './environment-request-validation'
 import {
   parseRemoteRSpecPlan,
@@ -24,16 +25,48 @@ export interface EnvironmentRecord extends RemoteEnvironmentHandle {
   pythonVersion?: string
 }
 
-export function inferRemoteRuntimeKind(record: EnvironmentRecord): EnvSetupRuntimeKind {
+const REMOTE_R_PACKAGE_PATTERN = /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i
+const REMOTE_PYTHON_PACKAGE_PATTERN = /^(?:[^:\s]+::)?python(?:$|[=<>!~\s])/i
+
+export function inferRemoteRuntimeKind(
+  record: Pick<EnvironmentRecord, 'backend' | 'packages' | 'rSpec' | 'sourcePackages'>
+): EnvSetupRuntimeKind {
   if (record.backend === 'uv') return 'python'
   if (
     record.rSpec ||
     record.sourcePackages?.some((pkg) => pkg.language === 'r') ||
-    record.packages.some((pkg) => /^(?:r-base\b|r-|bioconductor-)/i.test(pkg))
+    record.packages.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg.trim()))
   ) {
     return 'r'
   }
   return 'python'
+}
+
+/**
+ * Computes the actionable Python interpreter path for a remote managed environment,
+ * returning `undefined` for R-only environments so `env_build` never reports a
+ * non-existent `<prefix>/bin/python` path.
+ */
+export function resolveRemoteEnvPythonPath(input: {
+  ref: string
+  prefix?: string
+  backend: 'uv' | 'conda'
+  runtimeKind?: EnvSetupRuntimeKind
+  packages?: readonly string[]
+}): string | undefined {
+  if (!input.prefix) return undefined
+  if (input.backend === 'uv') {
+    return posix.join(input.prefix, 'venv', 'bin', 'python')
+  }
+  const pkgs = input.packages ?? []
+  const hasPython = pkgs.some((pkg) => REMOTE_PYTHON_PACKAGE_PATTERN.test(pkg.trim()))
+  const isROnly =
+    !hasPython &&
+    (input.runtimeKind === 'r' ||
+      /^phi:r@\d+$/i.test(input.ref) ||
+      pkgs.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg.trim())))
+  if (isROnly) return undefined
+  return posix.join(input.prefix, 'bin', 'python')
 }
 
 export function handleFromRecord(
@@ -42,6 +75,7 @@ export function handleFromRecord(
 ): RemoteEnvironmentHandle {
   return {
     ...(env.backend === 'uv' ? { backend: 'uv' as const } : {}),
+    runtimeKind: inferRemoteRuntimeKind(env),
     ref: env.ref,
     envId: env.envId,
     name: env.name,
@@ -52,6 +86,7 @@ export function handleFromRecord(
 }
 
 export function bindSessionPayload(handle: RemoteEnvironmentHandle): Record<string, unknown> {
+  const runtimeKind = handle.runtimeKind ?? inferRemoteRuntimeKind(handle)
   return {
     ref: handle.ref,
     envId: handle.envId,
@@ -59,7 +94,7 @@ export function bindSessionPayload(handle: RemoteEnvironmentHandle): Record<stri
     prefix: handle.prefix,
     packages: [...handle.packages],
     channels: [...handle.channels],
-    variables: remoteEnvironmentVariables(handle.prefix, handle.backend)
+    variables: remoteEnvironmentVariables(handle.prefix, handle.backend, runtimeKind)
   }
 }
 
@@ -285,7 +320,7 @@ export function throwForTermination(result: CommandResult): void {
 
 export function isCondaConnectivityFailure(result: CommandResult): boolean {
   const detail = `${result.stderr}\n${result.stdout}`
-  return /resolve host|network is unreachable|connection|repodata|timed? out|ssl/iu.test(detail)
+  return classifyRemoteBuildFailure(detail, 'conda').category === 'transient_network'
 }
 
 export function isStaleNonCondaPrefixFailure(result: CommandResult): boolean {
@@ -300,9 +335,12 @@ export function throwCondaConnectivityFailure(): never {
 }
 
 export function throwCreateFailure(result: CommandResult): never {
-  const detail = `${result.stderr}\n${result.stdout}`.trim()
   throw new Error(
-    `micromamba environment creation failed on the server: ${detail || `exit code ${result.code}`}`
+    formatRemoteBuildFailure({
+      backend: 'conda',
+      detail: `${result.stderr}\n${result.stdout}`,
+      exitCode: result.code
+    })
   )
 }
 
@@ -328,7 +366,8 @@ export function parsedRecord(value: string): EnvironmentRecord | undefined {
 
 export function remoteEnvironmentVariables(
   prefix: string,
-  backend?: RemoteEnvironmentBackend
+  backend?: RemoteEnvironmentBackend,
+  runtimeKind?: EnvSetupRuntimeKind
 ): Record<string, string> {
   if (backend === 'uv') {
     const venvDir = posix.join(prefix, 'venv')
@@ -336,13 +375,18 @@ export function remoteEnvironmentVariables(
       PATH: `${posix.join(venvDir, 'bin')}:/usr/bin:/bin`,
       VIRTUAL_ENV: venvDir,
       PHI_ENV_PREFIX: prefix,
+      PHI_ENV_RUNTIME: 'python',
       PYTHONUTF8: '1',
       PYTHONIOENCODING: 'utf-8',
       PYTHONNOUSERSITE: '1',
       PYTHONDONTWRITEBYTECODE: '1'
     }
   }
-  return { PATH: `${posix.join(prefix, 'bin')}:/usr/bin:/bin`, CONDA_PREFIX: prefix }
+  return {
+    PATH: `${posix.join(prefix, 'bin')}:/usr/bin:/bin`,
+    CONDA_PREFIX: prefix,
+    ...(runtimeKind ? { PHI_ENV_RUNTIME: runtimeKind } : {})
+  }
 }
 
 export function notReady(ref: string): { ref: string; envId: string; message: string } {

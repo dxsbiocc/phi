@@ -89,13 +89,7 @@ export function useNotebookSourceServices({
       if (!currentFile || !currentDocument || !format) return
       setFormattingError(null)
       try {
-        const result = await format(
-          currentFile,
-          currentDocument,
-          cellId,
-          source,
-          language
-        )
+        const result = await format(currentFile, currentDocument, cellId, source, language)
         if (result.message && result.formatter === 'none') {
           setFormattingError(result.message)
         }

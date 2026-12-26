@@ -841,25 +841,6 @@ test('a late recovered message does not clear a later different assistant failur
   )
 })
 
-test('project parallel warning becomes an informational chat item', () => {
-  const state = reduceAgentEventState(
-    createAgentEventReducerState(),
-    agentEvent({
-      type: 'project_parallel_warning',
-      activeCount: 2
-    })
-  )
-
-  assert.deepEqual(state.messages, [
-    {
-      id: 'warning-0-0',
-      role: 'warning',
-      content:
-        '这个项目里还有 2 个会话正在运行或等待权限。当前会话会继续启动，切换会话不会打断后台进程。'
-    }
-  ])
-})
-
 test('model selection migration becomes a visible timeline item', () => {
   const state = reduceAgentEventState(
     createAgentEventReducerState(),
@@ -1419,9 +1400,21 @@ test('a finished background wrapper run shows up live as a visible timeline noti
 
   assert.equal(state.messages.length, 1)
   assert.equal(state.messages[0].role, 'warning')
-  assert.deepEqual((state.messages[0] as { backgroundJobNotice?: unknown }).backgroundJobNotice, {
-    state: 'completed'
-  })
+  const notice = (
+    state.messages[0] as {
+      backgroundJobNotice?: {
+        state: string
+        wrapperId?: string
+        exitCode?: number
+        summaryLine?: string
+        formatSummaryLine?: (attemptCount?: number) => string
+      }
+    }
+  ).backgroundJobNotice
+  assert.equal(notice?.state, 'completed')
+  assert.equal(notice?.wrapperId, 'nf-core/modules/fastqc')
+  assert.equal(notice?.exitCode, 0)
+  assert.equal(typeof notice?.formatSummaryLine, 'function')
   assert.match((state.messages[0] as { content: string }).content, /^Wrapper 运行已完成/)
   assert.match((state.messages[0] as { content: string }).content, /wrun_abc/)
 })

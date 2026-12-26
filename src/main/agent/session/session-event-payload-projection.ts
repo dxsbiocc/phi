@@ -474,21 +474,34 @@ function scrubStreamingToolcallDeltaFields(
 
 function sanitizeStreamingAssistantMessageEvent(ame: unknown): unknown {
   if (!isRecord(ame)) return ame
+  const needsDeltaScrub = isRedactedLiveToolName(ame.toolName)
+  const needsToolCallScrub = isRecord(ame.toolCall) && isRedactedLiveToolName(ame.toolCall.name)
+  const safePartial = browserSafeAssistantMessage(ame.partial)
+  const safeMessage = browserSafeAssistantMessage(ame.message)
+  if (
+    !needsDeltaScrub &&
+    !needsToolCallScrub &&
+    safePartial === ame.partial &&
+    safeMessage === ame.message
+  ) {
+    return ame
+  }
   const next: Record<string, unknown> = { ...ame }
-  let changed = scrubStreamingToolcallDeltaFields(ame, next)
-  if (isRecord(ame.toolCall) && isRedactedLiveToolName(ame.toolCall.name)) {
+  let changed = needsDeltaScrub ? scrubStreamingToolcallDeltaFields(ame, next) : false
+  if (needsToolCallScrub && isRecord(ame.toolCall)) {
     const safeArgs = toolArgsForPersistence(ame.toolCall.name, ame.toolCall.arguments)
     if (safeArgs !== ame.toolCall.arguments) {
       next.toolCall = { ...ame.toolCall, arguments: safeArgs }
       changed = true
     }
   }
-  for (const field of ['partial', 'message'] as const) {
-    const safeMsg = browserSafeAssistantMessage(ame[field])
-    if (safeMsg !== ame[field]) {
-      next[field] = safeMsg
-      changed = true
-    }
+  if (safePartial !== ame.partial) {
+    next.partial = safePartial
+    changed = true
+  }
+  if (safeMessage !== ame.message) {
+    next.message = safeMessage
+    changed = true
   }
   return changed ? next : ame
 }

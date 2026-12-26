@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { SSH_CONFIG_HOST_ID_PREFIX, sshConfigHostId } from '../../shared/remoteHostProfile'
 
@@ -41,12 +41,50 @@ function filePath(agentDir: string): string {
   return join(agentDir, HOSTS_FILE)
 }
 
+const remoteHostProfilesCache = new Map<
+  string,
+  {
+    ino: number
+    mtimeMs: number
+    ctimeMs: number
+    size: number
+    profiles: readonly RemoteHostProfile[]
+  }
+>()
+
+function writeHostProfilesAtomic(targetPath: string, profiles: readonly RemoteHostProfile[]): void {
+  const tmpPath = `${targetPath}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmpPath, `${JSON.stringify(profiles, null, 2)}\n`, 'utf-8')
+  renameSync(tmpPath, targetPath)
+  remoteHostProfilesCache.delete(targetPath)
+}
+
 export function listRemoteHostProfiles(agentDir = getPhiAgentDir()): RemoteHostProfile[] {
-  if (!existsSync(filePath(agentDir))) return []
+  const targetPath = filePath(agentDir)
+  let st: ReturnType<typeof statSync>
   try {
-    const raw: unknown = JSON.parse(readFileSync(filePath(agentDir), 'utf-8'))
-    if (!Array.isArray(raw)) return []
-    return raw.flatMap((item): RemoteHostProfile[] => {
+    st = statSync(targetPath)
+  } catch {
+    remoteHostProfilesCache.delete(targetPath)
+    return []
+  }
+  const cached = remoteHostProfilesCache.get(targetPath)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs &&
+    cached.size === st.size
+  ) {
+    return cached.profiles.map((profile) => ({ ...profile }))
+  }
+  try {
+    const raw: unknown = JSON.parse(readFileSync(targetPath, 'utf-8'))
+    if (!Array.isArray(raw)) {
+      remoteHostProfilesCache.delete(targetPath)
+      return []
+    }
+    const profiles = raw.flatMap((item): RemoteHostProfile[] => {
       if (typeof item !== 'object' || item === null) return []
       const entry = item as Record<string, unknown>
       if (
@@ -70,7 +108,16 @@ export function listRemoteHostProfiles(agentDir = getPhiAgentDir()): RemoteHostP
         return []
       }
     })
+    remoteHostProfilesCache.set(targetPath, {
+      ino: st.ino,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      size: st.size,
+      profiles
+    })
+    return profiles.map((profile) => ({ ...profile }))
   } catch {
+    remoteHostProfilesCache.delete(targetPath)
     return []
   }
 }
@@ -162,7 +209,7 @@ export function saveRemoteHostProfile(
   const next = hosts.filter((host) => host.id !== profile.id)
   next.push(profile)
   mkdirSync(agentDir, { recursive: true })
-  writeFileSync(filePath(agentDir), `${JSON.stringify(next, null, 2)}\n`, 'utf-8')
+  writeHostProfilesAtomic(filePath(agentDir), next)
   return configuredAlias ? { ...profile, source: 'ssh-config' } : profile
 }
 
@@ -178,13 +225,8 @@ export function remoteConnectionConfigForProfile(
 export function deleteRemoteHostProfile(id: string, agentDir = getPhiAgentDir()): void {
   const hosts = listRemoteHostProfiles(agentDir)
   if (!hosts.some((host) => host.id === id)) return
-  writeFileSync(
+  writeHostProfilesAtomic(
     filePath(agentDir),
-    `${JSON.stringify(
-      hosts.filter((host) => host.id !== id),
-      null,
-      2
-    )}\n`,
-    'utf-8'
+    hosts.filter((host) => host.id !== id)
   )
 }

@@ -5,6 +5,7 @@ import test from 'node:test'
 import type { AppUpdateCheck, AppUpdateDownloadState } from '../src/shared/appUpdateTypes'
 import type { PackageUpdateView } from '../src/shared/packageManagerTypes'
 import { MessagesStore } from '../src/renderer/src/features/messages/hooks/useMessages'
+import { startBackgroundPackageUpdate } from '../src/renderer/src/features/messages/MessagesPanel'
 import {
   getLatestAppUpdateCheck,
   publishAppUpdateCheck,
@@ -18,7 +19,8 @@ import {
   groupMessagesByDay,
   messageIdsForContent,
   orderMessagesByReadState,
-  packageUpdateMessageId
+  packageUpdateMessageId,
+  wrapperUpdatesGroupMessageId
 } from '../src/renderer/src/features/messages/lib/messages'
 import { messagesCopy } from '../src/renderer/src/features/messages/lib/messagesCopy'
 import {
@@ -166,14 +168,13 @@ test('unread messages stay first, then read messages in their stable order', () 
   )
 })
 
-test('opening the panel does not mark read; reading one leaves the others unread', () => {
+test('opening the panel does not mark read; reading one leaves the others unread', async () => {
   const messages = buildMessages({
     updates: [update({ id: 'alpha' }), update({ id: 'beta' })],
     appUpdate: appUpdate()
   })
   const ids = messages.map((message) => message.id)
 
-  // Nothing is written just by building the list the panel renders.
   const unopened = new Set<string>()
   assert.equal(unreadMessageCount(ids, unopened), 3)
 
@@ -199,6 +200,31 @@ test('opening the panel does not mark read; reading one leaves the others unread
     panel,
     /data-phi-messages-mark-all-read|data-phi-messages-clear-read|BackgroundJobGroup|PackageUpdatesDialog|applyAllPackageUpdates|onApplyAll/
   )
+
+  // Verify real MessagesStore state transitions when opening and reading one item.
+  const store = new MessagesStore()
+  const previousWindow = (globalThis as { window?: unknown }).window
+  try {
+    ;(globalThis as { window?: unknown }).window = {
+      api: {
+        listPackageUpdates: async () => [update({ id: 'alpha' }), update({ id: 'beta' })]
+      }
+    }
+    await store.refreshPackageUpdates()
+    store.applyAppUpdateCheck(appUpdate())
+    assert.equal(store.getSnapshot().unreadCount, 3)
+
+    store.setActiveTab('unread')
+    assert.equal(store.getSnapshot().unreadCount, 3)
+
+    store.markRead(ids[0]!)
+    assert.equal(store.getSnapshot().unreadCount, 2)
+    assert.ok(store.getSnapshot().readIds.has(ids[0]!))
+    assert.ok(!store.getSnapshot().readIds.has(ids[1]!))
+  } finally {
+    if (previousWindow === undefined) delete (globalThis as { window?: unknown }).window
+    else (globalThis as { window?: unknown }).window = previousWindow
+  }
 })
 
 test('tab filtering separates all, unread, and read messages while preserving order', () => {
@@ -235,31 +261,65 @@ test('tab filtering separates all, unread, and read messages while preserving or
   assert.equal(messagesCopy.readTab, 'Read')
 })
 
-test('starting a package update closes the dialog before the background update finishes', () => {
-  const panel = readFileSync('src/renderer/src/features/messages/MessagesPanel.tsx', 'utf8')
-  const apply = panel
-    .split('function usePackageUpdateApplier(')[1]
-    ?.split('function openAppReleasesBestEffort(')[0]
-  assert.ok(apply)
+test('starting a package update closes the dialog before the background update finishes', async () => {
+  const events: string[] = []
+  const updatingKeys = new Set<string>()
+  const busySnapshots: string[][] = []
+  let resolveApply!: () => void
+  const applyGate = new Promise<void>((resolve) => {
+    resolveApply = resolve
+  })
 
-  const close = apply.indexOf('setSelectedUpdate(null)')
-  const start = apply.indexOf('void (async')
-  const run = apply.indexOf('await window.api.applyPackageUpdate')
-  assert.ok(close >= 0)
-  assert.ok(start > close)
-  assert.ok(run > start)
-  assert.match(apply, /await refreshPackageUpdates\(\)/)
-  assert.match(apply, /if \(updatingKeysRef\.current\.has\(key\)\) return/)
+  const target = update({ id: 'alpha' })
+  const task = startBackgroundPackageUpdate({
+    update: target,
+    updatingKeys,
+    onCloseDialog: () => events.push('close'),
+    onBusyChange: (keys) => busySnapshots.push([...keys]),
+    applyPackageUpdate: async () => {
+      events.push('apply:start')
+      await applyGate
+      events.push('apply:done')
+    },
+    refresh: async () => {
+      events.push('refresh')
+    }
+  })
 
-  // Busy belongs to the package, so reopening the same message disables only Update.
-  const chrome = readFileSync(
-    'src/renderer/src/features/messages/components/MessagesChrome.tsx',
-    'utf8'
-  )
-  assert.match(panel, /selectedUpdateBusy=\{ctrl\.selectedUpdateBusy\}/)
-  assert.match(chrome, /busy=\{selectedUpdateBusy\}/)
-  assert.match(panel, /closeUpdate: \(\) => setSelectedUpdate\(null\)/)
-  assert.doesNotMatch(panel, /if \(!busy\)|setError|errorMessage/)
+  assert.ok(task)
+  assert.deepEqual(events.slice(0, 2), ['close', 'apply:start'])
+  assert.deepEqual(busySnapshots, [['skill:alpha']])
+  const duplicate = startBackgroundPackageUpdate({
+    update: target,
+    updatingKeys,
+    onCloseDialog: () => events.push('duplicate-close'),
+    onBusyChange: () => undefined,
+    applyPackageUpdate: async () => undefined,
+    refresh: async () => undefined
+  })
+  assert.equal(duplicate, null)
+
+  resolveApply()
+  await task
+  assert.deepEqual(events, ['close', 'apply:start', 'apply:done', 'refresh'])
+  assert.deepEqual(busySnapshots, [['skill:alpha'], []])
+  assert.equal(updatingKeys.size, 0)
+
+  const failing = startBackgroundPackageUpdate({
+    update: target,
+    updatingKeys,
+    onCloseDialog: () => undefined,
+    onBusyChange: () => undefined,
+    applyPackageUpdate: async () => {
+      throw new Error('network error')
+    },
+    refresh: async () => {
+      events.push('unexpected-refresh')
+    }
+  })
+  await failing
+  assert.equal(updatingKeys.size, 0)
+  assert.ok(!events.includes('unexpected-refresh'))
 })
 
 test('a newer package version makes the message unread again', () => {
@@ -343,7 +403,6 @@ test('app update message reflects live download, verifying, and ready status in 
     })[0]?.status,
     '可安装'
   )
-  // Download state for a different version must not overwrite the current update's status.
   assert.equal(
     buildMessages({
       updates: [],
@@ -389,17 +448,14 @@ test('manual Settings update checks sync into MessagesStore as read while backgr
       assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.4')
       assert.equal(store.getSnapshot().readIds.has(appUpdateMessageId('0.2.4')), true)
 
-      // Transient network error preserves the already-known available update.
       publishAppUpdateCheck({ ...manual, status: 'error', error: 'offline' })
       assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.4')
 
-      // Background check finding a newer version leaves it unread.
       const background = appUpdate({ latestVersion: '0.2.5', currentVersion: '0.2.3' })
       publishAppUpdateCheck(background)
       assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.5')
       assert.equal(store.getSnapshot().readIds.has(appUpdateMessageId('0.2.5')), false)
 
-      // Up-to-date clears the message.
       publishAppUpdateCheck({ ...background, status: 'up-to-date' })
       assert.equal(store.getSnapshot().appUpdate, null)
     } finally {
@@ -481,7 +537,6 @@ test('MessagesStore.markAllRead and clearReadMessages operate strictly on unread
     markAsRead: true
   })
 
-  // clearReadMessages removes only read items and preserves unread notices.
   store.clearReadMessages()
   assert.deepEqual(
     store.getSnapshot().systemNotices.map((item) => item.id),
@@ -489,12 +544,10 @@ test('MessagesStore.markAllRead and clearReadMessages operate strictly on unread
   )
   assert.equal(store.getSnapshot().readIds.has('toast:err-1'), false)
 
-  // markAllRead marks remaining unread items as read without deleting them.
   store.markAllRead()
   assert.equal(store.getSnapshot().systemNotices.length, 1)
   assert.equal(store.getSnapshot().readIds.has('toast:err-1'), true)
 
-  // Now clearReadMessages clears the newly read notice.
   store.clearReadMessages()
   assert.deepEqual(store.getSnapshot().systemNotices, [])
   assert.equal(store.getSnapshot().readIds.size, 0)
@@ -544,25 +597,21 @@ test('MessagesStore.markUnread and removeMessage handle single-item actions acro
     const pkgId = packageUpdateMessageId(currentPackageUpdates[0]!)
     const appId = appUpdateMessageId('0.2.8')
 
-    // Mark read then mark unread again.
     store.markRead('toast:single-1')
     assert.equal(store.getSnapshot().readIds.has('toast:single-1'), true)
     store.markUnread('toast:single-1')
     assert.equal(store.getSnapshot().readIds.has('toast:single-1'), false)
 
-    // Remove system notice, package update, and app update individually.
     store.removeMessage('toast:single-1')
     assert.deepEqual(store.getSnapshot().systemNotices, [])
 
     store.removeMessage(pkgId)
     assert.deepEqual(store.getSnapshot().packageUpdates, [])
-    // Re-fetching the same package update version stays dismissed.
     await store.refreshPackageUpdates()
     assert.deepEqual(store.getSnapshot().packageUpdates, [])
 
     store.removeMessage(appId)
     assert.equal(store.getSnapshot().appUpdate, null)
-    // Re-checking the same app update version stays dismissed.
     store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.2.8', currentVersion: '0.2.7' }))
     assert.equal(store.getSnapshot().appUpdate, null)
   } finally {
@@ -648,7 +697,6 @@ test('formatMessageRelativeTime and groupMessagesByDay localize relative timesta
     ['今天', '昨天', '可用更新']
   )
 
-  // Unread yesterday notice + read today notice must still keep Today above Yesterday.
   setUiLanguage('en')
   const orderedWithYesterdayUnread = orderMessagesByReadState(messages, new Set(['n1']))
   assert.deepEqual(
@@ -656,7 +704,6 @@ test('formatMessageRelativeTime and groupMessagesByDay localize relative timesta
     ['today', 'yesterday', 'updates']
   )
 
-  // Future / clock-skew timestamp stays consistent across group and relative time.
   const futureTimestamp = new Date(now + 12 * 60 * 60_000).toISOString()
   assert.equal(formatMessageRelativeTime(futureTimestamp, now), 'Now')
   const futureMsg = buildMessages({
@@ -723,7 +770,6 @@ test('MessagesStore.restoreMessage undoes dismissal and restores read state acro
     assert.equal(store.restoreMessage({ message: appMsg, wasRead: false, index: 0 }), true)
     assert.equal(store.getSnapshot().appUpdate?.latestVersion, '0.2.9')
 
-    // Rejected restore (newer app update already active) must not clear dismissed state.
     store.removeMessage(appMsg.id)
     store.applyAppUpdateCheck(appUpdate({ latestVersion: '0.3.0', currentVersion: '0.2.8' }))
     assert.equal(store.restoreMessage({ message: appMsg, wasRead: false, index: 0 }), false)
@@ -776,4 +822,127 @@ test('MessagesStore precomputes O(1) counts across state transitions', () => {
   assert.equal(store.getSnapshot().totalCount, 0)
   assert.equal(store.getSnapshot().unreadCount, 0)
   assert.equal(store.getSnapshot().readCount, 0)
+})
+
+test('aggregates multiple wrapper updates into one release-level notification', () => {
+  const wrapperUpdates = [
+    update({
+      id: 'module-nf-core-diann',
+      type: 'wrapper',
+      title: 'DIA-NN',
+      currentVersion: '1.0.0',
+      newVersion: '1.1.0'
+    }),
+    update({
+      id: 'module-nf-core-fastqc',
+      type: 'wrapper',
+      title: 'FastQC',
+      currentVersion: '1.0.0',
+      newVersion: '1.1.0'
+    })
+  ]
+
+  assert.equal(wrapperUpdatesGroupMessageId(wrapperUpdates), 'package-group:wrapper@1.1.0')
+  assert.deepEqual(messageIdsForContent(wrapperUpdates, null), ['package-group:wrapper@1.1.0'])
+
+  const mixedPreRelease = [
+    update({ id: 'module-nf-core-diann', type: 'wrapper', newVersion: '1.1.0-rc.1' }),
+    update({ id: 'module-nf-core-fastqc', type: 'wrapper', newVersion: '1.1.0' })
+  ]
+  assert.equal(wrapperUpdatesGroupMessageId(mixedPreRelease), 'package-group:wrapper@1.1.0')
+
+  try {
+    setUiLanguage('zh-CN')
+    const zhMessages = buildMessages({ updates: wrapperUpdates, appUpdate: null })
+    assert.equal(zhMessages.length, 1)
+    assert.equal(zhMessages[0]?.id, 'package-group:wrapper@1.1.0')
+    assert.equal(zhMessages[0]?.title, '2 个 Wrapper 有可用更新')
+    assert.equal(zhMessages[0]?.subtitle, '最新版本 1.1.0 · 点击前往管理')
+    assert.equal(zhMessages[0]?.packageUpdates?.length, 2)
+
+    setUiLanguage('en')
+    const enMessages = buildMessages({ updates: wrapperUpdates, appUpdate: null })
+    assert.equal(enMessages.length, 1)
+    assert.equal(enMessages[0]?.title, '2 Wrapper updates available')
+    assert.equal(enMessages[0]?.subtitle, 'Latest 1.1.0 · Open Wrappers')
+  } finally {
+    setUiLanguage('zh-CN')
+  }
+
+  const nextRelease = [update({ id: 'module-nf-core-diann', type: 'wrapper', newVersion: '1.1.1' })]
+  assert.notEqual(
+    wrapperUpdatesGroupMessageId(wrapperUpdates),
+    wrapperUpdatesGroupMessageId(nextRelease)
+  )
+
+  const multiHyphenPre = [
+    update({ id: 'a', type: 'wrapper', newVersion: '1.1.0-beta-1' }),
+    update({ id: 'b', type: 'wrapper', newVersion: '1.1.0-beta-2' })
+  ]
+  assert.equal(wrapperUpdatesGroupMessageId(multiHyphenPre), 'package-group:wrapper@1.1.0-beta-2')
+})
+
+test('MessagesStore dismiss, undo, clear-read, and resurface work for aggregated wrapper updates without hiding availableWrapperUpdates', async () => {
+  const storage = new MemoryStorage()
+  const originalWindow = (globalThis as { window?: unknown }).window
+  let currentUpdates: PackageUpdateView[] = [
+    update({ id: 'module-a', type: 'wrapper', newVersion: '1.1.0' }),
+    update({ id: 'module-b', type: 'wrapper', newVersion: '1.1.0' })
+  ]
+  ;(globalThis as { window?: unknown }).window = {
+    localStorage: storage,
+    setTimeout: () => 0,
+    setInterval: () => 0,
+    api: {
+      listPackageUpdates: async () => currentUpdates
+    }
+  }
+  resetAppUpdateCheckStateForTests()
+
+  try {
+    const store = new MessagesStore()
+    await store.refreshPackageUpdates()
+    const groupId = wrapperUpdatesGroupMessageId(currentUpdates)
+    assert.equal(store.getSnapshot().packageUpdates.length, 2)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 2)
+
+    let emits = 0
+    const unsub = store.subscribe(() => {
+      emits += 1
+    })
+    await store.refreshPackageUpdates()
+    assert.equal(emits, 0)
+    unsub()
+
+    const groupedMsg = buildMessages({
+      updates: store.getSnapshot().packageUpdates,
+      appUpdate: null
+    })[0]!
+    store.removeMessage(groupId)
+    assert.equal(store.getSnapshot().packageUpdates.length, 0)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 2)
+    await store.refreshPackageUpdates()
+    assert.equal(store.getSnapshot().packageUpdates.length, 0)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 2)
+
+    assert.equal(store.restoreMessage({ message: groupedMsg, wasRead: false, index: 0 }), true)
+    assert.equal(store.getSnapshot().packageUpdates.length, 2)
+
+    store.markRead(groupId)
+    store.clearReadMessages()
+    assert.equal(store.getSnapshot().packageUpdates.length, 0)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 2)
+
+    currentUpdates = [update({ id: 'module-a', type: 'wrapper', newVersion: '1.2.0' })]
+    await store.refreshPackageUpdates()
+    assert.equal(store.getSnapshot().packageUpdates.length, 1)
+    assert.equal(store.getSnapshot().availableWrapperUpdates.length, 1)
+  } finally {
+    if (originalWindow === undefined) {
+      delete (globalThis as { window?: unknown }).window
+    } else {
+      ;(globalThis as { window?: unknown }).window = originalWindow
+    }
+    resetAppUpdateCheckStateForTests()
+  }
 })

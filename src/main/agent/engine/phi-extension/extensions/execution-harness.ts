@@ -11,9 +11,14 @@ import type {
   TurnEndEvent
 } from '@oh-my-pi/pi-coding-agent'
 
+import { asLocalAgentSession } from '../lib/common'
 import {
+  extractRawThinkingExcerpt,
   extractThinkingLoopExcerpt,
-  isThinkingLoopInterruptedMessage
+  getThinkingLoopInterruption,
+  isThinkingLoopInterruptedMessage,
+  isThinkingRecoveryClampApplied,
+  stripSyntheticRedactedThinkingFromMessages
 } from '../lib/thinking-loop-guard'
 import {
   CapabilityOrientationGate,
@@ -26,8 +31,10 @@ import {
   isBackgroundToolInvocation,
   isUserDeniedOrDeferredToolOutcome,
   isUserWaitOrReviewTool,
+  isWrapperTroubleshootingBashCall,
   toolPreflightReason,
-  unmanagedPackageInstallReason
+  unmanagedPackageInstallReason,
+  WRAPPER_DRIFT_BASH_THRESHOLD
 } from '../lib/execution-harness'
 import type { WriteLeaseStore } from '../../../agents/write-leases'
 import type { PlanMethodIntent } from '../../../../../shared/planRunTypes'
@@ -86,6 +93,8 @@ export interface ExecutionHarnessOptions {
   evidenceStore?: ExecutionEvidenceStore
   /** Live active-tool provider for in-process sessions where `pi.getActiveTools()` is not bound. */
   getActiveTools?: () => ReadonlySet<string> | readonly string[]
+  /** Override whether 2nd pure-thinking recovery may apply one-shot thinking clamp/downgrade. */
+  allowRecoveryDowngrade?: boolean
 }
 
 const ACTIVE_TODO_STATE_TAG = '<phi_active_todo_state>'
@@ -144,6 +153,8 @@ function extractMessageText(message: unknown): {
   hasToolCalls: boolean
   hasNonTextOutput: boolean
   thinkingLoopInterrupted: boolean
+  thinkingLoopHitMaxTokens: boolean
+  recoveryClampApplied: boolean
   thinkingLoopExcerpt?: string
 } {
   if (!message || typeof message !== 'object') {
@@ -151,7 +162,9 @@ function extractMessageText(message: unknown): {
       text: '',
       hasToolCalls: false,
       hasNonTextOutput: false,
-      thinkingLoopInterrupted: false
+      thinkingLoopInterrupted: false,
+      thinkingLoopHitMaxTokens: false,
+      recoveryClampApplied: false
     }
   }
   const record = message as { role?: unknown; stopReason?: unknown; content?: unknown }
@@ -160,7 +173,9 @@ function extractMessageText(message: unknown): {
       text: '',
       hasToolCalls: false,
       hasNonTextOutput: false,
-      thinkingLoopInterrupted: false
+      thinkingLoopInterrupted: false,
+      thinkingLoopHitMaxTokens: false,
+      recoveryClampApplied: false
     }
   }
   const parts = Array.isArray(record.content) ? record.content : []
@@ -174,16 +189,33 @@ function extractMessageText(message: unknown): {
     if (block.type === 'image') hasNonTextOutput = true
     if (block.type === 'text' && typeof block.text === 'string') texts.push(block.text)
   }
+  const stopReason = typeof record.stopReason === 'string' ? record.stopReason : undefined
+  const text = texts.join('\n')
   const thinkingLoopInterrupted = isThinkingLoopInterruptedMessage(message)
+  const recoveryClampApplied = isThinkingRecoveryClampApplied(message)
+  const isPureThinkingLength =
+    (stopReason === 'length' || stopReason === 'max_tokens') &&
+    !hasToolCalls &&
+    !hasNonTextOutput &&
+    text.trim().length === 0
   const thinkingLoopExcerpt = thinkingLoopInterrupted
     ? extractThinkingLoopExcerpt(message)
-    : undefined
+    : isPureThinkingLength
+      ? extractRawThinkingExcerpt(message)
+      : undefined
+  const interruptionReason = getThinkingLoopInterruption(message)?.detection.reason
+  const thinkingLoopHitMaxTokens =
+    isPureThinkingLength ||
+    interruptionReason === 'pure_thinking_max_tokens' ||
+    Boolean(thinkingLoopExcerpt?.includes('(output token limit reached during reasoning)'))
   return {
-    text: texts.join('\n'),
-    stopReason: typeof record.stopReason === 'string' ? record.stopReason : undefined,
+    text,
+    stopReason,
     hasToolCalls,
     hasNonTextOutput,
     thinkingLoopInterrupted,
+    thinkingLoopHitMaxTokens,
+    recoveryClampApplied,
     ...(thinkingLoopExcerpt ? { thinkingLoopExcerpt } : {})
   }
 }
@@ -216,7 +248,10 @@ class HarnessTracker {
   private lastToolTurnStartedBackground = false
   private todoTouchedInRun = false
   private incompleteTodos: string[] = []
+  private wrapperDriftBashCalls = 0
+  private wrapperDriftNoticeSent = false
   private consecutiveContinuations = 0
+  private consecutiveThinkingFailures = 0
   private totalContinuations = 0
   private readonly loopGuard = new ToolLoopGuard()
   private readonly pollingBreaker = new PollingCircuitBreaker()
@@ -244,6 +279,7 @@ class HarnessTracker {
   private readonly getStepId?: (ctx?: unknown) => string | undefined
   private readonly getPlanRunId?: (ctx?: unknown) => string | undefined
   private readonly sharedEvidenceStore?: ExecutionEvidenceStore
+  private readonly allowRecoveryDowngrade?: boolean
   private evidenceStore: ExecutionEvidenceStore
   private runSequence = 0
   private currentSessionRunId = 'direct_0'
@@ -265,6 +301,7 @@ class HarnessTracker {
     this.getStepId = options.getStepId
     this.getPlanRunId = options.getPlanRunId
     this.sharedEvidenceStore = options.evidenceStore
+    this.allowRecoveryDowngrade = options.allowRecoveryDowngrade
     this.evidenceStore = options.evidenceStore ?? new ExecutionEvidenceStore()
   }
 
@@ -278,7 +315,10 @@ class HarnessTracker {
     this.lastToolTurnStartedBackground = false
     this.todoTouchedInRun = false
     this.incompleteTodos = []
+    this.wrapperDriftBashCalls = 0
+    this.wrapperDriftNoticeSent = false
     this.consecutiveContinuations = 0
+    this.consecutiveThinkingFailures = 0
     this.totalContinuations = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
@@ -332,6 +372,7 @@ class HarnessTracker {
     }
     if (kind === 'background_or_system_wakeup') {
       this.consecutiveContinuations = 0
+      this.consecutiveThinkingFailures = 0
       this.lastToolTurnHadWaitTool = false
       this.lastToolTurnStartedBackground = false
     }
@@ -463,6 +504,7 @@ class HarnessTracker {
     }
     if (this.toolCallsInTurn > 0) {
       this.consecutiveContinuations = 0
+      this.consecutiveThinkingFailures = 0
       this.lastToolTurnHadWaitTool = this.hasWaitToolInCurrentTurn()
       this.lastToolTurnStartedBackground = this.backgroundStartedInCurrentTurn
     }
@@ -622,6 +664,39 @@ class HarnessTracker {
     }
   }
 
+  private evaluateWrapperDriftNotice(
+    effectiveToolName: string,
+    effectiveArgs: unknown,
+    isBackground: boolean,
+    activeTools: ReadonlySet<string>
+  ): string | undefined {
+    if (effectiveToolName === 'Wrapper') {
+      this.wrapperDriftBashCalls = 0
+      this.wrapperDriftNoticeSent = false
+      return undefined
+    }
+    if (this.wrapperSupported === false || !activeTools.has('Wrapper')) return undefined
+    if (isWrapperTroubleshootingBashCall(effectiveToolName, effectiveArgs)) {
+      this.wrapperDriftBashCalls += 1
+      if (
+        this.wrapperDriftBashCalls >= WRAPPER_DRIFT_BASH_THRESHOLD &&
+        !this.wrapperDriftNoticeSent
+      ) {
+        this.wrapperDriftNoticeSent = true
+        return (
+          'Repeated foreground `bash` / container troubleshooting detected while `Wrapper` is available. ' +
+          'Delegate wrapper contract verification, container probing, execution, and troubleshooting back to `Wrapper` (with `background: true`), ' +
+          'or pass `async: true` if a long-running shell command must run directly so Phi tracks it in Background Jobs.'
+        )
+      }
+      return undefined
+    }
+    if ((effectiveToolName === 'bash' || effectiveToolName === 'powershell') && isBackground) {
+      this.wrapperDriftBashCalls = 0
+    }
+    return undefined
+  }
+
   onToolResult(
     event: ToolResultEvent,
     activeTools: ReadonlySet<string>,
@@ -676,12 +751,19 @@ class HarnessTracker {
       isError: event.isError,
       hasActiveBackgroundRuns: this.hasActiveBackgroundRuns(ctx)
     })
+    const wrapperDriftNotice = this.evaluateWrapperDriftNotice(
+      effectiveToolName,
+      effectiveArgs,
+      isBackground,
+      activeTools
+    )
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
       resultText,
       activeTools,
       loopNotice,
-      pollingNotice
+      pollingNotice,
+      wrapperDriftNotice
     })
     return outcome.guidance ? { additionalContext: outcome.guidance } : undefined
   }
@@ -756,8 +838,13 @@ class HarnessTracker {
       hasToolCalls: extracted.hasToolCalls,
       hasNonTextOutput: extracted.hasNonTextOutput,
       thinkingLoopInterrupted: extracted.thinkingLoopInterrupted,
+      thinkingLoopHitMaxTokens: extracted.thinkingLoopHitMaxTokens,
+      recoveryClampApplied: extracted.recoveryClampApplied,
       ...(extracted.thinkingLoopExcerpt
         ? { thinkingLoopExcerpt: extracted.thinkingLoopExcerpt }
+        : {}),
+      ...(this.allowRecoveryDowngrade !== undefined
+        ? { allowRecoveryDowngrade: this.allowRecoveryDowngrade }
         : {}),
       toolCallsInRun: this.toolCallsInRun,
       awaitingUserOrBackground: this.isAwaitingUserOrBackground(),
@@ -766,10 +853,12 @@ class HarnessTracker {
       incompleteTodoCount: incompleteTodos.length,
       incompleteTodoSamples: incompleteTodos.slice(0, 5),
       consecutiveContinuations: this.consecutiveContinuations,
+      consecutiveThinkingFailures: this.consecutiveThinkingFailures,
       totalContinuations: this.totalContinuations,
       signalAborted: Boolean(event.signal?.aborted)
     })
     if (!decision.continue) {
+      this.consecutiveThinkingFailures = 0
       const stopReasonAllowsGuard =
         extracted.stopReason === undefined || extracted.stopReason === 'stop'
       const canRunConstraintGuard =
@@ -787,6 +876,8 @@ class HarnessTracker {
       return this.evaluateMethodConstraintsOnStop(ctx, withinContinuationBudget)
     }
     this.consecutiveContinuations += 1
+    this.consecutiveThinkingFailures =
+      decision.kind === 'thinking_loop' ? this.consecutiveThinkingFailures + 1 : 0
     this.totalContinuations += 1
     return { continue: true, additionalContext: decision.additionalContext }
   }
@@ -813,8 +904,38 @@ export function createExecutionHarnessExtension(
       }
     }
 
+    const disableBuiltInMainTodoStopReminders = (ctx: unknown): void => {
+      if (!isMainAgentContext(ctx)) return
+      const agentId =
+        ctx && typeof ctx === 'object' ? (ctx as { agent?: { id?: unknown } }).agent?.id : undefined
+      if (typeof agentId !== 'string' || !agentId) return
+      try {
+        const ref = pi.pi?.AgentRegistry?.global?.().get(agentId)
+        const liveSession = asLocalAgentSession(ref?.session) as
+          { disableStopTimeTodoReminders?: () => void } | undefined
+        liveSession?.disableStopTimeTodoReminders?.()
+      } catch {
+        // Synthetic unit-test ExtensionAPI mocks need not expose AgentRegistry.
+      }
+    }
+
+    pi.on('session_start', (_event, ctx) => {
+      disableBuiltInMainTodoStopReminders(ctx)
+    })
+    pi.on('session_switch', (_event, ctx) => {
+      disableBuiltInMainTodoStopReminders(ctx)
+    })
+    pi.on('context', (event, ctx) => {
+      if (!isMainAgentContext(ctx)) return undefined
+      const messages = (event as { messages?: unknown[] } | undefined)?.messages
+      if (!Array.isArray(messages)) return undefined
+      return stripSyntheticRedactedThinkingFromMessages(messages)
+        ? { messages: event.messages }
+        : undefined
+    })
     pi.on('before_agent_start', (event, ctx) => {
       if (!isMainAgentContext(ctx)) return undefined
+      disableBuiltInMainTodoStopReminders(ctx)
       const payload = event as { prompt?: unknown; systemPrompt?: unknown } | undefined
       tracker.onBeforeAgentStart(payload?.prompt)
       return tracker.buildContinuitySystemPrompt(payload?.systemPrompt, ctx)

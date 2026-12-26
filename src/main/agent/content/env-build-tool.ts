@@ -1,5 +1,8 @@
+import { existsSync } from 'node:fs'
+import { join, posix } from 'node:path'
+
 import type { PhiTool } from '../engine/types'
-import { getRuntimeRoot, type PhiPlatform } from '../envs'
+import { detectEnvironmentBackend, getRuntimeRoot, type PhiPlatform } from '../envs'
 import { applyOverrides } from '../envs/project-environments'
 import { listInstalledPlugins } from '../plugins/loader'
 import { getPhiAgentDir } from '../runtime-paths'
@@ -51,8 +54,59 @@ export interface EnvBuildRpcResult {
   ref: string
   envId?: string
   runtime?: 'native' | 'wsl2'
+  backend?: 'conda' | 'uv' | 'r-yaml'
+  pythonPath?: string
   message: string
   guidance?: Extract<EnvironmentReady, { status: 'notReady' }>['guidance']
+}
+
+/**
+ * Normalize legacy or qualified `plugin:<pluginId>/<envName>` references into
+ * canonical `plugin:<envName>` plus owning `pluginId`.
+ */
+export function normalizePluginEnvironmentRef(
+  ref: string,
+  pluginId?: string
+): { ref: string; pluginId?: string } {
+  const trimmedRef = ref.trim()
+  const trimmedPluginId = pluginId?.trim() || undefined
+  const match = /^plugin:([^/\s]+)\/([^/\s]+)$/.exec(trimmedRef)
+  if (!match) {
+    return { ref: trimmedRef, ...(trimmedPluginId ? { pluginId: trimmedPluginId } : {}) }
+  }
+  const [, embeddedPluginId, envName] = match
+  if (trimmedPluginId && trimmedPluginId !== embeddedPluginId) {
+    throw new Error(
+      `conflicting pluginId '${trimmedPluginId}' for environment reference '${trimmedRef}'`
+    )
+  }
+  return { ref: `plugin:${envName}`, pluginId: trimmedPluginId ?? embeddedPluginId }
+}
+
+export function formatEnvBuildReadyMessage(input: {
+  ref: string
+  envId?: string
+  remote?: boolean
+  runtime?: 'native' | 'wsl2'
+  backend?: 'conda' | 'uv' | 'r-yaml'
+  pythonPath?: string
+}): string {
+  const prefix = input.remote ? '远程环境' : '环境'
+  const metaParts: string[] = []
+  if (input.envId) metaParts.push(input.envId)
+  if (input.backend) metaParts.push(input.backend)
+  if (input.runtime === 'wsl2') metaParts.push('WSL2')
+  const meta = metaParts.length > 0 ? `（${metaParts.join('，')}）` : ''
+  const parts = [`${prefix} ${input.ref} 已就绪${meta}。`]
+  if (input.pythonPath) {
+    parts.push(`Python 解释器：${input.pythonPath}。`)
+  }
+  if (input.ref.startsWith('plugin:')) {
+    parts.push(
+      '提示：调用该插件对应的 Specialist 或声明工具会自动激活此环境；如需在脚本中直接调用，请使用上述解释器路径，勿用 find 探测其他环境。'
+    )
+  }
+  return parts.join(' ')
 }
 
 export function shouldRegisterEnvBuildTool(executionHost: string | undefined = 'local'): boolean {
@@ -105,6 +159,12 @@ async function runEnvBuild(
       isError: true
     }
   }
+  let normalized: { ref: string; pluginId?: string }
+  try {
+    normalized = normalizePluginEnvironmentRef(ref, pluginId)
+  } catch (error) {
+    return { content: [{ type: 'text', text: errorMessage(error) }], isError: true }
+  }
   const reason = optionalNonEmptyString(input.reason)
 
   try {
@@ -113,8 +173,8 @@ async function runEnvBuild(
       {
         runtimeSessionId: options.runtimeSessionId,
         cwd,
-        ref,
-        ...(pluginId ? { pluginId } : {}),
+        ref: normalized.ref,
+        ...(normalized.pluginId ? { pluginId: normalized.pluginId } : {}),
         ...(reason ? { reason } : {})
       },
       options.agentRunId ? { agentRunId: options.agentRunId } : undefined
@@ -170,11 +230,19 @@ export async function handleEnvironmentBuildRequest(
     }
   }
 
+  let normalizedInput: { ref: string; pluginId?: string }
+  try {
+    normalizedInput = normalizePluginEnvironmentRef(ref, optionalNonEmptyString(input.pluginId))
+  } catch (error) {
+    return { status: 'notReady', ref, message: errorMessage(error) }
+  }
+
   const root = deps.root ?? getRuntimeRoot()
   const agentDir = deps.agentDir ?? getPhiAgentDir()
-  const applied = cwd ? applyOverrides(ref, cwd) : { ref, warnings: [] }
-  const resolvedPluginId =
-    optionalNonEmptyString(input.pluginId) ?? inferPluginOwner(applied.ref, agentDir)
+  const applied = cwd
+    ? applyOverrides(normalizedInput.ref, cwd)
+    : { ref: normalizedInput.ref, warnings: [] }
+  const resolvedPluginId = normalizedInput.pluginId ?? inferPluginOwner(applied.ref, agentDir)
 
   let descriptor: ReturnType<typeof describeEnvironment>
   try {
@@ -206,13 +274,7 @@ export async function handleEnvironmentBuildRequest(
   })
 
   if (outcome.status === 'ready') {
-    return {
-      status: 'ready',
-      ref: applied.ref,
-      envId: outcome.handle.envId,
-      runtime: descriptor.runtime ?? 'native',
-      message: `环境 ${applied.ref} 已就绪（${outcome.handle.envId}${descriptor.runtime === 'wsl2' ? '，WSL2' : ''}）。`
-    }
+    return formatLocalReadyResult(applied.ref, descriptor, outcome.handle)
   }
   if (outcome.status === 'aborted') {
     return {
@@ -233,13 +295,79 @@ export async function handleEnvironmentBuildRequest(
   }
 }
 
+function formatLocalReadyResult(
+  ref: string,
+  descriptor: ReturnType<typeof describeEnvironment>,
+  handle: Extract<EnvironmentReady, { status: 'ready' }>['handle']
+): EnvBuildRpcResult {
+  const detected = descriptor.sourceDir
+    ? detectEnvironmentBackend(descriptor.sourceDir, descriptor.platform).backend
+    : undefined
+  const backend =
+    detected === 'uv' || detected === 'conda'
+      ? detected
+      : detected === 'phi-r'
+        ? 'r-yaml'
+        : undefined
+  const runtime = descriptor.runtime ?? 'native'
+  const pythonPath = resolveLocalEnvPythonPath(handle.prefix, backend, runtime)
+  return {
+    status: 'ready',
+    ref,
+    envId: handle.envId,
+    runtime,
+    ...(backend ? { backend } : {}),
+    ...(pythonPath ? { pythonPath } : {}),
+    message: formatEnvBuildReadyMessage({
+      ref,
+      envId: handle.envId,
+      runtime,
+      backend,
+      pythonPath
+    })
+  }
+}
+
 export function inferPluginOwner(ref: string, agentDir: string): string | undefined {
-  if (!ref.startsWith('plugin:')) return undefined
-  const envName = ref.slice('plugin:'.length)
+  const trimmed = ref.trim()
+  if (!trimmed.startsWith('plugin:')) return undefined
+  if (trimmed.includes('/')) {
+    const normalized = normalizePluginEnvironmentRef(trimmed)
+    if (normalized.pluginId) return normalized.pluginId
+  }
+  const envName = trimmed.slice('plugin:'.length)
+  if (!envName) return undefined
   const owners = listInstalledPlugins({ agentDir })
     .filter((plugin) => Boolean(plugin.manifest.environments?.[envName]))
     .map((plugin) => plugin.id)
   return owners.length === 1 ? owners[0] : undefined
+}
+
+export function resolveLocalEnvPythonPath(
+  prefix: string,
+  backend: 'conda' | 'uv' | 'r-yaml' | undefined,
+  runtime: 'native' | 'wsl2' = 'native',
+  platform: NodeJS.Platform = process.platform
+): string | undefined {
+  if (backend === 'r-yaml') return undefined
+  // WSL2 prefixes live inside the Linux guest filesystem, never the Windows host namespace.
+  if (runtime === 'wsl2') {
+    return backend === 'uv'
+      ? posix.join(prefix, 'venv', 'bin', 'python')
+      : posix.join(prefix, 'bin', 'python')
+  }
+  const candidates =
+    backend === 'uv'
+      ? platform === 'win32'
+        ? [join(prefix, 'venv', 'Scripts', 'python.exe')]
+        : [join(prefix, 'venv', 'bin', 'python')]
+      : platform === 'win32'
+        ? [join(prefix, 'python.exe'), join(prefix, 'venv', 'Scripts', 'python.exe')]
+        : [join(prefix, 'bin', 'python'), join(prefix, 'venv', 'bin', 'python')]
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) return candidate
+  }
+  return backend === 'uv' ? candidates[0] : undefined
 }
 
 function optionalNonEmptyString(value: unknown): string | undefined {

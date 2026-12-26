@@ -54,18 +54,33 @@ export function evaluateGlobalProtectedPathRealPath(
   const protectedPaths = snapshot.globalRules?.protectedPaths
   if (!protectedPaths || protectedPaths.length === 0) return undefined
   const baseCwd = call.cwd ?? snapshot.projectRoot
-  const realHomeDir = helpers.resolveNearestRealPath(call.homeDir ?? homedir())
-  const resolvedRules = resolveProtectedPathRules(protectedPaths, baseCwd, helpers)
+  const targets = extractToolCallTargetPaths(call, baseCwd)
+  if (targets.length === 0) return undefined
+
+  const realPathCache = new Map<string, string>()
+  const memoResolveNearestRealPath = (target: string): string => {
+    const cached = realPathCache.get(target)
+    if (cached !== undefined) return cached
+    const resolved = helpers.resolveNearestRealPath(target)
+    realPathCache.set(target, resolved)
+    return resolved
+  }
+  const memoHelpers: GlobalProtectedPathRealPathHelpers = {
+    ...helpers,
+    resolveNearestRealPath: memoResolveNearestRealPath
+  }
+  const realHomeDir = memoResolveNearestRealPath(call.homeDir ?? homedir())
+  const resolvedRules = resolveProtectedPathRules(protectedPaths, baseCwd, memoHelpers)
   const isReadOnly =
     helpers.readOnlyFileTools.has(call.toolName) ||
     call.toolName === 'ls' ||
     call.toolName === 'search'
 
-  for (const target of extractToolCallTargetPaths(call, baseCwd)) {
+  for (const target of targets) {
     const targetCwd = target.cwd ?? baseCwd
     const candidatePath = resolveTargetCandidate(target.path, targetCwd, helpers.expandHome)
     if (!candidatePath) continue
-    const realTarget = helpers.resolveNearestRealPath(candidatePath)
+    const realTarget = memoResolveNearestRealPath(candidatePath)
     if (
       !matchesGlobalProtectedPath(realTarget, resolvedRules, {
         cwd: targetCwd,

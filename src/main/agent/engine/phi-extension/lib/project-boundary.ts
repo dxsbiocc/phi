@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, lstatSync, realpathSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
@@ -33,6 +33,12 @@ import {
 import { resolveInsideDirectory, resolveInsideProject } from './project-path'
 import { assessToolCallRisk } from './risk-classifier'
 import { isXdevDevicePath, refusedXdevBoundaryDecision } from './rpc-xdev'
+import {
+  collectSharedReferenceReadRoots,
+  expandHomePath as expandHome,
+  normalizeReadOnlyRoot,
+  sharedReferenceReadRoots
+} from './shared-reference-roots'
 import { extractShellCommandPaths, stripHeredocBodiesQuoteAware } from './shell-command-parse'
 import {
   protectedShellWrite,
@@ -76,29 +82,14 @@ const WRITE_TOOLS = new Set(['write', 'edit', 'ast_edit'])
 const READ_ONLY_FILE_TOOLS = new Set(['read', 'glob', 'grep', 'find', 'ast_grep'])
 const PROTECTED_HOME_WRITE_ENTRIES = EVAL_PROTECTED_HOME_ENTRIES
 const PACKAGES_DIRECTORY = 'packages'
-const RESOURCE_STORES_FILE = 'resource-stores.json'
-const LOCAL_RESOURCE_HOST_ID = 'local'
 
 export {
   assessToolCallRisk,
   classifyPathTrustZone,
   isEnvPathExecutable,
   isEphemeralTrustPath,
-  isSystemExecutablePath
-}
-
-function expandHome(requested: string): string {
-  if (requested === '~' || requested === '$HOME' || requested === '${HOME}') return homedir()
-  if (requested.startsWith('~/') || requested.startsWith('~\\')) {
-    return join(homedir(), requested.slice(2))
-  }
-  if (requested.startsWith('$HOME/') || requested.startsWith('$HOME\\')) {
-    return join(homedir(), requested.slice(6))
-  }
-  if (requested.startsWith('${HOME}/') || requested.startsWith('${HOME}\\')) {
-    return join(homedir(), requested.slice(8))
-  }
-  return requested
+  isSystemExecutablePath,
+  sharedReferenceReadRoots
 }
 
 /**
@@ -148,101 +139,6 @@ export function isManagedRuntimePath(cwd: string, requested: string, agentDir?: 
     return false
   }
   return false
-}
-
-function normalizeReadOnlyRoot(candidate: string): string | undefined {
-  const trimmed = candidate.trim()
-  if (!trimmed || trimmed.includes('\0')) return undefined
-  const resolved = resolve(expandHome(trimmed))
-  return resolved === sep ? undefined : resolved
-}
-
-function extractLocalResourceStoreRecord(parsed: unknown): Record<string, unknown> | undefined {
-  if (!isRecord(parsed)) return undefined
-  if (isRecord(parsed.entries) && isRecord(parsed.entries[LOCAL_RESOURCE_HOST_ID])) {
-    return parsed.entries[LOCAL_RESOURCE_HOST_ID]
-  }
-  if (isRecord(parsed.hosts) && isRecord(parsed.hosts[LOCAL_RESOURCE_HOST_ID])) {
-    return parsed.hosts[LOCAL_RESOURCE_HOST_ID]
-  }
-  if (isRecord(parsed.stores) && isRecord(parsed.stores[LOCAL_RESOURCE_HOST_ID])) {
-    return parsed.stores[LOCAL_RESOURCE_HOST_ID]
-  }
-  if (isRecord(parsed[LOCAL_RESOURCE_HOST_ID])) {
-    return parsed[LOCAL_RESOURCE_HOST_ID]
-  }
-  return undefined
-}
-
-function readLocalResourceStoreConfig(storePath: string): Record<string, unknown> | undefined {
-  if (!existsSync(storePath)) return undefined
-  try {
-    return extractLocalResourceStoreRecord(JSON.parse(readFileSync(storePath, 'utf8')))
-  } catch {
-    return undefined
-  }
-}
-
-/**
- * Safely reads `<agentDir>/resource-stores.json` (when present) for the `local` host config
- * and returns its read-only shared reference roots: `<writableRoot>/assets` (when sharing
- * is enabled) plus any configured `readOnlyRoots`. When no explicit `local` config has been
- * saved yet, defaults to `<agentDir>/resources/assets` (mirroring `resolveLocalResourceStoreConfig`).
- * Pure `node:fs` only (safe for RPC/worker).
- */
-export function sharedReferenceReadRoots(agentDir?: string): string[] {
-  const effectiveAgentDir = agentDir || process.env.PI_CODING_AGENT_DIR || ''
-  if (!effectiveAgentDir) return []
-  const resolvedAgentDir = resolve(effectiveAgentDir)
-  const storePath = join(resolvedAgentDir, RESOURCE_STORES_FILE)
-  const defaultAssetsRoot = normalizeReadOnlyRoot(join(resolvedAgentDir, 'resources', 'assets'))
-  const localConfig = readLocalResourceStoreConfig(storePath)
-  if (!localConfig) {
-    return defaultAssetsRoot ? [defaultAssetsRoot] : []
-  }
-
-  const roots: string[] = []
-  const seen = new Set<string>()
-  const addRoot = (rawPath: string): void => {
-    const normalized = normalizeReadOnlyRoot(rawPath)
-    if (!normalized || seen.has(normalized)) return
-    seen.add(normalized)
-    roots.push(normalized)
-  }
-
-  if (
-    localConfig.sharingMode !== 'disabled' &&
-    typeof localConfig.writableRoot === 'string' &&
-    localConfig.writableRoot.trim()
-  ) {
-    addRoot(join(expandHome(localConfig.writableRoot.trim()), 'assets'))
-  }
-
-  if (Array.isArray(localConfig.readOnlyRoots)) {
-    for (const entry of localConfig.readOnlyRoots) {
-      if (typeof entry === 'string') addRoot(entry)
-    }
-  }
-
-  return roots
-}
-
-function collectSharedReferenceReadRoots(
-  agentDir?: string,
-  extraAllowedReadOnlyRoots?: readonly string[]
-): string[] {
-  const roots: string[] = []
-  const seen = new Set<string>()
-  const addRoot = (rawPath: string): void => {
-    const normalized = normalizeReadOnlyRoot(rawPath)
-    if (!normalized || seen.has(normalized)) return
-    seen.add(normalized)
-    roots.push(normalized)
-  }
-
-  for (const root of sharedReferenceReadRoots(agentDir)) addRoot(root)
-  for (const root of extraAllowedReadOnlyRoots ?? []) addRoot(root)
-  return roots
 }
 
 function isLexicallyWithin(root: string, target: string): boolean {
@@ -813,21 +709,15 @@ function evaluateShellCwdBoundary(
 function firstDisallowedShellPath(params: {
   cwd: string
   strippedCommand: string
-  agentDir: string | undefined
-  sharedRoots: readonly string[]
+  isAllowedOutsideReadPath: (path: string) => boolean
   extraWriteRoots: readonly string[]
 }): ProjectToolBoundaryDecision | undefined {
-  const { cwd, strippedCommand, agentDir, sharedRoots, extraWriteRoots } = params
+  const { cwd, strippedCommand, isAllowedOutsideReadPath, extraWriteRoots } = params
   let executableUseReport: ReturnType<typeof analyzeShellExecutableUses> | undefined
   for (const path of extractShellCommandPaths(strippedCommand)) {
     const reason = outsideProjectReason(cwd, path)
     if (!reason) continue
-    if (
-      isManagedRuntimePath(cwd, path, agentDir) ||
-      isInstalledPackagePath(cwd, path, agentDir) ||
-      isSharedReferencePath(cwd, path, sharedRoots) ||
-      isExtraAllowedWritePath(cwd, path, extraWriteRoots)
-    ) {
+    if (isAllowedOutsideReadPath(path) || isExtraAllowedWritePath(cwd, path, extraWriteRoots)) {
       continue
     }
     executableUseReport ??= analyzeShellExecutableUses(strippedCommand)
@@ -852,18 +742,41 @@ function evaluateShellBoundary(
   if (typeof input.command !== 'string') return { allowed: true }
 
   const strippedCommand = stripHeredocBodiesQuoteAware(input.command)
+  const sharedRefCache = new Map<string, boolean>()
+  const isSharedRefTarget = (word: string): boolean => {
+    const cached = sharedRefCache.get(word)
+    if (cached !== undefined) return cached
+    const matched = isSharedReferencePath(cwd, word, sharedRoots)
+    sharedRefCache.set(word, matched)
+    return matched
+  }
   const sharedRefViolation = checkSharedReferenceShellViolation(
     strippedCommand,
-    (word) => isSharedReferencePath(cwd, word, sharedRoots),
+    isSharedRefTarget,
     sharedRoots.length > 0
   )
   if (sharedRefViolation) return sharedRefViolation
 
-  const isRuntimeOrSystemTarget = (word: string): boolean =>
-    isManagedRuntimePath(cwd, word, agentDir) ||
-    isInstalledPackagePath(cwd, word, agentDir) ||
-    isSystemExecutablePath(word, { allowActivateScript: true }) ||
-    isEnvPathExecutable(word, process.env.PATH, { allowActivateScript: true })
+  const runtimeOrPkgCache = new Map<string, boolean>()
+  const isManagedOrPkg = (word: string): boolean => {
+    const cached = runtimeOrPkgCache.get(word)
+    if (cached !== undefined) return cached
+    const matched =
+      isManagedRuntimePath(cwd, word, agentDir) || isInstalledPackagePath(cwd, word, agentDir)
+    runtimeOrPkgCache.set(word, matched)
+    return matched
+  }
+  const runtimeOrSystemCache = new Map<string, boolean>()
+  const isRuntimeOrSystemTarget = (word: string): boolean => {
+    const cached = runtimeOrSystemCache.get(word)
+    if (cached !== undefined) return cached
+    const matched =
+      isManagedOrPkg(word) ||
+      isSystemExecutablePath(word, { allowActivateScript: true }) ||
+      isEnvPathExecutable(word, process.env.PATH, { allowActivateScript: true })
+    runtimeOrSystemCache.set(word, matched)
+    return matched
+  }
   const directViolation =
     shellCommandChangesDirToMatchingPath(strippedCommand, isRuntimeOrSystemTarget) ??
     shellCommandWritesMatchingPath(strippedCommand, isRuntimeOrSystemTarget)
@@ -873,9 +786,12 @@ function evaluateShellBoundary(
   }
 
   return (
-    firstDisallowedShellPath({ cwd, strippedCommand, agentDir, sharedRoots, extraWriteRoots }) ?? {
-      allowed: true
-    }
+    firstDisallowedShellPath({
+      cwd,
+      strippedCommand,
+      isAllowedOutsideReadPath: (path) => isManagedOrPkg(path) || isSharedRefTarget(path),
+      extraWriteRoots
+    }) ?? { allowed: true }
   )
 }
 

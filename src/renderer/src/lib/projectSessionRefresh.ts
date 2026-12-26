@@ -87,7 +87,11 @@ type ProjectPathIndex = {
 const REMOTE_PROJECT_ANCHOR_SEGMENT = '/remote-project-anchors/'
 const projectPathIndexCache = new WeakMap<readonly ProjectPathCandidate[], ProjectPathIndex>()
 
-function addProjectPathMapping(byPath: Map<string, string[]>, rawPath: string | null | undefined, projectId: string): void {
+function addProjectPathMapping(
+  byPath: Map<string, string[]>,
+  rawPath: string | null | undefined,
+  projectId: string
+): void {
   const normalized = normalizeProjectPath(rawPath)
   if (!normalized) return
   const existing = byPath.get(normalized)

@@ -20,7 +20,7 @@ export function useSidebarExpandedBodyMaxHeight(
   useLayoutEffect(() => {
     const node = listRef.current
     if (!node || !visible) return undefined
-    const initialHeight = node.clientHeight
+    const initialHeight = node.clientHeight || node.offsetHeight
     if (initialHeight > 0) {
       setListHeight((prev) => (prev === initialHeight ? prev : initialHeight))
     }

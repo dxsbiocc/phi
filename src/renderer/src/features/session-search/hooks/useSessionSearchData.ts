@@ -83,6 +83,14 @@ export function warmSessionSearchDefaultSnapshot(activeProjectId?: string | null
     })
 }
 
+function isPrefixCompatibleQuery(prevRaw: string, nextRaw: string): boolean {
+  const prevQuery = prevRaw.trim()
+  const nextQuery = nextRaw.trim()
+  if (prevQuery === nextQuery) return true
+  if (!prevQuery || !nextQuery) return false
+  return nextQuery.startsWith(prevQuery) || prevQuery.startsWith(nextQuery)
+}
+
 interface UseSessionSearchDataOptions {
   open?: boolean
   sessions: SessionSummary[]
@@ -91,7 +99,7 @@ interface UseSessionSearchDataOptions {
   activeCwd: string
   mode: SearchDomainMode
   innerQuery: string
-  scope: SearchScope
+  scope: SearchScope | 'projects'
   canOpenWorkspaceFile: boolean
   onFetchProjectSessions: (
     workingDirectory: string,
@@ -134,7 +142,12 @@ export function useSessionSearchData({
     !isRemoteProject &&
     canOpenWorkspaceFile
 
-  const isDefaultQuery = !innerQuery.trim() && scope === 'all'
+  const isProjectsOnly = mode === 'unified' && scope === 'projects'
+  const sessionSearchDisabled = mode === 'commands' || mode === 'files' || isProjectsOnly
+  const nativeSessionScope: SearchScope = scope === 'projects' ? 'all' : scope
+  const isDefaultQuery =
+    !innerQuery.trim() && nativeSessionScope === 'all' && !sessionSearchDisabled
+
   const warmMatch =
     hasNativeSearch &&
     isDefaultQuery &&
@@ -155,7 +168,7 @@ export function useSessionSearchData({
     warmMatch
       ? {
           query: innerQuery,
-          scope,
+          scope: nativeSessionScope,
           projectId: activeProjectId,
           refreshSeq: projectSessionRefreshSequence,
           hits: warmMatch.hits,
@@ -164,7 +177,11 @@ export function useSessionSearchData({
         }
       : null
   )
-  const [fileHits, setFileHits] = useState<WorkspaceFileSearchHit[]>([])
+  const [fileResult, setFileResult] = useState<{
+    cwd: string
+    query: string
+    hits: WorkspaceFileSearchHit[]
+  }>({ cwd: '', query: '', hits: EMPTY_FILE_HITS })
   const [polledIndexStatus, setPolledIndexStatus] = useState<SearchIndexStatus | null>(null)
   const [indexReadyTick, setIndexReadyTick] = useState(0)
   const [searchErrorTick, setSearchErrorTick] = useState(0)
@@ -180,18 +197,24 @@ export function useSessionSearchData({
 
   const requestCounterRef = useRef(0)
   const fileRequestCounterRef = useRef(0)
+  const lastQueriedTextRef = useRef<string | null>(null)
+  const wasSessionSearchDisabledRef = useRef(false)
 
   const activeNativeMatch =
     nativeResult &&
     nativeResult.query === innerQuery &&
-    nativeResult.scope === scope &&
+    nativeResult.scope === nativeSessionScope &&
     nativeResult.projectId === activeProjectId &&
     nativeResult.refreshSeq === projectSessionRefreshSequence
       ? nativeResult
       : null
 
   const effectiveIndexStatus =
-    polledIndexStatus ?? activeNativeMatch?.indexStatus ?? warmMatch?.indexStatus ?? null
+    polledIndexStatus ??
+    activeNativeMatch?.indexStatus ??
+    nativeResult?.indexStatus ??
+    warmMatch?.indexStatus ??
+    null
 
   // Fallback path only when native search IPC is absent (isolated tests).
   useEffect(() => {
@@ -238,11 +261,15 @@ export function useSessionSearchData({
         })
     }
     const timer = window.setInterval(pollStatus, INDEX_STATUS_POLL_MS)
-    document.addEventListener('visibilitychange', pollStatus)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', pollStatus)
+    }
     return () => {
       active = false
       window.clearInterval(timer)
-      document.removeEventListener('visibilitychange', pollStatus)
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', pollStatus)
+      }
     }
   }, [effectiveIndexStatus?.state, hasNativeSearch, open, rendererApi])
 
@@ -250,25 +277,40 @@ export function useSessionSearchData({
   useEffect(() => {
     const searchSessions = rendererApi?.searchSessions
     if (!open || !hasNativeSearch || !searchSessions) return
-    if (mode === 'commands' || mode === 'files') return
+    if (sessionSearchDisabled) {
+      // Cancel any in-flight session IPC so late responses cannot mutate state while in projects/files/commands mode.
+      requestCounterRef.current += 1
+      wasSessionSearchDisabledRef.current = true
+      return
+    }
     const trimmed = innerQuery.trim()
-    const defaultQuery = !trimmed && scope === 'all'
+    const defaultQuery = !trimmed && nativeSessionScope === 'all'
+    const returningFromDisabled = wasSessionSearchDisabledRef.current
+    wasSessionSearchDisabledRef.current = false
+
     if (
       defaultQuery &&
+      !returningFromDisabled &&
       indexReadyTick === 0 &&
       cachedDefaultSearchSnapshot &&
       cachedDefaultSearchSnapshot.projectId === activeProjectId &&
       cachedDefaultSearchSnapshot.refreshSeq === projectSessionRefreshSequence &&
       Date.now() - cachedDefaultSearchSnapshot.fetchedAt < DEFAULT_SNAPSHOT_FRESH_MS
     ) {
+      lastQueriedTextRef.current = innerQuery
       return
     }
 
     const requestId = ++requestCounterRef.current
+    const queryUnchanged = lastQueriedTextRef.current === innerQuery
+    const delayMs =
+      trimmed.length >= 2 && !queryUnchanged && !returningFromDisabled ? FULLTEXT_DEBOUNCE_MS : 0
+    lastQueriedTextRef.current = innerQuery
+
     const executeSearch = (): void => {
       void searchSessions({
         query: innerQuery,
-        scope,
+        scope: nativeSessionScope,
         currentProjectId: activeProjectId,
         limit: trimmed ? MAX_SEARCH_RESULTS : MAX_RECENT_RESULTS,
         requestId
@@ -289,7 +331,7 @@ export function useSessionSearchData({
           setSearchErrorTick(0)
           setNativeResult({
             query: innerQuery,
-            scope,
+            scope: nativeSessionScope,
             projectId: activeProjectId,
             refreshSeq: projectSessionRefreshSequence,
             hits: response.hits,
@@ -303,31 +345,42 @@ export function useSessionSearchData({
         })
     }
 
-    if (trimmed.length < 2) {
+    if (delayMs === 0) {
       executeSearch()
       return
     }
-    const timer = window.setTimeout(executeSearch, FULLTEXT_DEBOUNCE_MS)
+    const timer = window.setTimeout(executeSearch, delayMs)
     return () => window.clearTimeout(timer)
   }, [
     activeProjectId,
     hasNativeSearch,
     indexReadyTick,
     innerQuery,
-    mode,
+    nativeSessionScope,
     open,
     projectSessionRefreshSequence,
     rendererApi,
-    scope
+    sessionSearchDisabled
   ])
+
+  const isFileSearchEnabled =
+    open &&
+    hasWorkspaceFileSearch &&
+    !isProjectsOnly &&
+    (mode === 'files' ||
+      (mode === 'unified' && scope !== 'title_only' && innerQuery.trim().length >= 2))
 
   // Workspace file search provider.
   useEffect(() => {
     const searchWorkspaceFiles = rendererApi?.searchWorkspaceFiles
-    if (!open || !hasWorkspaceFileSearch || !searchWorkspaceFiles) return
-    if (mode !== 'files' && !(mode === 'unified' && innerQuery.trim().length >= 2)) return
+    if (!isFileSearchEnabled || !searchWorkspaceFiles) {
+      fileRequestCounterRef.current += 1
+      return
+    }
     const requestId = ++fileRequestCounterRef.current
-    const timer = window.setTimeout(() => {
+    const trimmed = innerQuery.trim()
+    const delayMs = mode === 'files' && !trimmed ? 0 : FULLTEXT_DEBOUNCE_MS
+    const executeFileSearch = (): void => {
       void searchWorkspaceFiles({
         query: innerQuery,
         workingDirectory: activeCwd,
@@ -336,34 +389,53 @@ export function useSessionSearchData({
       })
         .then((response) => {
           if (fileRequestCounterRef.current !== requestId) return
-          setFileHits(response.hits)
+          setFileResult({ cwd: activeCwd, query: innerQuery, hits: response.hits })
         })
         .catch(() => {
           if (fileRequestCounterRef.current !== requestId) return
-          setFileHits([])
+          setFileResult({ cwd: activeCwd, query: innerQuery, hits: EMPTY_FILE_HITS })
         })
-    }, FULLTEXT_DEBOUNCE_MS)
+    }
+    if (delayMs === 0) {
+      executeFileSearch()
+      return
+    }
+    const timer = window.setTimeout(executeFileSearch, delayMs)
     return () => window.clearTimeout(timer)
-  }, [activeCwd, hasWorkspaceFileSearch, innerQuery, mode, open, rendererApi])
+  }, [activeCwd, innerQuery, isFileSearchEnabled, mode, rendererApi])
 
   const visibleFileHits = useMemo<WorkspaceFileSearchHit[]>(() => {
-    if (!open || !hasWorkspaceFileSearch) return EMPTY_FILE_HITS
-    if (mode !== 'files' && !(mode === 'unified' && innerQuery.trim().length >= 2)) {
-      return EMPTY_FILE_HITS
-    }
-    return fileHits
-  }, [fileHits, hasWorkspaceFileSearch, innerQuery, mode, open])
+    if (!isFileSearchEnabled || fileResult.cwd !== activeCwd) return EMPTY_FILE_HITS
+    if (!isPrefixCompatibleQuery(fileResult.query, innerQuery)) return EMPTY_FILE_HITS
+    return fileResult.hits
+  }, [activeCwd, fileResult, innerQuery, isFileSearchEnabled])
 
   const effectiveSessionHits = useMemo<SessionSearchHit[]>(() => {
-    if (!open || mode === 'commands' || mode === 'files') return EMPTY_SESSION_HITS
-    if (hasNativeSearch && activeNativeMatch) return activeNativeMatch.hits
-    if (hasNativeSearch && warmMatch) return warmMatch.hits
-    if (hasNativeSearch && nativeResult) return nativeResult.hits
-    // Before the first native IPC response returns, render the in-memory recent
-    // sessions immediately so the dialog opens at its final height with zero jump.
+    if (!open || sessionSearchDisabled) return EMPTY_SESSION_HITS
+    if (hasNativeSearch) {
+      if (activeNativeMatch) return activeNativeMatch.hits
+      if (warmMatch) return warmMatch.hits
+      if (
+        nativeResult &&
+        nativeResult.scope === nativeSessionScope &&
+        nativeResult.projectId === activeProjectId &&
+        isPrefixCompatibleQuery(nativeResult.query, innerQuery)
+      ) {
+        return nativeResult.hits
+      }
+      if (!isDefaultQuery || nativeResult !== null) {
+        return EMPTY_SESSION_HITS
+      }
+    }
+    // Fallback path (or initial Frame-0 open before first native IPC snapshot resolves).
+    const scopedSessions = nativeSessionScope === 'current_project' ? [] : sessions
+    const scopedProjects =
+      nativeSessionScope === 'current_project'
+        ? projects.filter((project) => project.id === activeProjectId)
+        : projects
     const localResults = buildSessionSearchResults(
-      sessions,
-      projects,
+      scopedSessions,
+      scopedProjects,
       fallbackSnapshot.sessionsByProjectId,
       innerQuery,
       innerQuery.trim() ? MAX_SEARCH_RESULTS : MAX_RECENT_RESULTS
@@ -382,13 +454,16 @@ export function useSessionSearchData({
     }))
   }, [
     activeNativeMatch,
+    activeProjectId,
     fallbackSnapshot.sessionsByProjectId,
     hasNativeSearch,
     innerQuery,
-    mode,
+    isDefaultQuery,
     nativeResult,
+    nativeSessionScope,
     open,
     projects,
+    sessionSearchDisabled,
     sessions,
     warmMatch
   ])
@@ -396,13 +471,17 @@ export function useSessionSearchData({
   const unavailableProjects =
     searchErrorTick > 0
       ? 1
-      : (activeNativeMatch?.unavailableProjects ?? warmMatch?.unavailableProjectCount ?? 0)
+      : (activeNativeMatch?.unavailableProjects ??
+        nativeResult?.unavailableProjects ??
+        warmMatch?.unavailableProjectCount ??
+        0)
 
   return {
     sessionHits: effectiveSessionHits,
     fileHits: visibleFileHits,
     indexStatus: effectiveIndexStatus,
-    hasPendingFallback: !hasNativeSearch && fallbackSnapshot.pending > 0,
-    hasUnavailableProjects: unavailableProjects > 0 || fallbackSnapshot.failed > 0
+    hasPendingFallback: !isProjectsOnly && !hasNativeSearch && fallbackSnapshot.pending > 0,
+    hasUnavailableProjects:
+      !isProjectsOnly && (unavailableProjects > 0 || fallbackSnapshot.failed > 0)
   }
 }

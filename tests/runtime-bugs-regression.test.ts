@@ -112,15 +112,21 @@ test('Bug 1B: BackgroundJobGroup keeps non-shrinking compact headers and bounded
   assert.doesNotMatch(source, /flex:\s*expanded\s*\?\s*'0 1 auto'/)
 })
 
-test('Bug 2: SourceTextEditor gives .cm-gutters an opaque paper background instead of transparent', () => {
+test('Bug 2: SourceTextEditor occludes .cm-gutters with frosted paper background when horizontally scrolled while staying transparent at rest', () => {
   const source = readFileSync(
     join(process.cwd(), 'src/renderer/src/features/file-preview/components/SourceTextEditor.tsx'),
     'utf-8'
   )
-  const gutterBlock = source.match(/'\.cm-gutters'\s*:\s*\{[^}]*\}/s)?.[0]
-  assert.ok(gutterBlock, 'expected .cm-gutters rule in SourceTextEditor.tsx')
-  assert.match(gutterBlock, /backgroundColor:\s*theme\.palette\.background\.paper/)
-  assert.doesNotMatch(gutterBlock, /backgroundColor:\s*'transparent'/)
+  const scrolledGutterBlock = source.match(
+    /'&\[data-phi-scrolled-x="true"\] \.cm-gutters'\s*:\s*\{[^}]*\}/s
+  )?.[0]
+  assert.ok(
+    scrolledGutterBlock,
+    'expected &[data-phi-scrolled-x="true"] .cm-gutters occlusion rule in SourceTextEditor.tsx'
+  )
+  assert.match(scrolledGutterBlock, /theme\.palette\.background\.paper/)
+  assert.match(scrolledGutterBlock, /backdropFilter:\s*'blur\(/)
+  assert.match(source, /view\.scrollDOM\.scrollLeft > 0/)
 })
 
 test('Bug 3: FileTreeErrorRow renders an actionable retry button, ProjectFileTree avoids duplicate root loads, and remote-directory-browser uses shared SSH sessions', () => {
@@ -229,5 +235,6 @@ test('Bug 5: UserInteractionPanel custom input uses placeholder without floating
   )
   assert.match(stepperSource, /hasCustomAnswer:\s*customValue\.trim\(\)\.length > 0/)
   assert.match(stepperSource, /!hasCustomAnswer &&/)
+  assert.match(stepperSource, /reduceQuestionStepperCustomAnswer/)
   assert.match(modelSource, /const hadCustom = Boolean\(trimmedStepperTextOrUndefined/)
 })

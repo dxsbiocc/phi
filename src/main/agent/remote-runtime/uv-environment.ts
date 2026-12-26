@@ -4,6 +4,7 @@ import { posix } from 'node:path'
 import { parseUvLockRootMetadata, resolvePythonVersionFromLock } from '../envs/uv'
 import { shellQuote } from '../wrappers/remote-ssh-session'
 import type { CommandResult } from '../workspace-host/types'
+import { formatRemoteBuildFailure } from './build-failure-diagnostics'
 import { ensureRemoteUvBinary, type EnsureRemoteUvOptions } from './remote-uv-toolchain'
 import type { RemoteRuntimeWorkspace } from './types'
 
@@ -39,9 +40,14 @@ export interface MaterializeRemoteUvEnvironmentInput {
 
 export function condaMatchSpecToPep508(spec: string, envName: string): string {
   const trimmed = spec.trim()
-  if (/^(?:r-|bioconductor-)/i.test(trimmed)) {
+  if (/^(?:[^:\s]+::)?(?:r-|bioconductor-)/i.test(trimmed)) {
     throw new Error(
       `Cannot install R/Bioconductor package '${trimmed}' into uv Python environment ${envName}; request it on phi:r@1 or a conda environment instead.`
+    )
+  }
+  if (/^[^:\s]+::/.test(trimmed)) {
+    throw new Error(
+      `Cannot install conda-channel-prefixed package '${trimmed}' into uv Python environment ${envName}; omit the channel prefix for PyPI packages or use a conda environment instead.`
     )
   }
   const singleEq = /^([A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_,.-]+\])?)\s*=([^=].*)$/.exec(trimmed)
@@ -174,9 +180,13 @@ export async function materializeRemoteUvEnvironment(
       throw new Error('The remote uv environment path contains an unsafe symlink')
     }
     await input.onCommandFailure?.(result)
-    const detail = `${result.stderr}\n${result.stdout}`.trim()
     throw new Error(
-      `Remote uv ${label} failed on the server: ${detail || `exit code ${result.code}`}`
+      formatRemoteBuildFailure({
+        backend: 'uv',
+        label,
+        detail: `${result.stderr}\n${result.stdout}`,
+        exitCode: result.code
+      })
     )
   }
 

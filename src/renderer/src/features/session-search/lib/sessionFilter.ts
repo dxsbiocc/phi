@@ -68,7 +68,7 @@ export function filterSessionSummaries(
   sessions: readonly SessionSummary[],
   normalizedQuery: string
 ): SessionSummary[] {
-  if (!normalizedQuery) return sessions as SessionSummary[]
+  if (!normalizedQuery) return [...sessions]
   const matched: SessionSummary[] = []
   for (let i = 0; i < sessions.length; i += 1) {
     const session = sessions[i]!

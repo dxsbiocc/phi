@@ -1,3 +1,128 @@
+diff --git a/src/auth/sqlite-credential-store.ts b/src/auth/sqlite-credential-store.ts
+index 439d746dc..462aa14bc 100644
+--- a/src/auth/sqlite-credential-store.ts
++++ b/src/auth/sqlite-credential-store.ts
+@@ -1082,9 +1082,11 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
+ 				owner TEXT NOT NULL,
+ 				expires_at_ms INTEGER NOT NULL,
+ 				updated_at INTEGER NOT NULL
+-			);
+-			CREATE INDEX IF NOT EXISTS idx_auth_credential_refresh_leases_expires ON auth_credential_refresh_leases(expires_at_ms);
++			)
+ 		`);
++		db.run(
++			"CREATE INDEX IF NOT EXISTS idx_auth_credential_refresh_leases_expires ON auth_credential_refresh_leases(expires_at_ms)",
++		);
+ 	}
+ 
+ 	/**
+@@ -1113,21 +1115,30 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
+ 	}
+ 
+ 	#applySchema(): void {
++		// Phi: run each DDL statement individually so PRAGMA query_only=ON always
++		// surfaces SQLITE_READONLY on the first missing table instead of a later
++		// CREATE INDEX masking it as "no such table" under multi-statement db.run().
+ 		this.#db.run(`
+ 			CREATE TABLE IF NOT EXISTS auth_schema_version (
+ 				id INTEGER PRIMARY KEY CHECK (id = 1),
+ 				version INTEGER NOT NULL
+-			);
++			)
++		`);
++		this.#db.run(`
+ 			CREATE TABLE IF NOT EXISTS cache (
+ 				key TEXT PRIMARY KEY,
+ 				value TEXT NOT NULL,
+ 				expires_at INTEGER NOT NULL
+-			);
+-			CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache(expires_at);
++			)
++		`);
++		this.#db.run("CREATE INDEX IF NOT EXISTS idx_cache_expires ON cache(expires_at)");
++		this.#db.run(`
+ 			CREATE TABLE IF NOT EXISTS auth_broker_local_providers (
+ 				provider TEXT PRIMARY KEY,
+ 				created_at INTEGER NOT NULL
+-			);
++			)
++		`);
++		this.#db.run(`
+ 			CREATE TABLE IF NOT EXISTS usage_history (
+ 				id INTEGER PRIMARY KEY AUTOINCREMENT,
+ 				recorded_at INTEGER NOT NULL,
+@@ -1141,16 +1152,22 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
+ 				used_fraction REAL,
+ 				status TEXT,
+ 				resets_at INTEGER
+-			);
+-			CREATE INDEX IF NOT EXISTS idx_usage_history_series ON usage_history(provider, account_key, limit_id, recorded_at);
+-			CREATE INDEX IF NOT EXISTS idx_usage_history_recorded ON usage_history(recorded_at);
++			)
++		`);
++		this.#db.run(
++			"CREATE INDEX IF NOT EXISTS idx_usage_history_series ON usage_history(provider, account_key, limit_id, recorded_at)",
++		);
++		this.#db.run("CREATE INDEX IF NOT EXISTS idx_usage_history_recorded ON usage_history(recorded_at)");
++		this.#db.run(`
+ 			CREATE TABLE IF NOT EXISTS clients (
+ 				install_id TEXT PRIMARY KEY,
+ 				hostname TEXT,
+ 				version TEXT,
+ 				first_seen INTEGER NOT NULL,
+ 				last_seen INTEGER NOT NULL
+-			);
++			)
++		`);
++		this.#db.run(`
+ 			CREATE TABLE IF NOT EXISTS client_usage (
+ 				id INTEGER PRIMARY KEY AUTOINCREMENT,
+ 				recorded_at INTEGER NOT NULL,
+@@ -1164,10 +1181,12 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
+ 				cache_read_tokens INTEGER NOT NULL,
+ 				cache_write_tokens INTEGER NOT NULL,
+ 				cost_usd REAL NOT NULL DEFAULT 0
+-			);
+-			CREATE INDEX IF NOT EXISTS idx_client_usage_series ON client_usage(install_id, provider, model, recorded_at);
+-			CREATE INDEX IF NOT EXISTS idx_client_usage_recorded ON client_usage(recorded_at);
++			)
+ 		`);
++		this.#db.run(
++			"CREATE INDEX IF NOT EXISTS idx_client_usage_series ON client_usage(install_id, provider, model, recorded_at)",
++		);
++		this.#db.run("CREATE INDEX IF NOT EXISTS idx_client_usage_recorded ON client_usage(recorded_at)");
+ 		this.#ensureColumn("client_usage", "app", "TEXT NOT NULL DEFAULT ''");
+ 		this.#ensureColumn("clients", "version", "TEXT");
+ 
+@@ -1279,10 +1298,10 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
+ 	}
+ 
+ 	#createAuthCredentialIndexes(): void {
+-		this.#db.run(`
+-			CREATE INDEX IF NOT EXISTS idx_auth_provider ON auth_credentials(provider);
+-			CREATE INDEX IF NOT EXISTS idx_auth_provider_identity ON auth_credentials(provider, identity_key) WHERE identity_key IS NOT NULL;
+-		`);
++		this.#db.run("CREATE INDEX IF NOT EXISTS idx_auth_provider ON auth_credentials(provider)");
++		this.#db.run(
++			"CREATE INDEX IF NOT EXISTS idx_auth_provider_identity ON auth_credentials(provider, identity_key) WHERE identity_key IS NOT NULL",
++		);
+ 	}
+ 
+ 	#createAuthCredentialBlocksTable(): void {
+@@ -1294,9 +1313,11 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
+ 				blocked_until_ms INTEGER NOT NULL,
+ 				updated_at INTEGER NOT NULL,
+ 				PRIMARY KEY (credential_id, provider_key, block_scope)
+-			);
+-			CREATE INDEX IF NOT EXISTS idx_auth_credential_blocks_expires ON auth_credential_blocks(blocked_until_ms);
++			)
+ 		`);
++		this.#db.run(
++			"CREATE INDEX IF NOT EXISTS idx_auth_credential_blocks_expires ON auth_credential_blocks(blocked_until_ms)",
++		);
+ 	}
+ 
+ 	#createAuthChangeTrackingObjects(): void {
 diff --git a/src/providers/cursor.ts b/src/providers/cursor.ts
 index d3513db86d4bb4209f18c5a7f51365138bef695e..2471d8a9fd4ab9de4b4806da33147828e41a0967 100644
 --- a/src/providers/cursor.ts

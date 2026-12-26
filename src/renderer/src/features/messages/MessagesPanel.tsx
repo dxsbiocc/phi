@@ -175,6 +175,41 @@ interface MessagesPanelController {
   closeNotice: () => void
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- Pure helper exported for message panel update tests.
+export function startBackgroundPackageUpdate({
+  update,
+  updatingKeys,
+  onCloseDialog,
+  onBusyChange,
+  applyPackageUpdate,
+  refresh
+}: {
+  update: PackageUpdateView
+  updatingKeys: Set<string>
+  onCloseDialog: () => void
+  onBusyChange: (keys: ReadonlySet<string>) => void
+  applyPackageUpdate: (type: PackageUpdateView['type'], id: string) => Promise<unknown>
+  refresh: () => Promise<void>
+}): Promise<void> | null {
+  const key = packageUpdateKey(update)
+  if (updatingKeys.has(key)) return null
+  // Closing first lets the main process finish the update as a background job.
+  onCloseDialog()
+  updatingKeys.add(key)
+  onBusyChange(new Set(updatingKeys))
+  return (async () => {
+    try {
+      await applyPackageUpdate(update.type, update.id)
+      await refresh()
+    } catch {
+      // The background jobs list reports update failures; keep the message for a retry.
+    } finally {
+      updatingKeys.delete(key)
+      onBusyChange(new Set(updatingKeys))
+    }
+  })()
+}
+
 function usePackageUpdateApplier(
   refreshPackageUpdates: () => Promise<void>,
   setSelectedUpdate: (value: PackageUpdateView | null) => void
@@ -187,22 +222,14 @@ function usePackageUpdateApplier(
 
   const apply = useCallback(
     (update: PackageUpdateView): void => {
-      const key = packageUpdateKey(update)
-      if (updatingKeysRef.current.has(key)) return
-      setSelectedUpdate(null)
-      updatingKeysRef.current.add(key)
-      setUpdatingKeys(new Set(updatingKeysRef.current))
-      void (async () => {
-        try {
-          await window.api.applyPackageUpdate(update.type, update.id)
-          await refreshPackageUpdates()
-        } catch {
-          // The background jobs list reports update failures; keep the message for a retry.
-        } finally {
-          updatingKeysRef.current.delete(key)
-          setUpdatingKeys(new Set(updatingKeysRef.current))
-        }
-      })()
+      void startBackgroundPackageUpdate({
+        update,
+        updatingKeys: updatingKeysRef.current,
+        onCloseDialog: () => setSelectedUpdate(null),
+        onBusyChange: setUpdatingKeys,
+        applyPackageUpdate: (type, id) => window.api.applyPackageUpdate(type, id),
+        refresh: refreshPackageUpdates
+      })
     },
     [refreshPackageUpdates, setSelectedUpdate]
   )
@@ -333,9 +360,9 @@ function useMessageMutationHandlers(params: {
       } = latestRef.current
       const target = currentMessages.find((item) => item.id === messageId)
       const noticeIndex = currentSystemNotices.findIndex((item) => item.id === messageId)
-      const pkgIndex = currentPackageUpdates.findIndex(
-        (item) => packageUpdateMessageId(item) === messageId
-      )
+      const pkgIndex = target?.packageUpdates?.length
+        ? currentPackageUpdates.findIndex((item) => item.type === 'wrapper')
+        : currentPackageUpdates.findIndex((item) => packageUpdateMessageId(item) === messageId)
       storeRemoveMessage(messageId)
       if (target) {
         recordDismissed({
@@ -355,7 +382,8 @@ function useMessageSelectionState(
   systemNotices: readonly SystemNoticeItem[],
   markRead: (messageId: string) => void,
   removeMessage: (messageId: string) => void,
-  refreshPackageUpdates: () => Promise<void>
+  refreshPackageUpdates: () => Promise<void>,
+  onOpenWrapperUpdates?: () => void
 ): Pick<
   MessagesPanelController,
   | 'selectedUpdate'
@@ -386,6 +414,12 @@ function useMessageSelectionState(
       if (message.kind === 'system-notice' && message.systemNotice) {
         setCopiedNotice(false)
         setSelectedNoticeId(message.systemNotice.id)
+      } else if (message.kind === 'package-update' && message.packageUpdates?.length) {
+        if (onOpenWrapperUpdates) {
+          onOpenWrapperUpdates()
+        } else {
+          setSelectedUpdate(message.packageUpdates[0] ?? null)
+        }
       } else if (message.kind === 'package-update' && message.packageUpdate) {
         setSelectedUpdate(message.packageUpdate)
       } else if (message.kind === 'app-update' && message.appUpdate) {
@@ -394,7 +428,7 @@ function useMessageSelectionState(
         openAppReleasesBestEffort(message.releasesUrl)
       }
     },
-    [markRead]
+    [markRead, onOpenWrapperUpdates]
   )
 
   return {
@@ -422,7 +456,10 @@ function useMessageSelectionState(
   }
 }
 
-function useMessagesPanelController(visible: boolean): MessagesPanelController {
+function useMessagesPanelController(
+  visible: boolean,
+  onOpenWrapperUpdates?: () => void
+): MessagesPanelController {
   const {
     packageUpdates,
     appUpdate,
@@ -437,7 +474,8 @@ function useMessagesPanelController(visible: boolean): MessagesPanelController {
     markUnread: storeMarkUnread,
     removeMessage: storeRemoveMessage,
     restoreMessage,
-    refreshPackageUpdates
+    refreshPackageUpdates,
+    refreshAppUpdate
   } = useMessages(visible)
   const { downloadState } = useAppUpdateDownload(visible)
   const [announcement, setAnnouncement] = useState('')
@@ -445,6 +483,12 @@ function useMessagesPanelController(visible: boolean): MessagesPanelController {
     restoreMessage,
     setAnnouncement
   )
+
+  useEffect(() => {
+    if (visible) void refreshAppUpdate()
+  }, [refreshAppUpdate, visible])
+
+  useEffect(() => () => setActiveTab('all'), [setActiveTab])
 
   const messages = useMemo(
     () =>
@@ -473,7 +517,8 @@ function useMessagesPanelController(visible: boolean): MessagesPanelController {
     systemNotices,
     markRead,
     removeMessage,
-    refreshPackageUpdates
+    refreshPackageUpdates,
+    onOpenWrapperUpdates
   )
 
   return {
@@ -496,12 +541,14 @@ function useMessagesPanelController(visible: boolean): MessagesPanelController {
 }
 
 export const MessagesPanel = memo(function MessagesPanel({
-  visible = true
+  visible = true,
+  onOpenWrapperUpdates
 }: {
   visible?: boolean
+  onOpenWrapperUpdates?: () => void
 } = {}): React.JSX.Element {
   useUiLanguage()
-  const ctrl = useMessagesPanelController(visible)
+  const ctrl = useMessagesPanelController(visible, onOpenWrapperUpdates)
   const { markRead, markUnread, removeMessage } = ctrl
 
   return (

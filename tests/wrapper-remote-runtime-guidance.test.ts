@@ -336,7 +336,7 @@ test('selectPreferredRemoteRuntime prioritizes probed available runtimes: singul
     singularity: 'available' | 'unavailable'
     docker: 'available' | 'unavailable'
     conda: 'available' | 'unavailable'
-  }) =>
+  }): Parameters<typeof selectPreferredRemoteRuntime>[0] =>
     ({
       toolchain: {
         conda: { state: states.conda },

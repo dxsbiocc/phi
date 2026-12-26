@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box } from '@mui/material'
 
@@ -6,15 +7,14 @@ import type { ChatContentResizeHandler } from '../../../components/chat/useColla
 import { APPROVAL_STATUS_LABELS, formatApprovalToolLabel } from '../lib/approvalTimeline'
 import { ApprovalDetails } from './ApprovalDetails'
 
-export function ApprovalTimelineCard({
-  message,
+export const ApprovalTimelineCard = memo(function ApprovalTimelineCard({
+  approval,
   onContentResize
 }: {
-  message: ChatMessage & { approval: NonNullable<ChatMessage['approval']> }
+  approval: NonNullable<ChatMessage['approval']>
   onContentResize?: ChatContentResizeHandler
 }): React.JSX.Element {
   useUiLanguage()
-  const approval = message.approval
   return (
     <Box
       data-phi-approval-state={approval.status}
@@ -33,4 +33,4 @@ export function ApprovalTimelineCard({
       />
     </Box>
   )
-}
+})

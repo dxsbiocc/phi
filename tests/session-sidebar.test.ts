@@ -7,6 +7,10 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import SessionSidebar from '../src/renderer/src/components/SessionSidebar'
+import {
+  ProjectRow,
+  ProjectSessionList
+} from '../src/renderer/src/components/session-sidebar/ProjectRow'
 import { SessionRow } from '../src/renderer/src/components/session-sidebar/SessionRow'
 import { SidebarDragOverlayCard } from '../src/renderer/src/components/session-sidebar/SortableSidebarRows'
 import {
@@ -1001,4 +1005,96 @@ test('SessionSidebar enables project drag wrappers and shows pinned badge', () =
   assert.match(overlayHtml, /data-phi-drag-overlay-card="project"/)
   assert.match(overlayHtml, /data-phi-drag-delete-armed="true"/)
   assert.match(overlayHtml, /松手删除/)
+})
+
+test('collapsing an expanded project keeps session rows during Collapse exit instead of flashing noConversationsYet', () => {
+  const theme = createTheme()
+  const project = {
+    id: 'proj-collapse',
+    name: 'a-7-8',
+    location: { kind: 'local' as const, path: '/projects/a-7-8', realPath: '/projects/a-7-8' },
+    workingDirectory: '/projects/a-7-8',
+    permissionMode: 'ask' as const,
+    createdAt: '2026-12-01T00:00:00.000Z'
+  }
+  const emptyDeleting = new Map<string, 'local' | 'remote'>()
+  const boundsRef = { current: null }
+
+  // Simulates frame 0 of <Collapse in={false} unmountOnExit> exit transition:
+  // ProjectSessionList is still mounted while expanded has flipped to false.
+  const exitingHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(ProjectSessionList, {
+        project,
+        expanded: false,
+        sessionsReady: true,
+        loadFailed: false,
+        rawProjectSessions: [baseSession],
+        deletingSessionsByPath: emptyDeleting,
+        effectiveRefreshKey: 0,
+        activeSessionPath: baseSession.path,
+        deleteTargetSessionPath: null,
+        boundsRef,
+        onSelectSession: () => undefined,
+        onRenameSession: () => undefined,
+        onDeleteSession: () => undefined,
+        onExportSession: () => undefined,
+        onRetryLoad: () => undefined
+      })
+    )
+  )
+  assert.match(exitingHtml, /测试模型是否可用/)
+  assert.doesNotMatch(exitingHtml, /暂无对话/)
+
+  // A genuinely empty expanded project still renders the empty-state copy.
+  const emptyExpandedHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(ProjectSessionList, {
+        project,
+        expanded: true,
+        sessionsReady: true,
+        loadFailed: false,
+        rawProjectSessions: [],
+        deletingSessionsByPath: emptyDeleting,
+        effectiveRefreshKey: 0,
+        activeSessionPath: null,
+        deleteTargetSessionPath: null,
+        boundsRef,
+        onSelectSession: () => undefined,
+        onRenameSession: () => undefined,
+        onDeleteSession: () => undefined,
+        onExportSession: () => undefined,
+        onRetryLoad: () => undefined
+      })
+    )
+  )
+  assert.match(emptyExpandedHtml, /暂无对话/)
+
+  // A collapsed ProjectRow does not mount ProjectSessionList at all (zero collapsed cost).
+  const collapsedProjectHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(ProjectRow, {
+        project,
+        expanded: false,
+        searchSessions: [baseSession],
+        onToggleExpanded: () => undefined,
+        activeSessionPath: null,
+        onStartChat: () => undefined,
+        onSelectSession: () => undefined,
+        onRenameSession: () => undefined,
+        onDeleteSession: () => undefined,
+        onExportSession: () => undefined,
+        onDeleteProject: () => undefined,
+        onFetchSessions: async () => [baseSession]
+      })
+    )
+  )
+  assert.doesNotMatch(collapsedProjectHtml, /测试模型是否可用/)
+  assert.doesNotMatch(collapsedProjectHtml, /暂无对话/)
 })

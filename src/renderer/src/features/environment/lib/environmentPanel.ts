@@ -237,3 +237,8 @@ export function managedEnvironmentSourceLabel(source: ManagedEnvironmentSource):
 export function managedEnvironmentConsumerKindLabel(kind: ManagedEnvironmentConsumerKind): string {
   return CONSUMER_KIND_LABELS[kind]
 }
+
+export {
+  indexRemoteReadyHostsByRef,
+  type RemoteHostEnvironmentSummaryInput
+} from '../../../lib/remoteEnvironmentCache'

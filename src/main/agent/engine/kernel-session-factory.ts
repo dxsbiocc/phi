@@ -57,6 +57,7 @@ import {
   hasActiveHostSessions,
   interruptHostBindings,
   openPersistentKernelSession,
+  reclaimSupersededKernelHost,
   resolveKernelHistoryOpen
 } from './kernel-host-idle'
 import {
@@ -915,6 +916,14 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   notifyHostDisconnected(hostKey: string, error?: Error): void {
     const projectIds = collectRemoteProjectIds(this.bindingsByLogical.values(), hostKey)
     this.options.onHostDisconnected?.({ hostKey, projectIds, error })
+  }
+
+  notifyHostConnected(hostKey: string): void {
+    this.options.onHostConnected?.({ hostKey })
+  }
+
+  async reclaimSupersededHost(hostKey: string): Promise<boolean> {
+    return reclaimSupersededKernelHost(this.hosts, this.idleHostCloser, this.earlyEvents, hostKey)
   }
 
   resetHostStreamingAccumulators(hostKey: string): void {

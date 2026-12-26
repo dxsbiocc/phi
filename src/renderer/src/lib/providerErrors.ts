@@ -1,4 +1,5 @@
 import {
+  classifyLocalDatabaseError,
   classifyProviderError,
   isGenericProviderErrorMessage,
   mergeProviderErrorDetails,
@@ -159,6 +160,25 @@ function environmentBindingDisplay(rawMessage: string): ProviderErrorDisplay | u
   }
 }
 
+function localDatabaseDisplay(rawMessage: string): ProviderErrorDisplay | undefined {
+  const kind = classifyLocalDatabaseError(rawMessage)
+  if (!kind) return undefined
+  return {
+    title:
+      kind === 'locked'
+        ? providerErrorCopy.localDatabaseLockedTitle
+        : providerErrorCopy.localDatabaseTitle,
+    description:
+      kind === 'locked'
+        ? providerErrorCopy.localDatabaseLockedBody
+        : providerErrorCopy.localDatabaseBody,
+    rawMessage,
+    showRawMessage: true,
+    technicalDetails: rawMessage,
+    action: null
+  }
+}
+
 interface ProviderErrorKindSpec {
   readonly title: (provider?: string) => string
   readonly description: () => string
@@ -271,6 +291,7 @@ export function getProviderErrorDisplay(
 
   const kernelDisplay =
     environmentBindingDisplay(rawMessage) ??
+    localDatabaseDisplay(rawMessage) ??
     kernelLockDisplay(rawMessage) ??
     kernelRestartedDisplay(rawMessage) ??
     remoteConnectionDisplay(rawMessage)

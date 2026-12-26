@@ -1,6 +1,7 @@
 import { isRecord } from '../../../shared/guards'
 import { isStreamedErrorText } from '../../../shared/streamErrorText'
 import { isOpaqueExecutionTool } from '../deliverables/run-artifact-ledger'
+import { isThinkingLoopInterruptedMessage } from '../engine/phi-extension/lib/thinking-loop-guard'
 import type {
   SessionEventPersistenceDeps,
   SessionEventPersistenceRun
@@ -13,6 +14,24 @@ function authoritativeThinkingText(part: Record<string, unknown>): string | unde
   return undefined
 }
 
+function authoritativeThinkingDurationMs(part: unknown): number | undefined {
+  if (!isRecord(part)) return undefined
+  const raw = part.duration
+  return typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : undefined
+}
+
+function resolveThinkingDurationMs(
+  run: SessionEventPersistenceRun,
+  streamedIndex: number | undefined,
+  endedAtMs: number,
+  fallbackDurationMs?: number
+): number | undefined {
+  const startedAtMs =
+    streamedIndex !== undefined ? run.thinkingBlockStartedAtMs.get(streamedIndex) : undefined
+  if (startedAtMs !== undefined) return Math.max(0, endedAtMs - startedAtMs)
+  return fallbackDurationMs
+}
+
 interface MatchedThinkingBlocks {
   readonly partToStreamedIndex: Map<number, number>
   readonly orphanStreamedIndices: number[]
@@ -20,7 +39,8 @@ interface MatchedThinkingBlocks {
 
 function matchThinkingBlocks(
   run: SessionEventPersistenceRun,
-  contentParts: readonly unknown[]
+  contentParts: readonly unknown[],
+  suppressOrphans = false
 ): MatchedThinkingBlocks {
   const authoritativeIndices: number[] = []
   for (let i = 0; i < contentParts.length; i += 1) {
@@ -52,22 +72,25 @@ function matchThinkingBlocks(
 
   return {
     partToStreamedIndex,
-    orphanStreamedIndices: streamedIndices.filter((index) => !matchedStreamed.has(index))
+    orphanStreamedIndices: suppressOrphans
+      ? []
+      : streamedIndices.filter((index) => !matchedStreamed.has(index))
   }
 }
 
 function collectCompletedThinkingBlocks(
   run: SessionEventPersistenceRun,
   message: unknown
-): Array<{ streamedIndex?: number; content: string }> {
+): Array<{ streamedIndex?: number; content: string; fallbackDurationMs?: number }> {
   const record = isRecord(message) ? message : undefined
   const contentParts =
     record?.role === 'assistant' && Array.isArray(record.content) ? record.content : []
-  const matched = matchThinkingBlocks(run, contentParts)
+  const matched = matchThinkingBlocks(run, contentParts, isThinkingLoopInterruptedMessage(message))
   const blocks: Array<{
     orderIndex: number
     streamedIndex?: number
     content: string
+    fallbackDurationMs?: number
     orphan: boolean
   }> = []
   for (let partIndex = 0; partIndex < contentParts.length; partIndex += 1) {
@@ -78,7 +101,13 @@ function collectCompletedThinkingBlocks(
       authoritativeThinkingText(part) ??
       (streamedIndex !== undefined ? run.thinkingBlocks.get(streamedIndex) : undefined)
     if (typeof content === 'string' && content) {
-      blocks.push({ orderIndex: partIndex, streamedIndex, content, orphan: false })
+      blocks.push({
+        orderIndex: partIndex,
+        streamedIndex,
+        content,
+        fallbackDurationMs: authoritativeThinkingDurationMs(part),
+        orphan: false
+      })
     }
   }
   for (const streamedIndex of matched.orphanStreamedIndices) {
@@ -102,18 +131,20 @@ export function persistCompletedThinkingBlocks(
   const thinkingBlocks = collectCompletedThinkingBlocks(run, summary.message)
   const thinkingEndedAtMs = summaryTimestampMs(summary)
   run.thinkingBlocks.clear()
-  for (const { streamedIndex, content } of thinkingBlocks) {
+  for (const { streamedIndex, content, fallbackDurationMs } of thinkingBlocks) {
     if (!content) continue
-    const startedAtMs =
-      streamedIndex !== undefined ? run.thinkingBlockStartedAtMs.get(streamedIndex) : undefined
+    const durationMs = resolveThinkingDurationMs(
+      run,
+      streamedIndex,
+      thinkingEndedAtMs,
+      fallbackDurationMs
+    )
     deps.storage.appendSessionEvent(run.phiSessionId, {
       type: 'assistant_thinking_completed',
       runId: run.runId,
       content,
       ...deps.shared.createdAtFromSummary(summary),
-      ...(startedAtMs !== undefined
-        ? { durationMs: Math.max(0, thinkingEndedAtMs - startedAtMs) }
-        : {})
+      ...(durationMs !== undefined ? { durationMs } : {})
     })
   }
   run.thinkingBlockStartedAtMs.clear()
@@ -209,16 +240,18 @@ function persistAssistantContentPart(
         ? run.thinkingBlocks.get(streamedThinkingIndex)
         : undefined)
     if (typeof content === 'string' && content) {
-      const startedAtMs =
-        streamedThinkingIndex !== undefined
-          ? run.thinkingBlockStartedAtMs.get(streamedThinkingIndex)
-          : undefined
+      const durationMs = resolveThinkingDurationMs(
+        run,
+        streamedThinkingIndex,
+        endedAtMs,
+        authoritativeThinkingDurationMs(part)
+      )
       deps.storage.appendSessionEvent(run.phiSessionId, {
         type: 'assistant_thinking_completed',
         runId: run.runId,
         content,
         ...deps.shared.createdAtFromSummary(summary),
-        ...(startedAtMs !== undefined ? { durationMs: Math.max(0, endedAtMs - startedAtMs) } : {})
+        ...(durationMs !== undefined ? { durationMs } : {})
       })
     }
     return false
@@ -245,7 +278,11 @@ export function persistAssistantContentInOrder(
 ): void {
   const message = summary.message as { content?: unknown }
   const contentParts = Array.isArray(message.content) ? message.content : []
-  const matched = matchThinkingBlocks(run, contentParts)
+  const matched = matchThinkingBlocks(
+    run,
+    contentParts,
+    isThinkingLoopInterruptedMessage(summary.message)
+  )
   const orderedParts: Array<{
     part: unknown
     contentIndex: number
@@ -292,4 +329,34 @@ export function persistAssistantContentInOrder(
   }
   run.thinkingBlocks.clear()
   run.thinkingBlockStartedAtMs.clear()
+}
+
+export function recordStreamedThinkingUpdate(
+  run: SessionEventPersistenceRun,
+  summary: Record<string, unknown>,
+  ame: { type?: string; contentIndex?: unknown; delta?: unknown; content?: unknown } | undefined
+): void {
+  if (
+    ame?.type !== 'thinking_start' &&
+    ame?.type !== 'thinking_delta' &&
+    ame?.type !== 'thinking_end'
+  ) {
+    return
+  }
+  const contentIndex = typeof ame.contentIndex === 'number' ? ame.contentIndex : 0
+  if (!run.thinkingBlockStartedAtMs.has(contentIndex)) {
+    run.thinkingBlockStartedAtMs.set(contentIndex, summaryTimestampMs(summary))
+  }
+  if (ame.type === 'thinking_delta' && typeof ame.delta === 'string') {
+    const prev = run.thinkingBlocks.get(contentIndex)
+    if (prev === undefined || ame.delta.length > 0) {
+      run.thinkingBlocks.set(contentIndex, prev === undefined ? ame.delta : `${prev}${ame.delta}`)
+    }
+  } else if (
+    ame.type === 'thinking_end' &&
+    typeof ame.content === 'string' &&
+    ame.content.length > 0
+  ) {
+    run.thinkingBlocks.set(contentIndex, ame.content)
+  }
 }

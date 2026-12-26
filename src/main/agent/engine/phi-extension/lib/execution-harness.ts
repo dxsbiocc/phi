@@ -1,3 +1,28 @@
+import {
+  PHI_THINKING_RECOVERY_CLAMP_TAG,
+  isStrictNoThinkingRecoveryDowngradeEnv,
+  sliceHeadUtf16Safe
+} from './thinking-loop-guard'
+import {
+  extractCommandSubstitutions,
+  extractQuoteAwareHeredocs,
+  stripHeredocBodiesQuoteAware
+} from './shell-command-parse'
+import {
+  detectHeredocInterpreters,
+  detectUnmanagedPackageInstall,
+  extractNestedShellCommand,
+  hasRPackageInstallCall,
+  hasUnmanagedPythonInstallCall,
+  splitCommandChains,
+  splitPipeStages,
+  stageCommandBasename,
+  stripSudoAndEnvWrappers,
+  tokenizeSimpleCommand,
+  unquoteToken,
+  type HeredocInterpreterKind
+} from './shell-stage-parse'
+
 export {
   LOOP_BLOCK_IDENTICAL_FAILURES,
   LOOP_WARN_CONSECUTIVE_ERRORS,
@@ -42,6 +67,10 @@ export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
+export const WRAPPER_DRIFT_BASH_THRESHOLD = 3
+
+const WRAPPER_TROUBLESHOOTING_BASH_RE =
+  /(?:wrappers\/(?:runs|bundles)\/|wrun_[0-9a-f-]+|\.nextflow\.log|\b(?:docker|podman)\s+(?:run|inspect|exec|pull|logs)\b|\b(?:singularity|apptainer)\s+(?:exec|run|pull|inspect)\b)/iu
 
 const USER_WAIT_OR_REVIEW_TOOLS = new Set([
   'ask_user_question',
@@ -65,11 +94,56 @@ const INCOMPLETE_TODO_STATUSES = new Set(['pending', 'in_progress'])
 
 const MANAGED_ENV_OR_CAPABILITY_TOOLS = ['capability_search', 'env_build', 'env_request'] as const
 
-const EVAL_PIP_INSTALL_RE =
-  /(?:^|\n)\s*%(?:pip|conda|mamba)\b|\bsubprocess\.(?:run|check_call|check_output|Popen)\s*\([^)]*\b(?:pip|conda|mamba)\b[^)]*\binstall\b/u
-const BASH_PACKAGE_INSTALL_RE =
-  /(?:^|[;&|\n]\s*)(?:(?:sudo\s+)?(?:python\d*(?:\.\d+)?\s+-m\s+)?(?:uv\s+)?pip\d*\s+install|(?:conda|mamba|micromamba)\s+(?:install|create)|Rscript\b[^\n]*(?:install\.packages|BiocManager::install)\s*\()/u
-const INSTALL_DRY_FLAG_RE = /\s(?:--help|-h|--version|-V|--dry-run)\b/u
+function isUnmanagedPackageInstallStage(stage: string, depth: number): boolean {
+  const tokens = stripSudoAndEnvWrappers(tokenizeSimpleCommand(stage))
+  if (tokens.length === 0) return false
+  const cmd = stageCommandBasename(tokens[0])
+  const args = tokens.slice(1).map(unquoteToken)
+  if (detectUnmanagedPackageInstall(cmd, args, stage) !== undefined) return true
+  if (depth < 3) {
+    const nested = extractNestedShellCommand(cmd, args)
+    if (nested) return isUnmanagedBashPackageInstall(nested, depth + 1)
+  }
+  return false
+}
+
+function isUnmanagedHeredocBody(
+  kind: HeredocInterpreterKind,
+  bodyText: string,
+  depth: number
+): boolean {
+  if (!bodyText.trim()) return false
+  if (kind === 'shell') {
+    return depth < 3 && isUnmanagedBashPackageInstall(bodyText, depth + 1)
+  }
+  if (kind === 'r') return hasRPackageInstallCall(bodyText)
+  return hasUnmanagedPythonInstallCall(bodyText)
+}
+
+function hasUnmanagedInterpreterHeredoc(command: string, depth: number): boolean {
+  for (const block of extractQuoteAwareHeredocs(command)) {
+    for (const kind of detectHeredocInterpreters(block.headerLine)) {
+      if (isUnmanagedHeredocBody(kind, block.body, depth)) return true
+    }
+  }
+  return false
+}
+
+export function isUnmanagedBashPackageInstall(command: string, depth = 0): boolean {
+  if (!command.trim()) return false
+  const stripped = stripHeredocBodiesQuoteAware(command)
+  for (const chain of splitCommandChains(stripped)) {
+    for (const stage of splitPipeStages(chain)) {
+      if (isUnmanagedPackageInstallStage(stage, depth)) return true
+    }
+  }
+  if (depth < 3) {
+    for (const sub of extractCommandSubstitutions(stripped)) {
+      if (isUnmanagedBashPackageInstall(sub, depth + 1)) return true
+    }
+  }
+  return hasUnmanagedInterpreterHeredoc(command, depth)
+}
 
 export const MISSING_DEP_ERROR_RE =
   /\b(?:ModuleNotFoundError|ImportError|No module named|command not found|not recognized as an internal or external command)\b|there is no package called|\/bin\/(?:ba|da|z)?sh:\s*(?:\d+:\s*)?[^\s:'"`]+:\s*not found\b/iu
@@ -85,7 +159,17 @@ export interface PrematureStopInput {
   hasToolCalls: boolean
   hasNonTextOutput?: boolean
   thinkingLoopInterrupted?: boolean
+  /** True when the pure-thinking turn ended specifically due to `length` / `max_tokens`. */
+  thinkingLoopHitMaxTokens?: boolean
   thinkingLoopExcerpt?: string
+  /** True when the settled assistant turn already executed under a one-shot recovery clamp. */
+  recoveryClampApplied?: boolean
+  /**
+   * When false (or `PHI_DISABLE_THINKING_RECOVERY_DOWNGRADE=1`), disables the
+   * 2nd-attempt one-shot recovery clamp/downgrade and stops after 1 soft retry
+   * so thinking-level benchmarks remain strictly comparable.
+   */
+  allowRecoveryDowngrade?: boolean
   toolCallsInRun: number
   awaitingUserOrBackground: boolean
   backgroundJobStarted: boolean
@@ -93,6 +177,12 @@ export interface PrematureStopInput {
   incompleteTodoCount?: number
   incompleteTodoSamples?: readonly string[]
   consecutiveContinuations: number
+  /**
+   * Consecutive pure-thinking failures (separate from `truncated_turn` / `incomplete_todos`
+   * continuations so a prior text truncation never skips the 1st soft thinking-loop retry).
+   * Falls back to `consecutiveContinuations` when omitted.
+   */
+  consecutiveThinkingFailures?: number
   totalContinuations: number
   signalAborted: boolean
 }
@@ -103,6 +193,16 @@ export interface ToolResultGuidanceInput {
   activeTools: ReadonlySet<string>
   loopNotice?: string
   pollingNotice?: string
+  wrapperDriftNotice?: string
+}
+
+export function isWrapperTroubleshootingBashCall(toolName: string, args: unknown): boolean {
+  if (toolName !== 'bash' && toolName !== 'powershell') return false
+  if (args && typeof args === 'object' && (args as { async?: unknown }).async === true) {
+    return false
+  }
+  const command = stringField(args, 'command')
+  return Boolean(command && WRAPPER_TROUBLESHOOTING_BASH_RE.test(command))
 }
 
 function stringField(record: unknown, key: string): string {
@@ -123,6 +223,8 @@ export function classifyBeforeAgentStartPrompt(prompt: unknown): BeforeAgentStar
   const trimmed = prompt.trimStart()
   if (
     trimmed.startsWith('<phi_execution_harness>') ||
+    trimmed.includes('\n\n<phi_execution_harness>\n') ||
+    trimmed.startsWith('<system-injection>\n') ||
     trimmed.startsWith('The previous response was interrupted by the provider connection.') ||
     trimmed.startsWith('<system-reminder>\nYou stopped with ')
   ) {
@@ -206,21 +308,22 @@ export function unmanagedPackageInstallReason(
   if (!hasManagedEcosystemTools(activeTools)) return undefined
   if (toolName === 'eval') {
     const code = stringField(input, 'code') || stringField(input, 'source')
-    return EVAL_PIP_INSTALL_RE.test(code) && !INSTALL_DRY_FLAG_RE.test(code)
+    return hasUnmanagedPythonInstallCall(code) || hasRPackageInstallCall(code)
       ? unmanagedInstallMessage(activeTools)
       : undefined
   }
   if (toolName === 'bash') {
     const command = stringField(input, 'command')
-    return BASH_PACKAGE_INSTALL_RE.test(command) && !INSTALL_DRY_FLAG_RE.test(command)
-      ? unmanagedInstallMessage(activeTools)
-      : undefined
+    return isUnmanagedBashPackageInstall(command) ? unmanagedInstallMessage(activeTools) : undefined
   }
   return undefined
 }
 
 function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
   const alternatives = [
+    ...(activeTools.has('env_diagnose')
+      ? ['`env_diagnose(topic="managed", package="<pkg>")` (to reuse an existing managed env)']
+      : []),
     ...(activeTools.has('capability_search') ? ['`capability_search` (for Phi modules)'] : []),
     ...(activeTools.has('env_request') ? ['`env_request`'] : []),
     ...(activeTools.has('env_build') ? ['`env_build`'] : [])
@@ -283,6 +386,63 @@ export function extractIncompleteTodosFromToolResult(details: unknown): string[]
 export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDecision {
   if (shouldSkipPrematureStop(input)) return { continue: false }
 
+  const hasVisibleText = input.text.trim().length > 0
+  const isPureThinkingLengthStop =
+    isLengthStopReason(input.stopReason) && !hasVisibleText && !input.hasNonTextOutput
+  const isPureThinkingFailure =
+    (Boolean(input.thinkingLoopInterrupted) || isPureThinkingLengthStop) &&
+    !hasVisibleText &&
+    !input.hasNonTextOutput
+
+  if (isPureThinkingFailure) {
+    if (input.awaitingUserOrBackground || input.recoveryClampApplied) {
+      return { continue: false }
+    }
+    const allowRecoveryDowngrade =
+      input.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
+    const maxContinuations = allowRecoveryDowngrade
+      ? MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS
+      : 1
+    const thinkingFailures = input.consecutiveThinkingFailures ?? input.consecutiveContinuations
+    if (thinkingFailures >= maxContinuations) {
+      return { continue: false }
+    }
+    const excerpt = input.thinkingLoopExcerpt?.trim()
+    const excerptBlock = excerpt
+      ? `\n\nKey reasoning excerpt before interruption:\n"""\n${sliceHeadUtf16Safe(excerpt, 2_000)}\n"""`
+      : ''
+
+    if (thinkingFailures === 0) {
+      const reasonLine =
+        isPureThinkingLengthStop || input.thinkingLoopHitMaxTokens
+          ? 'The previous turn exhausted the model output length limit (`length` / `max_tokens`) during internal reasoning without producing any visible response or tool call.'
+          : 'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.'
+      return {
+        continue: true,
+        kind: 'thinking_loop',
+        additionalContext:
+          '<phi_execution_harness>\n' +
+          reasonLine +
+          excerptBlock +
+          '\n\nDo not keep deliberating in circles — commit to a concrete decision now: either invoke the next tool directly, deliver your final answer, or ask the user if a missing decision blocks progress.\n' +
+          '</phi_execution_harness>'
+      }
+    }
+
+    return {
+      continue: true,
+      kind: 'thinking_loop',
+      additionalContext:
+        '<phi_execution_harness>\n' +
+        `${PHI_THINKING_RECOVERY_CLAMP_TAG}\n` +
+        'This is the second consecutive turn that ended in pure internal reasoning without producing any visible response or tool call. ' +
+        'A one-shot thinking clamp is active for this recovery turn only (session thinking level is unchanged).' +
+        excerptBlock +
+        '\n\nStop deliberating immediately: emit a single concrete tool call or a concise direct response now.\n' +
+        '</phi_execution_harness>'
+    }
+  }
+
   if (isLengthStopReason(input.stopReason)) {
     return {
       continue: true,
@@ -297,27 +457,7 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
 
   if (input.awaitingUserOrBackground) return { continue: false }
 
-  if (input.thinkingLoopInterrupted && !input.hasNonTextOutput && input.text.trim().length === 0) {
-    if (input.consecutiveContinuations >= MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS) {
-      return { continue: false }
-    }
-    const excerpt = input.thinkingLoopExcerpt?.trim()
-    const excerptBlock = excerpt
-      ? `\n\nKey reasoning excerpt before interruption:\n"""\n${excerpt.slice(0, 2_000)}\n"""`
-      : ''
-    return {
-      continue: true,
-      kind: 'thinking_loop',
-      additionalContext:
-        '<phi_execution_harness>\n' +
-        'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.' +
-        excerptBlock +
-        '\n\nDo not keep deliberating in circles — commit to a concrete decision now: either invoke the next tool directly or deliver your final answer.\n' +
-        '</phi_execution_harness>'
-    }
-  }
-
-  if (!input.hasNonTextOutput && input.text.trim().length === 0) {
+  if (!input.hasNonTextOutput && !hasVisibleText) {
     return {
       continue: true,
       kind: 'truncated_turn',
@@ -358,19 +498,22 @@ function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | 
     MISSING_DEP_ERROR_RE.test(input.resultText)
   ) {
     const envTools = [
+      ...(input.activeTools.has('env_diagnose')
+        ? ['`env_diagnose(topic="managed", package="<pkg>")`']
+        : []),
       ...(input.activeTools.has('env_request') ? ['`env_request`'] : []),
       ...(input.activeTools.has('env_build') ? ['`env_build`'] : [])
     ]
     if (input.activeTools.has('capability_search')) {
       const envClause =
-        envTools.length > 0 ? ` or provision packages via ${envTools.join(' / ')}` : ''
+        envTools.length > 0 ? ` or reuse/provision packages via ${envTools.join(' / ')}` : ''
       return (
         'Missing library or command detected. Check `capability_search` for an official Phi module' +
         `${envClause} instead of host installs.`
       )
     }
     if (envTools.length > 0) {
-      return `Missing library or command detected. Provision packages via ${envTools.join(' / ')} instead of host installs.`
+      return `Missing library or command detected. Reuse or provision packages via ${envTools.join(' / ')} instead of host installs.`
     }
   }
   return undefined
@@ -384,6 +527,7 @@ export function inspectToolResultGuidance(input: ToolResultGuidanceInput): {
   if (capabilityNotice) notices.push(capabilityNotice)
   if (input.loopNotice) notices.push(input.loopNotice)
   if (input.pollingNotice) notices.push(input.pollingNotice)
+  if (input.wrapperDriftNotice) notices.push(input.wrapperDriftNotice)
   if (notices.length === 0) return {}
   return {
     guidance: `<phi_execution_harness>\n${notices.join('\n')}\n</phi_execution_harness>`

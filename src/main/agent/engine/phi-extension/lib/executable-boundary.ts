@@ -127,14 +127,9 @@ function isParentDirRealPathBlocked(normalized: string, homeDir: string): boolea
   const parent = posix.dirname(normalized)
   if (!parent || parent === normalized) return false
   try {
-    lstatSync(parent)
+    return isBlockedExecutableLocation(realpathSync(parent), homeDir)
   } catch (error) {
     return !isMissingTargetLstatError(error, parent)
-  }
-  try {
-    return isBlockedExecutableLocation(realpathSync(parent), homeDir)
-  } catch {
-    return true
   }
 }
 
@@ -147,8 +142,9 @@ function verifyExistingExecutableTarget(
   }
 ): boolean {
   const homeDir = options.homeDir ?? homedir()
+  let linkStats: ReturnType<typeof lstatSync>
   try {
-    lstatSync(normalized)
+    linkStats = lstatSync(normalized)
   } catch (error) {
     if (!isMissingTargetLstatError(error, normalized)) return false
     return !isParentDirRealPathBlocked(normalized, homeDir)
@@ -158,7 +154,7 @@ function verifyExistingExecutableTarget(
   let stats: ReturnType<typeof statSync>
   try {
     real = realpathSync(normalized)
-    stats = statSync(real)
+    stats = linkStats.isSymbolicLink() ? statSync(real) : linkStats
   } catch {
     return false
   }

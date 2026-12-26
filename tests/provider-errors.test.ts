@@ -292,3 +292,34 @@ test('classifyProviderError classifies regional availability restrictions as con
   })
   assert.equal(detail?.kind, 'configuration')
 })
+
+test('getProviderErrorDisplay classifies local SQLite database errors separately from provider failures', () => {
+  const raw = 'Database "/Users/dengxsh/.phi-dev/agent.db": no such table: schema_version'
+  const lockedRaw = 'SQLITE_BUSY: database is locked'
+
+  setUiLanguage('zh-CN')
+  const zh = getProviderErrorDisplay(raw)
+  assert.equal(zh.title, '本地数据库错误')
+  assert.match(zh.description, /并非模型或 Provider 连接问题/)
+  assert.equal(zh.action, null)
+  assert.equal(zh.showRawMessage, true)
+  assert.equal(zh.technicalDetails, raw)
+
+  const zhLocked = getProviderErrorDisplay(lockedRaw)
+  assert.equal(zhLocked.title, '本地数据库正忙')
+  assert.equal(zhLocked.action, null)
+  assert.equal(zhLocked.technicalDetails, lockedRaw)
+
+  setUiLanguage('en')
+  const en = getProviderErrorDisplay(raw)
+  assert.equal(en.title, 'Local database error')
+  assert.match(en.description, /not a model or provider issue/i)
+  assert.equal(en.action, null)
+  assert.equal(en.showRawMessage, true)
+  assert.equal(en.technicalDetails, raw)
+
+  const enLocked = getProviderErrorDisplay(lockedRaw)
+  assert.equal(enLocked.title, 'Local database is busy')
+  assert.equal(enLocked.action, null)
+  assert.equal(enLocked.technicalDetails, lockedRaw)
+})

@@ -58,6 +58,11 @@ export function createLocalShellSession(
   options: { env?: () => NodeJS.ProcessEnv } = {}
 ): LocalShellSession {
   const stdioProcesses = new Set<ChildProcessWithoutNullStreams>()
+  const spawnEnv = (): NodeJS.ProcessEnv | undefined => {
+    if (options.env) return options.env()
+    if (!remoteRoot) return undefined
+    return { ...process.env, HOME: remoteRoot }
+  }
   const session: LocalShellSession = {
     commands: [],
     uploads: [],
@@ -91,7 +96,11 @@ export function createLocalShellSession(
         })
       }
       return new Promise((resolve) => {
-        const child = spawn('bash', ['-c', command], { stdio: ['ignore', 'pipe', 'pipe'] })
+        const env = spawnEnv()
+        const child = spawn('bash', ['-c', command], {
+          ...(env ? { env } : {}),
+          stdio: ['ignore', 'pipe', 'pipe']
+        })
         let stdout = ''
         let stderr = ''
         child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString('utf-8')))
@@ -103,7 +112,11 @@ export function createLocalShellSession(
       session.commands.push(command)
       options?.signal?.throwIfAborted()
       return new Promise((resolve, reject) => {
-        const child = spawn('bash', ['-c', command], { stdio: ['pipe', 'pipe', 'pipe'] })
+        const env = spawnEnv()
+        const child = spawn('bash', ['-c', command], {
+          ...(env ? { env } : {}),
+          stdio: ['pipe', 'pipe', 'pipe']
+        })
         let stdout = ''
         let stderr = ''
         const stop = (): void => {

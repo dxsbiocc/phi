@@ -1,5 +1,5 @@
 import { Box, Button, Typography } from '@mui/material'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { defineCopy, useUiLanguage } from '../../../lib/i18n'
 import {
@@ -166,6 +166,7 @@ function StackHeader({
 
 interface ComputedStackLayout {
   laidOut: readonly ComposerNotificationItem[]
+  indexById: Map<string, number>
   stackHeight: number
   frontHeight: number
   offsets: number[]
@@ -179,6 +180,7 @@ function computeStackLayout(
   expanded: boolean
 ): ComputedStackLayout {
   const laidOut = items.filter((item) => !(item.id in leavingY))
+  const indexById = new Map<string, number>()
   const heightOf = (id: string): number => heights[id] ?? STACK_FALLBACK_HEIGHT
   const frontHeight = laidOut[0] ? heightOf(laidOut[0].id) : STACK_FALLBACK_HEIGHT
   const stackHeight = expanded
@@ -188,11 +190,13 @@ function computeStackLayout(
 
   const offsets: number[] = []
   let runningY = 0
-  for (const item of laidOut) {
+  for (let i = 0; i < laidOut.length; i += 1) {
+    const item = laidOut[i]
+    indexById.set(item.id, i)
     offsets.push(runningY)
     runningY += heightOf(item.id) + STACK_GAP
   }
-  return { laidOut, stackHeight, frontHeight, offsets, heightOf }
+  return { laidOut, indexById, stackHeight, frontHeight, offsets, heightOf }
 }
 
 function StackSlotItem({
@@ -212,7 +216,7 @@ function StackSlotItem({
   onDismissStart: (id: string, y: number) => void
   onDismissComplete: (id: string) => void
 }): React.JSX.Element {
-  const index = layout.laidOut.findIndex((card) => card.id === item.id)
+  const index = layout.indexById.get(item.id) ?? -1
   const isLeaving = index === -1
   const depth = Math.max(index, 0)
   const hiddenBehind = !(expanded || depth <= STACK_VISIBLE_BEHIND)
@@ -226,10 +230,11 @@ function StackSlotItem({
       transform: `translateY(${y}px) scale(${scale})`,
       opacity: hiddenBehind ? 0 : 1,
       zIndex: totalCount - depth,
-      pointerEvents: (hiddenBehind ? 'none' : 'auto') as 'none' | 'auto'
+      pointerEvents: (hiddenBehind || isLeaving ? 'none' : 'auto') as 'none' | 'auto'
     }),
-    [depth, hiddenBehind, scale, totalCount, y]
+    [depth, hiddenBehind, isLeaving, scale, totalCount, y]
   )
+  const isInteractive = !hiddenBehind && !isLeaving && (expanded || depth === 0)
   const handleDismissStart = useCallback(
     (id: string): void => onDismissStart(id, restingY),
     [onDismissStart, restingY]
@@ -241,8 +246,8 @@ function StackSlotItem({
         item={item}
         defaultDismissLabel={stackCopy.dismiss}
         muted={!expanded && depth > 0}
-        interactive={!hiddenBehind && (expanded || depth === 0)}
-        canSwipe={expanded || depth === 0}
+        interactive={isInteractive}
+        canSwipe={Boolean(item.onDismiss) && isInteractive}
         onDismissStart={handleDismissStart}
         onDismissComplete={onDismissComplete}
       />
@@ -254,7 +259,7 @@ export interface ComposerNotificationStackProps {
   items: readonly ComposerNotificationItem[]
 }
 
-export function ComposerNotificationStack({
+export const ComposerNotificationStack = memo(function ComposerNotificationStack({
   items
 }: ComposerNotificationStackProps): React.JSX.Element | null {
   useUiLanguage()
@@ -267,7 +272,8 @@ export function ComposerNotificationStack({
 
   const [pinned, setPinned] = useState(false)
   const [leavingY, setLeavingY] = useState<Record<string, number>>({})
-  const heights = useMeasuredCardHeights(listRef, items.map((item) => item.id).join('\u0000'))
+  const itemIdsKey = useMemo(() => items.map((item) => item.id).join('\u0000'), [items])
+  const heights = useMeasuredCardHeights(listRef, itemIdsKey)
   const handleTogglePinned = useCallback((): void => setPinned((prev) => !prev), [])
   const handleDismissStart = useCallback((id: string, y: number): void => {
     setLeavingY((prev) => ({ ...prev, [id]: y }))
@@ -321,4 +327,4 @@ export function ComposerNotificationStack({
       </Box>
     </Box>
   )
-}
+})

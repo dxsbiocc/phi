@@ -13,7 +13,7 @@ export type BareFileReferenceToken =
   | { kind: 'path'; text: string; absolutePath: string; pathKind: LocalPathKind }
 
 export const LOCAL_PATH_STAT_BATCH_LIMIT = 128
-const REMOTE_PATH_STAT_BATCH_LIMIT = 64
+export const REMOTE_PATH_STAT_BATCH_LIMIT = 64
 
 export interface RemoteProjectPathReferenceScope {
   hostAlias: string

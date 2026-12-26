@@ -23,6 +23,7 @@ export const chatEnglish = {
   messageInput: 'Message input',
   sendMessage: 'Send message',
   stopGenerating: 'Stop generating',
+  stoppingGenerating: 'Stopping...',
   runningClickToStopGenerating: 'Running, click to stop generating',
   thisSessionWasCreatedByTheLegacyRemoteRuntimeAndCannotContinue:
     'This session was created by the legacy remote runtime and cannot continue.',

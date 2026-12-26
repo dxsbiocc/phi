@@ -63,7 +63,11 @@ async function withHarness(
       connection: { host: 'h' },
       workspaceRoot: remoteRoot,
       agentDir: sb.agentDir,
-      hpc: { scheduler: 'local', nextflowBin: process.env.NEXTFLOW_BIN },
+      hpc: {
+        scheduler: 'local',
+        nextflowBin: process.env.NEXTFLOW_BIN,
+        remoteCacheRoot: remoteRoot
+      },
       connectImpl: async () => session,
       pollIntervalMs: 30,
       skipPreflight: true,

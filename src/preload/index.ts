@@ -1390,7 +1390,7 @@ type RendererAuthApi = PreloadApiBase & {
   importPackage: (path: string) => Promise<InstalledPackageView[]>
   listPackageUpdates: () => Promise<PackageUpdateView[]>
   applyPackageUpdate: (type: PackageManagerType, id: string) => Promise<InstalledPackageView[]>
-  applyAllPackageUpdates: () => Promise<InstalledPackageView[]>
+  applyAllPackageUpdates: (type?: PackageManagerType) => Promise<InstalledPackageView[]>
   onPackageUpdatesAvailable: (cb: (updates: PackageUpdateView[]) => void) => Unsubscribe
   planPackageInstall: (
     dir: string,
@@ -2514,8 +2514,8 @@ const api: RendererAuthApi = {
     ipcRenderer.invoke(IPC.packages.listUpdates),
   applyPackageUpdate: (type: PackageManagerType, id: string): Promise<InstalledPackageView[]> =>
     ipcRenderer.invoke(IPC.packages.applyUpdate, type, id),
-  applyAllPackageUpdates: (): Promise<InstalledPackageView[]> =>
-    ipcRenderer.invoke(IPC.packages.applyAllUpdates),
+  applyAllPackageUpdates: (type?: PackageManagerType): Promise<InstalledPackageView[]> =>
+    ipcRenderer.invoke(IPC.packages.applyAllUpdates, type),
   onPackageUpdatesAvailable: (cb: (updates: PackageUpdateView[]) => void): Unsubscribe => {
     const listener = (_event: Electron.IpcRendererEvent, updates: PackageUpdateView[]): void =>
       cb(updates)

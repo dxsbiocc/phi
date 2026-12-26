@@ -16,3 +16,32 @@ export function untilAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promis
     )
   })
 }
+
+export async function withAbortableLock<T>(
+  locks: Map<string, Promise<void>>,
+  key: string,
+  signal: AbortSignal,
+  operation: () => Promise<T>
+): Promise<T> {
+  const previous = locks.get(key) ?? Promise.resolve()
+  let release = (): void => undefined
+  const held = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  const tail = previous.then(() => held)
+  locks.set(key, tail)
+  try {
+    await untilAbort(previous, signal)
+  } catch (error) {
+    release()
+    if (locks.get(key) === tail) locks.delete(key)
+    throw error
+  }
+  try {
+    signal.throwIfAborted()
+    return await operation()
+  } finally {
+    release()
+    if (locks.get(key) === tail) locks.delete(key)
+  }
+}

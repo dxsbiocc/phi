@@ -691,6 +691,9 @@ const SettingsDialog = memo(function SettingsDialog({
   const handleOpenProviders = useCallback(() => {
     onCategoryChange('providers')
   }, [onCategoryChange])
+  const handleOpenRemoteSettings = useCallback(() => {
+    onCategoryChange('remote')
+  }, [onCategoryChange])
   const handleSelectLanguage = useCallback(
     (uiLanguage: PhiAppSettingsPatch['uiLanguage']) => {
       onUpdateAppSettings({ uiLanguage })
@@ -779,6 +782,7 @@ const SettingsDialog = memo(function SettingsDialog({
                 redetecting={isRedetectingEnvironment}
                 onRedetect={onRedetectEnvironment}
                 onSavePath={onSetEnvironmentToolPath}
+                onOpenRemoteSettings={handleOpenRemoteSettings}
                 onNotify={onNotify}
               />
             )}

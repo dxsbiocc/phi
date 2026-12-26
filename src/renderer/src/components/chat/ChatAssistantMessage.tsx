@@ -1,11 +1,20 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
-import { splitPhiProtocolSegments, stripPhiProtocolBlocks } from '../../lib/phiProtocolTags'
+import {
+  resolveStreamingProtocolSegments,
+  stripPhiProtocolBlocks,
+  type PhiProtocolSegment,
+  type StreamingProtocolCacheState
+} from '../../lib/phiProtocolTags'
 import { stripSuggestedNextActionFromText } from '../../lib/suggestedNextAction'
 import { Box, IconButton } from '@mui/material'
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PhiIcons } from '../../icons'
-import { splitStructuredJsonSegments } from '../../lib/structuredJson'
+import {
+  resolveStreamingStructuredJsonSegments,
+  splitStructuredJsonSegments,
+  type StreamingStructuredJsonCacheState
+} from '../../lib/structuredJson'
 import type { ChatMessage } from '../../types'
 import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
 import { PhiProtocolBlock } from './PhiProtocolBlock'
@@ -52,8 +61,22 @@ type AssistantRenderSegment =
   | ReturnType<typeof splitStructuredJsonSegments>[number]
   | { kind: 'protocol'; tag: string; attributes: Record<string, string>; body: string }
 
-function buildAssistantRenderSegments(content: string, settled: boolean): AssistantRenderSegment[] {
-  const protocolSegments = splitPhiProtocolSegments(content, { settled })
+function buildAssistantRenderSegments(
+  protocolSegments: readonly PhiProtocolSegment[],
+  isStreaming: boolean,
+  jsonCacheRef: { current: StreamingStructuredJsonCacheState | null }
+): AssistantRenderSegment[] {
+  if (protocolSegments.length === 1 && protocolSegments[0].kind === 'text') {
+    const resolved = resolveStreamingStructuredJsonSegments(
+      protocolSegments[0].text,
+      isStreaming,
+      jsonCacheRef.current
+    )
+    jsonCacheRef.current = resolved
+    return resolved.segments
+  }
+  jsonCacheRef.current = null
+  const settled = !isStreaming
   const out: AssistantRenderSegment[] = []
   for (const segment of protocolSegments) {
     if (segment.kind === 'protocol') {
@@ -97,29 +120,43 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
     []
   )
 
-  const displayContent = useMemo(
-    () => (showActions ? stripSuggestedNextActionFromText(message.content) : message.content),
-    [message.content, showActions]
-  )
-  const settled = !isStreaming
-  const segments = useMemo(
-    () => buildAssistantRenderSegments(displayContent, settled),
-    [displayContent, settled]
-  )
+  // Composer placeholder only surfaces suggested next actions once generation settles (`!isGenerating`).
+  // Deferring trailing stripping until `!isStreaming` avoids mid-token flicker and O(N) per-frame splits.
+  const displayContent =
+    showActions && !isStreaming
+      ? stripSuggestedNextActionFromText(message.content)
+      : message.content
+  const protocolCacheRef = useRef<StreamingProtocolCacheState | null>(null)
+  const jsonCacheRef = useRef<StreamingStructuredJsonCacheState | null>(null)
+  const segments = useMemo(() => {
+    const resolved = resolveStreamingProtocolSegments(
+      displayContent,
+      isStreaming,
+      protocolCacheRef.current
+    )
+    protocolCacheRef.current = resolved
+    return buildAssistantRenderSegments(resolved.segments, isStreaming, jsonCacheRef)
+  }, [displayContent, isStreaming])
   const singleSegment = segments.length === 1 ? segments[0] : null
 
-  const copyMessage = useCallback(async (): Promise<void> => {
+  const handleCopyClick = useCallback((): void => {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return
-    try {
-      const textToCopy = stripPhiProtocolBlocks(displayContent) || displayContent
-      await navigator.clipboard.writeText(textToCopy)
-      setCopied(true)
-      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
-      copiedTimerRef.current = setTimeout(() => setCopied(false), 1200)
-    } catch {
-      setCopied(false)
-    }
+    const textToCopy = stripPhiProtocolBlocks(displayContent) || displayContent
+    void navigator.clipboard.writeText(textToCopy).then(
+      () => {
+        setCopied(true)
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current)
+        copiedTimerRef.current = setTimeout(() => setCopied(false), 1200)
+      },
+      () => {
+        setCopied(false)
+      }
+    )
   }, [displayContent])
+
+  const handleForkClick = useCallback((): void => {
+    if (onFork && forkUserMessageId) onFork(forkUserMessageId)
+  }, [forkUserMessageId, onFork])
 
   if (segments.length === 0) return null
 
@@ -142,6 +179,7 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
           onOpenWebUrl={onOpenWebUrl}
           allowCodeActions
           showColorPalettes
+          isStreaming={isStreaming}
         />
       ) : (
         <Box sx={SEGMENTS_STACK_SX}>
@@ -169,6 +207,7 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
                 onOpenWebUrl={onOpenWebUrl}
                 allowCodeActions
                 showColorPalettes
+                isStreaming={isStreaming && index === segments.length - 1}
               />
             )
           )}
@@ -181,7 +220,7 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
             size="small"
             aria-label={copied ? chatCopy.messageCopied : chatCopy.copyMessage}
             title={copied ? chatCopy.messageCopied : chatCopy.copyMessage}
-            onClick={() => void copyMessage()}
+            onClick={handleCopyClick}
             sx={ACTION_BTN_SX}
           >
             {copied ? <CopiedIcon size={14} /> : <CopyIcon size={14} />}
@@ -193,7 +232,7 @@ export const ChatAssistantMessage = memo(function ChatAssistantMessage({
               data-testid="gui-e2e-fork-message"
               aria-label={chatCopy.forkConversationFromThisMessage}
               title={chatCopy.forkConversationFromThisMessage}
-              onClick={() => onFork(forkUserMessageId)}
+              onClick={handleForkClick}
               sx={ACTION_BTN_SX}
             >
               <ForkIcon size={14} />

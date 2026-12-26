@@ -7,13 +7,23 @@ import {
   type RiskReasonCode
 } from '../../../../../shared/tool-policy'
 import { isRecord } from './common'
-import { extractShellCommandPaths, stripHeredocBodiesQuoteAware } from './shell-command-parse'
+import {
+  extractCommandSubstitutions,
+  extractQuoteAwareHeredocs,
+  extractShellCommandPaths,
+  stripHeredocBodiesQuoteAware
+} from './shell-command-parse'
 import {
   protectedShellWrite,
   shellCommandChangesDirToMatchingPath,
   shellCommandWritesMatchingPath
 } from './shell-protected-paths'
 import {
+  detectHeredocInterpreters,
+  detectUnmanagedPackageInstall,
+  extractNestedShellCommand,
+  hasRPackageInstallCall,
+  hasUnmanagedPythonInstallCall,
   splitCommandChains,
   splitPipeStages,
   stageCommandBasename,
@@ -24,6 +34,7 @@ import {
 import {
   classifyPathTrustZone,
   collectEphemeralRoots,
+  createTrustZoneClassifier,
   isBenignShellDevicePath,
   isEphemeralTrustPath,
   resolveCanonicalPath,
@@ -106,7 +117,6 @@ const PIPE_INTERPRETERS = new Set([
 
 const PRIVILEGE_COMMANDS = new Set(['sudo', 'su', 'doas', 'pkexec', 'systemctl', 'launchctl'])
 const DESTRUCTIVE_RAW_COMMANDS = new Set(['rm', 'unlink', 'truncate', 'shred', 'mv'])
-const SHELL_WRAPPERS = new Set(['sh', 'bash', 'zsh', 'dash', 'ksh'])
 
 function makeRisk(
   level: RiskAssessment['level'],
@@ -149,11 +159,9 @@ export function isProtectedRawDataPath(
   const canonical = resolveCanonicalPath(ctx.cwd, requested, ctx.homeDir)
   // 1. Existing POSIX read-only file (`mode & 0o222 === 0`).
   try {
-    if (existsSync(canonical)) {
-      const stat = lstatSync(canonical)
-      if (stat.isFile() && process.platform !== 'win32' && (stat.mode & 0o222) === 0) {
-        return true
-      }
+    const stat = lstatSync(canonical)
+    if (stat.isFile() && process.platform !== 'win32' && (stat.mode & 0o222) === 0) {
+      return true
     }
   } catch {
     // Ignore stat failures.
@@ -378,18 +386,8 @@ function assessSimpleStageRisk(
   }
 
   // 5. Unmanaged host package installations.
-  const isPipInstall =
-    ((cmd === 'pip' || cmd === 'pip3') && unquotedArgs[0] === 'install') ||
-    ((cmd === 'python' || cmd === 'python3') &&
-      unquotedArgs[0] === '-m' &&
-      unquotedArgs[1] === 'pip' &&
-      unquotedArgs[2] === 'install')
-  if (
-    isPipInstall &&
-    !unquotedArgs.includes('--dry-run') &&
-    !unquotedArgs.includes('--help') &&
-    !unquotedArgs.includes('-h')
-  ) {
+  const unmanagedPkgKind = detectUnmanagedPackageInstall(cmd, unquotedArgs, stage)
+  if (unmanagedPkgKind === 'pip') {
     result = mergeRiskAssessments(
       result,
       makeRisk(
@@ -398,16 +396,22 @@ function assessSimpleStageRisk(
         'Unmanaged pip install (prefer Phi env_request / env_build)'
       )
     )
-  } else if (
-    (cmd === 'conda' || cmd === 'mamba' || cmd === 'micromamba') &&
-    unquotedArgs[0] === 'install'
-  ) {
+  } else if (unmanagedPkgKind === 'conda') {
     result = mergeRiskAssessments(
       result,
       makeRisk(
         'high',
         'unmanaged_host_pkg_install',
-        `Unmanaged ${cmd} install (prefer Phi env_request / env_build)`
+        `Unmanaged ${cmd} package install/create (prefer Phi env_request / env_build)`
+      )
+    )
+  } else if (unmanagedPkgKind === 'r') {
+    result = mergeRiskAssessments(
+      result,
+      makeRisk(
+        'high',
+        'unmanaged_host_pkg_install',
+        'Unmanaged R package install (prefer Phi env_request / env_build)'
       )
     )
   } else if (
@@ -422,20 +426,6 @@ function assessSimpleStageRisk(
     result = mergeRiskAssessments(
       result,
       makeRisk('high', 'unmanaged_host_pkg_install', `Host package manager install: ${cmd}`)
-    )
-  } else if (
-    (cmd === 'rscript' || cmd === 'r') &&
-    /\b(?:install\.packages|BiocManager::install|remotes::install_|devtools::install_)\s*\(/.test(
-      stage
-    )
-  ) {
-    result = mergeRiskAssessments(
-      result,
-      makeRisk(
-        'high',
-        'unmanaged_host_pkg_install',
-        'Unmanaged R package install (prefer Phi env_request / env_build)'
-      )
     )
   }
 
@@ -473,13 +463,13 @@ function assessSimpleStageRisk(
     }
   }
 
-  // 7. Nested shell wrapper (`bash -c "..."`, `sh -c "..."`).
-  if (depth < 3 && SHELL_WRAPPERS.has(cmd)) {
-    const cIndex = unquotedArgs.findIndex((a) => a === '-c' || a === '-lc')
-    if (cIndex >= 0 && unquotedArgs[cIndex + 1]) {
+  // 7. Nested shell wrapper (`bash -c "..."`, `sh -c "..."`, `sh -ec "..."`).
+  if (depth < 3) {
+    const nestedCommand = extractNestedShellCommand(cmd, unquotedArgs)
+    if (nestedCommand) {
       result = mergeRiskAssessments(
         result,
-        assessShellCommandRisk(unquotedArgs[cIndex + 1], ctx, depth + 1, osSandboxActive)
+        assessShellCommandRisk(nestedCommand, ctx, depth + 1, osSandboxActive)
       )
     }
   }
@@ -538,7 +528,60 @@ function assessShellCommandRisk(
 
   risk = mergeRiskAssessments(risk, assessShellTrustZoneRisk(stripped, ctx, osSandboxActive))
 
+  if (depth < 3) {
+    for (const sub of extractCommandSubstitutions(stripped)) {
+      risk = mergeRiskAssessments(
+        risk,
+        assessShellCommandRisk(sub, ctx, depth + 1, osSandboxActive)
+      )
+    }
+    for (const block of extractQuoteAwareHeredocs(command)) {
+      risk = mergeRiskAssessments(
+        risk,
+        assessInterpreterHeredocRisk(block.headerLine, block.body, ctx, depth, osSandboxActive)
+      )
+    }
+  }
+
   return risk ?? makeRisk('moderate')
+}
+
+function assessInterpreterHeredocRisk(
+  headerLine: string,
+  body: string,
+  ctx: TrustZoneContext,
+  depth: number,
+  osSandboxActive: boolean
+): RiskAssessment | undefined {
+  if (!body.trim()) return undefined
+  let risk: RiskAssessment | undefined
+  for (const kind of detectHeredocInterpreters(headerLine)) {
+    if (kind === 'shell') {
+      risk = mergeRiskAssessments(
+        risk,
+        assessShellCommandRisk(body, ctx, depth + 1, osSandboxActive)
+      )
+    } else if (kind === 'r' && hasRPackageInstallCall(body)) {
+      risk = mergeRiskAssessments(
+        risk,
+        makeRisk(
+          'high',
+          'unmanaged_host_pkg_install',
+          'Unmanaged R package install (prefer Phi env_request / env_build)'
+        )
+      )
+    } else if (kind === 'python' && hasUnmanagedPythonInstallCall(body)) {
+      risk = mergeRiskAssessments(
+        risk,
+        makeRisk(
+          'high',
+          'unmanaged_host_pkg_install',
+          'Unmanaged pip install (prefer Phi env_request / env_build)'
+        )
+      )
+    }
+  }
+  return risk
 }
 
 function isPipeFetchToInterpreter(stages: readonly string[]): boolean {
@@ -583,10 +626,11 @@ function assessShellTrustZoneRisk(
   osSandboxActive = false
 ): RiskAssessment | undefined {
   let risk: RiskAssessment | undefined
+  const classifyZone = createTrustZoneClassifier(ctx)
   const isZone =
     (target: ReturnType<typeof classifyPathTrustZone>) =>
     (word: string): boolean =>
-      classifyPathTrustZone(word, ctx, 'write') === target
+      classifyZone(word, 'write') === target
 
   const sharedWrite =
     shellCommandWritesMatchingPath(stripped, isZone('shared_reference')) ??
@@ -664,7 +708,7 @@ function assessShellTrustZoneRisk(
     )
   }
   for (const extractedPath of extractShellCommandPaths(stripped)) {
-    if (classifyPathTrustZone(extractedPath, ctx, 'read') === 'protected') {
+    if (classifyZone(extractedPath, 'read') === 'protected') {
       risk = mergeRiskAssessments(
         risk,
         makeRisk(

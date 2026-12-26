@@ -951,7 +951,10 @@ test('WrapperCatalogDialog clears loading across superseding sequenced requests 
   )
 
   const officialCatalogSource = readFileSync(
-    resolve(process.cwd(), 'src/renderer/src/features/wrapper/components/OfficialWrapperCatalog.tsx'),
+    resolve(
+      process.cwd(),
+      'src/renderer/src/features/wrapper/components/OfficialWrapperCatalog.tsx'
+    ),
     'utf8'
   )
   assert.match(

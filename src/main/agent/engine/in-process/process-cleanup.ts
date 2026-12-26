@@ -32,6 +32,8 @@ export interface OwnedContainerCleanupOptions {
   sessionId: string
   agentRunId?: string
   toolCallId?: string
+  /** When set, skips containers created after this epoch ms so async abort cleanup never kills a newer turn's container. */
+  createdBeforeMs?: number
   containerRuntimeBins?: readonly string[]
   env?: NodeJS.ProcessEnv
 }
@@ -251,6 +253,20 @@ export function collectRunningAsyncJobPids(manager: unknown): number[] {
   }
 }
 
+export function cleanShellCommand(raw: string, stripPsEnvTail = false): string {
+  // macOS `ps axeww -o pid=,pgid=,ppid=,command=` appends ` KEY=VALUE ...` env pairs after argv;
+  // Linux `/proc/<pid>/cmdline` and tool args contain argv only and may include legitimate `KEY=VALUE` args.
+  const withoutEnvTail = stripPsEnvTail
+    ? raw.replace(/\s+[A-Z_][A-Z0-9_]*=[\s\S]*$/, '').trim()
+    : raw.trim()
+  const stripped = stripLeadingBashOwnershipHeaders(
+    unwrapOsSandboxBashCommand(withoutEnvTail || raw.trim())
+  )
+  const unwrapped = unwrapBoundBashCommand(stripped)
+  const normalized = (unwrapped ?? stripped).replace(/\s+/g, ' ').trim()
+  return (normalized || raw.trim()).slice(0, 300)
+}
+
 export function displayShellJobCommand(job: unknown): string {
   if (!job || typeof job !== 'object') return ''
   const record = job as { label?: unknown; process?: { command?: unknown } }
@@ -260,10 +276,7 @@ export function displayShellJobCommand(job: unknown): string {
       : typeof record.label === 'string'
         ? record.label
         : ''
-  if (!raw) return ''
-  const stripped = stripLeadingBashOwnershipHeaders(unwrapOsSandboxBashCommand(raw))
-  const unwrapped = unwrapBoundBashCommand(stripped)
-  return (unwrapped ?? stripped).trim() || raw.trim()
+  return raw ? cleanShellCommand(raw) : ''
 }
 
 export function selectSafeProcessGroups(
@@ -580,43 +593,84 @@ async function discoverOwnedBackgroundProcesses(
   return { matched: [], protectedPgids: new Set() }
 }
 
-async function terminateDiscoveredProcesses(
-  discovered: { matched: MatchedProcess[]; protectedPgids: Set<number> },
-  graceMsInput?: number
-): Promise<OwnedProcessCleanupResult> {
-  if (discovered.matched.length === 0) {
-    return { matchedPids: [], terminatedPids: [], forceKilledPids: [] }
-  }
+interface PreparedProcessTermination {
+  readonly uniqueMatched: readonly MatchedProcess[]
+  readonly matchedByPid: ReadonlyMap<number, MatchedProcess>
+  readonly matchedPids: number[]
+  readonly terminatedPids: number[]
+  readonly protectedPgids: ReadonlySet<number>
+}
 
+function prepareAndSignalDiscoveredProcesses(discovered: {
+  matched: MatchedProcess[]
+  protectedPgids: Set<number>
+}): PreparedProcessTermination {
   const matchedByPid = new Map<number, MatchedProcess>()
   for (const proc of discovered.matched) {
     if (!matchedByPid.has(proc.pid)) matchedByPid.set(proc.pid, proc)
   }
   const uniqueMatched = [...matchedByPid.values()]
   const matchedPids = uniqueMatched.map((proc) => proc.pid)
+  const terminatedPids =
+    uniqueMatched.length > 0
+      ? signalMatchedProcesses(uniqueMatched, discovered.protectedPgids, 'SIGTERM')
+      : []
+  return {
+    uniqueMatched,
+    matchedByPid,
+    matchedPids,
+    terminatedPids,
+    protectedPgids: discovered.protectedPgids
+  }
+}
 
-  const terminatedPids = signalMatchedProcesses(uniqueMatched, discovered.protectedPgids, 'SIGTERM')
-
+async function finishPreparedProcessTermination(
+  prepared: PreparedProcessTermination,
+  graceMsInput?: number
+): Promise<OwnedProcessCleanupResult> {
+  if (prepared.uniqueMatched.length === 0) {
+    return { matchedPids: [], terminatedPids: [], forceKilledPids: [] }
+  }
   const graceMs =
     typeof graceMsInput === 'number' && Number.isFinite(graceMsInput)
       ? Math.max(0, graceMsInput)
       : DEFAULT_GRACE_MS
-  const survivingPids = await waitForProcessesToExit(matchedPids, graceMs, POLL_INTERVAL_MS)
+  const survivingPids = await waitForProcessesToExit(
+    prepared.matchedPids,
+    graceMs,
+    POLL_INTERVAL_MS
+  )
   if (survivingPids.length === 0) {
-    return { matchedPids, terminatedPids, forceKilledPids: [] }
+    return {
+      matchedPids: prepared.matchedPids,
+      terminatedPids: prepared.terminatedPids,
+      forceKilledPids: []
+    }
   }
 
   const survivingTargets = survivingPids
-    .map((pid) => matchedByPid.get(pid))
+    .map((pid) => prepared.matchedByPid.get(pid))
     .filter((proc): proc is MatchedProcess => proc !== undefined)
   const forceKilledPids = signalMatchedProcesses(
     survivingTargets,
-    discovered.protectedPgids,
+    prepared.protectedPgids,
     'SIGKILL'
   )
   await waitForProcessesToExit(survivingPids, POST_SIGKILL_WAIT_MS, POST_SIGKILL_POLL_MS)
 
-  return { matchedPids, terminatedPids, forceKilledPids }
+  return {
+    matchedPids: prepared.matchedPids,
+    terminatedPids: prepared.terminatedPids,
+    forceKilledPids
+  }
+}
+
+async function terminateDiscoveredProcesses(
+  discovered: { matched: MatchedProcess[]; protectedPgids: Set<number> },
+  graceMsInput?: number
+): Promise<OwnedProcessCleanupResult> {
+  const prepared = prepareAndSignalDiscoveredProcesses(discovered)
+  return finishPreparedProcessTermination(prepared, graceMsInput)
 }
 
 /** True when any live OS child process still carries this session's ownership token. */
@@ -754,18 +808,19 @@ export function containerCliEnv(baseEnv?: NodeJS.ProcessEnv): NodeJS.ProcessEnv 
   return env
 }
 
-function execContainerCli(
+export function execContainerCli(
   binary: string,
   args: readonly string[],
   timeoutMs: number,
-  env?: NodeJS.ProcessEnv
+  env?: NodeJS.ProcessEnv,
+  maxBuffer = 1024 * 1024
 ): Promise<string | undefined> {
   return new Promise((resolve) => {
     try {
       execFile(
         binary,
         [...args],
-        { maxBuffer: 1024 * 1024, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
+        { maxBuffer, timeout: timeoutMs, encoding: 'utf8', env: containerCliEnv(env) },
         (error, stdout) => {
           if (error) {
             resolve(undefined)
@@ -778,6 +833,33 @@ function execContainerCli(
       resolve(undefined)
     }
   })
+}
+
+async function filterContainerIdsCreatedBefore(
+  bin: string,
+  ids: readonly string[],
+  createdBeforeMs: number,
+  env?: NodeJS.ProcessEnv
+): Promise<string[]> {
+  if (ids.length === 0) return []
+  const inspected = await execContainerCli(
+    bin,
+    ['inspect', '--format', '{{.Id}}\t{{.Created}}', ...ids],
+    CONTAINER_LIST_TIMEOUT_MS,
+    env
+  )
+  if (!inspected) return [...ids]
+  const eligible: string[] = []
+  for (const line of inspected.split(/\r?\n/)) {
+    const [fullId, created] = line.split('\t')
+    const id = fullId?.trim() ?? ''
+    if (!id || !/^[A-Za-z0-9_.-]{4,128}$/.test(id)) continue
+    const createdMs = Date.parse(created?.trim() ?? '')
+    // Only skip containers proven to have been created after the abort cutoff.
+    if (Number.isFinite(createdMs) && createdMs > createdBeforeMs) continue
+    eligible.push(id)
+  }
+  return eligible
 }
 
 /**
@@ -808,10 +890,19 @@ export async function terminateOwnedContainers(
         options.env
       )
       if (!raw) return
-      const ids = raw
+      const listedIds = raw
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => /^[A-Za-z0-9_.-]{4,128}$/.test(line))
+      const ids =
+        options.createdBeforeMs !== undefined
+          ? await filterContainerIdsCreatedBefore(
+              bin,
+              listedIds,
+              options.createdBeforeMs,
+              options.env
+            )
+          : listedIds
       if (ids.length === 0) return
       await execContainerCli(
         bin,
@@ -824,6 +915,49 @@ export async function terminateOwnedContainers(
     })
   )
   return terminated
+}
+
+/**
+ * Two-phase session abort cleanup:
+ * 1. Immediately snapshots owned OS processes and delivers SIGTERM without waiting for graceMs.
+ * 2. Returns a detached `finish()` promise that performs grace-wait -> SIGKILL and container/cluster
+ *    reclamation scoped to the abort cutoff so `session.abort` can release the UI immediately
+ *    without killing work started by a subsequent turn.
+ */
+export async function startOwnedBackgroundProcessCleanup(
+  options: OwnedProcessCleanupOptions
+): Promise<{ finish: () => Promise<OwnedProcessCleanupResult> }> {
+  const abortCutoffMs = Date.now()
+  const discovered = await discoverOwnedBackgroundProcesses(options)
+  const prepared = prepareAndSignalDiscoveredProcesses(discovered)
+  return {
+    finish: async (): Promise<OwnedProcessCleanupResult> => {
+      const result = await finishPreparedProcessTermination(prepared, options.graceMs)
+      const [terminatedContainers, terminatedClusterJobs] = await Promise.all([
+        terminateOwnedContainers({
+          sessionId: options.sessionId,
+          agentRunId: options.agentRunId,
+          createdBeforeMs: abortCutoffMs,
+          containerRuntimeBins: options.containerRuntimeBins,
+          env: options.containerEnv
+        }).catch(() => []),
+        import('./cluster-job-reaper')
+          .then(({ terminateOwnedClusterJobs }) =>
+            terminateOwnedClusterJobs({
+              sessionId: options.sessionId,
+              agentRunId: options.agentRunId,
+              env: options.containerEnv
+            })
+          )
+          .catch(() => [])
+      ])
+      return {
+        ...result,
+        ...(terminatedContainers.length > 0 ? { terminatedContainers } : {}),
+        ...(terminatedClusterJobs.length > 0 ? { terminatedClusterJobs } : {})
+      }
+    }
+  }
 }
 
 export async function terminateOwnedBackgroundProcesses(

@@ -347,12 +347,25 @@ function AddProviderDialog({
         paper: {
           sx: {
             borderRadius: 3,
+            maxHeight: 'min(640px, calc(100vh - 160px))',
+            display: 'flex',
+            flexDirection: 'column',
+            overflow: 'hidden',
             ...(isCustomStep ? { maxWidth: 680 } : {})
           }
         }
       }}
     >
-      <DialogTitle component="div" sx={{ px: 3, pt: 3, pb: 1.5 }}>
+      <DialogTitle
+        component="div"
+        sx={{
+          px: 3,
+          pt: 3,
+          pb: 1.5,
+          flexShrink: 0,
+          ...(isCustomStep ? { borderBottom: 1, borderColor: 'divider' } : {})
+        }}
+      >
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
           <CheckCircleIcon />
           <Typography variant="h6" sx={{ fontWeight: 700 }}>
@@ -370,7 +383,18 @@ function AddProviderDialog({
         ) : null}
       </DialogTitle>
 
-      <DialogContent sx={{ px: 3, pt: 1.5, pb: isCustomStep ? 3 : 1.5 }}>
+      <DialogContent
+        sx={{
+          px: 3,
+          '&.MuiDialogContent-root': {
+            pt: isCustomStep ? 2 : 1.5
+          },
+          pb: isCustomStep ? 3 : 1.5,
+          flex: 1,
+          minHeight: 0,
+          overflowY: 'auto'
+        }}
+      >
         {step === 'select' ? (
           <Stack spacing={1.5}>
             <Box>
@@ -578,6 +602,7 @@ function AddProviderDialog({
         sx={{
           px: 3,
           py: isCustomStep ? 2 : 1.5,
+          flexShrink: 0,
           ...(isCustomStep ? { borderTop: 1, borderColor: 'divider' } : {})
         }}
       >

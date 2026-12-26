@@ -3,8 +3,70 @@ import type {
   EnvironmentDiagnosticRemoteHostProbe,
   EnvironmentDiagnosticReport,
   EnvironmentIssueGuidance,
+  RemoteHostManagedEnvironmentEntry,
   RemoteHostRuntimeToolStatus
 } from './diagnose'
+
+function normalizePackageToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/^[^:\s]+::/, '')
+    .replace(/[=<>!~\s].*$/, '')
+}
+
+function stripEcosystemPrefix(name: string): string {
+  return name.replace(/^(?:r-|bioconductor-|py-)/, '')
+}
+
+export function parsePackageQueries(raw: string): string[] {
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const token of raw.split(/[,;\s]+/)) {
+    const trimmed = token.trim()
+    if (!trimmed) continue
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+  }
+  return result
+}
+
+function remoteEnvMatchesSinglePackage(
+  env: RemoteHostManagedEnvironmentEntry,
+  packageQuery: string
+): boolean {
+  const queryNorm = normalizePackageToken(packageQuery)
+  if (!queryNorm) return true
+  if (resolveMatchedPackageSpec(env, packageQuery) !== undefined) return true
+  const queryBare = stripEcosystemPrefix(queryNorm)
+  if (queryBare.length < 2) return false
+  const identityTokens = `${env.name} ${env.ref ?? ''}`
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  return identityTokens.includes(queryBare)
+}
+
+function formatRemoteEnvPackageMeta(env: RemoteHostManagedEnvironmentEntry): string {
+  const parts: string[] = []
+  if (env.baseRef && env.baseRef !== env.ref) {
+    parts.push(`base: ${env.baseRef}`)
+  }
+  if (env.addedPackages && env.addedPackages.length > 0) {
+    const shown = env.addedPackages.slice(0, 8)
+    const extra =
+      env.addedPackages.length > shown.length ? ` +${env.addedPackages.length - shown.length}` : ''
+    parts.push(`added: ${shown.join(', ')}${extra}`)
+  } else if (env.packages && env.packages.length > 0) {
+    const shown = env.packages.slice(0, 8)
+    const extra =
+      env.packages.length > shown.length ? ` +${env.packages.length - shown.length}` : ''
+    parts.push(`packages: ${shown.join(', ')}${extra}`)
+  }
+  return parts.length > 0 ? ` (${parts.join('; ')})` : ''
+}
 
 export function formatEnvironmentGuidanceText(guidance: EnvironmentIssueGuidance): string {
   const lines = [guidance.detail, '', `建议处理方式（${guidance.summary}）：`]
@@ -146,9 +208,125 @@ function formatRemoteHardwareLine(
   return parts.length > 0 ? `远程硬件：${parts.join('，')}` : undefined
 }
 
+function resolveMatchedPackageSpec(
+  env: RemoteHostManagedEnvironmentEntry,
+  packageQuery: string
+): string | undefined {
+  const queryNorm = normalizePackageToken(packageQuery)
+  if (!queryNorm) return undefined
+  const queryBare = stripEcosystemPrefix(queryNorm)
+  const lists = [env.addedPackages, env.packages]
+  for (const list of lists) {
+    if (!list) continue
+    for (const spec of list) {
+      const specNorm = normalizePackageToken(spec)
+      if (!specNorm) continue
+      if (specNorm === queryNorm || stripEcosystemPrefix(specNorm) === queryBare) {
+        return specNorm
+      }
+    }
+  }
+  return undefined
+}
+
+function formatRemoteReuseBindingHint(
+  entries: readonly RemoteHostManagedEnvironmentEntry[],
+  queries: readonly string[]
+): string | undefined {
+  const candidates = entries
+    .map((env) => {
+      const baseRef = env.baseRef ?? env.ref
+      if (!baseRef || !/^(?:phi|project):/.test(baseRef)) return undefined
+      const specs: string[] = []
+      for (const query of queries) {
+        const matched = resolveMatchedPackageSpec(env, query)
+        if (!matched) return undefined
+        specs.push(matched)
+      }
+      return { env, baseRef, specs }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== undefined)
+    .sort((left, right) => {
+      const leftLen = (left.env.packages ?? left.env.addedPackages ?? []).length
+      const rightLen = (right.env.packages ?? right.env.addedPackages ?? []).length
+      return leftLen - rightLen
+    })
+  const best = candidates[0]
+  if (!best) return undefined
+  const specList = best.specs.map((spec) => `"${spec}"`).join(', ')
+  return `复用绑定提示：请勿硬编码上述绝对路径；直接调用 env_request(environment="${best.baseRef}", packages=[${specList}])，Phi 会自动复用上述兼容超集并绑定到当前项目（零重建、零重下载，并自动通过 Rscript / python3 shim 生效）。`
+}
+
+function formatRemoteManagedEnvEntryLine(
+  env: RemoteHostManagedEnvironmentEntry,
+  coverageTag = ''
+): string {
+  const label =
+    env.ref && !env.ref.includes(env.name) ? `${env.ref} (${env.name})` : (env.ref ?? env.name)
+  const pkgMeta = formatRemoteEnvPackageMeta(env)
+  const interpreters = env.interpreters.length > 0 ? ` [${env.interpreters.join(', ')}]` : ''
+  return `- ${label}${coverageTag}${pkgMeta}: ${env.path}${interpreters}`
+}
+
+function formatMultiPackageRemoteEnvs(
+  remote: EnvironmentDiagnosticRemoteHostProbe,
+  queries: readonly string[]
+): string[] {
+  const scored = remote.managedEnvironments
+    .map((env) => {
+      const matched: string[] = []
+      const missing: string[] = []
+      for (const q of queries) {
+        if (remoteEnvMatchesSinglePackage(env, q)) matched.push(q)
+        else missing.push(q)
+      }
+      return { env, matched, missing }
+    })
+    .filter((item) => item.matched.length > 0)
+    .sort((left, right) => {
+      const matchDiff = right.matched.length - left.matched.length
+      if (matchDiff !== 0) return matchDiff
+      const leftLen = (left.env.packages ?? left.env.addedPackages ?? []).length
+      const rightLen = (right.env.packages ?? right.env.addedPackages ?? []).length
+      return leftLen - rightLen
+    })
+  const queryLabel = queries.join(', ')
+  if (scored.length === 0) {
+    return [
+      `远程受管理环境（匹配包 "${queryLabel}"：0/${remote.managedEnvironments.length}；可调用 env_request 一次性打包安装预编译包，R/Bioconductor 包请使用 r-<小写> 或 bioconductor-<小写> 命名）`
+    ]
+  }
+  const lines = [
+    `远程受管理环境（多包匹配 "${queryLabel}"：${scored.length}/${remote.managedEnvironments.length}，按命中度排序）：`
+  ]
+  for (const item of scored) {
+    const missingText = item.missing.length > 0 ? `；缺：${item.missing.join(', ')}` : ''
+    const tag = ` [命中 ${item.matched.length}/${queries.length}：${item.matched.join(', ')}${missingText}]`
+    lines.push(formatRemoteManagedEnvEntryLine(item.env, tag))
+  }
+  const fullMatches = scored.filter((item) => item.missing.length === 0).map((item) => item.env)
+  if (fullMatches.length > 0) {
+    const hint = formatRemoteReuseBindingHint(fullMatches, queries)
+    if (hint) lines.push(hint)
+  } else {
+    const reusableTop = scored.find((item) => {
+      const ref = item.env.baseRef ?? item.env.ref
+      return Boolean(ref && /^(?:phi|project):/.test(ref))
+    })
+    const topRef = reusableTop?.env.baseRef ?? reusableTop?.env.ref
+    if (reusableTop && topRef) {
+      lines.push(
+        `覆盖度提示：最高可复用命中 ${reusableTop.matched.length}/${queries.length}（缺：${reusableTop.missing.join(', ')}）；可优先使用 env_request 基于 ${topRef} 补齐缺失包，避免手写脚本循环扫描。`
+      )
+    }
+  }
+  return lines
+}
+
 function formatRemoteManagedEnvLines(
   remote: EnvironmentDiagnosticRemoteHostProbe,
-  runtimeRoot: string | undefined
+  runtimeRoot: string | undefined,
+  packageQuery?: string
 ): string[] {
   if (remote.managedEnvironments.length === 0) {
     const envDirHint = runtimeRoot
@@ -156,12 +334,29 @@ function formatRemoteManagedEnvLines(
       : ''
     return [`远程受管理环境：无${envDirHint}`]
   }
-  const lines = [`远程受管理环境（${remote.managedEnvironments.length}）：`]
-  for (const env of remote.managedEnvironments) {
-    const label =
-      env.ref && !env.ref.includes(env.name) ? `${env.ref} (${env.name})` : (env.ref ?? env.name)
-    const interpreters = env.interpreters.length > 0 ? ` [${env.interpreters.join(', ')}]` : ''
-    lines.push(`- ${label}: ${env.path}${interpreters}`)
+  const queries = packageQuery ? parsePackageQueries(packageQuery) : []
+  if (queries.length > 1) {
+    return formatMultiPackageRemoteEnvs(remote, queries)
+  }
+  const singleQuery = queries[0]
+  const entries = singleQuery
+    ? remote.managedEnvironments.filter((env) => remoteEnvMatchesSinglePackage(env, singleQuery))
+    : remote.managedEnvironments
+  if (singleQuery && entries.length === 0) {
+    return [
+      `远程受管理环境（匹配包 "${singleQuery}"：0/${remote.managedEnvironments.length}；可调用 env_request 安装预编译包，R/Bioconductor 包请使用 r-<小写> 或 bioconductor-<小写> 命名，Phi 会自动复用兼容环境）`
+    ]
+  }
+  const header = singleQuery
+    ? `远程受管理环境（匹配包 "${singleQuery}"：${entries.length}/${remote.managedEnvironments.length}）：`
+    : `远程受管理环境（${entries.length}）：`
+  const lines = [header]
+  for (const env of entries) {
+    lines.push(formatRemoteManagedEnvEntryLine(env))
+  }
+  if (singleQuery) {
+    const bindingHint = formatRemoteReuseBindingHint(entries, [singleQuery])
+    if (bindingHint) lines.push(bindingHint)
   }
   return lines
 }
@@ -208,7 +403,7 @@ function formatRemoteHostReportSummary(
     lines.push(`Wrapper 默认运行时：${remote.preferredWrapperRuntime}`)
   }
   if (remote.cluster) lines.push(...formatRemoteClusterLines(remote.cluster))
-  lines.push(...formatRemoteManagedEnvLines(remote, runtimeRoot))
+  lines.push(...formatRemoteManagedEnvLines(remote, runtimeRoot, report.packageQuery))
   lines.push(
     `桌面控制端：${report.platform.os}/${report.platform.arch}（仅本地控制平面，计算与受管理环境均在上方远程 SSH 主机执行）`
   )

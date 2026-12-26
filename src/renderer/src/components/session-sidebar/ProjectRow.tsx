@@ -289,14 +289,6 @@ const PROJECT_MORE_BTN_ACTIVE_SX: SxProps<Theme> = {
     alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.2 : 0.12)
 }
 
-const PROJECT_COLLAPSE_IDLE_SX = { '& .MuiCollapse-wrapperInner': { pt: 0.75 } } as const
-const PROJECT_COLLAPSE_DRAGGING_SX = {
-  '& .MuiCollapse-wrapperInner': { pt: 0.75, pointerEvents: 'none' }
-} as const
-const PROJECT_STATUS_ROW_SX = { pl: 4, pr: 1, py: 0.75, fontSize: ROW_META_FONT_SIZE } as const
-const PROJECT_PINNED_DIVIDER_SX = { ml: 3, mr: 1, my: 0.5, opacity: 0.6 } as const
-const PROJECT_RETRY_LINK_SX = { fontSize: 'inherit', verticalAlign: 'baseline' } as const
-
 function stopPointerDownPropagation(event: PointerEvent<HTMLElement>): void {
   event.stopPropagation()
 }
@@ -443,75 +435,57 @@ function projectRowPropsMatch(left: ProjectRowProps, right: ProjectRowProps): bo
   )
 }
 
-function ProjectRowImpl({
+type ProjectSessionListProps = {
+  project: Project
+  expanded: boolean
+  sessionsReady: boolean
+  loadFailed: boolean
+  rawProjectSessions: readonly SessionSummary[]
+  deletingSessionsByPath: ReadonlyMap<string, 'local' | 'remote'>
+  effectiveRefreshKey: number
+  searchSessions?: SessionSummary[]
+  activeSessionPath: string | null
+  deleteTargetSessionPath: string | null
+  boundsRef: RefObject<HTMLElement | null>
+  onSelectSession: (path: string, projectId: string) => void
+  onRenameSession: (path: string, name: string) => void | Promise<void>
+  onDeleteSession: (session: SessionSummary, projectId: string) => void
+  onExportSession: (session: SessionSummary) => void
+  getSessionRuntimeState?: (
+    path: string,
+    cwd: string,
+    phiSessionId?: string | null
+  ) => SessionRuntimeState | null
+  onRetryLoad: () => void
+}
+
+// Mounted strictly inside <Collapse in={expanded} unmountOnExit> so collapsed
+// projects pay zero hook/sorting/subscription cost while keeping the real
+// session rows intact throughout the collapse exit transition (avoiding a
+// transient "No conversations yet" flash on frame 0 of collapsing).
+export function ProjectSessionList({
   project,
   expanded,
-  isContextTarget = false,
-  deleteTargetSessionPath = null,
-  refreshKey = 0,
+  sessionsReady,
+  loadFailed,
+  rawProjectSessions,
+  deletingSessionsByPath,
+  effectiveRefreshKey,
   searchSessions,
-  onToggleExpanded,
   activeSessionPath,
-  onStartChat,
+  deleteTargetSessionPath,
+  boundsRef,
   onSelectSession,
   onRenameSession,
   onDeleteSession,
   onExportSession,
-  onDeleteProject,
-  onRefreshGitStatus,
-  onFetchSessions,
   getSessionRuntimeState,
-  dragHandleProps,
-  sidebarBoundsRef,
-  suppressHover = false
-}: ProjectRowProps): React.JSX.Element {
-  recordProjectRowRender()
-  useUiLanguage()
-  const fallbackBoundsRef = useRef<HTMLDivElement | null>(null)
-  const pinnedDragOutDelete = useSidebarDragOutDelete(sidebarBoundsRef ?? fallbackBoundsRef)
-  const storeRefreshKey = useSessionStore(
-    (state) =>
-      state.projectSessionRefreshKey + (state.projectSessionRefreshVersions[project.id] ?? 0)
-  )
-  const effectiveRefreshKey = refreshKey + storeRefreshKey
-  const sessionBackgroundActivity = useSessionBackgroundActivity(expanded)
-  const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
-  const rawProjectSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
-  const selectDeletingSessions = useCallback(
-    (state: ReturnType<typeof useSessionStore.getState>) => {
-      if (state.deletingSessionsByPath.size === 0) return EMPTY_DELETING_SESSIONS
-      for (let i = 0; i < rawProjectSessions.length; i += 1) {
-        if (state.deletingSessionsByPath.has(rawProjectSessions[i].path)) {
-          return state.deletingSessionsByPath
-        }
-      }
-      return EMPTY_DELETING_SESSIONS
-    },
-    [rawProjectSessions]
-  )
-  const deletingSessionsByPath = useSessionStore(selectDeletingSessions)
-  // A failed read is not an empty project; keep it distinct so it can be retried.
-  const [loadFailed, setLoadFailed] = useState(false)
-  const ui = useProjectRowUiState({
-    onToggleExpanded,
-    onStartChat,
-    onRefreshGitStatus,
-    onDeleteProject
-  })
-  const isRemote = project.location?.kind === 'ssh'
-  const rowMetaLabel = projectRowMetaLabel(project)
+  onRetryLoad
+}: ProjectSessionListProps): React.JSX.Element {
+  const pinnedDragOutDelete = useSidebarDragOutDelete(boundsRef)
+  const sessionBackgroundActivity = useSessionBackgroundActivity(true)
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 8 } }))
-  const sessionsReady = searchSessions !== undefined || sessions !== null
-  const projectSessionCount = useMemo(() => {
-    if (deletingSessionsByPath.size === 0) return rawProjectSessions.length
-    let count = 0
-    for (let i = 0; i < rawProjectSessions.length; i += 1) {
-      if (deletingSessionsByPath.get(rawProjectSessions[i].path) !== 'local') count += 1
-    }
-    return count
-  }, [deletingSessionsByPath, rawProjectSessions])
   const orderedSessions = useMemo(() => {
-    if (!expanded) return EMPTY_PROJECT_SESSIONS as SessionSummary[]
     void effectiveRefreshKey
     const sourceSessions =
       deletingSessionsByPath.size === 0
@@ -534,7 +508,6 @@ function ProjectRowImpl({
   }, [
     deletingSessionsByPath,
     effectiveRefreshKey,
-    expanded,
     getSessionRuntimeState,
     project.workingDirectory,
     rawProjectSessions,
@@ -609,6 +582,205 @@ function ProjectRowImpl({
     },
     [onDeleteSession, pinnedDragOutDelete, pinnedSessions, project.id, reorderPinnedSessions]
   )
+
+  return (
+    <Box sx={{ pt: 0.75, pointerEvents: isPinnedDragging ? 'none' : undefined }}>
+      {!sessionsReady && (
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          sx={{ pl: 4, pr: 1, py: 0.75, fontSize: ROW_META_FONT_SIZE }}
+        >
+          {navigationCopy.loadingConversations}
+        </Typography>
+      )}
+      {sessionsReady && (pinnedSessions.length > 0 || unpinnedSessions.length > 0) && (
+        <>
+          {pinnedSessions.length > 0 &&
+            (canDragPinnedSessions ? (
+              <DndContext
+                sensors={sensors}
+                collisionDetection={closestCenter}
+                autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
+                onDragStart={pinnedDragOutDelete.handleDragStart}
+                onDragEnd={handlePinnedSessionDragEnd}
+                onDragCancel={pinnedDragOutDelete.handleDragCancel}
+              >
+                <SortableContext items={pinnedSessionIds} strategy={verticalListSortingStrategy}>
+                  {pinnedSessions.map((session) => {
+                    const isDeleting = deletingSessionsByPath.get(session.path) === 'remote'
+                    const rowActions = sessionRowActionsByPath.get(session.path)!
+                    return (
+                      <SortableSessionRow
+                        key={session.path}
+                        sortId={sessionPinKey(session)}
+                        dragDisabled={isDeleting}
+                        deleteArmed={pinnedDragOutDelete.dragDeleteId === sessionPinKey(session)}
+                        session={session}
+                        isActive={session.path === activeSessionPath}
+                        isContextTarget={deleteTargetSessionPath === session.path}
+                        isDeleting={isDeleting}
+                        isPinned
+                        indent
+                        onSelect={rowActions.onSelect}
+                        onRename={rowActions.onRename}
+                        onDelete={rowActions.onDelete}
+                        onExport={rowActions.onExport}
+                        onTogglePin={rowActions.onTogglePin}
+                      />
+                    )
+                  })}
+                </SortableContext>
+                <SidebarDragOverlay>
+                  {activeDraggedSession ? (
+                    <SidebarDragOverlayCard
+                      kind="session"
+                      label={sessionTitle(activeDraggedSession)}
+                      deleteArmed={
+                        pinnedDragOutDelete.dragDeleteId === sessionPinKey(activeDraggedSession)
+                      }
+                    />
+                  ) : null}
+                </SidebarDragOverlay>
+              </DndContext>
+            ) : (
+              pinnedSessions.map((session) => {
+                const rowActions = sessionRowActionsByPath.get(session.path)!
+                return (
+                  <SessionRow
+                    key={session.path}
+                    session={session}
+                    isActive={session.path === activeSessionPath}
+                    isContextTarget={deleteTargetSessionPath === session.path}
+                    isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
+                    isPinned
+                    indent
+                    onSelect={rowActions.onSelect}
+                    onRename={rowActions.onRename}
+                    onDelete={rowActions.onDelete}
+                    onExport={rowActions.onExport}
+                    onTogglePin={rowActions.onTogglePin}
+                  />
+                )
+              })
+            ))}
+          {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
+            <Divider sx={{ ml: 3, mr: 1, my: 0.5, opacity: 0.6 }} />
+          )}
+          {unpinnedSessions.map((session) => {
+            const rowActions = sessionRowActionsByPath.get(session.path)!
+            return (
+              <SessionRow
+                key={session.path}
+                session={session}
+                isActive={session.path === activeSessionPath}
+                isContextTarget={deleteTargetSessionPath === session.path}
+                isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
+                indent
+                onSelect={rowActions.onSelect}
+                onRename={rowActions.onRename}
+                onDelete={rowActions.onDelete}
+                onExport={rowActions.onExport}
+                onTogglePin={rowActions.onTogglePin}
+              />
+            )
+          })}
+        </>
+      )}
+      {sessionsReady && loadFailed && searchSessions === undefined && (
+        <Typography
+          variant="body2"
+          color="error"
+          sx={{ pl: 4, pr: 1, py: 0.75, fontSize: ROW_META_FONT_SIZE }}
+        >
+          {navigationCopy.conversationsLoadFailed}{' '}
+          <Link
+            component="button"
+            type="button"
+            underline="hover"
+            onClick={onRetryLoad}
+            sx={{ fontSize: 'inherit', verticalAlign: 'baseline' }}
+          >
+            {navigationCopy.retryLoadConversations}
+          </Link>
+        </Typography>
+      )}
+      {sessionsReady &&
+        !(loadFailed && searchSessions === undefined) &&
+        orderedSessions.length === 0 && (
+          <Typography
+            variant="body2"
+            color="text.secondary"
+            sx={{ pl: 4, pr: 1, py: 0.75, fontSize: ROW_META_FONT_SIZE }}
+          >
+            {navigationCopy.noConversationsYet}
+          </Typography>
+        )}
+    </Box>
+  )
+}
+
+function ProjectRowImpl({
+  project,
+  expanded,
+  isContextTarget = false,
+  deleteTargetSessionPath = null,
+  refreshKey = 0,
+  searchSessions,
+  onToggleExpanded,
+  activeSessionPath,
+  onStartChat,
+  onSelectSession,
+  onRenameSession,
+  onDeleteSession,
+  onExportSession,
+  onDeleteProject,
+  onRefreshGitStatus,
+  onFetchSessions,
+  getSessionRuntimeState,
+  dragHandleProps,
+  sidebarBoundsRef,
+  suppressHover = false
+}: ProjectRowProps): React.JSX.Element {
+  recordProjectRowRender()
+  useUiLanguage()
+  const fallbackBoundsRef = useRef<HTMLDivElement | null>(null)
+  const storeRefreshKey = useSessionStore(
+    (state) =>
+      state.projectSessionRefreshKey + (state.projectSessionRefreshVersions[project.id] ?? 0)
+  )
+  const effectiveRefreshKey = refreshKey + storeRefreshKey
+  const [sessions, setSessions] = useState<SessionSummary[] | null>(null)
+  const knownSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
+  const deletingSessionsByPath = useSessionStore((state) => {
+    if (state.deletingSessionsByPath.size === 0) return EMPTY_DELETING_SESSIONS
+    for (let i = 0; i < knownSessions.length; i += 1) {
+      if (state.deletingSessionsByPath.has(knownSessions[i].path)) {
+        return state.deletingSessionsByPath
+      }
+    }
+    return EMPTY_DELETING_SESSIONS
+  })
+  // A failed read is not an empty project; keep it distinct so it can be retried.
+  const [loadFailed, setLoadFailed] = useState(false)
+  const ui = useProjectRowUiState({
+    onToggleExpanded,
+    onStartChat,
+    onRefreshGitStatus,
+    onDeleteProject
+  })
+  const isRemote = project.location?.kind === 'ssh'
+  const rowMetaLabel = projectRowMetaLabel(project)
+  const sessionsReady = searchSessions !== undefined || sessions !== null
+  const rawProjectSessions = searchSessions ?? sessions ?? EMPTY_PROJECT_SESSIONS
+  const projectSessionCount = useMemo(() => {
+    if (deletingSessionsByPath.size === 0) return rawProjectSessions.length
+    let count = 0
+    for (let i = 0; i < rawProjectSessions.length; i += 1) {
+      if (deletingSessionsByPath.get(rawProjectSessions[i].path) !== 'local') count += 1
+    }
+    return count
+  }, [deletingSessionsByPath, rawProjectSessions])
 
   useEffect(() => {
     if (!shouldPrefetchProjectSessions(expanded, searchSessions !== undefined)) return
@@ -792,141 +964,30 @@ function ProjectRowImpl({
       ) : null}
 
       {/* A small gap keeps the first session's fill from touching the project row. */}
-      <Collapse
-        in={expanded}
-        unmountOnExit
-        sx={isPinnedDragging ? PROJECT_COLLAPSE_DRAGGING_SX : PROJECT_COLLAPSE_IDLE_SX}
-      >
-        {!sessionsReady && (
-          <Typography variant="body2" color="text.secondary" sx={PROJECT_STATUS_ROW_SX}>
-            {navigationCopy.loadingConversations}
-          </Typography>
-        )}
-        {sessionsReady && (pinnedSessions.length > 0 || unpinnedSessions.length > 0) && (
-          <>
-            {pinnedSessions.length > 0 &&
-              (canDragPinnedSessions ? (
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
-                  onDragStart={pinnedDragOutDelete.handleDragStart}
-                  onDragEnd={handlePinnedSessionDragEnd}
-                  onDragCancel={pinnedDragOutDelete.handleDragCancel}
-                >
-                  <SortableContext items={pinnedSessionIds} strategy={verticalListSortingStrategy}>
-                    {pinnedSessions.map((session) => {
-                      const isDeleting = deletingSessionsByPath.get(session.path) === 'remote'
-                      const rowActions = sessionRowActionsByPath.get(session.path)!
-                      return (
-                        <SortableSessionRow
-                          key={session.path}
-                          sortId={sessionPinKey(session)}
-                          dragDisabled={isDeleting}
-                          deleteArmed={pinnedDragOutDelete.dragDeleteId === sessionPinKey(session)}
-                          session={session}
-                          isActive={session.path === activeSessionPath}
-                          isContextTarget={deleteTargetSessionPath === session.path}
-                          isDeleting={isDeleting}
-                          isPinned
-                          indent
-                          onSelect={rowActions.onSelect}
-                          onRename={rowActions.onRename}
-                          onDelete={rowActions.onDelete}
-                          onExport={rowActions.onExport}
-                          onTogglePin={rowActions.onTogglePin}
-                        />
-                      )
-                    })}
-                  </SortableContext>
-                  <SidebarDragOverlay>
-                    {activeDraggedSession ? (
-                      <SidebarDragOverlayCard
-                        kind="session"
-                        label={sessionTitle(activeDraggedSession)}
-                        deleteArmed={
-                          pinnedDragOutDelete.dragDeleteId === sessionPinKey(activeDraggedSession)
-                        }
-                      />
-                    ) : null}
-                  </SidebarDragOverlay>
-                </DndContext>
-              ) : (
-                pinnedSessions.map((session) => {
-                  const rowActions = sessionRowActionsByPath.get(session.path)!
-                  return (
-                    <SessionRow
-                      key={session.path}
-                      session={session}
-                      isActive={session.path === activeSessionPath}
-                      isContextTarget={deleteTargetSessionPath === session.path}
-                      isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                      isPinned
-                      indent
-                      onSelect={rowActions.onSelect}
-                      onRename={rowActions.onRename}
-                      onDelete={rowActions.onDelete}
-                      onExport={rowActions.onExport}
-                      onTogglePin={rowActions.onTogglePin}
-                    />
-                  )
-                })
-              ))}
-            {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
-              <Divider sx={PROJECT_PINNED_DIVIDER_SX} />
-            )}
-            {unpinnedSessions.map((session) => {
-              const rowActions = sessionRowActionsByPath.get(session.path)!
-              return (
-                <SessionRow
-                  key={session.path}
-                  session={session}
-                  isActive={session.path === activeSessionPath}
-                  isContextTarget={deleteTargetSessionPath === session.path}
-                  isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                  indent
-                  onSelect={rowActions.onSelect}
-                  onRename={rowActions.onRename}
-                  onDelete={rowActions.onDelete}
-                  onExport={rowActions.onExport}
-                  onTogglePin={rowActions.onTogglePin}
-                />
-              )
-            })}
-          </>
-        )}
-        {sessionsReady && loadFailed && searchSessions === undefined && (
-          <Typography variant="body2" color="error" sx={PROJECT_STATUS_ROW_SX}>
-            {navigationCopy.conversationsLoadFailed}{' '}
-            <Link
-              component="button"
-              type="button"
-              underline="hover"
-              onClick={ui.handleRetryLoad}
-              sx={PROJECT_RETRY_LINK_SX}
-            >
-              {navigationCopy.retryLoadConversations}
-            </Link>
-          </Typography>
-        )}
-        {sessionsReady &&
-          !(loadFailed && searchSessions === undefined) &&
-          orderedSessions.length === 0 && (
-            <Typography variant="body2" color="text.secondary" sx={PROJECT_STATUS_ROW_SX}>
-              {navigationCopy.noConversationsYet}
-            </Typography>
-          )}
+      <Collapse in={expanded} unmountOnExit>
+        <ProjectSessionList
+          project={project}
+          expanded={expanded}
+          sessionsReady={sessionsReady}
+          loadFailed={loadFailed}
+          rawProjectSessions={rawProjectSessions}
+          deletingSessionsByPath={deletingSessionsByPath}
+          effectiveRefreshKey={effectiveRefreshKey}
+          searchSessions={searchSessions}
+          activeSessionPath={activeSessionPath}
+          deleteTargetSessionPath={deleteTargetSessionPath}
+          boundsRef={sidebarBoundsRef ?? fallbackBoundsRef}
+          onSelectSession={onSelectSession}
+          onRenameSession={onRenameSession}
+          onDeleteSession={onDeleteSession}
+          onExportSession={onExportSession}
+          getSessionRuntimeState={getSessionRuntimeState}
+          onRetryLoad={ui.handleRetryLoad}
+        />
       </Collapse>
     </Box>
   )
 }
 
-// `project` keeps a stable object reference between unrelated App() renders
-// (the store only creates a new Project object when project data actually
-// changes), and `refreshKey` is bumped on every session runtime-state change
-// anywhere in the app (see App.tsx's onAgentEvent handler), so this project's
-// own useEffect above will re-fetch and this row will re-render whenever
-// something relevant to it actually changes — a memoized ProjectRow can
-// safely skip re-rendering (and re-running its DnD/git-status setup) for
-// every unrelated agent-stream tick otherwise.
+// Memoized against projectRowPropsMatch so unrelated stream ticks skip row + DnD setup.
 export const ProjectRow = memo(ProjectRowImpl, projectRowPropsMatch)

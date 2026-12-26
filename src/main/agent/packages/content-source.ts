@@ -43,7 +43,8 @@ export async function readContentRegistry(
 export async function prepareContentPackageInstall(
   registry: LocalRegistry,
   request: PackageRequest,
-  options: OfficialRegistryOptions & Pick<InstallerOptions, 'appVersion'> = {}
+  options: OfficialRegistryOptions &
+    Pick<InstallerOptions, 'appVersion'> & { allowDependencyUpgrades?: boolean } = {}
 ): Promise<LocalRegistry> {
   if (isOfficialWebsiteRegistryDirectory(registry.dir, options.agentDir)) {
     return prepareOfficialWebsitePackageInstall(registry, request, options)

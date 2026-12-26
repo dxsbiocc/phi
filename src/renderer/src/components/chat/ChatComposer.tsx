@@ -72,6 +72,15 @@ const COMPOSER_STOP_MARK_SX = {
   bgcolor: 'currentColor',
   flexShrink: 0
 } as const
+const COMPOSER_STOP_MARK_STOPPING_SX = {
+  ...COMPOSER_STOP_MARK_SX,
+  '@keyframes phiComposerStoppingPulse': {
+    '0%, 100%': { opacity: 1 },
+    '50%': { opacity: 0.35 }
+  },
+  animation: 'phiComposerStoppingPulse 900ms ease-in-out infinite',
+  '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
+} as const
 const COMPOSER_HEADER_COMPACT_SX = { mx: -1.25, mt: -1.5, mb: 1.25 } as const
 const COMPOSER_HEADER_REGULAR_SX = { mx: -2, mt: -1.5, mb: 1.25 } as const
 const COMPOSER_TOOLBAR_BASE_SX = {
@@ -103,7 +112,7 @@ const COMPOSER_RIGHT_GROUP_BASE_SX = {
 const COMPOSER_RIGHT_GROUP_COMPACT_SX = { ...COMPOSER_RIGHT_GROUP_BASE_SX, gap: 0.25 } as const
 const COMPOSER_RIGHT_GROUP_REGULAR_SX = { ...COMPOSER_RIGHT_GROUP_BASE_SX, gap: 1 } as const
 
-function buildComposerSubmitButtonSx(size: number): SxProps<Theme> {
+function buildComposerSubmitButtonSx(size: number, stopping = false): SxProps<Theme> {
   return {
     boxSizing: 'border-box',
     width: size,
@@ -118,13 +127,22 @@ function buildComposerSubmitButtonSx(size: number): SxProps<Theme> {
     '&:hover': { bgcolor: 'action.hover' },
     '&.Mui-disabled': {
       bgcolor: 'transparent',
-      color: 'action.disabled'
+      color: stopping ? 'primary.main' : 'action.disabled',
+      opacity: stopping ? 0.55 : 1
     }
   }
 }
 
 const COMPOSER_SUBMIT_COMPACT_SX = buildComposerSubmitButtonSx(COMPACT_COMPOSER_CONTROL_SIZE)
 const COMPOSER_SUBMIT_REGULAR_SX = buildComposerSubmitButtonSx(REGULAR_COMPOSER_ACTION_SIZE)
+const COMPOSER_SUBMIT_COMPACT_STOPPING_SX = buildComposerSubmitButtonSx(
+  COMPACT_COMPOSER_CONTROL_SIZE,
+  true
+)
+const COMPOSER_SUBMIT_REGULAR_STOPPING_SX = buildComposerSubmitButtonSx(
+  REGULAR_COMPOSER_ACTION_SIZE,
+  true
+)
 
 function useAutoCompactComposer(
   paperRef: RefObject<HTMLDivElement | null>,
@@ -215,41 +233,55 @@ const MemoizedModelSelectorControl = memo(ModelSelectorControl)
 
 const ComposerSubmitButton = memo(function ComposerSubmitButton({
   showStop,
+  isStopping = false,
   compact,
   sendDisabled,
   sendLabel,
   stopLabel,
   stopTitle,
+  stoppingLabel,
   markHomeSend,
   onStop
 }: {
   showStop: boolean
+  isStopping?: boolean
   compact: boolean
   sendDisabled: boolean
   sendLabel: string
   stopLabel: string
   stopTitle: string
+  stoppingLabel?: string
   markHomeSend: boolean
   onStop?: () => void
 }): React.JSX.Element {
   const actionControlSize = compact ? COMPACT_COMPOSER_CONTROL_SIZE : REGULAR_COMPOSER_ACTION_SIZE
+  const stopping = showStop && isStopping
+  const activeStopLabel = stopping ? stoppingLabel || stopLabel : stopLabel
+  const activeStopTitle = stopping ? stoppingLabel || stopTitle : stopTitle
+  const buttonSx = stopping
+    ? compact
+      ? COMPOSER_SUBMIT_COMPACT_STOPPING_SX
+      : COMPOSER_SUBMIT_REGULAR_STOPPING_SX
+    : compact
+      ? COMPOSER_SUBMIT_COMPACT_SX
+      : COMPOSER_SUBMIT_REGULAR_SX
   return (
     <IconButton
       type={showStop ? 'button' : 'submit'}
-      onClick={showStop ? onStop : undefined}
-      disabled={!showStop && sendDisabled}
-      aria-label={showStop ? stopLabel : sendLabel}
-      title={showStop ? stopTitle : undefined}
-      data-phi-composer-action={showStop ? 'stop' : 'send'}
+      onClick={showStop && !stopping ? onStop : undefined}
+      disabled={stopping || (!showStop && sendDisabled)}
+      aria-label={showStop ? activeStopLabel : sendLabel}
+      title={showStop ? activeStopTitle : undefined}
+      data-phi-composer-action={stopping ? 'stopping' : showStop ? 'stop' : 'send'}
       data-phi-home-send={!showStop && markHomeSend ? 'true' : undefined}
       data-phi-composer-size={actionControlSize}
-      sx={compact ? COMPOSER_SUBMIT_COMPACT_SX : COMPOSER_SUBMIT_REGULAR_SX}
+      sx={buttonSx}
     >
       {showStop ? (
         <Box
           aria-hidden="true"
           data-phi-stop-mark-size={COMPOSER_STOP_MARK_SIZE}
-          sx={COMPOSER_STOP_MARK_SX}
+          sx={stopping ? COMPOSER_STOP_MARK_STOPPING_SX : COMPOSER_STOP_MARK_SX}
         />
       ) : (
         <GoPaperAirplane size={COMPOSER_ICON_SIZE} aria-hidden="true" />
@@ -416,6 +448,7 @@ export type ChatComposerProps = {
   markHomeSend?: boolean
   sendDisabled?: boolean
   showStop?: boolean
+  isStopping?: boolean
   onStop?: () => void
   permissionMode: SessionPermissionMode
   onSelectPermissionMode: (mode: SessionPermissionMode) => void
@@ -447,6 +480,7 @@ export type ChatComposerProps = {
   sendLabel: string
   stopLabel?: string
   stopTitle?: string
+  stoppingLabel?: string
 }
 
 export function ChatComposer({
@@ -468,6 +502,7 @@ export function ChatComposer({
   markHomeSend = false,
   sendDisabled = false,
   showStop = false,
+  isStopping = false,
   onStop,
   permissionMode,
   onSelectPermissionMode,
@@ -498,7 +533,8 @@ export function ChatComposer({
   onOpenAddMenu,
   sendLabel,
   stopLabel = '',
-  stopTitle = ''
+  stopTitle = '',
+  stoppingLabel = ''
 }: ChatComposerProps): React.JSX.Element {
   useUiLanguage()
   const hasAccessory = Boolean(accessory)
@@ -746,11 +782,13 @@ export function ChatComposer({
             {accessory}
             <ComposerSubmitButton
               showStop={showStop}
+              isStopping={isStopping}
               compact={effectiveCompact}
               sendDisabled={sendDisabled || isReadingPastedImage}
               sendLabel={sendLabel}
               stopLabel={stopLabel}
               stopTitle={stopTitle}
+              stoppingLabel={stoppingLabel}
               markHomeSend={markHomeSend}
               onStop={onStop}
             />

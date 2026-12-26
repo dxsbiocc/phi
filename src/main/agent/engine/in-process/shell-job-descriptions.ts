@@ -56,7 +56,7 @@ export function recordShellJobDescriptionFromEvent(
 ): void {
   if (
     event.type === 'tool_execution_start' &&
-    event.toolName === 'bash' &&
+    (event.toolName === 'bash' || event.toolName === 'powershell') &&
     typeof event.toolCallId === 'string' &&
     typeof event.intent === 'string'
   ) {

@@ -11,6 +11,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type FormEvent,
   type ReactNode
 } from 'react'
@@ -47,7 +48,10 @@ import {
   suggestedNextActionPlaceholderFromMessages,
   suggestedNextActionToAccept
 } from '../../lib/suggestedNextAction'
-import { ChatComposerNotifications } from './components/ChatComposerNotifications'
+import {
+  ChatComposerNotifications,
+  type RemoteConnectionBannerProps
+} from './components/ChatComposerNotifications'
 import { PromptQueuePanel, type PromptQueueItem } from './components/PromptQueuePanel'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import type {
@@ -71,6 +75,7 @@ type ViewProps = {
   /** Omit for the active session; child-run views supply their own timeline. */
   messages?: ChatTranscriptSource
   recoveryNotice?: ReactNode
+  remoteConnection?: RemoteConnectionBannerProps | null
   legacyRemoteSession?: boolean
   onCreateSessionInProject?: () => void
   /** Direct composer value for child-run tabs or standalone tests; omit when `draftKey` subscribes to the store. */
@@ -181,6 +186,7 @@ function ChatView({
   sessionId,
   messages: providedMessages,
   recoveryNotice,
+  remoteConnection = null,
   legacyRemoteSession = false,
   onCreateSessionInProject,
   input: providedInput,
@@ -302,9 +308,16 @@ function ChatView({
     },
     [onRetryUserMessage]
   )
+  const [stoppingTargetKey, setStoppingTargetKey] = useState<string | null>(null)
+  const stopScopeKey = scrollResetKey ?? '__default__'
+  const effectiveShowStop = showStopControl ?? (isGenerating || contextCompacting)
+  const isStopping = effectiveShowStop && stoppingTargetKey === stopScopeKey
   const handleStopGeneration = useCallback((): void => {
-    void onStopGeneration()
-  }, [onStopGeneration])
+    setStoppingTargetKey(stopScopeKey)
+    void Promise.resolve(onStopGeneration()).finally(() => {
+      setStoppingTargetKey((current) => (current === stopScopeKey ? null : current))
+    })
+  }, [onStopGeneration, stopScopeKey])
   const messageListQueuedRun = useMemo(
     () => (isQueued ? { position: queuePosition } : null),
     [isQueued, queuePosition]
@@ -323,7 +336,6 @@ function ChatView({
         : undefined,
     [olderKernelSessionId, olderKernelSessionPath, sessionTitle, onResumeOlderKernelPrompt]
   )
-  const handleChatSubmit = onChatSubmit
 
   return (
     <Box
@@ -415,7 +427,7 @@ function ChatView({
         ) : (
           <Box
             component="form"
-            onSubmit={handleChatSubmit}
+            onSubmit={onChatSubmit}
             sx={{ maxWidth: 'var(--phi-chat-content-max-width)', mx: 'auto' }}
           >
             <ToolApprovalDialog request={pendingApproval} onRespond={onRespondApproval} />
@@ -446,6 +458,7 @@ function ChatView({
               providedInput={providedInput}
               draftKey={draftKey}
               messages={messages}
+              remoteConnection={remoteConnection}
               sessionId={sessionId}
               scrollResetKey={scrollResetKey}
               contextUsage={contextUsage}
@@ -475,6 +488,7 @@ function ChatView({
               onRemoveQueuedPrompt={onRemoveQueuedPrompt}
               onClearQueuedPrompts={onClearQueuedPrompts}
               showStopControl={showStopControl}
+              isStopping={isStopping}
               onStopGeneration={handleStopGeneration}
               permissionMode={permissionMode}
               onSelectPermissionMode={onSelectPermissionMode}
@@ -510,14 +524,12 @@ function ChatView({
   )
 }
 
-/**
- * Leaf subscriber for `draftInputs[draftKey]` so every keystroke re-renders
- * only the composer area and never reconciles `ChatView` or `ChatMessageList`.
- */
+/** Leaf `draftInputs[draftKey]` subscriber isolating composer keystrokes from ChatMessageList. */
 const ChatComposerSection = memo(function ChatComposerSection({
   providedInput,
   draftKey,
   messages,
+  remoteConnection,
   sessionId,
   scrollResetKey,
   contextUsage,
@@ -547,6 +559,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
   onRemoveQueuedPrompt,
   onClearQueuedPrompts,
   showStopControl,
+  isStopping,
   onStopGeneration,
   permissionMode,
   onSelectPermissionMode,
@@ -578,6 +591,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
   providedInput?: string
   draftKey?: string
   messages: NonNullable<ViewProps['messages']>
+  remoteConnection: ViewProps['remoteConnection']
   sessionId?: string | null
   scrollResetKey?: string
   contextUsage: ReturnType<typeof useContextUsage>
@@ -607,6 +621,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
   onRemoveQueuedPrompt: ViewProps['onRemoveQueuedPrompt']
   onClearQueuedPrompts: ViewProps['onClearQueuedPrompts']
   showStopControl: ViewProps['showStopControl']
+  isStopping: boolean
   onStopGeneration: () => void
   permissionMode: ViewProps['permissionMode']
   onSelectPermissionMode: ViewProps['onSelectPermissionMode']
@@ -918,6 +933,7 @@ const ChatComposerSection = memo(function ChatComposerSection({
         contextUsage={contextUsage.usage}
         contextCompacting={contextCompacting}
         queuedRun={queuedRunNotice}
+        remoteConnection={remoteConnection}
         enabled={showComposerNotifications}
         onPrefillPrompt={prefillComposerPrompt}
         onCompactContext={onCompactContext}
@@ -941,6 +957,8 @@ const ChatComposerSection = memo(function ChatComposerSection({
         fileDropTarget
         sendDisabled={!canSend || (!hasTrimmedInput && images.length === 0)}
         showStop={showStopControl ?? (isGenerating || contextCompacting)}
+        isStopping={isStopping}
+        stoppingLabel={chatCopy.stoppingGenerating}
         onStop={onStopGeneration}
         permissionMode={permissionMode}
         onSelectPermissionMode={onSelectPermissionMode}

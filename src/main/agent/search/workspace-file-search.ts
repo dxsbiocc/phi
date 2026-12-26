@@ -31,13 +31,33 @@ const IGNORED_DIRS = new Set([
 const MAX_SCAN_ENTRIES = 2500
 const MAX_DEPTH = 6
 const DEFAULT_LIMIT = 20
+const MAX_CACHED_ROOTS = 8
+const SCAN_CACHE_TTL_MS = 5000
 
-function isValidDirectory(dirPath: string): boolean {
-  if (!dirPath || !existsSync(dirPath)) return false
+interface ScannedWorkspaceFile {
+  path: string
+  relativePath: string
+  name: string
+  extension: string
+  depth: number
+}
+
+interface CachedWorkspaceScan {
+  rootMtimeMs: number
+  scannedAt: number
+  truncated: boolean
+  files: ScannedWorkspaceFile[]
+}
+
+const workspaceScanCache = new Map<string, CachedWorkspaceScan>()
+
+function statDirectoryMtimeMs(dirPath: string): number | null {
+  if (!dirPath || !existsSync(dirPath)) return null
   try {
-    return statSync(dirPath).isDirectory()
+    const stats = statSync(dirPath)
+    return stats.isDirectory() ? stats.mtimeMs : null
   } catch {
-    return false
+    return null
   }
 }
 
@@ -49,62 +69,15 @@ function readDirEntriesSafe(dir: string): Dirent[] {
   }
 }
 
-function buildFileHit(
-  fullPath: string,
-  rootDir: string,
-  name: string,
-  depth: number,
-  parsed: ParsedSearchQuery
-): WorkspaceFileSearchHit | null {
-  const relPath = relative(rootDir, fullPath).split(sep).join('/')
-  if (!parsed.hasContentCriteria) {
-    return {
-      path: fullPath,
-      relativePath: relPath,
-      name,
-      nameHighlights: [],
-      relativePathHighlights: [],
-      extension: extname(name).toLowerCase(),
-      score: Math.max(0.1, 2.0 - depth * 0.2)
-    }
-  }
-
-  const score = Math.max(
-    scoreFieldMatch(name, parsed) * 3.0,
-    scoreFieldMatch(relPath, parsed) * 1.5
-  )
-  if (score <= 0) return null
-
-  return {
-    path: fullPath,
-    relativePath: relPath,
-    name,
-    nameHighlights: computeHighlightRanges(name, parsed.terms, parsed.phrases),
-    relativePathHighlights: computeHighlightRanges(relPath, parsed.terms, parsed.phrases),
-    extension: extname(name).toLowerCase(),
-    score: score + Math.max(0, 0.5 - depth * 0.08)
-  }
-}
-
-export function searchWorkspaceFiles(
-  request: WorkspaceFileSearchRequest
-): WorkspaceFileSearchResponse {
-  const requestId = typeof request.requestId === 'number' ? request.requestId : 0
-  const rootDir = request.workingDirectory?.trim() ?? ''
-  const limit = Math.max(1, Math.min(request.limit ?? DEFAULT_LIMIT, 50))
-
-  if (!isValidDirectory(rootDir)) {
-    return { requestId, hits: [], truncated: false }
-  }
-
-  const parsed = parseSearchQuery(request.query ?? '')
-  const hits: WorkspaceFileSearchHit[] = []
+function scanWorkspaceDirectory(rootDir: string, rootMtimeMs: number): CachedWorkspaceScan {
+  const files: ScannedWorkspaceFile[] = []
   const queue: Array<{ dir: string; depth: number }> = [{ dir: rootDir, depth: 0 }]
+  let head = 0
   let scanned = 0
   let truncated = false
 
-  while (queue.length > 0 && !truncated) {
-    const current = queue.shift()!
+  while (head < queue.length && !truncated) {
+    const current = queue[head++]
     for (const entry of readDirEntriesSafe(current.dir)) {
       if (scanned >= MAX_SCAN_ENTRIES) {
         truncated = true
@@ -123,11 +96,92 @@ export function searchWorkspaceFiles(
       }
       if (!entry.isFile()) continue
 
-      const hit = buildFileHit(fullPath, rootDir, entry.name, current.depth, parsed)
-      if (hit) hits.push(hit)
+      files.push({
+        path: fullPath,
+        relativePath: relative(rootDir, fullPath).split(sep).join('/'),
+        name: entry.name,
+        extension: extname(entry.name).toLowerCase(),
+        depth: current.depth
+      })
     }
   }
 
-  hits.sort((a, b) => b.score - a.score || a.relativePath.localeCompare(b.relativePath))
-  return { requestId, hits: hits.slice(0, limit), truncated }
+  files.sort((a, b) => a.depth - b.depth || a.relativePath.localeCompare(b.relativePath))
+  return { rootMtimeMs, scannedAt: Date.now(), truncated, files }
+}
+
+function getWorkspaceScan(rootDir: string, rootMtimeMs: number): CachedWorkspaceScan {
+  const now = Date.now()
+  const cached = workspaceScanCache.get(rootDir)
+  if (cached && cached.rootMtimeMs === rootMtimeMs && now - cached.scannedAt < SCAN_CACHE_TTL_MS) {
+    workspaceScanCache.delete(rootDir)
+    workspaceScanCache.set(rootDir, cached)
+    return cached
+  }
+
+  const fresh = scanWorkspaceDirectory(rootDir, rootMtimeMs)
+  workspaceScanCache.delete(rootDir)
+  workspaceScanCache.set(rootDir, fresh)
+  if (workspaceScanCache.size > MAX_CACHED_ROOTS) {
+    const oldestKey = workspaceScanCache.keys().next().value
+    if (oldestKey !== undefined) workspaceScanCache.delete(oldestKey)
+  }
+  return fresh
+}
+
+function scoreFileEntry(file: ScannedWorkspaceFile, parsed: ParsedSearchQuery): number {
+  const score = Math.max(
+    scoreFieldMatch(file.name, parsed) * 3.0,
+    scoreFieldMatch(file.relativePath, parsed) * 1.5
+  )
+  return score > 0 ? score + Math.max(0, 0.5 - file.depth * 0.08) : 0
+}
+
+export function searchWorkspaceFiles(
+  request: WorkspaceFileSearchRequest
+): WorkspaceFileSearchResponse {
+  const requestId = typeof request.requestId === 'number' ? request.requestId : 0
+  const rootDir = request.workingDirectory?.trim() ?? ''
+  const limit = Math.max(1, Math.min(request.limit ?? DEFAULT_LIMIT, 50))
+  const rootMtimeMs = statDirectoryMtimeMs(rootDir)
+
+  if (rootMtimeMs === null) {
+    return { requestId, hits: [], truncated: false }
+  }
+
+  const scan = getWorkspaceScan(rootDir, rootMtimeMs)
+  const parsed = parseSearchQuery(request.query ?? '')
+
+  if (!parsed.hasContentCriteria) {
+    const hits: WorkspaceFileSearchHit[] = scan.files.slice(0, limit).map((file) => ({
+      path: file.path,
+      relativePath: file.relativePath,
+      name: file.name,
+      nameHighlights: [],
+      relativePathHighlights: [],
+      extension: file.extension,
+      score: Math.max(0.1, 2.0 - file.depth * 0.2)
+    }))
+    return { requestId, hits, truncated: scan.truncated }
+  }
+
+  const scored: Array<{ file: ScannedWorkspaceFile; score: number }> = []
+  for (let i = 0; i < scan.files.length; i += 1) {
+    const file = scan.files[i]
+    const score = scoreFileEntry(file, parsed)
+    if (score > 0) scored.push({ file, score })
+  }
+
+  scored.sort((a, b) => b.score - a.score || a.file.relativePath.localeCompare(b.file.relativePath))
+  const top = scored.slice(0, limit)
+  const hits: WorkspaceFileSearchHit[] = top.map(({ file, score }) => ({
+    path: file.path,
+    relativePath: file.relativePath,
+    name: file.name,
+    nameHighlights: computeHighlightRanges(file.name, parsed.terms, parsed.phrases),
+    relativePathHighlights: computeHighlightRanges(file.relativePath, parsed.terms, parsed.phrases),
+    extension: file.extension,
+    score
+  }))
+  return { requestId, hits, truncated: scan.truncated }
 }

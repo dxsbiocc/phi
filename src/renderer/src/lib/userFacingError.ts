@@ -1,5 +1,6 @@
 import { errorMessage } from '../../../shared/errorCodes'
 import {
+  classifyLocalDatabaseError,
   classifyProviderError,
   isGenericProviderErrorMessage,
   parseProviderErrorDetail,
@@ -69,15 +70,6 @@ const SYSTEM_ERROR_RULES: ReadonlyArray<{
     pattern:
       /Unexpected\s+token\b|Unexpected\s+end\s+of\s+JSON\s+input|JSON\.parse|is\s+not\s+valid\s+JSON/i,
     message: () => userFacingErrorCopy.invalidResponseFormat
-  },
-  {
-    pattern: /\bSQLITE_BUSY\b|database\s+is\s+locked/i,
-    message: () => userFacingErrorCopy.localDatabaseLocked
-  },
-  {
-    pattern:
-      /\bSQLiteError\b|\bSQLITE_[A-Z_]+\b|Database\s+"[^"]+"\s*:|no\s+such\s+(?:table|column)\s*:|unable\s+to\s+open\s+database\s+file|database\s+disk\s+image\s+is\s+malformed|malformed\s+database\s+schema/i,
-    message: () => userFacingErrorCopy.localDatabaseError
   }
 ]
 
@@ -151,6 +143,13 @@ export function formatUserFacingError(
   const structured = structuredProviderErrorFromCause(cause)
   if (structured && structured.kind !== 'unknown') {
     return formatStructuredProviderError(cleaned, structured)
+  }
+
+  const localDbKind = classifyLocalDatabaseError(diagnostic)
+  if (localDbKind) {
+    return localDbKind === 'locked'
+      ? userFacingErrorCopy.localDatabaseLocked
+      : userFacingErrorCopy.localDatabaseError
   }
 
   const providerGuidance = matchProviderGuidance(cleaned, options?.domain)

@@ -19,7 +19,8 @@ import {
 import {
   persistAssistantContentInOrder,
   persistCompletedThinkingBlocks,
-  persistStreamedTextBeforeError
+  persistStreamedTextBeforeError,
+  recordStreamedThinkingUpdate
 } from './assistant-message-event-persistence'
 import { isThinkingLoopInterruptedMessage } from '../engine/phi-extension/lib/thinking-loop-guard'
 import { persistCompactionAndRetryEvent } from './compaction-and-retry-event-persistence'
@@ -43,7 +44,6 @@ import {
   isTodoToolName,
   notebookToolDetailsFromResult,
   providerToolCompletionFields,
-  summaryTimestampMs,
   todoToolDetailsFromResult,
   toolArgsForPersistence
 } from './session-event-payload-projection'
@@ -255,10 +255,6 @@ const UNEXPECTED_LENGTH_TRUNCATION_MESSAGE =
 const UNEXPECTED_THINKING_LOOP_MESSAGE =
   '模型陷入重复或超长思考循环，已中断当前轮次；请继续或调整提示后重试。'
 
-function assistantMessageWasInterruptedByThinkingLoop(message: unknown): boolean {
-  return isThinkingLoopInterruptedMessage(message)
-}
-
 function setRecordedFailure(
   run: SessionEventPersistenceRun,
   message: string,
@@ -301,13 +297,14 @@ function persistCompactionEvent(
     deps,
     resetRecordedFailureToPolicyDenialOrClear,
     (targetRun, message) => {
-      const canReplaceGenericLengthFailure =
+      const canReplaceRecoverableTermination =
         targetRun.recoverableTerminationFailure === true &&
-        targetRun.recordedFailureMessage === UNEXPECTED_LENGTH_TRUNCATION_MESSAGE
+        (targetRun.recordedFailureMessage === UNEXPECTED_LENGTH_TRUNCATION_MESSAGE ||
+          targetRun.recordedFailureMessage === UNEXPECTED_THINKING_LOOP_MESSAGE)
       if (
         !targetRun.cancelled &&
         !targetRun.stoppingPermanentProviderError &&
-        (!targetRun.recordedFailureMessage || canReplaceGenericLengthFailure)
+        (!targetRun.recordedFailureMessage || canReplaceRecoverableTermination)
       ) {
         setRecordedFailure(targetRun, message, undefined, true)
       }
@@ -321,20 +318,24 @@ function reconcileSettledAssistantFailure(
   stopReason: unknown,
   assistantMessage?: unknown
 ): void {
+  const canRecordOrUpdateRecoverable =
+    !run.cancelled &&
+    !run.stoppingPermanentProviderError &&
+    (!run.recordedFailureMessage || run.recoverableTerminationFailure === true)
   if (stopReason === 'aborted') {
-    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+    if (canRecordOrUpdateRecoverable) {
       setRecordedFailure(run, UNEXPECTED_ASSISTANT_ABORT_MESSAGE, undefined, true)
     }
     return
   }
   if (stopReason === 'length' || stopReason === 'max_tokens') {
-    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+    if (canRecordOrUpdateRecoverable) {
       setRecordedFailure(run, UNEXPECTED_LENGTH_TRUNCATION_MESSAGE, undefined, true)
     }
     return
   }
-  if (stopReason === 'stop' && assistantMessageWasInterruptedByThinkingLoop(assistantMessage)) {
-    if (!run.cancelled && !run.stoppingPermanentProviderError && !run.recordedFailureMessage) {
+  if (stopReason === 'stop' && isThinkingLoopInterruptedMessage(assistantMessage)) {
+    if (canRecordOrUpdateRecoverable) {
       setRecordedFailure(run, UNEXPECTED_THINKING_LOOP_MESSAGE, undefined, true)
     }
     return
@@ -536,19 +537,8 @@ function persistAssistantMessageUpdate(
   run: SessionEventPersistenceRun,
   summary: PhiAgentEvent
 ): Record<string, unknown> {
-  if (!isPhiEventType(summary, 'message_update') || summary.message.role !== 'assistant') {
-    return withRunId(run, browserSafeAssistantMessageUpdate(summary))
-  }
-  const ame = summary.assistantMessageEvent
-  if (ame?.type === 'thinking_delta' && typeof ame.delta === 'string') {
-    const contentIndex = typeof ame.contentIndex === 'number' ? ame.contentIndex : 0
-    if (!run.thinkingBlockStartedAtMs.has(contentIndex)) {
-      run.thinkingBlockStartedAtMs.set(contentIndex, summaryTimestampMs(summary))
-    }
-    const prev = run.thinkingBlocks.get(contentIndex)
-    if (prev === undefined || ame.delta.length > 0) {
-      run.thinkingBlocks.set(contentIndex, prev === undefined ? ame.delta : `${prev}${ame.delta}`)
-    }
+  if (isPhiEventType(summary, 'message_update') && summary.message.role === 'assistant') {
+    recordStreamedThinkingUpdate(run, summary, summary.assistantMessageEvent)
   }
   return withRunId(run, browserSafeAssistantMessageUpdate(summary))
 }

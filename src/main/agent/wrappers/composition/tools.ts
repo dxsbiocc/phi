@@ -195,7 +195,12 @@ export function inspectWrapperCompositionCatalog(
 
   return {
     content: [{ type: 'text', text: JSON.stringify(payload) }],
-    details: { kind: 'wrapper_manifest', manifest: entry.manifest, defaultParams, ...(usage ? { usage } : {}) }
+    details: {
+      kind: 'wrapper_manifest',
+      manifest: entry.manifest,
+      defaultParams,
+      ...(usage ? { usage } : {})
+    }
   }
 }
 
