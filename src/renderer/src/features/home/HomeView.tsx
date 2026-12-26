@@ -142,10 +142,26 @@ const PERSONA_HINT_PILL_SX = {
   bgcolor: (theme: { palette: { mode: string; background: { paper: string } } }) =>
     alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.56 : 0.78),
   backdropFilter: 'blur(14px) saturate(135%)',
+  WebkitBackdropFilter: 'blur(14px) saturate(135%)',
   boxShadow: (theme: { palette: { mode: string } }) =>
     theme.palette.mode === 'dark'
       ? '0 8px 24px rgba(0, 0, 0, 0.28)'
       : '0 8px 24px rgba(15, 23, 42, 0.08)'
+} as const
+
+const PERSONA_HINT_WRAPPER_SX = {
+  position: 'absolute',
+  left: 0,
+  right: 0,
+  bottom: { xs: 16, sm: 22 },
+  zIndex: 2,
+  display: 'flex',
+  justifyContent: 'center',
+  px: { xs: 2, sm: 3 },
+  pointerEvents: 'none',
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none !important'
+  }
 } as const
 
 /**
@@ -166,26 +182,16 @@ const HomePersonaHintBanner = memo(function HomePersonaHintBanner({
   insetTransition?: string
 }): React.JSX.Element {
   const horizontalShiftPx = (leftInsetPx - rightInsetPx) / 2
+  const wrapperStyle = useMemo(
+    () => ({
+      transform: horizontalShiftPx !== 0 ? `translate3d(${horizontalShiftPx}px, 0, 0)` : 'none',
+      willChange: horizontalShiftPx !== 0 ? 'transform' : undefined,
+      transition: insetTransition
+    }),
+    [horizontalShiftPx, insetTransition]
+  )
   return (
-    <Box
-      sx={{
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: { xs: 16, sm: 22 },
-        zIndex: 2,
-        display: 'flex',
-        justifyContent: 'center',
-        px: { xs: 2, sm: 3 },
-        pointerEvents: 'none',
-        transform: horizontalShiftPx !== 0 ? `translate3d(${horizontalShiftPx}px, 0, 0)` : 'none',
-        willChange: horizontalShiftPx !== 0 ? 'transform' : undefined,
-        transition: insetTransition,
-        '@media (prefers-reduced-motion: reduce)': {
-          transition: 'none'
-        }
-      }}
-    >
+    <Box style={wrapperStyle} sx={PERSONA_HINT_WRAPPER_SX}>
       <Stack
         direction="row"
         spacing={1}
@@ -322,7 +328,10 @@ const HOME_COLUMN_SX = {
   maxWidth: HOME_COLUMN_MAX_WIDTH,
   mx: 'auto',
   pt: { xs: '17vh', sm: '22vh' },
-  pb: { xs: 10, sm: 12 }
+  pb: { xs: 10, sm: 12 },
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none !important'
+  }
 } as const
 
 export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.Element {
@@ -351,6 +360,18 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
   const horizontalShiftPx = (contentLeftInsetPx - contentRightInsetPx) / 2
   const totalHorizontalInsetPx = contentLeftInsetPx + contentRightInsetPx
   const useSkyBackdrop = props.useSkyBackdrop ?? true
+  const columnStyle = useMemo(
+    () => ({
+      maxWidth:
+        totalHorizontalInsetPx > 0
+          ? `min(${HOME_COLUMN_MAX_WIDTH}px, calc(100% - ${totalHorizontalInsetPx}px))`
+          : HOME_COLUMN_MAX_WIDTH,
+      transform: horizontalShiftPx !== 0 ? `translate3d(${horizontalShiftPx}px, 0, 0)` : 'none',
+      willChange: horizontalShiftPx !== 0 ? 'transform' : undefined,
+      transition: insetTransition
+    }),
+    [horizontalShiftPx, insetTransition, totalHorizontalInsetPx]
+  )
 
   return (
     <Box component="section" aria-labelledby="home-heading" sx={HOME_ROOT_SX}>
@@ -359,22 +380,7 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
       ) : null}
       <HomeGlowLayer prefersReducedMotion={prefersReducedMotion} />
       <Box sx={HOME_SCROLL_SX}>
-        <Box
-          sx={{
-            ...HOME_COLUMN_SX,
-            maxWidth:
-              totalHorizontalInsetPx > 0
-                ? `min(${HOME_COLUMN_MAX_WIDTH}px, calc(100% - ${totalHorizontalInsetPx}px))`
-                : HOME_COLUMN_MAX_WIDTH,
-            transform:
-              horizontalShiftPx !== 0 ? `translate3d(${horizontalShiftPx}px, 0, 0)` : 'none',
-            willChange: horizontalShiftPx !== 0 ? 'transform' : undefined,
-            transition: insetTransition,
-            '@media (prefers-reduced-motion: reduce)': {
-              transition: 'none'
-            }
-          }}
-        >
+        <Box style={columnStyle} sx={HOME_COLUMN_SX}>
           <HomeWeatherHeader disabled={props.busy} onAskForecast={handleAskWeatherForecast} />
           <HomePrompt
             projects={props.projects}

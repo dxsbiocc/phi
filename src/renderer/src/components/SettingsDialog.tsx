@@ -1,4 +1,4 @@
-import { memo } from 'react'
+import { memo, useCallback } from 'react'
 import { SETTINGS_RADIUS } from '../features/settings/lib/settingsRadius'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { useUiLanguage } from '../lib/i18n'
@@ -116,6 +116,89 @@ const SETTINGS_DIALOG_SLOT_PROPS = {
   }
 } as const
 
+const SETTINGS_DIALOG_SLOTS = { transition: SettingsBloomTransition } as const
+const SETTINGS_TRANSITION_DURATION = {
+  enter: MOTION_DIALOG_BLOOM_ENTER_MS,
+  exit: MOTION_DIALOG_BLOOM_EXIT_MS
+} as const
+const SETTINGS_CLOSE_BUTTON_SX = {
+  position: 'absolute',
+  top: 18,
+  right: 18,
+  zIndex: 3,
+  width: 36,
+  height: 36,
+  color: 'text.secondary',
+  bgcolor: 'transparent',
+  transition: 'background-color 140ms ease, color 140ms ease',
+  '&:hover': {
+    bgcolor: 'action.hover',
+    color: 'text.primary'
+  },
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none'
+  }
+} as const
+const SETTINGS_LAYOUT_SX = { display: 'flex', height: '100%', minHeight: 0 } as const
+const SETTINGS_SIDEBAR_SX = (theme: Theme): Record<string, unknown> => ({
+  width: 248,
+  flexShrink: 0,
+  borderRight: 1,
+  borderColor: workspaceChromeDividerColor(theme),
+  px: 1.5,
+  py: 2,
+  bgcolor: 'transparent',
+  overflowY: 'auto'
+})
+const SETTINGS_NAV_ROW_SX = {
+  minHeight: 48,
+  borderRadius: SETTINGS_RADIUS.navRow,
+  px: 1.5,
+  transition: 'background-color 150ms ease, color 150ms ease',
+  '&.Mui-selected': {
+    bgcolor: (theme: Theme) => alpha(theme.palette.primary.main, 0.14),
+    color: 'text.primary'
+  },
+  '&.Mui-selected:hover': {
+    bgcolor: (theme: Theme) => alpha(theme.palette.primary.main, 0.2)
+  }
+} as const
+const SETTINGS_CONTENT_BASE_SX = {
+  flex: 1,
+  minWidth: 0,
+  px: { xs: 3, md: 4 },
+  py: 3,
+  pr: { xs: 8, md: 9 },
+  overflowX: 'hidden',
+  position: 'relative'
+} as const
+const SETTINGS_CONTENT_DEFAULT_SX = {
+  ...SETTINGS_CONTENT_BASE_SX,
+  overflowY: 'auto'
+} as const
+const SETTINGS_CONTENT_REMOTE_SX = {
+  ...SETTINGS_CONTENT_BASE_SX,
+  display: 'flex',
+  flexDirection: 'column',
+  overflowY: 'hidden'
+} as const
+const SETTINGS_PANEL_ANIM_DEFAULT_SX = {
+  animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ease-out`,
+  '@media (prefers-reduced-motion: reduce)': {
+    animation: 'none'
+  }
+} as const
+const SETTINGS_PANEL_ANIM_REMOTE_SX = {
+  display: 'flex',
+  flexDirection: 'column',
+  flex: 1,
+  minHeight: 0,
+  animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ease-out`,
+  '@media (prefers-reduced-motion: reduce)': {
+    animation: 'none'
+  }
+} as const
+
 export type SettingsCategory =
   | 'general'
   | 'environment'
@@ -202,7 +285,6 @@ function CategoryIcon({
   selected: boolean
   children: React.JSX.Element
 }): React.JSX.Element {
-  useUiLanguage()
   const accent = accentAt(index)
   return (
     <Box
@@ -603,17 +685,23 @@ const SettingsDialog = memo(function SettingsDialog({
   onCategoryChange
 }: SettingsDialogProps): React.JSX.Element {
   useUiLanguage()
+  const handleOpenProviders = useCallback(() => {
+    onCategoryChange('providers')
+  }, [onCategoryChange])
+  const handleSelectLanguage = useCallback(
+    (uiLanguage: PhiAppSettingsPatch['uiLanguage']) => {
+      onUpdateAppSettings({ uiLanguage })
+    },
+    [onUpdateAppSettings]
+  )
   return (
     <Dialog
       open={open}
       onClose={onClose}
       keepMounted
       maxWidth={false}
-      slots={{ transition: SettingsBloomTransition }}
-      transitionDuration={{
-        enter: MOTION_DIALOG_BLOOM_ENTER_MS,
-        exit: MOTION_DIALOG_BLOOM_EXIT_MS
-      }}
+      slots={SETTINGS_DIALOG_SLOTS}
+      transitionDuration={SETTINGS_TRANSITION_DURATION}
       data-phi-settings-dialog="true"
       slotProps={SETTINGS_DIALOG_SLOT_PROPS}
     >
@@ -621,43 +709,14 @@ const SettingsDialog = memo(function SettingsDialog({
         disableRipple
         data-phi-settings-close="true"
         onClick={onClose}
-        sx={{
-          position: 'absolute',
-          top: 18,
-          right: 18,
-          zIndex: 3,
-          width: 36,
-          height: 36,
-          color: 'text.secondary',
-          bgcolor: 'transparent',
-          transition: 'background-color 140ms ease, color 140ms ease',
-          '&:hover': {
-            bgcolor: 'action.hover',
-            color: 'text.primary'
-          },
-          '@media (prefers-reduced-motion: reduce)': {
-            transition: 'none'
-          }
-        }}
+        sx={SETTINGS_CLOSE_BUTTON_SX}
         aria-label={settingsUi.closeSettings}
       >
         <CloseIcon fontSize="small" />
       </IconButton>
 
-      <Box sx={{ display: 'flex', height: '100%', minHeight: 0 }}>
-        <Box
-          data-phi-settings-sidebar="true"
-          sx={(theme) => ({
-            width: 248,
-            flexShrink: 0,
-            borderRight: 1,
-            borderColor: workspaceChromeDividerColor(theme),
-            px: 1.5,
-            py: 2,
-            bgcolor: 'transparent',
-            overflowY: 'auto'
-          })}
-        >
+      <Box sx={SETTINGS_LAYOUT_SX}>
+        <Box data-phi-settings-sidebar="true" sx={SETTINGS_SIDEBAR_SX}>
           <Stack spacing={0.75}>
             {CATEGORIES.map((item, index) => {
               const selected = category === item.id
@@ -667,19 +726,7 @@ const SettingsDialog = memo(function SettingsDialog({
                   disableRipple
                   selected={selected}
                   onClick={() => onCategoryChange(item.id)}
-                  sx={{
-                    minHeight: 48,
-                    borderRadius: SETTINGS_RADIUS.navRow,
-                    px: 1.5,
-                    transition: 'background-color 150ms ease, color 150ms ease',
-                    '&.Mui-selected': {
-                      bgcolor: (theme) => alpha(theme.palette.primary.main, 0.14),
-                      color: 'text.primary'
-                    },
-                    '&.Mui-selected:hover': {
-                      bgcolor: (theme) => alpha(theme.palette.primary.main, 0.2)
-                    }
-                  }}
+                  sx={SETTINGS_NAV_ROW_SX}
                 >
                   <CategoryIcon index={index} selected={selected}>
                     {item.icon}
@@ -693,30 +740,13 @@ const SettingsDialog = memo(function SettingsDialog({
 
         <Box
           data-phi-settings-content="true"
-          sx={{
-            flex: 1,
-            minWidth: 0,
-            px: { xs: 3, md: 4 },
-            py: 3,
-            pr: { xs: 8, md: 9 },
-            overflowX: 'hidden',
-            ...(category === 'remote'
-              ? { display: 'flex', flexDirection: 'column', overflowY: 'hidden' }
-              : { overflowY: 'auto' }),
-            position: 'relative'
-          }}
+          sx={category === 'remote' ? SETTINGS_CONTENT_REMOTE_SX : SETTINGS_CONTENT_DEFAULT_SX}
         >
           <Box
             key={category}
-            sx={{
-              ...(category === 'remote'
-                ? { display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0 }
-                : {}),
-              animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ease-out`,
-              '@media (prefers-reduced-motion: reduce)': {
-                animation: 'none'
-              }
-            }}
+            sx={
+              category === 'remote' ? SETTINGS_PANEL_ANIM_REMOTE_SX : SETTINGS_PANEL_ANIM_DEFAULT_SX
+            }
           >
             {category === 'general' && (
               <GeneralSection
@@ -767,9 +797,7 @@ const SettingsDialog = memo(function SettingsDialog({
               />
             )}
             {category === 'web-search' && (
-              <WebSearchSettingsPanel
-                onOpenProviderSettings={() => onCategoryChange('providers')}
-              />
+              <WebSearchSettingsPanel onOpenProviderSettings={handleOpenProviders} />
             )}
             {category === 'permissions' && (
               <PermissionSettingsSection
@@ -808,7 +836,7 @@ const SettingsDialog = memo(function SettingsDialog({
                 onSelectPalette={onSelectThemePalette}
                 backgroundStyle={backgroundStyle}
                 onSelectBackgroundStyle={onSelectBackgroundStyle}
-                onSelectLanguage={(uiLanguage) => onUpdateAppSettings({ uiLanguage })}
+                onSelectLanguage={handleSelectLanguage}
                 savingLanguage={isSavingAppSettings}
               />
             )}

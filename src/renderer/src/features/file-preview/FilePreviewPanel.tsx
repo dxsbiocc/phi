@@ -172,6 +172,71 @@ export function FilePreviewTitleTab({
   )
 }
 
+const MAX_FILE_ICON_CACHE = 128
+const FILE_ICON_CACHE = new Map<string, string | null>()
+
+function cacheFileIcon(path: string, src: string | null): void {
+  if (FILE_ICON_CACHE.size >= MAX_FILE_ICON_CACHE && !FILE_ICON_CACHE.has(path)) {
+    const oldest = FILE_ICON_CACHE.keys().next().value
+    if (oldest !== undefined) FILE_ICON_CACHE.delete(oldest)
+  }
+  FILE_ICON_CACHE.set(path, src)
+}
+
+const HEADER_BAR_SX = {
+  px: 1.5,
+  py: 1,
+  borderBottom: 1,
+  borderColor: 'divider',
+  display: 'flex',
+  alignItems: 'center',
+  gap: 0.75,
+  flexShrink: 0
+} as const
+const ACTION_ROW_SX = { display: 'flex', alignItems: 'center', gap: 0.35, flexShrink: 0 } as const
+const CONTENT_WRAPPER_SX = { flex: 1, minWidth: 0, minHeight: 0, display: 'flex' } as const
+const PANE_ANIM_SX = {
+  flex: 1,
+  minWidth: 0,
+  minHeight: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ${MOTION_EASE_OUT}`,
+  '@media (prefers-reduced-motion: reduce)': {
+    animation: 'none'
+  }
+} as const
+const FILE_PREVIEW_WORKSPACE_SX = {
+  flex: 1,
+  width: '100%',
+  flexBasis: '100%',
+  maxWidth: 'none',
+  minWidth: 0,
+  borderLeft: 0,
+  borderColor: 'divider',
+  bgcolor: 'transparent',
+  display: 'flex',
+  flexDirection: 'column',
+  minHeight: 0,
+  animation: `${surfaceFadeLiftKeyframes} ${MOTION_SURFACE_ENTER_MS}ms ${MOTION_EASE_OUT}`,
+  '@media (prefers-reduced-motion: reduce)': {
+    animation: 'none'
+  }
+} as const
+const FILE_PREVIEW_SIDECAR_SX = {
+  ...filePreviewPaneLayoutSx,
+  borderLeft: 1,
+  borderColor: 'divider',
+  bgcolor: 'transparent',
+  display: 'flex',
+  flexDirection: 'column',
+  minHeight: 0,
+  animation: `${surfaceSlideInRightKeyframes} ${MOTION_SURFACE_ENTER_MS}ms ${MOTION_EASE_OUT}`,
+  '@media (prefers-reduced-motion: reduce)': {
+    animation: 'none'
+  }
+} as const
+
 function FilePathBreadcrumb({
   rootLabel,
   displayPath,
@@ -181,7 +246,6 @@ function FilePathBreadcrumb({
   displayPath: string
   fullPath: string
 }): React.JSX.Element {
-  useUiLanguage()
   const rawSegments = displayPath.split(/[\\/]+/).filter(Boolean)
   const segments = rawSegments[0] === rootLabel ? rawSegments.slice(1) : rawSegments
   const items = [rootLabel, ...segments]
@@ -253,19 +317,25 @@ function FilePreviewActions({
   onDownloadFile?: (path: string) => void
   showDownloadAction?: boolean
 }): React.JSX.Element {
-  useUiLanguage()
   const isRemote = path.startsWith('ssh://')
   const revealLabel = fileManagerLabel()
+  const cachedIcon = !isRemote && FILE_ICON_CACHE.has(path) ? FILE_ICON_CACHE.get(path) : undefined
   const [defaultAppIcon, setDefaultAppIcon] = useState<{ path: string; src: string | null } | null>(
     null
   )
-  const defaultAppIconSrc = defaultAppIcon?.path === path ? defaultAppIcon.src : null
+  const defaultAppIconSrc =
+    cachedIcon !== undefined
+      ? cachedIcon
+      : defaultAppIcon?.path === path
+        ? defaultAppIcon.src
+        : null
 
   useEffect(() => {
     let active = true
 
     if (
       isRemote ||
+      FILE_ICON_CACHE.has(path) ||
       typeof window === 'undefined' ||
       typeof window.api?.getFileIcon !== 'function'
     ) {
@@ -277,9 +347,11 @@ function FilePreviewActions({
     void window.api
       .getFileIcon(path)
       .then((iconSrc) => {
+        cacheFileIcon(path, iconSrc)
         if (active) setDefaultAppIcon({ path, src: iconSrc })
       })
       .catch(() => {
+        cacheFileIcon(path, null)
         if (active) setDefaultAppIcon({ path, src: null })
       })
 
@@ -429,48 +501,11 @@ function FilePreviewPanel({
         aria-label={filePreviewCopy.filePreview}
         data-phi-file-kind={previewIcon.kind}
         data-phi-file-preview-layout={layout}
-        sx={{
-          ...(layout === 'workspace'
-            ? {
-                flex: 1,
-                width: '100%',
-                flexBasis: '100%',
-                maxWidth: 'none',
-                minWidth: 0
-              }
-            : filePreviewPaneLayoutSx),
-          borderLeft: layout === 'workspace' ? 0 : 1,
-          borderColor: 'divider',
-          bgcolor: 'transparent',
-          display: 'flex',
-          flexDirection: 'column',
-          minHeight: 0,
-          animation: `${
-            layout === 'workspace' ? surfaceFadeLiftKeyframes : surfaceSlideInRightKeyframes
-          } ${MOTION_SURFACE_ENTER_MS}ms ${MOTION_EASE_OUT}`,
-          '@media (prefers-reduced-motion: reduce)': {
-            animation: 'none'
-          }
-        }}
+        sx={layout === 'workspace' ? FILE_PREVIEW_WORKSPACE_SX : FILE_PREVIEW_SIDECAR_SX}
       >
-        <Box
-          sx={{
-            px: 1.5,
-            py: 1,
-            borderBottom: 1,
-            borderColor: 'divider',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 0.75,
-            flexShrink: 0
-          }}
-        >
+        <Box sx={HEADER_BAR_SX}>
           <FilePathBreadcrumb rootLabel={rootLabel} displayPath={displayPath} fullPath={path} />
-          <Box
-            ref={setActionHost}
-            data-phi-file-editor-actions="true"
-            sx={{ display: 'flex', alignItems: 'center', gap: 0.35, flexShrink: 0 }}
-          />
+          <Box ref={setActionHost} data-phi-file-editor-actions="true" sx={ACTION_ROW_SX} />
           <FilePreviewActions
             path={path}
             pathKind={isDirectoryState ? 'directory' : 'file'}
@@ -485,27 +520,12 @@ function FilePreviewPanel({
 
         <Box
           data-phi-file-preview-content={isDirectoryState ? 'directory' : 'split'}
-          sx={{
-            flex: 1,
-            minWidth: 0,
-            minHeight: 0,
-            display: 'flex'
-          }}
+          sx={CONTENT_WRAPPER_SX}
         >
           <Box
             key={`${state.status}:${path}`}
             data-phi-file-preview-pane={isDirectoryState ? 'directory' : 'file'}
-            sx={{
-              flex: 1,
-              minWidth: 0,
-              minHeight: 0,
-              display: 'flex',
-              flexDirection: 'column',
-              animation: `${contentFadeInKeyframes} ${MOTION_CONTENT_SETTLE_MS}ms ${MOTION_EASE_OUT}`,
-              '@media (prefers-reduced-motion: reduce)': {
-                animation: 'none'
-              }
-            }}
+            sx={PANE_ANIM_SX}
           >
             <FilePreviewBody
               state={state}

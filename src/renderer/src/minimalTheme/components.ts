@@ -28,6 +28,16 @@ function paletteScale(
 export function buildMinimalComponents(isDark: boolean): ThemeOptions['components'] {
   const inkPrimary = isDark ? '#FFFFFF' : MINIMAL_GREY[800]
   const inkOnDark = isDark ? MINIMAL_GREY[800] : '#FFFFFF'
+  const popoverPaperStyle = ({ theme }: { theme: Theme }): Record<string, unknown> => ({
+    borderRadius: 12,
+    border: `1px solid ${alpha(theme.palette.text.primary, isDark ? 0.16 : 0.14)}`,
+    boxShadow: isDark
+      ? '0 12px 32px -4px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32)'
+      : '0 10px 28px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06)',
+    backgroundColor: alpha(theme.palette.background.paper, isDark ? 0.94 : 0.98),
+    backdropFilter: 'blur(20px) saturate(1.5)',
+    WebkitBackdropFilter: 'blur(20px) saturate(1.5)'
+  })
 
   return {
     // Scrollbars are styled globally in base.css (auto-hiding capsule thumb that
@@ -252,31 +262,13 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
 
     MuiMenu: {
       styleOverrides: {
-        paper: ({ theme }) => ({
-          borderRadius: 12,
-          border: `1px solid ${alpha(theme.palette.text.primary, isDark ? 0.16 : 0.14)}`,
-          boxShadow: isDark
-            ? '0 12px 32px -4px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32)'
-            : '0 10px 28px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06)',
-          backgroundColor: alpha(theme.palette.background.paper, isDark ? 0.94 : 0.98),
-          backdropFilter: 'blur(20px) saturate(1.5)',
-          WebkitBackdropFilter: 'blur(20px) saturate(1.5)'
-        }),
+        paper: popoverPaperStyle,
         list: { padding: 6 }
       }
     },
     MuiPopover: {
       styleOverrides: {
-        paper: ({ theme }) => ({
-          borderRadius: 12,
-          border: `1px solid ${alpha(theme.palette.text.primary, isDark ? 0.16 : 0.14)}`,
-          boxShadow: isDark
-            ? '0 12px 32px -4px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.32)'
-            : '0 10px 28px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06)',
-          backgroundColor: alpha(theme.palette.background.paper, isDark ? 0.94 : 0.98),
-          backdropFilter: 'blur(20px) saturate(1.5)',
-          WebkitBackdropFilter: 'blur(20px) saturate(1.5)'
-        })
+        paper: popoverPaperStyle
       }
     },
     MuiMenuItem: {

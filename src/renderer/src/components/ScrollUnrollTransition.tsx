@@ -274,10 +274,12 @@ function createScrollUnrollTransition(
         )
       }
 
-      surfaceAnim.onfinish = () => {
+      const finishEnter = (): void => {
         restoreSavedStyles()
         releaseBudget()
       }
+      surfaceAnim.onfinish = finishEnter
+      surfaceAnim.oncancel = finishEnter
       animationsRef.current = running
     }
 
@@ -334,6 +336,7 @@ function createScrollUnrollTransition(
         )
 
         exitAnim.onfinish = releaseBudget
+        exitAnim.oncancel = releaseBudget
         animationsRef.current = [exitAnim]
       } else {
         node.style.opacity = '0'

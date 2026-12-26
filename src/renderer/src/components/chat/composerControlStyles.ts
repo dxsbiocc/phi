@@ -13,29 +13,34 @@ export function resolveComposerPopupMaxHeight(maxHeightPx?: number | null): stri
     : `min(${COMPOSER_POPUP_MAX_HEIGHT_PX}px, calc(100vh - 220px))`
 }
 
+const DEFAULT_COMPOSER_POPUP_ROW_SX = (theme: Theme): Record<string, unknown> => {
+  const dark = theme.palette.mode === 'dark'
+  return {
+    borderRadius: '10px',
+    px: 1,
+    py: 0.375,
+    '&:hover': {
+      bgcolor: dark
+        ? alpha(theme.palette.common.white, 0.08)
+        : alpha(theme.palette.common.black, 0.05)
+    },
+    '&.Mui-selected': {
+      bgcolor: alpha(theme.palette.primary.main, dark ? 0.16 : 0.1),
+      '&:hover': {
+        bgcolor: alpha(theme.palette.primary.main, dark ? 0.24 : 0.16)
+      }
+    }
+  }
+}
+
 export function composerPopupRowSx(
   extra?: Record<string, unknown>
 ): (theme: Theme) => Record<string, unknown> {
-  return (theme: Theme) => {
-    const dark = theme.palette.mode === 'dark'
-    return {
-      borderRadius: '10px',
-      px: 1,
-      py: 0.375,
-      '&:hover': {
-        bgcolor: dark
-          ? alpha(theme.palette.common.white, 0.08)
-          : alpha(theme.palette.common.black, 0.05)
-      },
-      '&.Mui-selected': {
-        bgcolor: alpha(theme.palette.primary.main, dark ? 0.16 : 0.1),
-        '&:hover': {
-          bgcolor: alpha(theme.palette.primary.main, dark ? 0.24 : 0.16)
-        }
-      },
-      ...extra
-    }
-  }
+  if (!extra) return DEFAULT_COMPOSER_POPUP_ROW_SX
+  return (theme: Theme) => ({
+    ...DEFAULT_COMPOSER_POPUP_ROW_SX(theme),
+    ...extra
+  })
 }
 
 const composerPopupGlassCache = new WeakMap<Theme, Record<string, unknown>>()
@@ -61,9 +66,17 @@ export function composerPopupGlassStyles(theme: Theme): Record<string, unknown> 
   return styles
 }
 
+const DEFAULT_COMPOSER_POPUP_PAPER_SX = (theme: Theme): Record<string, unknown> => ({
+  '&&': {
+    borderRadius: '16px',
+    ...composerPopupGlassStyles(theme)
+  }
+})
+
 export function composerPopupPaperSx(
   extra?: Record<string, unknown> | ((theme: Theme) => Record<string, unknown>)
 ): (theme: Theme) => Record<string, unknown> {
+  if (!extra) return DEFAULT_COMPOSER_POPUP_PAPER_SX
   return (theme: Theme) => {
     const resolvedExtra = typeof extra === 'function' ? extra(theme) : extra
     return {

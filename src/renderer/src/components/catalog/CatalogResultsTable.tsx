@@ -1,4 +1,4 @@
-import type { CSSProperties } from 'react'
+import { memo, type CSSProperties } from 'react'
 import { useUiLanguage } from '../../lib/i18n'
 import {
   Box,
@@ -136,6 +136,107 @@ function buildCatalogTableRowSx(interactive: boolean): SxProps<Theme> {
 const INTERACTIVE_ROW_SX: SxProps<Theme> = buildCatalogTableRowSx(true)
 const STATIC_ROW_SX: SxProps<Theme> = buildCatalogTableRowSx(false)
 
+const TABLE_CONTAINER_BASE_SX = {
+  width: '100%',
+  minWidth: 0,
+  alignSelf: 'stretch',
+  minHeight: 0,
+  overflow: 'auto',
+  borderRadius: 2
+} as const
+const TABLE_CONTAINER_FLEX_SX = { ...TABLE_CONTAINER_BASE_SX, flex: 1 } as const
+const TABLE_CONTAINER_AUTO_SX = { ...TABLE_CONTAINER_BASE_SX, flex: '0 0 auto' } as const
+const CATALOG_TABLE_SX = {
+  width: '100%',
+  tableLayout: 'fixed',
+  borderCollapse: 'separate',
+  borderSpacing: 0
+} as const
+const ROW_NAME_CELL_SX = { pl: 2 } as const
+const ROW_NAME_FLEX_SX = { display: 'flex', alignItems: 'center', gap: 1.25 } as const
+const ROW_BODY_SX = { flex: 1, minWidth: 0 } as const
+const ROW_TITLE_SX = { overflowWrap: 'anywhere' } as const
+const ROW_MOBILE_META_SX = {
+  display: { xs: 'block', sm: 'none' },
+  overflowWrap: 'anywhere'
+} as const
+const ROW_DESKTOP_CELL_SX = {
+  display: { xs: 'none', sm: 'table-cell' },
+  overflowWrap: 'anywhere'
+} as const
+
+const ROW_DELAY_STYLES: readonly CSSProperties[] = Array.from(
+  { length: MAX_ROW_STAGGER_INDEX + 1 },
+  (_, index) => Object.freeze({ '--phi-row-delay': `${index * ROW_STAGGER_MS}ms` } as CSSProperties)
+)
+
+function stopActionCellClickPropagation(event: React.MouseEvent): void {
+  event.stopPropagation()
+}
+
+const CatalogResultTableRow = memo(function CatalogResultTableRow({
+  row,
+  index,
+  rowAttribute,
+  rowSx,
+  onOpen
+}: {
+  row: CatalogResultRow
+  index: number
+  rowAttribute: string
+  rowSx: SxProps<Theme>
+  onOpen?: (id: string) => void
+}): React.JSX.Element {
+  const delayStyle = ROW_DELAY_STYLES[Math.min(index, MAX_ROW_STAGGER_INDEX)]
+  return (
+    <TableRow
+      hover
+      {...{ [rowAttribute]: row.id }}
+      {...(onOpen ? { onClick: () => onOpen(row.id) } : {})}
+      style={delayStyle}
+      sx={rowSx}
+    >
+      <TableCell sx={ROW_NAME_CELL_SX}>
+        <Box
+          sx={ROW_NAME_FLEX_SX}
+          {...(onOpen
+            ? {
+                role: 'button',
+                tabIndex: 0,
+                'aria-label': resourceCatalogCopy.viewDetails(row.title),
+                onKeyDown: (event: React.KeyboardEvent) => {
+                  if (event.key !== 'Enter' && event.key !== ' ') return
+                  event.preventDefault()
+                  onOpen(row.id)
+                }
+              }
+            : {})}
+        >
+          {row.icon ? <Box data-phi-catalog-row-icon="true">{row.icon}</Box> : null}
+          <Box sx={ROW_BODY_SX}>
+            <Typography variant="subtitle2" data-phi-catalog-row-title="true" sx={ROW_TITLE_SX}>
+              {row.title}
+            </Typography>
+            {row.summary ? (
+              <Typography variant="body2" color="text.secondary" noWrap title={row.summary}>
+                {row.summary}
+              </Typography>
+            ) : null}
+            <Typography variant="caption" color="text.secondary" sx={ROW_MOBILE_META_SX}>
+              {row.metadata} · {row.details}
+            </Typography>
+          </Box>
+        </Box>
+      </TableCell>
+      <TableCell sx={ROW_DESKTOP_CELL_SX}>{row.metadata}</TableCell>
+      <TableCell sx={ROW_DESKTOP_CELL_SX}>{row.details}</TableCell>
+      <TableCell align="right" {...(onOpen ? { onClick: stopActionCellClickPropagation } : {})}>
+        {row.action}
+      </TableCell>
+    </TableRow>
+  )
+})
+
 /** Catalog rows share one header bar so category switches do not change column chrome. */
 export function CatalogResultsTable({
   label,
@@ -168,22 +269,9 @@ export function CatalogResultsTable({
     <TableContainer
       data-phi-catalog-table-scroll="true"
       aria-busy={showSkeleton || undefined}
-      sx={{
-        flex: rows.length > 0 || showSkeleton ? 1 : '0 0 auto',
-        width: '100%',
-        minWidth: 0,
-        alignSelf: 'stretch',
-        minHeight: 0,
-        overflow: 'auto',
-        borderRadius: 2
-      }}
+      sx={rows.length > 0 || showSkeleton ? TABLE_CONTAINER_FLEX_SX : TABLE_CONTAINER_AUTO_SX}
     >
-      <Table
-        size="small"
-        stickyHeader
-        aria-label={label}
-        sx={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'separate', borderSpacing: 0 }}
-      >
+      <Table size="small" stickyHeader aria-label={label} sx={CATALOG_TABLE_SX}>
         <TableHead>
           <TableRow>
             <TableCell sx={NAME_HEADER_SX}>{nameLabel}</TableCell>
@@ -199,82 +287,14 @@ export function CatalogResultsTable({
             <CatalogTableSkeletonRows count={skeletonRows} />
           ) : (
             rows.map((row, index) => (
-              <TableRow
+              <CatalogResultTableRow
                 key={row.rowKey}
-                hover
-                {...{ [rowAttribute]: row.id }}
-                {...(onOpen ? { onClick: () => onOpen(row.id) } : {})}
-                style={
-                  {
-                    '--phi-row-delay': `${Math.min(index, MAX_ROW_STAGGER_INDEX) * ROW_STAGGER_MS}ms`
-                  } as CSSProperties
-                }
-                sx={rowSx}
-              >
-                <TableCell sx={{ pl: 2 }}>
-                  <Box
-                    sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}
-                    {...(onOpen
-                      ? {
-                          role: 'button',
-                          tabIndex: 0,
-                          'aria-label': resourceCatalogCopy.viewDetails(row.title),
-                          onKeyDown: (event: React.KeyboardEvent) => {
-                            if (event.key !== 'Enter' && event.key !== ' ') return
-                            event.preventDefault()
-                            onOpen(row.id)
-                          }
-                        }
-                      : {})}
-                  >
-                    {row.icon ? <Box data-phi-catalog-row-icon="true">{row.icon}</Box> : null}
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Typography
-                        variant="subtitle2"
-                        data-phi-catalog-row-title="true"
-                        sx={{ overflowWrap: 'anywhere' }}
-                      >
-                        {row.title}
-                      </Typography>
-                      {row.summary ? (
-                        <Typography
-                          variant="body2"
-                          color="text.secondary"
-                          noWrap
-                          title={row.summary}
-                        >
-                          {row.summary}
-                        </Typography>
-                      ) : null}
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ display: { xs: 'block', sm: 'none' }, overflowWrap: 'anywhere' }}
-                      >
-                        {row.metadata} · {row.details}
-                      </Typography>
-                    </Box>
-                  </Box>
-                </TableCell>
-                <TableCell
-                  sx={{ display: { xs: 'none', sm: 'table-cell' }, overflowWrap: 'anywhere' }}
-                >
-                  {row.metadata}
-                </TableCell>
-                <TableCell
-                  sx={{ display: { xs: 'none', sm: 'table-cell' }, overflowWrap: 'anywhere' }}
-                >
-                  {row.details}
-                </TableCell>
-                <TableCell
-                  align="right"
-                  {...(onOpen
-                    ? { onClick: (event: React.MouseEvent) => event.stopPropagation() }
-                    : {})}
-                >
-                  {row.action}
-                </TableCell>
-              </TableRow>
+                row={row}
+                index={index}
+                rowAttribute={rowAttribute}
+                rowSx={rowSx}
+                onOpen={onOpen}
+              />
             ))
           )}
         </TableBody>

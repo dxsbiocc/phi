@@ -41,9 +41,13 @@ function statusDotColor(tone: SessionPillStatus['tone'], theme: Theme): string {
   return alpha(theme.palette.text.secondary, 0.45)
 }
 
+const glassPillSxCache = new WeakMap<Theme, Record<string, unknown>>()
+
 function glassPillSx(theme: Theme): Record<string, unknown> {
+  const cached = glassPillSxCache.get(theme)
+  if (cached) return cached
   const dark = theme.palette.mode === 'dark'
-  return {
+  const style: Record<string, unknown> = {
     appearance: 'none',
     font: 'inherit',
     display: 'inline-flex',
@@ -61,6 +65,7 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
       ? alpha(theme.palette.background.paper, 0.24)
       : alpha(theme.palette.background.paper, 0.4),
     backdropFilter: 'blur(20px) saturate(160%)',
+    WebkitBackdropFilter: 'blur(20px) saturate(160%)',
     color: 'text.secondary',
     cursor: 'pointer',
     transition:
@@ -78,9 +83,56 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
       outline: '2px solid',
       outlineColor: theme.palette.primary.main,
       outlineOffset: 2
+    },
+    '@media (prefers-reduced-motion: reduce)': {
+      transition: 'none',
+      '&:hover, &:active': { transform: 'none' }
     }
   }
+  glassPillSxCache.set(theme, style)
+  return style
 }
+
+const STATUS_DOT_SX_BY_TONE: Record<
+  SessionPillStatus['tone'],
+  (theme: Theme) => Record<string, unknown>
+> = {
+  attention: (theme) => ({
+    width: 6,
+    height: 6,
+    borderRadius: '50%',
+    flexShrink: 0,
+    bgcolor: statusDotColor('attention', theme)
+  }),
+  active: (theme) => ({
+    width: 6,
+    height: 6,
+    borderRadius: '50%',
+    flexShrink: 0,
+    bgcolor: statusDotColor('active', theme)
+  }),
+  idle: (theme) => ({
+    width: 6,
+    height: 6,
+    borderRadius: '50%',
+    flexShrink: 0,
+    bgcolor: statusDotColor('idle', theme)
+  })
+}
+
+const STATUS_BADGE_SX_ATTENTION = (theme: Theme): Record<string, unknown> => ({
+  fontSize: '0.68rem',
+  fontWeight: 550,
+  flexShrink: 0,
+  color: theme.palette.warning.main
+})
+
+const STATUS_BADGE_SX_ACTIVE = (theme: Theme): Record<string, unknown> => ({
+  fontSize: '0.68rem',
+  fontWeight: 550,
+  flexShrink: 0,
+  color: theme.palette.primary.main
+})
 
 const STARTER_STRIP_SX = {
   display: 'flex',
@@ -152,17 +204,7 @@ const RecentConversationPills = memo(function RecentConversationPills({
             data-phi-snow-cap="true"
             sx={glassPillSx}
           >
-            <Box
-              component="span"
-              aria-hidden="true"
-              sx={(theme) => ({
-                width: 6,
-                height: 6,
-                borderRadius: '50%',
-                flexShrink: 0,
-                bgcolor: statusDotColor(tone, theme)
-              })}
-            />
+            <Box component="span" aria-hidden="true" sx={STATUS_DOT_SX_BY_TONE[tone]} />
             <Typography component="span" variant="caption" noWrap sx={PILL_TITLE_SX}>
               {title}
             </Typography>
@@ -171,13 +213,7 @@ const RecentConversationPills = memo(function RecentConversationPills({
                 component="span"
                 variant="caption"
                 noWrap
-                sx={(theme) => ({
-                  fontSize: '0.68rem',
-                  fontWeight: 550,
-                  flexShrink: 0,
-                  color:
-                    tone === 'attention' ? theme.palette.warning.main : theme.palette.primary.main
-                })}
+                sx={tone === 'attention' ? STATUS_BADGE_SX_ATTENTION : STATUS_BADGE_SX_ACTIVE}
               >
                 {statusBadge}
               </Typography>

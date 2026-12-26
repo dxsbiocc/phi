@@ -1,4 +1,12 @@
-import { memo, useEffect, useRef, useState } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MouseEvent
+} from 'react'
 import { Box, Tooltip, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import type {
@@ -203,12 +211,17 @@ const CAPSULE_BASE_SX: SxProps<Theme> = {
   bgcolor: (theme) =>
     alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.24 : 0.4),
   backdropFilter: 'blur(20px) saturate(160%)',
+  WebkitBackdropFilter: 'blur(20px) saturate(160%)',
   color: 'text.secondary',
   cursor: 'default',
   transition: 'border-color 160ms ease, background-color 160ms ease, transform 140ms ease',
   '& .phi-weather-forecast-arrow': {
     opacity: 0.56,
     transition: 'opacity 160ms ease, transform 160ms ease'
+  },
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none',
+    '& .phi-weather-forecast-arrow': { transition: 'none' }
   }
 }
 
@@ -254,9 +267,13 @@ const LOCATION_BUTTON_SX: SxProps<Theme> = {
   bgcolor: (theme) =>
     alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.24 : 0.4),
   backdropFilter: 'blur(20px) saturate(160%)',
+  WebkitBackdropFilter: 'blur(20px) saturate(160%)',
   color: 'text.secondary',
   cursor: 'pointer',
   transition: 'border-color 160ms ease, background-color 160ms ease, color 160ms ease',
+  '@media (prefers-reduced-motion: reduce)': {
+    transition: 'none'
+  },
   '&:hover': {
     borderColor: (theme) => alpha(theme.palette.primary.main, 0.48),
     bgcolor: (theme) =>
@@ -425,6 +442,10 @@ function useForecastSubmit(onAskForecast?: (promptText: string) => void | Promis
   const [submitting, setSubmitting] = useState(false)
   const inFlightRef = useRef(false)
   const mountedRef = useRef(true)
+  const onAskForecastRef = useRef(onAskForecast)
+  useLayoutEffect(() => {
+    onAskForecastRef.current = onAskForecast
+  }, [onAskForecast])
   useEffect(() => {
     mountedRef.current = true
     return () => {
@@ -432,18 +453,40 @@ function useForecastSubmit(onAskForecast?: (promptText: string) => void | Promis
     }
   }, [])
 
-  const submit = (promptText: string, disabled: boolean): void => {
-    if (!onAskForecast || disabled || submitting || inFlightRef.current) return
+  const submit = useCallback((promptText: string, disabled: boolean): void => {
+    const handler = onAskForecastRef.current
+    if (!handler || disabled || inFlightRef.current) return
     inFlightRef.current = true
     setSubmitting(true)
-    void Promise.resolve(onAskForecast(promptText))
+    void Promise.resolve(handler(promptText))
       .catch(() => undefined)
       .finally(() => {
         inFlightRef.current = false
         if (mountedRef.current) setSubmitting(false)
       })
-  }
+  }, [])
   return { submitting, submit }
+}
+
+function useLocationPopoverState(): {
+  anchor: HTMLElement | null
+  open: boolean
+  toggle: (event: MouseEvent<HTMLElement>) => void
+  close: () => void
+  handleExited: () => void
+} {
+  const [anchor, setAnchor] = useState<HTMLElement | null>(null)
+  const [open, setOpen] = useState(false)
+  const toggle = useCallback((event: MouseEvent<HTMLElement>) => {
+    setOpen((prev) => {
+      if (prev) return false
+      setAnchor(event.currentTarget)
+      return true
+    })
+  }, [])
+  const close = useCallback(() => setOpen(false), [])
+  const handleExited = useCallback(() => setAnchor(null), [])
+  return { anchor, open, toggle, close, handleExited }
 }
 
 export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
@@ -465,8 +508,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
 }): React.JSX.Element {
   useUiLanguage()
   const { submitting, submit } = useForecastSubmit(onAskForecast)
-  const [locationAnchor, setLocationAnchor] = useState<HTMLElement | null>(null)
-  const [locationOpen, setLocationOpen] = useState(false)
+  const locationPopover = useLocationPopoverState()
   const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale, timeZone })
   const interactive = typeof onAskForecast === 'function'
   const isDisabled = disabled || submitting
@@ -475,7 +517,11 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
   const locationTooltip = hasMismatch
     ? homeCopy.locationMismatchBubble(weather?.detectedCity || weather?.detectedCountryCode)
     : homeCopy.locationSwitchTooltip
-  const locationPopoverMounted = enableLocationPicker && (locationOpen || locationAnchor !== null)
+  const locationPopoverMounted =
+    enableLocationPicker && (locationPopover.open || locationPopover.anchor !== null)
+  const handleForecastClick = useCallback(() => {
+    submit(buildWeatherForecastPrompt(celestial, weather, unit), disabled)
+  }, [celestial, disabled, submit, unit, weather])
 
   return (
     <Box data-phi-home-weather-bar="true" data-phi-home-weather-unit={unit} sx={WEATHER_BAR_SX}>
@@ -488,7 +534,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
           tooltip={copy.tooltip}
           interactive={interactive}
           isDisabled={isDisabled}
-          onClick={() => submit(buildWeatherForecastPrompt(celestial, weather, unit), disabled)}
+          onClick={handleForecastClick}
         />
         {enableLocationPicker ? (
           <Tooltip title={locationTooltip} arrow placement="top">
@@ -498,14 +544,7 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
               data-phi-home-weather-location-trigger="true"
               data-phi-home-location-mismatch={hasMismatch ? 'true' : undefined}
               aria-label={locationTooltip}
-              onClick={(event) => {
-                if (locationOpen) {
-                  setLocationOpen(false)
-                  return
-                }
-                setLocationAnchor(event.currentTarget)
-                setLocationOpen(true)
-              }}
+              onClick={locationPopover.toggle}
               sx={hasMismatch ? LOCATION_BUTTON_WARNING_SX : LOCATION_BUTTON_SX}
             >
               <LocationPinGlyph size={12} />
@@ -515,10 +554,10 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
       </Box>
       {locationPopoverMounted ? (
         <HomeWeatherLocationPopover
-          open={locationOpen}
-          anchorEl={locationAnchor}
-          onClose={() => setLocationOpen(false)}
-          onExited={() => setLocationAnchor(null)}
+          open={locationPopover.open}
+          anchorEl={locationPopover.anchor}
+          onClose={locationPopover.close}
+          onExited={locationPopover.handleExited}
         />
       ) : null}
     </Box>

@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ReactNode
@@ -51,14 +52,20 @@ export function CatalogCardGrid({
   const nodesRef = useRef<Set<HTMLElement>>(new Set())
   const revealedRef = useRef<WeakSet<HTMLElement>>(new WeakSet())
   const reducedMotionRef = useRef<boolean>(prefersReducedMotion())
+  const activeRef = useRef<boolean>(active)
+  useLayoutEffect(() => {
+    activeRef.current = active
+  }, [active])
 
   // Cached hover rect + rAF coalescing for 120Hz+ pointer movement without reflows.
   const hoveredCardRef = useRef<{ card: HTMLElement; rect: DOMRect } | null>(null)
   const pendingGlowRef = useRef<{ card: HTMLElement; x: number; y: number } | null>(null)
+  const lastGlowRef = useRef<{ card: HTMLElement; x: string; y: string } | null>(null)
   const glowRafRef = useRef<number | null>(null)
 
   const invalidateHoveredRect = useCallback(() => {
     hoveredCardRef.current = null
+    lastGlowRef.current = null
   }, [])
 
   const cancelPendingGlow = useCallback(() => {
@@ -82,32 +89,29 @@ export function CatalogCardGrid({
     }
   }, [])
 
-  const attach = useCallback(
-    (node: HTMLElement) => {
-      nodesRef.current.add(node)
+  const attach = useCallback((node: HTMLElement) => {
+    nodesRef.current.add(node)
 
-      if (!supportsIntersectionObserver() || reducedMotionRef.current) {
-        revealedRef.current.add(node)
-        applyRevealState(node, 'shown')
-        return
-      }
+    if (!supportsIntersectionObserver() || reducedMotionRef.current) {
+      revealedRef.current.add(node)
+      applyRevealState(node, 'shown')
+      return
+    }
 
-      if (!active) {
-        revealedRef.current.delete(node)
-        applyRevealState(node, 'pending')
-        return
-      }
-
-      if (revealedRef.current.has(node)) {
-        applyRevealState(node, 'shown')
-        return
-      }
-
+    if (!activeRef.current) {
+      revealedRef.current.delete(node)
       applyRevealState(node, 'pending')
-      observerRef.current?.observe(node)
-    },
-    [active]
-  )
+      return
+    }
+
+    if (revealedRef.current.has(node)) {
+      applyRevealState(node, 'shown')
+      return
+    }
+
+    applyRevealState(node, 'pending')
+    observerRef.current?.observe(node)
+  }, [])
 
   const detach = useCallback((node: HTMLElement) => {
     observerRef.current?.unobserve(node)
@@ -230,8 +234,13 @@ export function CatalogCardGrid({
         glowRafRef.current = null
         const pending = pendingGlowRef.current
         if (!pending || !pending.card.isConnected) return
-        pending.card.style.setProperty('--phi-glow-x', `${pending.x.toFixed(1)}px`)
-        pending.card.style.setProperty('--phi-glow-y', `${pending.y.toFixed(1)}px`)
+        const nextX = `${pending.x.toFixed(1)}px`
+        const nextY = `${pending.y.toFixed(1)}px`
+        const prev = lastGlowRef.current
+        if (prev && prev.card === pending.card && prev.x === nextX && prev.y === nextY) return
+        lastGlowRef.current = { card: pending.card, x: nextX, y: nextY }
+        pending.card.style.setProperty('--phi-glow-x', nextX)
+        pending.card.style.setProperty('--phi-glow-y', nextY)
       })
     }
   }, [])
