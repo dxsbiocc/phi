@@ -140,8 +140,8 @@ function EnvironmentCard({
             duration: theme.transitions.duration.shorter
           }),
         '&:hover, &:focus-within': {
-          bgcolor: 'action.hover',
-          borderColor: 'primary.light'
+          bgcolor: (theme) => `color-mix(in srgb, ${theme.palette.primary.main} 8%, transparent)`,
+          borderColor: 'primary.main'
         }
       }}
     >

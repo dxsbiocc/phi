@@ -251,7 +251,7 @@ export function SearchProviderList({
             aria-label={settingsUi.webSearchProviders}
           >
             <TableHead>
-              <TableRow sx={{ bgcolor: 'action.hover', '& th': { whiteSpace: 'nowrap' } }}>
+              <TableRow sx={{ '& th': { whiteSpace: 'nowrap' } }}>
                 <TableCell sx={{ width: 68 }}>{settingsUi.use}</TableCell>
                 <TableCell sx={{ width: 148 }}>{settingsUi.provider}</TableCell>
                 <TableCell sx={{ width: 120 }}>{settingsUi.cost}</TableCell>

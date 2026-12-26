@@ -15,6 +15,7 @@ import {
   type Theme
 } from '@mui/material'
 
+import { workspacePanelCardBorderColor } from '../../../lib/workspaceAtmosphere'
 import type { ThemeMode } from '../../../theme'
 import { isWorkspaceBackgroundStyle, type WorkspaceBackgroundStyle } from '../../../useThemeMode'
 import {
@@ -75,7 +76,7 @@ function buildRadioCardSx(
     ...(variant === 'background' ? { alignItems: 'flex-start' } : null),
     border: '1px solid',
     borderRadius: 1.5,
-    borderColor: selected ? 'primary.main' : 'divider',
+    borderColor: selected ? 'primary.main' : workspacePanelCardBorderColor(theme),
     bgcolor: selected ? alpha(theme.palette.primary.main, 0.07) : 'transparent',
     '&:hover': { bgcolor: alpha(theme.palette.primary.main, 0.08) },
     '&:has(input:focus-visible)': {

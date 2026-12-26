@@ -76,14 +76,20 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
 
     MuiPaper: {
       styleOverrides: {
-        root: { backgroundImage: 'none' }
+        root: { backgroundImage: 'none' },
+        outlined: ({ theme }) => ({
+          backgroundColor: 'transparent',
+          borderColor: `var(--phi-workspace-border-color, ${theme.palette.divider})`
+        })
       }
     },
     MuiCard: {
       styleOverrides: {
         root: ({ theme }) => ({
-          borderRadius: 16,
-          boxShadow: theme.customShadows.card
+          borderRadius: 12,
+          backgroundColor: 'transparent',
+          border: `1px solid var(--phi-workspace-border-color, ${theme.palette.divider})`,
+          boxShadow: 'none'
         })
       }
     },
@@ -106,7 +112,8 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
       styleOverrides: {
         root: ({ theme }) => ({
           boxShadow: 'none',
-          border: `1px solid ${theme.palette.divider}`,
+          backgroundColor: 'transparent',
+          border: `1px solid var(--phi-workspace-border-color, ${theme.palette.divider})`,
           borderRadius: 12,
           '&:first-of-type': {
             borderTopLeftRadius: 12,
@@ -320,15 +327,24 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
             backgroundColor: isDark ? alpha('#000000', 0.4) : alpha(MINIMAL_GREY[900], 0.32)
           }
         },
-        paper: ({ theme }) => ({
-          // Modal content must override window drag regions behind it.
-          WebkitAppRegion: 'no-drag',
-          borderRadius: 16,
-          boxShadow: theme.customShadows.dialog,
-          backgroundColor: `var(--phi-workspace-bg-color, ${theme.palette.background.paper})`,
-          backgroundImage: 'var(--phi-workspace-bg-image, none)',
-          border: `1px solid var(--phi-workspace-border-color, ${theme.palette.divider})`
-        })
+        paper: ({ theme }) => {
+          const base = isDark ? theme.palette.background.default : theme.palette.background.paper
+          return {
+            // Modal content must override window drag regions behind it.
+            WebkitAppRegion: 'no-drag',
+            borderRadius: 16,
+            boxShadow: theme.customShadows.dialog,
+            backgroundImage: 'none',
+            backgroundColor: isDark
+              ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 58%, #101622) 72%, transparent)`
+              : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 36%, #ffffff) 76%, transparent)`,
+            backdropFilter: GLASS_BACKDROP.heavy,
+            WebkitBackdropFilter: GLASS_BACKDROP.heavy,
+            border: isDark
+              ? '1px solid rgba(255, 255, 255, 0.18)'
+              : '1px solid rgba(255, 255, 255, 0.76)'
+          }
+        }
       }
     },
     MuiDialogTitle: {
@@ -442,10 +458,10 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
         root: ({ theme }) => ({
           borderRadius: 8,
           '& .MuiOutlinedInput-notchedOutline': {
-            borderColor: theme.palette.divider
+            borderColor: `var(--phi-workspace-border-color, ${theme.palette.divider})`
           },
           '&:hover .MuiOutlinedInput-notchedOutline': {
-            borderColor: alpha(MINIMAL_GREY[500], 0.48)
+            borderColor: alpha(theme.palette.primary.main, isDark ? 0.44 : 0.38)
           }
         })
       }
@@ -548,21 +564,37 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
           fontSize: pxToRem(14),
           padding: 16,
           // Signature detail: dashed row dividers instead of solid lines.
-          borderBottom: `1px dashed ${theme.palette.divider}`
+          borderBottom: `1px dashed var(--phi-workspace-divider-color, ${theme.palette.divider})`
         }),
-        head: ({ theme }) => ({
-          fontWeight: 600,
-          lineHeight: '24px',
-          color: theme.palette.text.secondary,
-          backgroundColor: isDark ? MINIMAL_GREY[800] : MINIMAL_GREY[200],
-          borderBottom: 'none'
-        })
+        head: ({ theme }) => {
+          const base = isDark ? theme.palette.background.default : theme.palette.background.paper
+          return {
+            fontWeight: 600,
+            lineHeight: '24px',
+            color: theme.palette.text.secondary,
+            backgroundColor: isDark ? alpha('#FFFFFF', 0.035) : alpha(MINIMAL_GREY[900], 0.03),
+            borderBottom: `1px solid var(--phi-workspace-divider-color, ${theme.palette.divider})`,
+            '&.MuiTableCell-stickyHeader': {
+              backgroundColor: isDark
+                ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 58%, #101622) 88%, transparent)`
+                : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 36%, #ffffff) 90%, transparent)`
+            }
+          }
+        }
       }
     },
     MuiTableRow: {
       styleOverrides: {
         root: ({ theme }) => ({
-          '&:hover': { backgroundColor: theme.palette.action.hover }
+          '&:hover': {
+            backgroundColor: alpha(theme.palette.primary.main, isDark ? 0.075 : 0.045)
+          },
+          '&.Mui-selected': {
+            backgroundColor: alpha(theme.palette.primary.main, isDark ? 0.08 : 0.055),
+            '&:hover': {
+              backgroundColor: alpha(theme.palette.primary.main, isDark ? 0.12 : 0.085)
+            }
+          }
         })
       }
     }

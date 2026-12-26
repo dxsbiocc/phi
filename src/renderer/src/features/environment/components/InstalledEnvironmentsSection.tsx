@@ -268,7 +268,11 @@ const CLICKABLE_ENV_ROW_SX = {
     theme.transitions.create(['border-color', 'background-color'], {
       duration: theme.transitions.duration.shortest
     }),
-  '&:hover': { borderColor: 'primary.main', bgcolor: 'action.hover' },
+  '&:hover': {
+    borderColor: 'primary.main',
+    bgcolor: (theme: { palette: { primary: { main: string } } }) =>
+      `color-mix(in srgb, ${theme.palette.primary.main} 8%, transparent)`
+  },
   '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 2 }
 } as const
 

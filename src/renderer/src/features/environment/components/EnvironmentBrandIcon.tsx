@@ -218,7 +218,6 @@ export function EnvironmentCapabilityChips({
           variant="outlined"
           data-phi-environment-capability={key}
           label={label}
-          sx={{ bgcolor: 'background.paper' }}
         />
       ))}
       {hidden > 0 ? <Chip size="small" variant="outlined" label={`+${hidden}`} /> : null}

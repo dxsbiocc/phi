@@ -162,19 +162,21 @@ function renderSummarySection(snapshot: ProjectMemorySnapshot): React.JSX.Elemen
       </Typography>
       <Typography
         component="pre"
-        sx={{
+        sx={(theme) => ({
           m: 0,
           mt: 0.5,
           p: 1.5,
           maxHeight: 280,
           overflow: 'auto',
           borderRadius: 1,
-          bgcolor: 'action.hover',
+          border: '1px solid',
+          borderColor: `var(--phi-workspace-border-color, ${theme.palette.divider})`,
+          bgcolor: `color-mix(in srgb, ${theme.palette.primary.main} 5%, transparent)`,
           fontFamily: 'var(--font-mono)',
           fontSize: '0.8rem',
           whiteSpace: 'pre-wrap',
           overflowWrap: 'anywhere'
-        }}
+        })}
       >
         {snapshot.summary}
       </Typography>
@@ -325,12 +327,18 @@ export function ProjectMemoryCard({
 
   return (
     <Box
-      sx={{
+      sx={(theme) => ({
         px: 2,
         py: 1.5,
-        bgcolor: selected ? 'action.selected' : undefined,
+        bgcolor: selected
+          ? `color-mix(in srgb, ${theme.palette.primary.main} 7%, transparent)`
+          : 'transparent',
+        transition: 'background-color 150ms ease',
+        '&:hover': {
+          bgcolor: `color-mix(in srgb, ${theme.palette.primary.main} ${selected ? '10%' : '6%'}, transparent)`
+        },
         opacity: globalPaused ? 0.78 : 1
-      }}
+      })}
     >
       <Stack
         direction="row"

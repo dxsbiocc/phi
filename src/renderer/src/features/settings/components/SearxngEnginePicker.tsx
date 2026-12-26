@@ -257,7 +257,7 @@ export function SearxngEnginePicker({
             aria-label={settingsUi.searXNGSearchEngines}
           >
             <TableHead>
-              <TableRow sx={{ bgcolor: 'action.hover' }}>
+              <TableRow>
                 <TableCell sx={{ width: 76 }}>{settingsUi.use}</TableCell>
                 <TableCell>
                   <TableSortLabel

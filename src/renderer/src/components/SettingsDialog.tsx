@@ -106,6 +106,9 @@ const SETTINGS_DIALOG_SLOT_PROPS = {
       '& .MuiCard-root.MuiPaper-root': {
         borderRadius: SETTINGS_RADIUS.card
       },
+      '& .MuiDivider-root': {
+        borderColor: workspaceChromeDividerColor(theme)
+      },
       '& .MuiChip-root:not(.MuiChip-clickable):not(.MuiChip-deletable)': {
         borderRadius: SETTINGS_RADIUS.badge
       },

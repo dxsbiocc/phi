@@ -210,13 +210,13 @@ export function WrapperMirrorSettingsSection({
 
   return (
     <Box
-      sx={{
+      sx={(theme) => ({
         p: 2,
         borderRadius: 1.5,
-        border: 1,
-        borderColor: 'divider',
-        bgcolor: 'background.paper'
-      }}
+        border: '1px solid',
+        borderColor: `var(--phi-workspace-border-color, ${theme.palette.divider})`,
+        bgcolor: 'transparent'
+      })}
     >
       <Stack spacing={1.75}>
         <Box>

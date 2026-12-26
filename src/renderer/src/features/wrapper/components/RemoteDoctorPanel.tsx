@@ -192,7 +192,14 @@ export function RemoteDoctorPanel({
   const checkedAt = new Date(report.checkedAt)
 
   return (
-    <Paper variant="outlined" sx={{ mt: 1.5, p: 1.5, bgcolor: 'background.default' }}>
+    <Paper
+      variant="outlined"
+      sx={(theme) => ({
+        mt: 1.5,
+        p: 1.5,
+        bgcolor: `color-mix(in srgb, ${theme.palette.primary.main} 4%, transparent)`
+      })}
+    >
       <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
         <Typography variant="subtitle2" sx={{ fontWeight: 700 }}>
           {summary}

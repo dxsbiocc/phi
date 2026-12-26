@@ -266,12 +266,29 @@ const RemoteHostListRow = memo(function RemoteHostListRow({
   return (
     <Paper
       variant="outlined"
-      sx={{ borderRadius: 1.5, width: '100%', minWidth: 0, overflow: 'hidden' }}
+      sx={(theme) => ({
+        borderRadius: 1.5,
+        width: '100%',
+        minWidth: 0,
+        overflow: 'hidden',
+        transition: 'border-color 160ms ease, background-color 160ms ease',
+        '&:hover': {
+          borderColor: `color-mix(in srgb, ${theme.palette.primary.main} 45%, transparent)`,
+          bgcolor: `color-mix(in srgb, ${theme.palette.primary.main} 8%, transparent)`
+        }
+      })}
     >
       <ListItemButton
         aria-label={remoteSetupCopy.configureHost(host.label)}
         onClick={() => onSelect(row.alias)}
-        sx={{ px: 1.5, py: 1.25, minHeight: 72, alignItems: 'center', borderRadius: 'inherit' }}
+        sx={{
+          px: 1.5,
+          py: 1.25,
+          minHeight: 72,
+          alignItems: 'center',
+          borderRadius: 'inherit',
+          '&:hover': { bgcolor: 'transparent' }
+        }}
       >
         <Box sx={{ flex: 1, minWidth: 0 }}>
           <HostIdentity row={row} />

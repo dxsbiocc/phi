@@ -77,12 +77,16 @@ function ProbeCandidateCard(props: {
   return (
     <Paper
       variant="outlined"
-      sx={{
+      sx={(theme) => ({
         p: 1.5,
         borderRadius: 1,
-        borderColor: selected ? 'primary.main' : 'divider',
-        bgcolor: selected ? 'action.selected' : 'background.paper'
-      }}
+        borderColor: selected
+          ? theme.palette.primary.main
+          : `var(--phi-workspace-border-color, ${theme.palette.divider})`,
+        bgcolor: selected
+          ? `color-mix(in srgb, ${theme.palette.primary.main} 7%, transparent)`
+          : 'transparent'
+      })}
     >
       <Stack spacing={1}>
         <Stack

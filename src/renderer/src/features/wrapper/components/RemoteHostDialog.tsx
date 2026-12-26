@@ -67,12 +67,20 @@ function AuthenticationOption({
         py: 0.75,
         minHeight: 72,
         alignItems: 'flex-start',
-        border: 1,
-        borderColor: selected ? 'primary.main' : 'divider',
+        border: '1px solid',
+        borderColor: (theme) =>
+          selected
+            ? theme.palette.primary.main
+            : `var(--phi-workspace-border-color, ${theme.palette.divider})`,
         borderRadius: 1.5,
-        bgcolor: selected ? 'action.selected' : 'background.paper',
+        bgcolor: (theme) =>
+          selected
+            ? `color-mix(in srgb, ${theme.palette.primary.main} 7%, transparent)`
+            : 'transparent',
         transition: 'border-color 180ms ease, background-color 180ms ease',
-        '&:hover': { bgcolor: selected ? 'action.selected' : 'action.hover' },
+        '&:hover': {
+          bgcolor: (theme) => `color-mix(in srgb, ${theme.palette.primary.main} 8%, transparent)`
+        },
         '& .MuiRadio-root': { mt: -0.25 },
         '& .MuiFormControlLabel-label': { flex: 1 }
       }}

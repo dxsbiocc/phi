@@ -45,13 +45,7 @@ const TOOL_FIELDS: ReadonlyArray<{
 const PATH_INPUT_SLOT_PROPS = {
   input: { sx: { fontFamily: 'var(--font-mono)', fontSize: 13, height: 36 } },
   inputLabel: {
-    shrink: true,
-    sx: {
-      bgcolor: 'background.paper',
-      px: 0.5,
-      ml: -0.5,
-      zIndex: 1
-    }
+    shrink: true
   }
 } as const
 

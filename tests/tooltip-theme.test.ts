@@ -163,3 +163,37 @@ test('MuiMenu and MuiPopover paper surfaces use unified atmospheric glass and si
     )
   }
 })
+
+test('outlined MuiPaper, MuiCard, MuiAccordion, and MuiTableCell.head avoid opaque charcoal fills inside glass dialogs', async () => {
+  const { MINIMAL_GREY } = await import('../src/renderer/src/minimalTheme/tokens')
+
+  for (const mode of ['dark', 'light'] as const) {
+    const theme = createMinimalTheme(mode)
+    const paperOutlinedFn = theme.components?.MuiPaper?.styleOverrides?.outlined as (args: {
+      theme: typeof theme
+    }) => Record<string, unknown>
+    const cardRootFn = theme.components?.MuiCard?.styleOverrides?.root as (args: {
+      theme: typeof theme
+    }) => Record<string, unknown>
+    const accordionRootFn = theme.components?.MuiAccordion?.styleOverrides?.root as (args: {
+      theme: typeof theme
+    }) => Record<string, unknown>
+    const tableHeadFn = theme.components?.MuiTableCell?.styleOverrides?.head as (args: {
+      theme: typeof theme
+    }) => Record<string, unknown>
+
+    const paperOutlined = paperOutlinedFn({ theme })
+    const cardRoot = cardRootFn({ theme })
+    const accordionRoot = accordionRootFn({ theme })
+    const tableHead = tableHeadFn({ theme })
+
+    assert.equal(paperOutlined.backgroundColor, 'transparent')
+    assert.match(String(paperOutlined.borderColor), /--phi-workspace-border-color/)
+    assert.equal(cardRoot.backgroundColor, 'transparent')
+    assert.equal(cardRoot.boxShadow, 'none')
+    assert.match(String(cardRoot.border), /--phi-workspace-border-color/)
+    assert.equal(accordionRoot.backgroundColor, 'transparent')
+    assert.notEqual(tableHead.backgroundColor, MINIMAL_GREY[800])
+    assert.notEqual(tableHead.backgroundColor, MINIMAL_GREY[200])
+  }
+})

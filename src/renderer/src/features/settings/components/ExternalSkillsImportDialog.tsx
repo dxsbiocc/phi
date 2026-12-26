@@ -323,7 +323,7 @@ export function ExternalSkillsImportDialog({
               }}
             >
               <TableHead>
-                <TableRow sx={{ bgcolor: 'action.hover' }}>
+                <TableRow>
                   <TableCell padding="checkbox" sx={{ width: 56 }}>
                     <Checkbox
                       size="small"
