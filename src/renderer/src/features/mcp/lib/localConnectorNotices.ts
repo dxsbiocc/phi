@@ -11,7 +11,7 @@ export type LocalConnectorNotice = {
 }
 
 export function localConnectorNoticeKey(progress: McpConnectorSetupProgress): string {
-  return JSON.stringify([progress.id, progress.revision])
+  return `${progress.id}\0${progress.revision}`
 }
 
 export function localConnectorNotice(

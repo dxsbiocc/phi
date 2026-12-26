@@ -86,15 +86,7 @@ export function patchControllerState(
 }
 
 export function executionTargetEnvironmentKey(state: ControllerState, nextflowBin: string): string {
-  return JSON.stringify([
-    state.hostProfileId,
-    state.remoteRoot.trim(),
-    normalizeRemoteRuntimeRootValue(state.runtimeRootOverride) ?? null,
-    state.hpc.scheduler,
-    state.hpc.controller,
-    state.hpc.runtime,
-    nextflowBin.trim()
-  ])
+  return `${state.hostProfileId}\0${state.remoteRoot.trim()}\0${normalizeRemoteRuntimeRootValue(state.runtimeRootOverride) ?? ''}\0${state.hpc.scheduler}\0${state.hpc.controller}\0${state.hpc.runtime}\0${nextflowBin.trim()}`
 }
 
 export function runtimeRootResolutionForController(
@@ -108,11 +100,8 @@ export function runtimeRootResolutionForController(
 }
 
 export function runtimeRootCandidateKey(state: ControllerState): string {
-  return JSON.stringify([
-    state.hostProfileId,
-    normalizeRemoteRuntimeRootValue(state.runtimeRootOverride) ?? null,
-    state.hosts.find((host) => host.id === state.hostProfileId)?.runtimeRoot ?? null
-  ])
+  const hostRoot = state.hosts.find((host) => host.id === state.hostProfileId)?.runtimeRoot ?? ''
+  return `${state.hostProfileId}\0${normalizeRemoteRuntimeRootValue(state.runtimeRootOverride) ?? ''}\0${hostRoot}`
 }
 
 export function executionTargetDoctorOptions(

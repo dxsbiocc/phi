@@ -17,7 +17,7 @@ export type NotebookViewState = {
 export type NotebookViewStateStore = Map<string, NotebookViewState>
 
 export function notebookViewStateKey(scope: string, path: string | null): string | null {
-  return path ? JSON.stringify([scope, path]) : null
+  return path ? `${scope}\0${path}` : null
 }
 
 export function rememberNotebookViewState(

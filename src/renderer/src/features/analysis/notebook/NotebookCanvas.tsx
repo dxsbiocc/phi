@@ -1,12 +1,15 @@
 import { analysisCopy } from '../lib/analysisUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
+  type ComponentProps,
   type DragEvent,
   type ReactNode
 } from 'react'
@@ -215,7 +218,66 @@ function EmptyNotebookState({
   )
 }
 
-export default function NotebookCanvas({
+type ExternalStateChannel<T> = {
+  get: () => T
+  set: (next: T | ((current: T) => T)) => void
+  subscribe: (listener: () => void) => () => void
+}
+
+function createExternalStateChannel<T>(initial: T): ExternalStateChannel<T> {
+  let value = initial
+  const listeners = new Set<() => void>()
+  return {
+    get: () => value,
+    set: (next) => {
+      const resolved = typeof next === 'function' ? (next as (current: T) => T)(value) : next
+      if (Object.is(resolved, value)) return
+      value = resolved
+      for (const listener of listeners) listener()
+    },
+    subscribe: (listener) => {
+      listeners.add(listener)
+      return () => {
+        listeners.delete(listener)
+      }
+    }
+  }
+}
+
+const NotebookFloatingActionsHost = memo(function NotebookFloatingActionsHost({
+  anchorChannel,
+  ...props
+}: Omit<ComponentProps<typeof NotebookFloatingActions>, 'anchor'> & {
+  anchorChannel: ExternalStateChannel<NotebookFloatingActionAnchor>
+}): React.JSX.Element {
+  const anchor = useSyncExternalStore(anchorChannel.subscribe, anchorChannel.get, anchorChannel.get)
+  return <NotebookFloatingActions {...props} anchor={anchor} />
+})
+
+const NotebookScrollProgressRailHost = memo(function NotebookScrollProgressRailHost({
+  activeOutlineChannel,
+  outline,
+  onSelect
+}: {
+  activeOutlineChannel: ExternalStateChannel<string | null>
+  outline: NotebookOutlineItem[]
+  onSelect: (item: NotebookOutlineItem) => void
+}): React.JSX.Element | null {
+  const activeOutlineId = useSyncExternalStore(
+    activeOutlineChannel.subscribe,
+    activeOutlineChannel.get,
+    activeOutlineChannel.get
+  )
+  return (
+    <NotebookScrollProgressRail
+      outline={outline}
+      activeId={activeOutlineId ?? outline[0]?.id ?? null}
+      onSelect={onSelect}
+    />
+  )
+})
+
+const NotebookCanvas = memo(function NotebookCanvas({
   activeNotebookPath,
   notebooks,
   notebookFile,
@@ -296,10 +358,12 @@ export default function NotebookCanvas({
     sync: NonNullable<NotebookCanvasProps['onSyncNotebookDraft']>
   } | null>(null)
   const lastReportedDirtyRef = useRef<{ path: string; dirty: boolean } | null>(null)
-  const [floatingActionAnchor, setFloatingActionAnchor] = useState<NotebookFloatingActionAnchor>({
-    right: notebookFloatingActionInset,
-    bottom: notebookFloatingActionInset
-  })
+  const [floatingActionAnchorChannel] = useState(() =>
+    createExternalStateChannel<NotebookFloatingActionAnchor>({
+      right: notebookFloatingActionInset,
+      bottom: notebookFloatingActionInset
+    })
+  )
   const cells = useMemo(
     () => (draftDocument ? documentCells(draftDocument, executingCellId) : []),
     [draftDocument, executingCellId]
@@ -342,7 +406,9 @@ export default function NotebookCanvas({
       }),
     [cellIndexById, outline]
   )
-  const [activeOutlineId, setActiveOutlineId] = useState<string | null>(outline[0]?.id ?? null)
+  const [activeOutlineChannel] = useState(() =>
+    createExternalStateChannel<string | null>(outline[0]?.id ?? null)
+  )
 
   useEffect(() => {
     const virtualRowElements = virtualRowElementsRef.current
@@ -369,17 +435,17 @@ export default function NotebookCanvas({
     }
     const scrollViewport = scrollViewportRef.current
     if (!scrollViewport) return null
-    return (
-      Array.from(scrollViewport.querySelectorAll<HTMLElement>('[data-phi-notebook-cell-id]')).find(
-        (element) => element.dataset.phiNotebookCellId === cellId
-      ) ?? null
-    )
+    const escaped =
+      typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+        ? CSS.escape(cellId)
+        : cellId.replace(/["\\]/g, '\\$&')
+    return scrollViewport.querySelector<HTMLElement>(`[data-phi-notebook-cell-id="${escaped}"]`)
   }, [])
 
   const updateActiveOutline = useCallback(() => {
     const scrollViewport = scrollViewportRef.current
     if (!scrollViewport || outline.length === 0) {
-      setActiveOutlineId(null)
+      activeOutlineChannel.set(null)
       return
     }
 
@@ -387,7 +453,7 @@ export default function NotebookCanvas({
       scrollViewport.scrollTop + scrollViewport.clientHeight >= scrollViewport.scrollHeight - 8
     if (isAtScrollEnd) {
       const activeId = outline.at(-1)?.id ?? null
-      setActiveOutlineId((currentId) => (currentId === activeId ? currentId : activeId))
+      activeOutlineChannel.set(activeId)
       return
     }
 
@@ -400,14 +466,21 @@ export default function NotebookCanvas({
         thresholdTop,
         outline[0].id
       )
-      setActiveOutlineId((currentId) => (currentId === activeId ? currentId : activeId))
+      activeOutlineChannel.set(activeId)
       return
     }
 
+    const cellElementsById = new Map<string, HTMLElement>()
+    for (const element of scrollViewport.querySelectorAll<HTMLElement>(
+      '[data-phi-notebook-cell-id]'
+    )) {
+      const id = element.dataset.phiNotebookCellId
+      if (id) cellElementsById.set(id, element)
+    }
     let activeId = outline[0].id
     const thresholdTop = scrollViewport.scrollTop + 24
     for (const item of outline) {
-      const element = findOutlineCellElement(item.cellId)
+      const element = cellElementsById.get(item.cellId)
       if (!element) continue
       if (element.offsetTop <= thresholdTop) {
         activeId = item.id
@@ -415,8 +488,8 @@ export default function NotebookCanvas({
       }
       break
     }
-    setActiveOutlineId((currentId) => (currentId === activeId ? currentId : activeId))
-  }, [findOutlineCellElement, outline, virtualOutlineRows, virtualWindowIndex])
+    activeOutlineChannel.set(activeId)
+  }, [activeOutlineChannel, outline, virtualOutlineRows, virtualWindowIndex])
 
   const scrollToNotebookCell = useCallback(
     (cellId: string, block: ScrollLogicalPosition): void => {
@@ -571,9 +644,9 @@ export default function NotebookCanvas({
   const onSelectOutlineItem = useCallback(
     (item: NotebookOutlineItem): void => {
       scrollToNotebookCell(item.cellId, 'start')
-      setActiveOutlineId(item.id)
+      activeOutlineChannel.set(item.id)
     },
-    [scrollToNotebookCell]
+    [activeOutlineChannel, scrollToNotebookCell]
   )
 
   useEffect(() => {
@@ -722,7 +795,7 @@ export default function NotebookCanvas({
           Math.round(window.innerHeight - rect.bottom + notebookFloatingActionInset)
         )
       }
-      setFloatingActionAnchor((currentAnchor) =>
+      floatingActionAnchorChannel.set((currentAnchor) =>
         currentAnchor.right === nextAnchor.right && currentAnchor.bottom === nextAnchor.bottom
           ? currentAnchor
           : nextAnchor
@@ -1604,13 +1677,13 @@ export default function NotebookCanvas({
           ) : null}
         </Box>
       </Box>
-      <NotebookFloatingActions
+      <NotebookFloatingActionsHost
+        anchorChannel={floatingActionAnchorChannel}
         hasDocument={Boolean(notebookFile && draftDocument)}
         isDirty={isDirty}
         saveState={saveState}
         isOpening={Boolean(isOpening)}
         isStartingNotebookSession={isStartingNotebookSession}
-        anchor={floatingActionAnchor}
         notebookFile={notebookFile}
         notebookSessionStatus={notebookSessionStatus}
         kernelLabel={kernelLabel}
@@ -1631,11 +1704,13 @@ export default function NotebookCanvas({
           void confirmKernelSwitch()
         }}
       />
-      <NotebookScrollProgressRail
+      <NotebookScrollProgressRailHost
+        activeOutlineChannel={activeOutlineChannel}
         outline={outline}
-        activeId={activeOutlineId ?? outline[0]?.id ?? null}
         onSelect={onSelectOutlineItem}
       />
     </Box>
   )
-}
+})
+
+export default NotebookCanvas

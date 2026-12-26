@@ -1,5 +1,6 @@
 import { PhiIcons } from '../../../icons'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
+import { sessionCompactionKey } from '../hooks/useManualCompaction'
 import { chatCopy } from '../lib/chatCopy'
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
 import { formatUserFacingError } from '../../../lib/userFacingError'
@@ -55,7 +56,7 @@ export function AutoCompactionSettingsSection({
   const sessionPath = target?.sessionPath ?? null
   const phiSessionId = target?.phiSessionId ?? null
   const sessionGeneration = target?.sessionGeneration ?? 0
-  const targetKey = JSON.stringify([sessionPath, phiSessionId, sessionGeneration])
+  const targetKey = sessionCompactionKey(phiSessionId, sessionPath, sessionGeneration)
   const settings = settingsState?.key === targetKey ? settingsState.value : null
   const error = errorState?.key === targetKey ? errorState.message : null
   useAppSnackbarMessage(error, 'error')

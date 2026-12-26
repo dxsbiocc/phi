@@ -108,7 +108,20 @@ test('the actual App cache scope isolates projects and remote hosts that share a
     ts.ScriptKind.TSX
   )
   let expression: ts.Expression | undefined
+  const memoBodyByName = new Map<string, ts.Expression>()
   const visit = (node: ts.Node): void => {
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.initializer &&
+      ts.isCallExpression(node.initializer) &&
+      node.initializer.expression.getText(source) === 'useMemo'
+    ) {
+      const factory = node.initializer.arguments[0]
+      if (factory && ts.isArrowFunction(factory) && !ts.isBlock(factory.body)) {
+        memoBodyByName.set(node.name.text, factory.body)
+      }
+    }
     if (ts.isJsxAttribute(node) && node.name.getText(source) === 'notebookViewStateScope') {
       assert.ok(node.initializer && ts.isJsxExpression(node.initializer))
       expression = node.initializer.expression
@@ -117,7 +130,10 @@ test('the actual App cache scope isolates projects and remote hosts that share a
   }
   visit(source)
   assert.ok(expression)
-  const scopeExpression = expression.getText(source)
+  const resolvedExpression = ts.isIdentifier(expression)
+    ? (memoBodyByName.get(expression.text) ?? expression)
+    : expression
+  const scopeExpression = resolvedExpression.getText(source)
   const scope = (projectId: string | null, hostAlias: string | null, cwd = '/same'): unknown =>
     runInNewContext(`(${scopeExpression})`, {
       activeProjectId: projectId,

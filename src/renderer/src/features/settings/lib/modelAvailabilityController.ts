@@ -7,7 +7,7 @@ import { formatUserFacingError } from '../../../lib/userFacingError'
 export function availabilityTarget(
   change: Pick<ModelAvailabilityChange, 'providerId' | 'modelId'>
 ): string {
-  return JSON.stringify([change.providerId, change.modelId ?? null])
+  return `${change.providerId}\0${change.modelId ?? ''}`
 }
 
 /** Merge only the acknowledged target: another target's response may arrive out of order. */

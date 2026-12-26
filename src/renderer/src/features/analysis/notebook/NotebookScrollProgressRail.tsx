@@ -1,6 +1,6 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { analysisCopy } from '../lib/analysisUiCopy'
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import { Box, Stack } from '@mui/material'
 import { alpha } from '@mui/material/styles'
@@ -64,7 +64,7 @@ function NotebookOutlineTitle({ item }: { item: NotebookOutlineItem }): React.JS
   )
 }
 
-export default function NotebookScrollProgressRail({
+const NotebookScrollProgressRail = memo(function NotebookScrollProgressRail({
   outline,
   activeId,
   onSelect
@@ -244,4 +244,6 @@ export default function NotebookScrollProgressRail({
       </Box>
     </Box>
   )
-}
+})
+
+export default NotebookScrollProgressRail

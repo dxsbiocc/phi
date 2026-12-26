@@ -2,6 +2,7 @@ import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, InputAdornment, TextField } from '@mui/material'
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -101,7 +102,7 @@ type ProjectFileTreeProps = {
   variant?: 'sidebar' | 'standalone'
 }
 
-function FileTreeVirtualRowShell({
+const FileTreeVirtualRowShell = memo(function FileTreeVirtualRowShell({
   rowId,
   onMeasure,
   children
@@ -110,7 +111,6 @@ function FileTreeVirtualRowShell({
   onMeasure: (rowId: string, element: HTMLDivElement | null) => void
   children: ReactNode
 }): ReactNode {
-  useUiLanguage()
   const onRowRef = useCallback(
     (element: HTMLDivElement | null) => onMeasure(rowId, element),
     [rowId, onMeasure]
@@ -121,7 +121,7 @@ function FileTreeVirtualRowShell({
       {children}
     </Box>
   )
-}
+})
 
 function useDirectoryReloadEffect(
   reloadRequest: { path: string; token: number } | null | undefined,
@@ -146,7 +146,7 @@ function useDirectoryReloadEffect(
   }, [loadDirectory, reloadRequest, setDirectories, setExpandedPaths])
 }
 
-export function ProjectFileTree({
+export const ProjectFileTree = memo(function ProjectFileTree({
   rootPath,
   activePath,
   onOpenFile,
@@ -940,4 +940,4 @@ export function ProjectFileTree({
       <FileTreeActionMenu {...actions.menuProps} />
     </Box>
   )
-}
+})

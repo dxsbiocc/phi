@@ -1,5 +1,5 @@
 import { Box, Button, Collapse, Stack, Typography } from '@mui/material'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import type { EnvironmentRemediationOption } from '../../../../../shared/environmentTypes'
 import type { WrapperRun } from '../../../../../shared/wrapperTypes'
@@ -57,13 +57,27 @@ export function WrapperRunRemediationCard({ run }: { run: WrapperRun }): React.J
   useUiLanguage()
   const [showDetail, setShowDetail] = useState(false)
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    },
+    []
+  )
   const guidance = run.failureGuidance
   if (run.state !== 'failed' || !guidance) return null
 
   const copyCommand = (optionId: string, commandText: string): void => {
     void navigator.clipboard?.writeText(commandText).catch(() => undefined)
     setCopiedId(optionId)
-    setTimeout(() => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      copyTimerRef.current = null
       setCopiedId((current) => (current === optionId ? null : current))
     }, 1500)
   }

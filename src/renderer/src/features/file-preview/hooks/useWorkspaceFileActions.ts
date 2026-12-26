@@ -85,20 +85,21 @@ export function useWorkspaceFileActions({
     [getActiveCwd, getActiveRemoteProject, rootPath]
   )
 
+  const currentWorkspaceIdentity = useCallback((): string => {
+    const remote = getActiveRemoteProject()
+    return `${getActiveCwd()}\0${remote?.sessionId ?? ''}\0${remote?.projectId ?? ''}\0${remote?.hostAlias ?? ''}\0${remote?.canonicalRoot ?? ''}`
+  }, [getActiveCwd, getActiveRemoteProject])
+
   const mutate = useCallback(
     async (path: string, newName?: string): Promise<void> => {
       const target = targetForPath(path)
-      const identity = JSON.stringify([getActiveCwd(), getActiveRemoteProject()])
+      const identity = currentWorkspaceIdentity()
       assertWorkspaceFilesSaved(path, latest.current.workspaceFileTabs)
       const destination =
         newName === undefined
           ? (await rendererApi.deleteWorkspaceFile(target), null)
           : (await rendererApi.renameWorkspaceFile({ ...target, newName })).path
-      if (
-        identity !== JSON.stringify([getActiveCwd(), getActiveRemoteProject()]) ||
-        currentRoot.current !== rootPath
-      )
-        return
+      if (identity !== currentWorkspaceIdentity() || currentRoot.current !== rootPath) return
 
       const state = latest.current
       const activeTab = state.workspaceFileTabs.find(
@@ -163,7 +164,7 @@ export function useWorkspaceFileActions({
       expectedContent: string
     ): Promise<WorkspaceTextSaveResult> => {
       const target = targetForPath(path)
-      const identity = JSON.stringify([getActiveCwd(), getActiveRemoteProject()])
+      const identity = currentWorkspaceIdentity()
       const before = latest.current
       const cached = before.filePreviewCache[path]
       const initial =
@@ -173,11 +174,7 @@ export function useWorkspaceFileActions({
             ? cached
             : null
       const result = await rendererApi.saveTextFile({ ...target, content, expectedContent })
-      if (
-        identity !== JSON.stringify([getActiveCwd(), getActiveRemoteProject()]) ||
-        currentRoot.current !== rootPath
-      )
-        return result
+      if (identity !== currentWorkspaceIdentity() || currentRoot.current !== rootPath) return result
       const state = latest.current
       state.clearCachedFilePreview(path)
       if (state.filePreview && filePreviewStatePath(state.filePreview) === path) {

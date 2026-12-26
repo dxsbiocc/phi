@@ -40,9 +40,9 @@ function currentJupyterStartupOverview(): JupyterStartupOverview {
   const jobs = jobsStore().getSnapshot().data.jupyterJobs
   if (jobs === lastJupyterJobs) return jupyterStartupOverview
   lastJupyterJobs = jobs
-  const signature = JSON.stringify(
-    jobs.map(({ id, projectId, state, phase }) => [id, projectId, state, phase])
-  )
+  const signature = jobs
+    .map(({ id, projectId, state, phase }) => `${id}\0${projectId}\0${state}\0${phase ?? ''}`)
+    .join('\x01')
   if (signature !== jupyterStartupOverview.signature) {
     jupyterStartupOverview = {
       signature,
