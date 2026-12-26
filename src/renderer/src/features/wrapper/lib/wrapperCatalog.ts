@@ -17,6 +17,11 @@ import {
 import { wrapperCopy } from './wrapperCopy'
 import type { CatalogBrowseGroup } from '../../../components/catalog/CatalogBrowseLayout'
 import { catalogPackages } from '../../../lib/contentCatalog'
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
 
 export interface WrapperCatalogChoice {
   id: string
@@ -31,6 +36,74 @@ export interface WrapperCatalogChoice {
   installed: boolean
   selected: boolean
   enabled: boolean
+}
+
+interface PreparedWrapperCatalogIndex {
+  all: BigramPostingCorpus<WrapperCatalogChoice>
+  byGroup: Map<string, BigramPostingCorpus<WrapperCatalogChoice>>
+}
+
+const preparedWrapperCatalogCache = new WeakMap<
+  readonly WrapperCatalogChoice[],
+  PreparedWrapperCatalogIndex
+>()
+
+function buildPreparedWrapperCatalogIndex(
+  choices: readonly WrapperCatalogChoice[]
+): PreparedWrapperCatalogIndex {
+  const categoryTermsCache = new Map<string, string>()
+  const sourceTermsCache = new Map<string, string>()
+  const haystacksByChoice = new WeakMap<WrapperCatalogChoice, string>()
+  const groupBuckets = new Map<string, WrapperCatalogChoice[]>()
+
+  const buildHaystack = (entry: WrapperCatalogChoice): string => {
+    const existing = haystacksByChoice.get(entry)
+    if (existing !== undefined) return existing
+    let catTerms = categoryTermsCache.get(entry.category)
+    if (catTerms === undefined) {
+      catTerms = resourceCategorySearchTerms(entry.category).join('\n').toLowerCase()
+      categoryTermsCache.set(entry.category, catTerms)
+    }
+    let srcTerms = sourceTermsCache.get(entry.metadata)
+    if (srcTerms === undefined) {
+      srcTerms = resourceSourceSearchTerms(entry.metadata).join('\n').toLowerCase()
+      sourceTermsCache.set(entry.metadata, srcTerms)
+    }
+    const haystack =
+      `${entry.id}\n${entry.title}\n${entry.summary}\n${entry.metadata}\n${entry.category}\n${entry.version ?? ''}\n${srcTerms}\n${catTerms}`.toLowerCase()
+    haystacksByChoice.set(entry, haystack)
+    return haystack
+  }
+
+  for (let i = 0; i < choices.length; i += 1) {
+    const entry = choices[i]
+    const groupKey = `category:${entry.category}`
+    let list = groupBuckets.get(groupKey)
+    if (!list) {
+      list = []
+      groupBuckets.set(groupKey, list)
+    }
+    list.push(entry)
+  }
+
+  const all = buildBigramPostingCorpus(choices, buildHaystack)
+  const byGroup = new Map<string, BigramPostingCorpus<WrapperCatalogChoice>>()
+  for (const [groupKey, list] of groupBuckets) {
+    byGroup.set(groupKey, buildBigramPostingCorpus(list, buildHaystack))
+  }
+
+  return { all, byGroup }
+}
+
+function getPreparedWrapperCatalogIndex(
+  choices: readonly WrapperCatalogChoice[]
+): PreparedWrapperCatalogIndex {
+  let cached = preparedWrapperCatalogCache.get(choices)
+  if (!cached || cached.all.items.length !== choices.length) {
+    cached = buildPreparedWrapperCatalogIndex(choices)
+    preparedWrapperCatalogCache.set(choices, cached)
+  }
+  return cached
 }
 
 /** One choice per package: several wrappers supplied by it share the same switch. */
@@ -123,22 +196,15 @@ export function filterWrapperCatalogChoices(
   query: string,
   groupId = 'all'
 ): WrapperCatalogChoice[] {
+  if (choices.length === 0) return []
+  const index = getPreparedWrapperCatalogIndex(choices)
   const normalized = query.trim().toLowerCase()
-  return choices.filter(
-    (entry) =>
-      (groupId === 'all' || groupId === `category:${entry.category}`) &&
-      (!normalized ||
-        [
-          entry.id,
-          entry.title,
-          entry.summary,
-          entry.metadata,
-          ...resourceSourceSearchTerms(entry.metadata),
-          entry.category,
-          ...resourceCategorySearchTerms(entry.category),
-          entry.version ?? ''
-        ].some((value) => value.toLowerCase().includes(normalized)))
-  )
+
+  if (groupId !== 'all') {
+    const bucket = index.byGroup.get(groupId)
+    return bucket ? queryBigramPostingCorpus(bucket, normalized) : []
+  }
+  return queryBigramPostingCorpus(index.all, normalized)
 }
 
 export function wrapperCatalogGroups(

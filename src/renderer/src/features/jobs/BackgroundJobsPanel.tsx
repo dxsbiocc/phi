@@ -9,7 +9,7 @@ import {
 import { useUiLanguage } from '../../lib/i18n'
 import { formatUserFacingError } from '../../lib/userFacingError'
 import { Box, Typography } from '@mui/material'
-import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { workspacePanelText } from '../../layout'
 import { BackgroundJobGroup } from '../../components/BackgroundJobGroup'
@@ -204,73 +204,96 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
     }
   }, [all, data, jobs.recent, loaded, onRequestedJobHandled, requestedJobKey, sections])
 
-  const run = async (
-    item: UnifiedBackgroundJob,
-    action: () => Promise<unknown>,
-    failure: string
-  ): Promise<void> => {
-    setBusyKeys((current) => {
-      const next = new Set(current)
-      next.add(item.key)
-      return next
-    })
-    setError('')
-    try {
-      await action()
-      await refresh()
-    } catch (cause) {
-      setError(formatUserFacingError(cause, failure))
-    } finally {
+  const run = useCallback(
+    async (
+      item: UnifiedBackgroundJob,
+      action: () => Promise<unknown>,
+      failure: string
+    ): Promise<void> => {
       setBusyKeys((current) => {
-        if (!current.has(item.key)) return current
         const next = new Set(current)
-        next.delete(item.key)
+        next.add(item.key)
         return next
       })
-    }
-  }
-
-  const stopJob = (item: UnifiedBackgroundJob): void => {
-    const api = window.api
-    const action = (): Promise<unknown> => {
-      switch (item.kind) {
-        case 'agent':
-          return api.stopAgentRun(item.run.agentSessionId, item.run.agentRunId)
-        case 'shell':
-          return api.stopShellJob(item.run.agentSessionId, item.run.jobId)
-        case 'wrapper':
-          return api.cancelWrapperRun(item.run.runId)
-        case 'upload':
-          return api.cancelRemoteProjectUpload(item.upload.id)
-        case 'environment':
-          return api.cancelEnvironmentBuild(item.build.envId)
-        case 'connector':
-          return api.cancelLocalConnectorAdd(item.setup.id)
-        case 'older-kernel-wait':
-          cancelOlderKernelWaitJob(item.wait.sessionId)
-          return Promise.resolve()
-        case 'jupyter':
-        case 'notebook-ai':
-        case 'plugin':
-        case 'uninstall':
-        case 'history':
-          return Promise.resolve()
+      setError('')
+      try {
+        await action()
+        await refresh()
+      } catch (cause) {
+        setError(formatUserFacingError(cause, failure))
+      } finally {
+        setBusyKeys((current) => {
+          if (!current.has(item.key)) return current
+          const next = new Set(current)
+          next.delete(item.key)
+          return next
+        })
       }
-    }
-    void run(item, action, jobsCopy.unableToStopTask)
-  }
+    },
+    [refresh]
+  )
 
-  const retryJob = (item: UnifiedBackgroundJob): void => {
-    if (item.kind === 'connector') {
-      void run(item, () => window.api.retryLocalConnectorAdd(item.setup.id), jobsCopy.retryFailed)
-    } else if (item.kind === 'upload') {
-      void run(
-        item,
-        () => window.api.retryRemoteProjectUpload(item.upload.id),
-        jobsCopy.unableToRetryUpload
-      )
-    }
-  }
+  const handleOpenJob = useCallback((job: UnifiedBackgroundJob): void => {
+    setSelectedKey(job.key)
+  }, [])
+
+  const stopJob = useCallback(
+    (item: UnifiedBackgroundJob): void => {
+      const api = window.api
+      const action = (): Promise<unknown> => {
+        switch (item.kind) {
+          case 'agent':
+            return api.stopAgentRun(item.run.agentSessionId, item.run.agentRunId)
+          case 'shell':
+            return api.stopShellJob(item.run.agentSessionId, item.run.jobId)
+          case 'wrapper':
+            return api.cancelWrapperRun(item.run.runId)
+          case 'upload':
+            return api.cancelRemoteProjectUpload(item.upload.id)
+          case 'environment':
+            return api.cancelEnvironmentBuild(item.build.envId)
+          case 'connector':
+            return api.cancelLocalConnectorAdd(item.setup.id)
+          case 'older-kernel-wait':
+            cancelOlderKernelWaitJob(item.wait.sessionId)
+            return Promise.resolve()
+          case 'jupyter':
+          case 'notebook-ai':
+          case 'plugin':
+          case 'uninstall':
+          case 'history':
+            return Promise.resolve()
+        }
+      }
+      void run(item, action, jobsCopy.unableToStopTask)
+    },
+    [run]
+  )
+
+  const retryJob = useCallback(
+    (item: UnifiedBackgroundJob): void => {
+      if (item.kind === 'connector') {
+        void run(item, () => window.api.retryLocalConnectorAdd(item.setup.id), jobsCopy.retryFailed)
+      } else if (item.kind === 'upload') {
+        void run(
+          item,
+          () => window.api.retryRemoteProjectUpload(item.upload.id),
+          jobsCopy.unableToRetryUpload
+        )
+      }
+    },
+    [run]
+  )
+
+  const handleCancelAppUpdate = useCallback(() => {
+    void cancelAppUpdateDownload()
+  }, [cancelAppUpdateDownload])
+  const handleInstallAppUpdate = useCallback(() => {
+    void installAppUpdate()
+  }, [installAppUpdate])
+  const handleRetryAppUpdate = useCallback(() => {
+    void retryAppUpdateDownload()
+  }, [retryAppUpdateDownload])
 
   const renderRow = (item: UnifiedBackgroundJob): React.JSX.Element => (
     <Box key={item.key} data-phi-animated-row="true">
@@ -278,7 +301,7 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
         item={item}
         busy={busyKeys.has(item.key)}
         compact
-        onOpen={(job) => setSelectedKey(job.key)}
+        onOpen={handleOpenJob}
         onStop={stopJob}
         {...(canRetry(item) ? { onRetry: retryJob } : {})}
       />
@@ -293,9 +316,9 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
       <AppUpdateJobRow
         downloadState={appUpdateDownloadState}
         onOpenDetails={requestOpenAppUpdateDialog}
-        onCancel={() => void cancelAppUpdateDownload()}
-        onInstall={() => void installAppUpdate()}
-        onRetry={() => void retryAppUpdateDownload()}
+        onCancel={handleCancelAppUpdate}
+        onInstall={handleInstallAppUpdate}
+        onRetry={handleRetryAppUpdate}
       />
     </Box>
   )

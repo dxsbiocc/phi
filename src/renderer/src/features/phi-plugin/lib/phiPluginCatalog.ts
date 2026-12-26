@@ -1,4 +1,9 @@
 import { resourceCategorySearchTerms, resourceSourceSearchTerms } from '../../../lib/resourceUi'
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
 import type {
   PackageRegistryEntryView,
   PackageTrust,
@@ -22,6 +27,88 @@ export type PhiPluginCatalogItem = Pick<
   category: string
   source?: string
   entry?: PhiPluginCatalogEntry
+}
+
+interface PreparedPhiPluginCatalogIndex {
+  all: BigramPostingCorpus<PhiPluginCatalogItem>
+  byCategory: Map<string, BigramPostingCorpus<PhiPluginCatalogItem>>
+}
+
+const preparedPluginCatalogCache = new WeakMap<
+  readonly PhiPluginCatalogItem[],
+  PreparedPhiPluginCatalogIndex
+>()
+
+const pluginUpdateIdsCache = new WeakMap<readonly PackageUpdateView[], Set<string>>()
+
+function buildPreparedPluginCatalogIndex(
+  items: readonly PhiPluginCatalogItem[]
+): PreparedPhiPluginCatalogIndex {
+  const categoryTermsCache = new Map<string, string>()
+  const sourceTermsCache = new Map<string, string>()
+  const haystacksByItem = new WeakMap<PhiPluginCatalogItem, string>()
+  const categoryBuckets = new Map<string, PhiPluginCatalogItem[]>()
+
+  const buildHaystack = (item: PhiPluginCatalogItem): string => {
+    const existing = haystacksByItem.get(item)
+    if (existing !== undefined) return existing
+    let catTerms = categoryTermsCache.get(item.category)
+    if (catTerms === undefined) {
+      catTerms = resourceCategorySearchTerms(item.category).join('\n').toLowerCase()
+      categoryTermsCache.set(item.category, catTerms)
+    }
+    const sourceKey = item.source ?? ''
+    let srcTerms = sourceTermsCache.get(sourceKey)
+    if (srcTerms === undefined) {
+      srcTerms = resourceSourceSearchTerms(sourceKey).join('\n').toLowerCase()
+      sourceTermsCache.set(sourceKey, srcTerms)
+    }
+    const haystack =
+      `${item.title}\n${item.id}\n${item.version}\n${item.summary}\n${catTerms}\n${srcTerms}`.toLowerCase()
+    haystacksByItem.set(item, haystack)
+    return haystack
+  }
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    let list = categoryBuckets.get(item.category)
+    if (!list) {
+      list = []
+      categoryBuckets.set(item.category, list)
+    }
+    list.push(item)
+  }
+
+  const all = buildBigramPostingCorpus(items, buildHaystack)
+  const byCategory = new Map<string, BigramPostingCorpus<PhiPluginCatalogItem>>()
+  for (const [category, list] of categoryBuckets) {
+    byCategory.set(category, buildBigramPostingCorpus(list, buildHaystack))
+  }
+
+  return { all, byCategory }
+}
+
+function getPreparedPluginCatalogIndex(
+  items: readonly PhiPluginCatalogItem[]
+): PreparedPhiPluginCatalogIndex {
+  let cached = preparedPluginCatalogCache.get(items)
+  if (!cached || cached.all.items.length !== items.length) {
+    cached = buildPreparedPluginCatalogIndex(items)
+    preparedPluginCatalogCache.set(items, cached)
+  }
+  return cached
+}
+
+function getPluginUpdateIds(updates: readonly PackageUpdateView[]): Set<string> {
+  let cached = pluginUpdateIdsCache.get(updates)
+  if (!cached) {
+    cached = new Set<string>()
+    for (let i = 0; i < updates.length; i += 1) {
+      if (updates[i].type === 'plugin') cached.add(updates[i].id)
+    }
+    pluginUpdateIdsCache.set(updates, cached)
+  }
+  return cached
 }
 
 export function buildPhiPluginCatalog(
@@ -74,18 +161,15 @@ export function filterPhiPluginCatalog(
   category: string,
   query: string
 ): PhiPluginCatalogItem[] {
+  if (items.length === 0) return []
+  const index = getPreparedPluginCatalogIndex(items)
   const normalizedQuery = query.trim().toLowerCase()
-  return items.filter((item) => {
-    if (category !== 'all' && item.category !== category) return false
-    return [
-      item.title,
-      item.id,
-      item.version,
-      item.summary,
-      ...resourceCategorySearchTerms(item.category),
-      ...resourceSourceSearchTerms(item.source ?? '')
-    ].some((value) => value.toLowerCase().includes(normalizedQuery))
-  })
+
+  if (category !== 'all') {
+    const bucket = index.byCategory.get(category)
+    return bucket ? queryBigramPostingCorpus(bucket, normalizedQuery) : []
+  }
+  return queryBigramPostingCorpus(index.all, normalizedQuery)
 }
 
 export function phiPluginCatalogAction(
@@ -93,6 +177,6 @@ export function phiPluginCatalogAction(
   installedIds: ReadonlySet<string>,
   updates: readonly PackageUpdateView[]
 ): PhiPluginCatalogAction {
-  if (updates.some((update) => update.type === 'plugin' && update.id === entry.id)) return 'update'
+  if (updates.length > 0 && getPluginUpdateIds(updates).has(entry.id)) return 'update'
   return installedIds.has(entry.id) ? 'installed' : 'install'
 }

@@ -1,4 +1,5 @@
 import { useCallback, useMemo, useState } from 'react'
+import { computeAsciiSearchMask } from '../../lib/fastSubstringFilter'
 import {
   findActiveInputInvocationReference,
   formatPromptAgentReference,
@@ -31,25 +32,189 @@ type UseInputInvocationReferenceMenuResult = {
   onSelect: (candidate: InputInvocationReferenceCandidate) => void
 }
 
-function candidateMatches(name: string, query: string): boolean {
-  const normalizedName = name.toLowerCase()
-  const normalizedQuery = query.trim().toLowerCase()
-  return !normalizedQuery || normalizedName.includes(normalizedQuery)
+export interface PreparedInvocationEntry {
+  candidate: InputInvocationReferenceCandidate
+  lowerName: string
+  asciiMask: number
 }
 
-function sortCandidates(
-  candidates: InputInvocationReferenceCandidate[],
+export interface PreparedInvocationCorpus {
+  entries: readonly PreparedInvocationEntry[]
+  allCandidates: InputInvocationReferenceCandidate[]
+  charPostings: Map<number, Int32Array>
+  bigramPostings: Map<number, Int32Array>
+}
+
+const DEFAULT_NAME_COLLATOR = new Intl.Collator(undefined)
+
+const preparedSkillsCache = new WeakMap<readonly SkillSummary[], PreparedInvocationCorpus>()
+const preparedAgentsCache = new WeakMap<readonly PromptAgentSummary[], PreparedInvocationCorpus>()
+
+function buildInvocationCorpus(entries: PreparedInvocationEntry[]): PreparedInvocationCorpus {
+  entries.sort((left, right) =>
+    DEFAULT_NAME_COLLATOR.compare(left.candidate.name, right.candidate.name)
+  )
+
+  const allCandidates = new Array<InputInvocationReferenceCandidate>(entries.length)
+  const charBuckets = new Map<number, number[]>()
+  const bigramBuckets = new Map<number, number[]>()
+
+  for (let idx = 0; idx < entries.length; idx += 1) {
+    const entry = entries[idx]
+    allCandidates[idx] = entry.candidate
+    const name = entry.lowerName
+    const seenChars = new Set<number>()
+    const seenBigrams = new Set<number>()
+
+    for (let i = 0; i < name.length; i += 1) {
+      const ch = name.charCodeAt(i)
+      if (!seenChars.has(ch)) {
+        seenChars.add(ch)
+        let list = charBuckets.get(ch)
+        if (!list) {
+          list = []
+          charBuckets.set(ch, list)
+        }
+        list.push(idx)
+      }
+      if (i > 0) {
+        const bg = (name.charCodeAt(i - 1) << 16) | ch
+        if (!seenBigrams.has(bg)) {
+          seenBigrams.add(bg)
+          let list = bigramBuckets.get(bg)
+          if (!list) {
+            list = []
+            bigramBuckets.set(bg, list)
+          }
+          list.push(idx)
+        }
+      }
+    }
+  }
+
+  const charPostings = new Map<number, Int32Array>()
+  for (const [ch, list] of charBuckets) charPostings.set(ch, Int32Array.from(list))
+
+  const bigramPostings = new Map<number, Int32Array>()
+  for (const [bg, list] of bigramBuckets) bigramPostings.set(bg, Int32Array.from(list))
+
+  return {
+    entries,
+    allCandidates,
+    charPostings,
+    bigramPostings
+  }
+}
+
+export function prepareSkillInvocationCandidates(
+  skills: readonly SkillSummary[]
+): PreparedInvocationCorpus {
+  let cached = preparedSkillsCache.get(skills)
+  if (cached) return cached
+
+  const deduped = uniqueEnabledInputSkills(skills)
+  const entries = deduped.map((skill): PreparedInvocationEntry => {
+    const lowerName = skill.name.toLowerCase()
+    return {
+      candidate: {
+        id: skill.id,
+        ...(skill.icon ? { icon: skill.icon } : {}),
+        kind: 'skill',
+        name: skill.name,
+        description: skill.description,
+        referenceText: formatSkillPromptReference(skill)
+      },
+      lowerName,
+      asciiMask: computeAsciiSearchMask(lowerName)
+    }
+  })
+
+  cached = buildInvocationCorpus(entries)
+  preparedSkillsCache.set(skills, cached)
+  return cached
+}
+
+export function prepareAgentInvocationCandidates(
+  promptAgents: readonly PromptAgentSummary[]
+): PreparedInvocationCorpus {
+  let cached = preparedAgentsCache.get(promptAgents)
+  if (cached) return cached
+
+  const entries = promptAgents.map((agent): PreparedInvocationEntry => {
+    const lowerName = agent.name.toLowerCase()
+    return {
+      candidate: {
+        id: agent.id,
+        ...(agent.icon ? { icon: agent.icon } : {}),
+        kind: 'agent',
+        name: agent.name,
+        description: agent.description,
+        referenceText: formatPromptAgentReference(agent),
+        agent,
+        ...(agent.scope ? { scope: agent.scope } : {}),
+        ...(agent.trustState ? { trustState: agent.trustState } : {}),
+        ...(agent.available !== undefined ? { available: agent.available } : {}),
+        ...(agent.diagnostics ? { diagnostics: agent.diagnostics } : {})
+      },
+      lowerName,
+      asciiMask: computeAsciiSearchMask(lowerName)
+    }
+  })
+
+  cached = buildInvocationCorpus(entries)
+  preparedAgentsCache.set(promptAgents, cached)
+  return cached
+}
+
+/**
+ * Inverted bigram/character posting lookup over pre-sorted candidates:
+ * - empty query: O(1) slice of pre-sorted `allCandidates`
+ * - non-empty query: selects the shortest bigram/char posting list (already in
+ *   alphabetical order) and partitions `startsWith` vs `includes` in O(k) without `.sort()`.
+ */
+export function filterPreparedInvocationCandidates(
+  corpus: PreparedInvocationCorpus,
   query: string
 ): InputInvocationReferenceCandidate[] {
+  const { entries } = corpus
+  if (entries.length === 0) return []
   const normalizedQuery = query.trim().toLowerCase()
-  return [...candidates].sort((left, right) => {
-    const leftName = left.name.toLowerCase()
-    const rightName = right.name.toLowerCase()
-    const leftStarts = normalizedQuery && leftName.startsWith(normalizedQuery)
-    const rightStarts = normalizedQuery && rightName.startsWith(normalizedQuery)
-    if (leftStarts !== rightStarts) return leftStarts ? -1 : 1
-    return left.name.localeCompare(right.name)
-  })
+  if (!normalizedQuery) return corpus.allCandidates
+
+  let narrowest: Int32Array | undefined
+  if (normalizedQuery.length === 1) {
+    narrowest = corpus.charPostings.get(normalizedQuery.charCodeAt(0))
+    if (!narrowest) return []
+  } else {
+    for (let j = 1; j < normalizedQuery.length; j += 1) {
+      const bg = (normalizedQuery.charCodeAt(j - 1) << 16) | normalizedQuery.charCodeAt(j)
+      const posting = corpus.bigramPostings.get(bg)
+      if (!posting) return []
+      if (!narrowest || posting.length < narrowest.length) {
+        narrowest = posting
+        if (narrowest.length <= 1) break
+      }
+    }
+  }
+
+  if (!narrowest || narrowest.length === 0) return []
+
+  const needleMask = computeAsciiSearchMask(normalizedQuery)
+  const prefixMatches: InputInvocationReferenceCandidate[] = []
+  const substringMatches: InputInvocationReferenceCandidate[] = []
+
+  for (let k = 0; k < narrowest.length; k += 1) {
+    const entry = entries[narrowest[k]]
+    if ((entry.asciiMask & needleMask) !== needleMask) continue
+    const idx = entry.lowerName.indexOf(normalizedQuery)
+    if (idx === -1) continue
+    if (idx === 0) prefixMatches.push(entry.candidate)
+    else substringMatches.push(entry.candidate)
+  }
+
+  if (substringMatches.length === 0) return prefixMatches
+  if (prefixMatches.length === 0) return substringMatches
+  return [...prefixMatches, ...substringMatches]
 }
 
 export function useInputInvocationReferenceMenu({
@@ -70,48 +235,29 @@ export function useInputInvocationReferenceMenu({
     ? `${activeQuery.kind}:${activeQuery.start}:${activeQuery.end}:${activeQuery.query}`
     : null
   const visibleQuery = activeKey && activeKey !== dismissedReferenceKey ? activeQuery : null
+
+  const preparedSkills = useMemo(() => prepareSkillInvocationCandidates(skills), [skills])
+  const preparedAgents = useMemo(
+    () => prepareAgentInvocationCandidates(promptAgents),
+    [promptAgents]
+  )
+
   const menuState = useMemo<InputInvocationReferenceMenuState | null>(() => {
     if (!visibleQuery) return null
 
-    const candidates =
-      visibleQuery.kind === 'skill'
-        ? uniqueEnabledInputSkills(skills)
-            .filter((skill) => candidateMatches(skill.name, visibleQuery.query))
-            .map((skill): InputInvocationReferenceCandidate => {
-              return {
-                id: skill.id,
-                ...(skill.icon ? { icon: skill.icon } : {}),
-                kind: 'skill',
-                name: skill.name,
-                description: skill.description,
-                referenceText: formatSkillPromptReference(skill)
-              }
-            })
-        : promptAgents
-            .filter((agent) => candidateMatches(agent.name, visibleQuery.query))
-            .map((agent): InputInvocationReferenceCandidate => {
-              return {
-                id: agent.id,
-                ...(agent.icon ? { icon: agent.icon } : {}),
-                kind: 'agent',
-                name: agent.name,
-                description: agent.description,
-                referenceText: formatPromptAgentReference(agent),
-                agent,
-                ...(agent.scope ? { scope: agent.scope } : {}),
-                ...(agent.trustState ? { trustState: agent.trustState } : {}),
-                ...(agent.available !== undefined ? { available: agent.available } : {}),
-                ...(agent.diagnostics ? { diagnostics: agent.diagnostics } : {})
-              }
-            })
+    const candidates = filterPreparedInvocationCandidates(
+      visibleQuery.kind === 'skill' ? preparedSkills : preparedAgents,
+      visibleQuery.query
+    )
 
     return {
       kind: visibleQuery.kind,
       query: visibleQuery.query,
       operator: visibleQuery.operator,
-      candidates: sortCandidates(candidates, visibleQuery.query)
+      candidates
     }
-  }, [promptAgents, skills, visibleQuery])
+  }, [preparedAgents, preparedSkills, visibleQuery])
+
   const effectiveHighlightedIndex = Math.min(
     highlightedIndex,
     Math.max(0, (menuState?.candidates.length ?? 0) - 1)
@@ -173,9 +319,8 @@ export function useInputInvocationReferenceMenu({
 
       if (event.key === 'ArrowUp') {
         event.preventDefault()
-        setHighlightedIndex(
-          (index) =>
-            (Math.min(index, candidates.length - 1) - 1 + candidates.length) % candidates.length
+        setHighlightedIndex((index) =>
+          index <= 0 ? candidates.length - 1 : Math.min(index, candidates.length - 1) - 1
         )
         return true
       }

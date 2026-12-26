@@ -8,7 +8,7 @@ import {
 } from './features/workspace/lib/subagentTabs'
 import type { AgentExecutionItem } from './lib/agentExecutionTypes'
 import { appCopy } from './lib/appCopy'
-import { registerAppSnackbarHandler } from './lib/appSnackbar'
+import { showAppSnackbar } from './lib/appSnackbar'
 import { installRendererPerfDiagnostics, recordAppShellRender } from './lib/rendererPerfDiagnostics'
 import { lookupProjectIdForSession, unregisterSessionProject } from './lib/projectSessionRefresh'
 import { evictProjectSessionFromCache } from './components/session-sidebar/projectSessionLoading'
@@ -117,7 +117,6 @@ import {
 import { createBrowserRequestIdFactory } from './features/browser/lib/browserPanelState'
 import type { BrowserTrustedOverlayRequest } from './features/browser/lib/browserTrustedOverlayGate'
 import { useEnvironmentBuildNotices } from './features/jobs/hooks/useEnvironmentBuildNotices'
-import { archiveSystemNoticeMessage } from './features/messages/hooks/useMessages'
 import type { LocalPathKind } from './components/MarkdownContent'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
@@ -287,8 +286,6 @@ const EMPTY_ACTIVE_PROMPTS: never[] = []
 
 const minNavigationPaneWidth = 240
 const maxNavigationPaneWidth = 520
-
-let nextSnackbarSeq = 0
 
 function App(): React.JSX.Element {
   recordAppShellRender()
@@ -494,7 +491,6 @@ function App(): React.JSX.Element {
   const [personaMarkdown, setPersonaMarkdownState] = useState<string | null>(null)
   const [needsPersonaSetup, setNeedsPersonaSetup] = useState(false)
   const [isLoadingHomeSessions, setIsLoadingHomeSessions] = useState(true)
-  const [snackbarNotice, setSnackbarNotice] = useState<SnackbarNotice | null>(null)
   const isSendingRef = useRef(false)
   const currentSessionIsBusyRef = useRef(false)
   const sessionRequestRef = useRef(0)
@@ -595,40 +591,16 @@ function App(): React.JSX.Element {
   } = useWrapperCatalog()
   const [wrapperUpdatesOnly, setWrapperUpdatesOnly] = useState(false)
 
-  const archiveSnackbarNotice = useCallback((notice: SnackbarNotice | null): void => {
-    if (!notice?.message) return
-    archiveSystemNoticeMessage({
-      id: `toast:${notice.id}`,
-      severity: notice.severity,
-      message: notice.message,
-      markAsRead: notice.severity !== 'error' && notice.severity !== 'warning'
-    })
-  }, [])
-
   const showSnackbar = useCallback(
     (
       message: string,
       severity: SnackbarNotice['severity'] = 'error',
       options?: Pick<SnackbarNotice, 'persistent' | 'action'>
     ): void => {
-      nextSnackbarSeq += 1
-      const next: SnackbarNotice = {
-        id: nextSnackbarSeq,
-        message,
-        severity,
-        persistent: options?.persistent,
-        action: options?.action
-      }
-      archiveSnackbarNotice(next)
-      setSnackbarNotice(next)
+      showAppSnackbar(message, severity, options)
     },
-    [archiveSnackbarNotice]
+    []
   )
-
-  const dismissSnackbar = useCallback((): void => {
-    setSnackbarNotice(null)
-  }, [])
-  useLayoutEffect(() => registerAppSnackbarHandler(showSnackbar), [showSnackbar])
   useEnvironmentBuildNotices(showSnackbar)
   const mcpConnectorDialogCloserRef = useRef<(() => void) | null>(null)
   const registerMcpConnectorDialogCloser = useCallback((close: () => void): (() => void) => {
@@ -5965,9 +5937,6 @@ function App(): React.JSX.Element {
           setIsNewProjectDialogOpen={setNewProjectDialogOpenWithBrowserGate}
           onCreateProject={onCreateProject}
           onCreateRemoteProject={onCreateRemoteProject}
-          snackbarNotice={snackbarNotice}
-          onShowSnackbar={showSnackbar}
-          onDismissSnackbar={dismissSnackbar}
           isChatWorkspaceView={isChatWorkspaceView}
           isSidebarOpen={isSidebarOpen}
           activityBarWidth={activityBarWidth}

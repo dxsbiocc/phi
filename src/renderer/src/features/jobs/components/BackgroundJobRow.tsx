@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { alpha, Box, IconButton, LinearProgress, Tooltip } from '@mui/material'
+import { alpha, Box, IconButton, LinearProgress, Tooltip, type Theme } from '@mui/material'
 
 import { PhiIcons } from '../../../icons'
 import { ELEVATED_OVERLAY_SURFACE } from '../../../minimalTheme/tokens'
@@ -232,12 +232,51 @@ function JobRowProgressFooter({
       aria-label={
         item.kind === 'upload' ? jobsCopy.fileUploadProgress : jobsCopy.environmentBuildProgress
       }
-      sx={{ position: 'absolute', bottom: 0, left: 0, width: '100%', height: 2 }}
+      sx={PROGRESS_FOOTER_SX}
     />
   )
 }
 
-export function BackgroundJobRow({
+const PROGRESS_FOOTER_SX = {
+  position: 'absolute',
+  bottom: 0,
+  left: 0,
+  width: '100%',
+  height: 2
+} as const
+
+const SHELL_COMMAND_CODE_SX = {
+  display: 'block',
+  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+  fontSize: '0.74rem',
+  lineHeight: 1.45,
+  whiteSpace: 'pre-wrap',
+  wordBreak: 'break-word'
+} as const
+
+const SHELL_COMMAND_TOOLTIP_SLOT_PROPS = {
+  tooltip: {
+    sx: (theme: Theme) => ({
+      maxWidth: 440,
+      px: 1.25,
+      py: 0.9,
+      borderRadius: 1.5,
+      border: 1,
+      borderColor: theme.palette.mode === 'dark' ? alpha('#FFFFFF', 0.14) : 'divider',
+      bgcolor:
+        theme.palette.mode === 'dark' ? ELEVATED_OVERLAY_SURFACE.dark.solidBg : 'background.paper',
+      color: theme.palette.mode === 'dark' ? ELEVATED_OVERLAY_SURFACE.dark.text : 'text.primary',
+      boxShadow:
+        theme.palette.mode === 'dark'
+          ? ELEVATED_OVERLAY_SURFACE.dark.shadow
+          : '0 8px 24px rgba(15, 23, 42, 0.14)'
+    })
+  }
+} as const
+
+const TOOLTIP_CARD_WRAP_SX = { minWidth: 0 } as const
+
+export const BackgroundJobRow = memo(function BackgroundJobRow({
   item,
   busy,
   compact = false,
@@ -326,47 +365,16 @@ export function BackgroundJobRow({
     <Tooltip
       open={suppressCommandTooltip ? false : undefined}
       title={
-        <Box
-          component="code"
-          sx={{
-            display: 'block',
-            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-            fontSize: '0.74rem',
-            lineHeight: 1.45,
-            whiteSpace: 'pre-wrap',
-            wordBreak: 'break-word'
-          }}
-        >
+        <Box component="code" sx={SHELL_COMMAND_CODE_SX}>
           {shellCommandTooltip}
         </Box>
       }
       placement="left"
       enterDelay={350}
       enterNextDelay={150}
-      slotProps={{
-        tooltip: {
-          sx: (theme) => ({
-            maxWidth: 440,
-            px: 1.25,
-            py: 0.9,
-            borderRadius: 1.5,
-            border: 1,
-            borderColor: theme.palette.mode === 'dark' ? alpha('#FFFFFF', 0.14) : 'divider',
-            bgcolor:
-              theme.palette.mode === 'dark'
-                ? ELEVATED_OVERLAY_SURFACE.dark.solidBg
-                : 'background.paper',
-            color:
-              theme.palette.mode === 'dark' ? ELEVATED_OVERLAY_SURFACE.dark.text : 'text.primary',
-            boxShadow:
-              theme.palette.mode === 'dark'
-                ? ELEVATED_OVERLAY_SURFACE.dark.shadow
-                : '0 8px 24px rgba(15, 23, 42, 0.14)'
-          })
-        }
-      }}
+      slotProps={SHELL_COMMAND_TOOLTIP_SLOT_PROPS}
     >
-      <Box sx={{ minWidth: 0 }}>{card}</Box>
+      <Box sx={TOOLTIP_CARD_WRAP_SX}>{card}</Box>
     </Tooltip>
   )
-}
+})

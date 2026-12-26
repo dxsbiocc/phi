@@ -1,5 +1,6 @@
 import {
   createContext,
+  memo,
   useCallback,
   useContext,
   useEffect,
@@ -40,7 +41,7 @@ function applyRevealState(node: HTMLElement, state: 'pending' | 'shown', delayMs
  * 2. Delegated cursor-following radial glow with cached card bounding rects and
  *    rAF coalescing (zero React re-renders and zero per-mousemove reflows).
  */
-export function CatalogCardGrid({
+export const CatalogCardGrid = memo(function CatalogCardGrid({
   active = true,
   children
 }: {
@@ -265,14 +266,18 @@ export function CatalogCardGrid({
       </Box>
     </CatalogRevealContext.Provider>
   )
-}
+})
 
 /**
  * Outer grid slot that participates in CatalogCardGrid's viewport scroll-reveal
  * independently of the inner card's hover lift and spotlight transitions.
  * Imperative `data-phi-reveal` ownership avoids React re-renders fighting observer state.
  */
-export function CatalogRevealCardSlot({ children }: { children: ReactNode }): React.JSX.Element {
+export const CatalogRevealCardSlot = memo(function CatalogRevealCardSlot({
+  children
+}: {
+  children: ReactNode
+}): React.JSX.Element {
   const registry = useContext(CatalogRevealContext)
   const slotRef = useRef<HTMLDivElement | null>(null)
 
@@ -294,4 +299,4 @@ export function CatalogRevealCardSlot({ children }: { children: ReactNode }): Re
       {children}
     </Box>
   )
-}
+})

@@ -1,4 +1,4 @@
-import type { HighlightRange } from '../../../../../shared/searchTypes'
+import { mergeHighlightRanges, type HighlightRange } from '../../../../../shared/searchTypes'
 import type { Project } from '../../../types'
 import {
   EMPTY_POSTING,
@@ -138,22 +138,6 @@ function mapNormalizedRange(
     start: starts[safeStart] ?? 0,
     end: ends[safeEnd - 1] ?? entry.rawName.length
   }
-}
-
-function mergeHighlightRanges(ranges: HighlightRange[]): HighlightRange[] {
-  if (ranges.length <= 1) return ranges
-  ranges.sort((a, b) => a.start - b.start || a.end - b.end)
-  const merged: HighlightRange[] = [{ start: ranges[0].start, end: ranges[0].end }]
-  for (let i = 1; i < ranges.length; i += 1) {
-    const prev = merged[merged.length - 1]
-    const next = ranges[i]
-    if (next.start <= prev.end) {
-      if (next.end > prev.end) prev.end = next.end
-    } else {
-      merged.push({ start: next.start, end: next.end })
-    }
-  }
-  return merged
 }
 
 function matchesInitialsSubsequence(initials: string, term: string): boolean {

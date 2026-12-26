@@ -4,6 +4,11 @@ import {
   resourceCategorySearchTerms,
   resourceSourceSearchTerms
 } from '../../../lib/resourceUi'
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
 import { skillCopy } from './skillCopy'
 import type {
   CatalogSkillGroup,
@@ -31,6 +36,36 @@ export interface SkillCatalogGroup {
   count: number
 }
 
+interface PreparedSkillCatalogIndex {
+  all: BigramPostingCorpus<SkillCatalogItem>
+  byGroup: Map<string, BigramPostingCorpus<SkillCatalogItem>>
+}
+
+const packageByIdCache = new WeakMap<
+  readonly SkillCatalogPackage[],
+  Map<string, SkillCatalogPackage>
+>()
+
+const preparedSkillCatalogCache = new WeakMap<
+  readonly SkillCatalogItem[],
+  Map<string, PreparedSkillCatalogIndex>
+>()
+
+function getSkillPackageMap(
+  packages: readonly SkillCatalogPackage[]
+): Map<string, SkillCatalogPackage> {
+  let map = packageByIdCache.get(packages)
+  if (!map) {
+    map = new Map<string, SkillCatalogPackage>()
+    for (let i = 0; i < packages.length; i += 1) {
+      const pkg = packages[i]
+      if (!map.has(pkg.id)) map.set(pkg.id, pkg)
+    }
+    packageByIdCache.set(packages, map)
+  }
+  return map
+}
+
 /** Website purpose groups are presentation data: keep their declared order and labels unchanged. */
 export function officialSkillCatalogGroups(
   groups: readonly PhiSkillCatalogGroup[]
@@ -55,7 +90,8 @@ export function registryPackageForOfficialSkill(
   item: Pick<PhiSkillCatalogItem, 'id'>,
   packages: readonly SkillCatalogPackage[]
 ): SkillCatalogPackage | undefined {
-  return packages.find((entry) => entry.id === item.id)
+  if (packages.length === 0) return undefined
+  return getSkillPackageMap(packages).get(item.id)
 }
 
 export function knownSkillCatalogPackages(
@@ -124,25 +160,90 @@ export function skillCatalogGroups(
   ]
 }
 
+function buildPreparedSkillCatalogIndex(
+  items: readonly SkillCatalogItem[],
+  locale: string
+): PreparedSkillCatalogIndex {
+  const fallbackSource = skillCopy.packagesGroup
+  const categoryTermsCache = new Map<string, string>()
+  const sourceTermsCache = new Map<string, string>()
+  const haystacksByItem = new WeakMap<SkillCatalogItem, string>()
+  const groupBuckets = new Map<string, SkillCatalogItem[]>()
+
+  const buildHaystack = (item: SkillCatalogItem): string => {
+    const existing = haystacksByItem.get(item)
+    if (existing !== undefined) return existing
+    const category = packageCategory(item.entry)
+    let catTerms = categoryTermsCache.get(category)
+    if (catTerms === undefined) {
+      catTerms = resourceCategorySearchTerms(category).join('\n').toLocaleLowerCase(locale)
+      categoryTermsCache.set(category, catTerms)
+    }
+    const sourceKey = item.entry.registryLabel ?? fallbackSource
+    let srcTerms = sourceTermsCache.get(sourceKey)
+    if (srcTerms === undefined) {
+      srcTerms = resourceSourceSearchTerms(sourceKey).join('\n').toLocaleLowerCase(locale)
+      sourceTermsCache.set(sourceKey, srcTerms)
+    }
+    const haystack =
+      `${item.entry.id}\n${item.entry.title ?? ''}\n${item.entry.summary ?? ''}\n${item.entry.group ?? ''}\n${catTerms}\n${srcTerms}`.toLocaleLowerCase(
+        locale
+      )
+    haystacksByItem.set(item, haystack)
+    return haystack
+  }
+
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]
+    let list = groupBuckets.get(item.groupId)
+    if (!list) {
+      list = []
+      groupBuckets.set(item.groupId, list)
+    }
+    list.push(item)
+  }
+
+  const all = buildBigramPostingCorpus(items, buildHaystack)
+  const byGroup = new Map<string, BigramPostingCorpus<SkillCatalogItem>>()
+  for (const [groupId, list] of groupBuckets) {
+    byGroup.set(groupId, buildBigramPostingCorpus(list, buildHaystack))
+  }
+
+  return { all, byGroup }
+}
+
+function getPreparedSkillCatalogIndex(
+  items: readonly SkillCatalogItem[],
+  locale: string
+): PreparedSkillCatalogIndex {
+  let byLocale = preparedSkillCatalogCache.get(items)
+  if (!byLocale) {
+    byLocale = new Map<string, PreparedSkillCatalogIndex>()
+    preparedSkillCatalogCache.set(items, byLocale)
+  }
+  let index = byLocale.get(locale)
+  if (!index || index.all.items.length !== items.length) {
+    index = buildPreparedSkillCatalogIndex(items, locale)
+    byLocale.set(locale, index)
+  }
+  return index
+}
+
 export function filterSkillCatalogItems(
   items: readonly SkillCatalogItem[],
   groupId: string,
   query: string
 ): SkillCatalogItem[] {
-  const needle = query.trim().toLocaleLowerCase()
-  return items.filter((item) => {
-    if (groupId !== 'all' && item.groupId !== groupId) return false
-    if (!needle) return true
-    const fields = [
-      item.entry.id,
-      item.entry.title,
-      item.entry.summary,
-      item.entry.group,
-      ...resourceCategorySearchTerms(packageCategory(item.entry)),
-      ...resourceSourceSearchTerms(item.entry.registryLabel ?? skillCopy.packagesGroup)
-    ]
-    return fields.some((field) => field?.toLocaleLowerCase().includes(needle))
-  })
+  if (items.length === 0) return []
+  const locale = getUiLocale()
+  const index = getPreparedSkillCatalogIndex(items, locale)
+  const needle = query.trim().toLocaleLowerCase(locale)
+
+  if (groupId !== 'all') {
+    const bucket = index.byGroup.get(groupId)
+    return bucket ? queryBigramPostingCorpus(bucket, needle) : []
+  }
+  return queryBigramPostingCorpus(index.all, needle)
 }
 
 export interface SkillCatalogBrowserState {

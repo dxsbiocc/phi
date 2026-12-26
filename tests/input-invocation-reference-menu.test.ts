@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
-import type { KeyboardEvent, ReactElement, RefObject } from 'react'
+import type { KeyboardEvent, ReactElement } from 'react'
 import * as jsxRuntime from 'react/jsx-runtime'
 import ts from 'typescript'
+import * as fastSubstringFilter from '../src/renderer/src/lib/fastSubstringFilter'
 import * as inputReferences from '../src/renderer/src/lib/inputReferences'
 import type { useInputInvocationReferenceMenu } from '../src/renderer/src/components/chat/useInputInvocationReferenceMenu'
 import type { InputInvocationReferenceMenu } from '../src/renderer/src/components/chat/InputInvocationReferenceMenu'
@@ -76,6 +77,7 @@ function menuHarness(initial: Partial<MenuOptions> = {}): {
       useMemo: <T>(factory: () => T): T => factory(),
       useCallback: <T>(callback: T): T => callback
     },
+    '../../lib/fastSubstringFilter': fastSubstringFilter,
     '../../lib/inputReferences': inputReferences
   })
   const hook = loaded.useInputInvocationReferenceMenu as typeof useInputInvocationReferenceMenu
@@ -257,6 +259,9 @@ test('the invocation menu scrolls the selected option into view after highlight 
   let scrolls = 0
   const loaded = loadModule(`${chatComponents}InputInvocationReferenceMenu.tsx`, {
     react: {
+      forwardRef: <T>(render: T): T => render,
+      memo: <T>(component: T): T => component,
+      useMemo: <T>(factory: () => T): T => factory(),
       useRef: () => menuRef,
       useEffect: (effect: () => void) => effects.push(effect)
     },
@@ -266,6 +271,16 @@ test('the invocation menu scrolls the selected option into view after highlight 
         (name) => [name, name]
       )
     ),
+    '@mui/material/utils': {
+      useForkRef: () => (node: unknown) => {
+        menuRef.current = node
+      }
+    },
+    './composerControlStyles': {
+      composerPopupPaperSx: (sx: unknown) => sx,
+      composerPopupRowSx: (sx: unknown) => sx,
+      resolveComposerPopupMaxHeight: (h?: number | null) => h ?? 292
+    },
     '../../features/agent/AgentTrustPanel': {
       PromptAgentStatus: 'AgentStatus',
       RemoteAgentTrustControl: 'TrustControl'
@@ -275,17 +290,23 @@ test('the invocation menu scrolls the selected option into view after highlight 
     },
     '../ResourceIcon': { ResourceIcon: 'ResourceIcon' }
   })
-  const Menu = loaded.InputInvocationReferenceMenu as typeof InputInvocationReferenceMenu
+  const Menu = loaded.InputInvocationReferenceMenu as (
+    props: Parameters<typeof InputInvocationReferenceMenu>[0],
+    ref?: unknown
+  ) => ReactElement<{ ref?: (node: unknown) => void }>
   const harness = menuHarness({ skills: manySkills })
   const render = (highlightedIndex: number): void => {
-    const element = Menu({
-      state: harness.read().menuState!,
-      highlightedIndex,
-      onHighlight: () => undefined,
-      onSelect: () => undefined
-    }) as ReactElement<{ ref?: RefObject<HTMLDivElement> }>
-    if (element.props.ref) {
-      menuRef.current = {
+    const element = Menu(
+      {
+        state: harness.read().menuState!,
+        highlightedIndex,
+        onHighlight: () => undefined,
+        onSelect: () => undefined
+      },
+      null
+    )
+    if (typeof element.props.ref === 'function') {
+      element.props.ref({
         querySelector: (selector: string) => {
           assert.equal(selector, '[aria-selected="true"]')
           return {
@@ -295,7 +316,7 @@ test('the invocation menu scrolls the selected option into view after highlight 
             }
           }
         }
-      }
+      })
     }
     for (const effect of effects.splice(0)) effect()
   }

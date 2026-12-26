@@ -7,6 +7,22 @@ export interface HighlightRange {
   end: number
 }
 
+export function mergeHighlightRanges(ranges: HighlightRange[]): HighlightRange[] {
+  if (ranges.length <= 1) return ranges
+  const sorted = [...ranges].sort((a, b) => a.start - b.start || a.end - b.end)
+  const merged: HighlightRange[] = [{ start: sorted[0].start, end: sorted[0].end }]
+  for (let i = 1; i < sorted.length; i += 1) {
+    const prev = merged[merged.length - 1]
+    const next = sorted[i]
+    if (next.start <= prev.end) {
+      if (next.end > prev.end) prev.end = next.end
+    } else {
+      merged.push({ start: next.start, end: next.end })
+    }
+  }
+  return merged
+}
+
 export interface SearchSessionsRequest {
   query: string
   scope?: SearchScope

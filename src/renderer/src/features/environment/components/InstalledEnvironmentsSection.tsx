@@ -12,6 +12,7 @@ import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 
 import { PhiIcons } from '../../../icons'
+import { computeAsciiSearchMask } from '../../../lib/fastSubstringFilter'
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
 import {
   ANIMATED_LIST_VIEWPORT_STYLE,
@@ -80,33 +81,34 @@ function matchesFilter(entry: ManagedEnvironmentEntry, filter: InstalledFilter):
   return true
 }
 
-function matchesNormalizedQuery(
+interface PreparedManagedEnvironmentItem {
+  entry: ManagedEnvironmentEntry
+  haystack: string
+  asciiMask: number
+}
+
+function prepareManagedEnvironmentItem(
   entry: ManagedEnvironmentEntry,
-  normalized: string,
   remoteReadyHosts?: readonly string[]
-): boolean {
-  if (!normalized) return true
-  if (
-    entry.ref.toLowerCase().includes(normalized) ||
-    entry.envId.toLowerCase().includes(normalized) ||
-    (entry.label?.toLowerCase().includes(normalized) ?? false) ||
-    (entry.ownerLabel?.toLowerCase().includes(normalized) ?? false) ||
-    (entry.pluginId?.toLowerCase().includes(normalized) ?? false) ||
-    (entry.skillId?.toLowerCase().includes(normalized) ?? false) ||
-    (entry.mcpId?.toLowerCase().includes(normalized) ?? false)
-  ) {
-    return true
-  }
+): PreparedManagedEnvironmentItem {
+  const parts: string[] = [entry.ref, entry.envId]
+  if (entry.label) parts.push(entry.label)
+  if (entry.ownerLabel) parts.push(entry.ownerLabel)
+  if (entry.pluginId) parts.push(entry.pluginId)
+  if (entry.skillId) parts.push(entry.skillId)
+  if (entry.mcpId) parts.push(entry.mcpId)
   if (remoteReadyHosts) {
-    for (let i = 0; i < remoteReadyHosts.length; i += 1) {
-      if (remoteReadyHosts[i].toLowerCase().includes(normalized)) return true
-    }
+    for (let i = 0; i < remoteReadyHosts.length; i += 1) parts.push(remoteReadyHosts[i])
   }
   for (let i = 0; i < entry.consumers.length; i += 1) {
-    const text = entry.consumers[i].label || entry.consumers[i].name
-    if (text.toLowerCase().includes(normalized)) return true
+    parts.push(entry.consumers[i].label || entry.consumers[i].name)
   }
-  return false
+  const haystack = parts.join('\n').toLowerCase()
+  return {
+    entry,
+    haystack,
+    asciiMask: computeAsciiSearchMask(haystack)
+  }
 }
 
 function sourceBadgeLabel(environment: ManagedEnvironmentEntry): string {
@@ -586,22 +588,38 @@ export function InstalledEnvironmentsSection({
 
   const installed = useMemo(() => installedManagedEnvironments(environments), [environments])
   const listItems = useMemo(() => unifiedManagedEnvironmentList(environments), [environments])
+  const preparedItems = useMemo(
+    () =>
+      listItems.map((entry) =>
+        prepareManagedEnvironmentItem(entry, remoteReadyHostsByRef?.[entry.ref])
+      ),
+    [listItems, remoteReadyHostsByRef]
+  )
   const totalBytes = useMemo(
     () => installed.reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0),
     [installed]
   )
+  const normalizedQuery = query.trim().toLowerCase()
   const filtered = useMemo(() => {
-    const normalizedQuery = query.trim().toLowerCase()
-    return listItems.filter(
-      (entry) =>
-        matchesFilter(entry, filter) &&
-        matchesNormalizedQuery(entry, normalizedQuery, remoteReadyHostsByRef?.[entry.ref])
-    )
-  }, [listItems, filter, query, remoteReadyHostsByRef])
+    const needleMask = normalizedQuery ? computeAsciiSearchMask(normalizedQuery) : 0
+    const result: ManagedEnvironmentEntry[] = []
+    for (let i = 0; i < preparedItems.length; i += 1) {
+      const item = preparedItems[i]
+      if (!matchesFilter(item.entry, filter)) continue
+      if (
+        normalizedQuery &&
+        ((item.asciiMask & needleMask) !== needleMask || !item.haystack.includes(normalizedQuery))
+      ) {
+        continue
+      }
+      result.push(item.entry)
+    }
+    return result
+  }, [preparedItems, filter, normalizedQuery])
 
   useAnimatedList(listRef, {
     contentRef: listTrackRef,
-    resetKey: filter
+    resetKey: `${filter}:${normalizedQuery}`
   })
 
   return (

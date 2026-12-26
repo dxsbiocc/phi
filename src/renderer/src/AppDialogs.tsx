@@ -1,10 +1,12 @@
-import { memo, useCallback, useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useState } from 'react'
 import { useMountOnFirstOpen } from './lib/useMountOnFirstOpen'
 import { Snackbar } from '@mui/material'
 import AppSnackbarCard, {
   type SnackbarNotice,
   type SnackbarSeverity
 } from './components/AppSnackbarCard'
+import { archiveSystemNoticeMessage } from './features/messages/hooks/useMessages'
+import { registerAppSnackbarHandler, showAppSnackbar } from './lib/appSnackbar'
 import type { SettingsCategory } from './components/SettingsDialog'
 import type {
   CustomProviderConfigInput,
@@ -46,6 +48,89 @@ import {
 export type { SnackbarNotice, SnackbarSeverity } from './components/AppSnackbarCard'
 
 const emptySnackbarNotice: SnackbarNotice = { id: 0, severity: 'info', message: '' }
+let nextSnackbarSeq = 0
+
+const AppSnackbarHost = memo(function AppSnackbarHost({
+  hasModalOpen,
+  isChatWorkspaceView,
+  isSidebarOpen,
+  activityBarWidth,
+  sidebarWidth,
+  macTitlebarHeight
+}: {
+  hasModalOpen: boolean
+  isChatWorkspaceView: boolean
+  isSidebarOpen: boolean
+  activityBarWidth: number
+  sidebarWidth: number
+  macTitlebarHeight: number
+}): React.JSX.Element {
+  const [snackbarNotice, setSnackbarNotice] = useState<SnackbarNotice | null>(null)
+
+  const handleShow = useCallback(
+    (
+      message: string,
+      severity: SnackbarNotice['severity'] = 'error',
+      options?: Pick<SnackbarNotice, 'persistent' | 'action'>
+    ): void => {
+      nextSnackbarSeq += 1
+      const next: SnackbarNotice = {
+        id: nextSnackbarSeq,
+        message,
+        severity,
+        persistent: options?.persistent,
+        action: options?.action
+      }
+      if (next.message) {
+        archiveSystemNoticeMessage({
+          id: `toast:${next.id}`,
+          severity: next.severity,
+          message: next.message,
+          markAsRead: next.severity !== 'error' && next.severity !== 'warning'
+        })
+      }
+      setSnackbarNotice(next)
+    },
+    []
+  )
+
+  const handleDismiss = useCallback((): void => {
+    setSnackbarNotice(null)
+  }, [])
+
+  useLayoutEffect(() => registerAppSnackbarHandler(handleShow), [handleShow])
+
+  return (
+    <Snackbar
+      key={snackbarNotice?.id}
+      open={Boolean(snackbarNotice)}
+      autoHideDuration={snackbarAutoHideDuration(snackbarNotice)}
+      onClose={(_, reason) => {
+        if (reason === 'clickaway') return
+        handleDismiss()
+      }}
+      anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+      sx={{
+        zIndex: (theme) => Math.max(theme.zIndex.snackbar, theme.zIndex.modal + 100),
+        top: hasModalOpen ? 24 : isChatWorkspaceView ? `${macTitlebarHeight + 12}px` : 16,
+        left: hasModalOpen
+          ? 0
+          : isChatWorkspaceView
+            ? `${activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)}px`
+            : 0,
+        right: 0,
+        transform: 'none',
+        justifyContent: 'center',
+        pointerEvents: 'none',
+        '& .PhiSnackbar-card': {
+          pointerEvents: 'auto'
+        }
+      }}
+    >
+      <AppSnackbarCard notice={snackbarNotice ?? emptySnackbarNotice} onClose={handleDismiss} />
+    </Snackbar>
+  )
+})
 export type AppDialogsProps = {
   rendererApi: RendererApi
 
@@ -137,9 +222,6 @@ export type AppDialogsProps = {
   ) => Promise<void>
   onCreateRemoteProject: (input: RemoteProjectCreateInput) => Promise<void>
 
-  snackbarNotice: SnackbarNotice | null
-  onShowSnackbar: (message: string, severity?: SnackbarSeverity) => void
-  onDismissSnackbar: () => void
   isChatWorkspaceView: boolean
   isSidebarOpen: boolean
   activityBarWidth: number
@@ -223,9 +305,6 @@ const AppDialogs = memo(function AppDialogs({
   setIsNewProjectDialogOpen,
   onCreateProject,
   onCreateRemoteProject,
-  snackbarNotice,
-  onShowSnackbar,
-  onDismissSnackbar,
   isChatWorkspaceView,
   isSidebarOpen,
   activityBarWidth,
@@ -255,12 +334,9 @@ const AppDialogs = memo(function AppDialogs({
     }
   }, [isSettingsOpen, settingsCategory])
 
-  const handleSettingsNotify = useCallback(
-    (severity: SnackbarSeverity, message: string) => {
-      onShowSnackbar(message, severity)
-    },
-    [onShowSnackbar]
-  )
+  const handleSettingsNotify = useCallback((severity: SnackbarSeverity, message: string) => {
+    showAppSnackbar(message, severity)
+  }, [])
   const handleCloseSettings = useCallback(() => {
     setIsSettingsOpen(false)
     if (returnToNewProject) {
@@ -426,51 +502,20 @@ const AppDialogs = memo(function AppDialogs({
         />
       ) : null}
 
-      <Snackbar
-        key={snackbarNotice?.id}
-        open={Boolean(snackbarNotice)}
-        autoHideDuration={snackbarAutoHideDuration(snackbarNotice)}
-        onClose={(_, reason) => {
-          if (reason === 'clickaway') return
-          onDismissSnackbar()
-        }}
-        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-        sx={{
-          zIndex: (theme) => Math.max(theme.zIndex.snackbar, theme.zIndex.modal + 100),
-          top:
-            isSettingsOpen ||
-            showEnvironmentSummary ||
-            showOnboarding ||
-            isProviderDialogOpen ||
-            isNewProjectDialogOpen
-              ? 24
-              : isChatWorkspaceView
-                ? `${macTitlebarHeight + 12}px`
-                : 16,
-          left:
-            isSettingsOpen ||
-            showEnvironmentSummary ||
-            showOnboarding ||
-            isProviderDialogOpen ||
-            isNewProjectDialogOpen
-              ? 0
-              : isChatWorkspaceView
-                ? `${activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)}px`
-                : 0,
-          right: 0,
-          transform: 'none',
-          justifyContent: 'center',
-          pointerEvents: 'none',
-          '& .PhiSnackbar-card': {
-            pointerEvents: 'auto'
-          }
-        }}
-      >
-        <AppSnackbarCard
-          notice={snackbarNotice ?? emptySnackbarNotice}
-          onClose={onDismissSnackbar}
-        />
-      </Snackbar>
+      <AppSnackbarHost
+        hasModalOpen={
+          isSettingsOpen ||
+          showEnvironmentSummary ||
+          showOnboarding ||
+          isProviderDialogOpen ||
+          isNewProjectDialogOpen
+        }
+        isChatWorkspaceView={isChatWorkspaceView}
+        isSidebarOpen={isSidebarOpen}
+        activityBarWidth={activityBarWidth}
+        sidebarWidth={sidebarWidth}
+        macTitlebarHeight={macTitlebarHeight}
+      />
     </>
   )
 })

@@ -389,15 +389,21 @@ export class BackgroundJobHistory {
   }
 
   private save(): string {
-    const encoder = new TextEncoder()
     let serialized = JSON.stringify(this.state)
-    let bytes = encoder.encode(serialized).byteLength
-    while (bytes > MAX_STORAGE_BYTES && this.state.records.length > 0) {
-      this.state.records.pop()
-      serialized = JSON.stringify(this.state)
-      bytes = encoder.encode(serialized).byteLength
+    if (serialized === this.saved) return serialized
+    // Max UTF-8 length of a UTF-16 code unit is 3 bytes (or 4 bytes per surrogate pair = 2 bytes/unit).
+    if (serialized.length * 3 > MAX_STORAGE_BYTES) {
+      let bytes = SHARED_UTF8_ENCODER.encode(serialized).byteLength
+      while (bytes > MAX_STORAGE_BYTES && this.state.records.length > 0) {
+        this.state.records.pop()
+        serialized = JSON.stringify(this.state)
+        bytes =
+          serialized.length * 3 <= MAX_STORAGE_BYTES
+            ? serialized.length
+            : SHARED_UTF8_ENCODER.encode(serialized).byteLength
+      }
+      if (serialized === this.saved || bytes > MAX_STORAGE_BYTES) return serialized
     }
-    if (serialized === this.saved || bytes > MAX_STORAGE_BYTES) return serialized
     try {
       this.storage?.setItem(BACKGROUND_JOB_HISTORY_KEY, serialized)
       this.saved = serialized
@@ -407,6 +413,8 @@ export class BackgroundJobHistory {
     return serialized
   }
 }
+
+const SHARED_UTF8_ENCODER = new TextEncoder()
 
 export function backgroundJobHistoryStorage(): StorageLike | undefined {
   try {
