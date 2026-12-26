@@ -41,7 +41,9 @@ export function notebookVerb(kind: string, status: ToolCallItem['status']): stri
   return String(chatCopy[key])
 }
 
-export function notebookHeadline(item: ToolCallItem): string | undefined {
+export function notebookHeadline(
+  item: Pick<ToolCallItem, 'notebook' | 'status'>
+): string | undefined {
   if (!item.notebook) return undefined
   const target = notebookTargetLabel(item.notebook)
   const cellLabel = notebookCellLabel(item.notebook)

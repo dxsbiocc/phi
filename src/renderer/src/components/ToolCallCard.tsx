@@ -129,6 +129,7 @@ function a2uiReceiptHeadline(receipt: ToolCallItem['a2uiReceipt']): string | nul
 
 function foldedToolHeadline(
   toolName: string,
+  status: ToolCallItem['status'],
   argsPreview: string | undefined,
   argsJson: string | undefined,
   a2uiReceipt: ToolCallItem['a2uiReceipt'],
@@ -138,7 +139,7 @@ function foldedToolHeadline(
 ): string {
   const a2ui = a2uiReceiptHeadline(a2uiReceipt)
   if (a2ui) return a2ui
-  const notebookLabel = notebookHeadline({ toolName, argsJson, notebook })
+  const notebookLabel = notebookHeadline({ notebook, status })
   if (notebookLabel) return notebookLabel
   if (toolName === 'todo') return todoToolHeadline(toolName, todo, argsJson, argsPreview) ?? ''
   if (action === 'python') return chatCopy.executePythonCode
@@ -195,8 +196,8 @@ function ToolCallCard({
     [toggle]
   )
 
-  const { toolName, argsPreview, argsJson, a2uiReceipt, notebook, todo } = item
-  // Depend only on metadata fields so streaming `item.output` chunks do not re-run JSON parsing.
+  const { toolName, status, argsPreview, argsJson, a2uiReceipt, notebook, todo } = item
+  // Depend only on metadata/status fields so streaming `item.output` chunks do not re-run JSON parsing.
   const { action, headline, jumpTarget } = useMemo(() => {
     void uiLanguage
     const resolvedAction = toolActionKind(toolName, argsPreview, argsJson)
@@ -206,6 +207,7 @@ function ToolCallCard({
         webToolSummary(toolName, argsJson)?.headline ??
         foldedToolHeadline(
           toolName,
+          status,
           argsPreview,
           argsJson,
           a2uiReceipt,
@@ -215,7 +217,7 @@ function ToolCallCard({
         ),
       jumpTarget: notebookJumpTarget(notebook)
     }
-  }, [toolName, argsPreview, argsJson, a2uiReceipt, notebook, todo, uiLanguage])
+  }, [toolName, status, argsPreview, argsJson, a2uiReceipt, notebook, todo, uiLanguage])
 
   const handleJumpClick = useCallback(
     (event: MouseEvent<HTMLButtonElement>): void => {

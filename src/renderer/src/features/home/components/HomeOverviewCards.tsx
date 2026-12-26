@@ -1,7 +1,8 @@
+import { memo } from 'react'
 import { homeCopy } from '../lib/homeCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, Button, Chip, Skeleton, Typography } from '@mui/material'
-import { alpha } from '@mui/material/styles'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 
 import { ResourceIcon, type ResourceIconProps } from '../../../components/ResourceIcon'
 import { PhiIcons } from '../../../icons'
@@ -36,6 +37,205 @@ export interface HomeOverviewCardsProps {
 }
 
 type HomeResourceKind = Exclude<ResourceIconProps['kind'], 'agent'>
+
+const RESOURCE_PREVIEW_BOX_SX = {
+  width: 42,
+  height: 34,
+  flexShrink: 0,
+  display: 'flex',
+  alignItems: 'center'
+} as const
+const FALLBACK_KIND_COLOR: Record<HomeResourceKind, string> = {
+  skill: 'primary.main',
+  wrapper: 'info.main',
+  mcp: 'warning.main',
+  plugin: 'secondary.main'
+}
+const FALLBACK_ICON_BOX_SX: Record<HomeResourceKind, SxProps<Theme>> = {
+  skill: {
+    width: 32,
+    height: 32,
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: 1.25,
+    bgcolor: 'action.hover',
+    color: FALLBACK_KIND_COLOR.skill
+  },
+  wrapper: {
+    width: 32,
+    height: 32,
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: 1.25,
+    bgcolor: 'action.hover',
+    color: FALLBACK_KIND_COLOR.wrapper
+  },
+  mcp: {
+    width: 32,
+    height: 32,
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: 1.25,
+    bgcolor: 'action.hover',
+    color: FALLBACK_KIND_COLOR.mcp
+  },
+  plugin: {
+    width: 32,
+    height: 32,
+    display: 'grid',
+    placeItems: 'center',
+    borderRadius: 1.25,
+    bgcolor: 'action.hover',
+    color: FALLBACK_KIND_COLOR.plugin
+  }
+}
+const RECENT_CARD_SX = {
+  width: '100%',
+  height: '100%',
+  minWidth: 0,
+  display: 'flex',
+  flexDirection: 'column',
+  border: 1,
+  borderColor: 'divider',
+  borderRadius: 3,
+  bgcolor: 'background.paper',
+  p: { xs: 2, md: 2.5 }
+} as const
+const RECENT_LIST_SX = {
+  display: 'flex',
+  flex: 1,
+  flexDirection: 'column',
+  gap: 0.75,
+  // Keep space for the same four rows while loading or showing an empty state.
+  minHeight: HOME_RECENT_WORK_LIMIT * 62 + (HOME_RECENT_WORK_LIMIT - 1) * 6
+} as const
+const RECENT_WORK_BUTTON_SX: SxProps<Theme> = {
+  minWidth: 0,
+  minHeight: 62,
+  px: 1.25,
+  py: 0.75,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1.25,
+  border: 1,
+  borderColor: 'divider',
+  borderRadius: 2,
+  bgcolor: 'background.paper',
+  color: 'text.primary',
+  textAlign: 'left',
+  textTransform: 'none',
+  '&:hover, &.Mui-focusVisible': {
+    borderColor: 'primary.main',
+    bgcolor: (theme) => alpha(theme.palette.primary.main, 0.06)
+  }
+}
+const RECENT_WORK_ICON_BOX_SX: SxProps<Theme> = {
+  width: 32,
+  height: 32,
+  flexShrink: 0,
+  display: 'grid',
+  placeItems: 'center',
+  borderRadius: 1.5,
+  bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
+  color: 'primary.main'
+}
+const RECENT_CHAT_ICON_SX = { fontSize: 17 } as const
+const RECENT_CONTENT_SX = { flex: 1, minWidth: 0 } as const
+const RECENT_TITLE_SX = { fontWeight: 700 } as const
+const RECENT_STATUS_CHIP_SX = {
+  width: 88,
+  flexShrink: 0,
+  alignSelf: 'center',
+  '& .MuiChip-label': { width: '100%', textAlign: 'center' }
+} as const
+const RECENT_ARROW_ICON_SX = { fontSize: 17, color: 'text.secondary' } as const
+const SKELETON_ROW_SX = {
+  minHeight: 62,
+  px: 1.25,
+  py: 0.75,
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1.25,
+  border: 1,
+  borderColor: 'divider',
+  borderRadius: 2,
+  bgcolor: 'background.paper'
+} as const
+const FLEX_SHRINK_ZERO_SX = { flexShrink: 0 } as const
+const EMPTY_RECENT_BOX_SX = {
+  flex: 1,
+  display: 'grid',
+  placeContent: 'center',
+  textAlign: 'center',
+  p: 2
+} as const
+const EMPTY_RECENT_HINT_SX = { mt: 0.5 } as const
+const RESOURCES_CARD_SX = {
+  minWidth: 0,
+  border: 1,
+  borderColor: 'divider',
+  height: '100%',
+  borderRadius: 3,
+  bgcolor: 'background.paper',
+  px: { xs: 2, md: 2.5 },
+  py: 1.5
+} as const
+const RESOURCES_HEADER_SX = { fontWeight: 750 } as const
+const RESOURCES_LIST_SX = { mt: 0.75, display: 'block' } as const
+const RESOURCE_ROW_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1.25,
+  py: 0.5,
+  borderBottom: 1,
+  borderColor: 'divider'
+} as const
+const RESOURCE_ROW_LAST_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1.25,
+  py: 0.5,
+  borderBottom: 0,
+  borderColor: 'divider'
+} as const
+const INLINE_SKELETON_SX = { display: 'inline-block', verticalAlign: 'top' } as const
+const COUNT_SKELETON_SX = {
+  display: 'inline-block',
+  verticalAlign: 'top',
+  justifySelf: 'end'
+} as const
+const RESOURCE_COUNT_GRID_SX = {
+  width: 144,
+  display: 'grid',
+  gridTemplateColumns: 'minmax(0, 1fr) 5em',
+  columnGap: 0.5,
+  alignItems: 'center',
+  flexShrink: 0
+} as const
+const RESOURCE_COUNT_NUM_SX = {
+  fontSize: 23,
+  fontWeight: 750,
+  fontVariantNumeric: 'tabular-nums',
+  lineHeight: 1,
+  textAlign: 'right',
+  whiteSpace: 'nowrap'
+} as const
+const RESOURCE_ACTIVE_LABEL_SX = {
+  width: '5em',
+  display: 'flex',
+  justifyContent: 'space-between',
+  whiteSpace: 'nowrap',
+  fontSize: '0.75rem',
+  lineHeight: 1.2,
+  color: 'text.secondary'
+} as const
+const OVERVIEW_GRID_SX = {
+  display: 'grid',
+  gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.75fr) minmax(290px, 0.85fr)' },
+  gap: 2,
+  mt: 2,
+  alignItems: 'start'
+} as const
 
 const resourceRows = [
   {
@@ -152,21 +352,20 @@ function recentSessionStatus(session: SessionSummary): (typeof statusPresentatio
   return statusPresentation[session.status]
 }
 
-function ResourcePreview({
+const ResourcePreview = memo(function ResourcePreview({
   resource,
+  loading,
   kind
 }: {
   resource: HomeResourceCounts[keyof HomeResourceCounts]
+  loading: boolean
   kind: HomeResourceKind
 }): React.JSX.Element {
   useUiLanguage()
   const icons = resource.icons ?? []
   return (
-    <Box
-      data-phi-home-resource-icon={kind}
-      sx={{ width: 42, height: 34, flexShrink: 0, display: 'flex', alignItems: 'center' }}
-    >
-      {resource.loading && icons.length === 0 ? (
+    <Box data-phi-home-resource-icon={kind} sx={RESOURCE_PREVIEW_BOX_SX}>
+      {loading && icons.length === 0 ? (
         <Skeleton variant="rounded" width={32} height={32} />
       ) : icons.length > 0 ? (
         icons.map((icon, index) => (
@@ -189,32 +388,15 @@ function ResourcePreview({
           </Box>
         ))
       ) : (
-        <Box
-          sx={{
-            width: 32,
-            height: 32,
-            display: 'grid',
-            placeItems: 'center',
-            borderRadius: 1.25,
-            bgcolor: 'action.hover',
-            color:
-              kind === 'skill'
-                ? 'primary.main'
-                : kind === 'wrapper'
-                  ? 'info.main'
-                  : kind === 'mcp'
-                    ? 'warning.main'
-                    : 'secondary.main'
-          }}
-        >
+        <Box sx={FALLBACK_ICON_BOX_SX[kind]}>
           <HomeResourceCategoryIcon kind={kind} />
         </Box>
       )}
     </Box>
   )
-}
+})
 
-export function HomeRecentWorkCard({
+export const HomeRecentWorkCard = memo(function HomeRecentWorkCard({
   sessionsLoading = false,
   projectConversationsLoading,
   recentWork,
@@ -224,34 +406,13 @@ export function HomeRecentWorkCard({
   const conversationsLoading = sessionsLoading || projectConversationsLoading
 
   return (
-    <Box
-      data-phi-home-primary-card="true"
-      sx={{
-        width: '100%',
-        height: '100%',
-        minWidth: 0,
-        display: 'flex',
-        flexDirection: 'column',
-        border: 1,
-        borderColor: 'divider',
-        borderRadius: 3,
-        bgcolor: 'background.paper',
-        p: { xs: 2, md: 2.5 }
-      }}
-    >
+    <Box data-phi-home-primary-card="true" sx={RECENT_CARD_SX}>
       <Box
         data-phi-home-recent-state={
           conversationsLoading ? 'loading' : recentWork.length > 0 ? 'ready' : 'empty'
         }
         aria-busy={conversationsLoading}
-        sx={{
-          display: 'flex',
-          flex: 1,
-          flexDirection: 'column',
-          gap: 0.75,
-          // Keep space for the same four rows while loading or showing an empty state.
-          minHeight: HOME_RECENT_WORK_LIMIT * 62 + (HOME_RECENT_WORK_LIMIT - 1) * 6
-        }}
+        sx={RECENT_LIST_SX}
       >
         {recentWork.map(({ session, project }) => {
           const title = sessionDisplayTitle(session)
@@ -264,43 +425,13 @@ export function HomeRecentWorkCard({
               key={session.path}
               aria-label={homeCopy.continueValueValue(title, scope)}
               onClick={() => onOpenSession(session.path)}
-              sx={{
-                minWidth: 0,
-                minHeight: 62,
-                px: 1.25,
-                py: 0.75,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 1.25,
-                border: 1,
-                borderColor: 'divider',
-                borderRadius: 2,
-                bgcolor: 'background.paper',
-                color: 'text.primary',
-                textAlign: 'left',
-                textTransform: 'none',
-                '&:hover, &.Mui-focusVisible': {
-                  borderColor: 'primary.main',
-                  bgcolor: (theme) => alpha(theme.palette.primary.main, 0.06)
-                }
-              }}
+              sx={RECENT_WORK_BUTTON_SX}
             >
-              <Box
-                sx={{
-                  width: 32,
-                  height: 32,
-                  flexShrink: 0,
-                  display: 'grid',
-                  placeItems: 'center',
-                  borderRadius: 1.5,
-                  bgcolor: (theme) => alpha(theme.palette.primary.main, 0.1),
-                  color: 'primary.main'
-                }}
-              >
-                <PhiIcons.nav.chat sx={{ fontSize: 17 }} />
+              <Box sx={RECENT_WORK_ICON_BOX_SX}>
+                <PhiIcons.nav.chat sx={RECENT_CHAT_ICON_SX} />
               </Box>
-              <Box data-phi-home-session-content="true" sx={{ flex: 1, minWidth: 0 }}>
-                <Typography noWrap sx={{ fontWeight: 700 }}>
+              <Box data-phi-home-session-content="true" sx={RECENT_CONTENT_SX}>
+                <Typography noWrap sx={RECENT_TITLE_SX}>
                   {title}
                 </Typography>
                 <Typography variant="caption" color="text.secondary" noWrap title={scope}>
@@ -314,14 +445,9 @@ export function HomeRecentWorkCard({
                 color={status.color}
                 variant="soft"
                 label={status.label}
-                sx={{
-                  width: 88,
-                  flexShrink: 0,
-                  alignSelf: 'center',
-                  '& .MuiChip-label': { width: '100%', textAlign: 'center' }
-                }}
+                sx={RECENT_STATUS_CHIP_SX}
               />
-              <PhiIcons.action.back sx={{ fontSize: 17, color: 'text.secondary' }} />
+              <PhiIcons.action.back sx={RECENT_ARROW_ICON_SX} />
             </Button>
           )
         })}
@@ -333,35 +459,24 @@ export function HomeRecentWorkCard({
                 key={`loading-${index}`}
                 data-phi-home-session-skeleton="true"
                 aria-hidden="true"
-                sx={{
-                  minHeight: 62,
-                  px: 1.25,
-                  py: 0.75,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 1.25,
-                  border: 1,
-                  borderColor: 'divider',
-                  borderRadius: 2,
-                  bgcolor: 'background.paper'
-                }}
+                sx={SKELETON_ROW_SX}
               >
-                <Skeleton variant="rounded" width={32} height={32} sx={{ flexShrink: 0 }} />
-                <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Skeleton variant="rounded" width={32} height={32} sx={FLEX_SHRINK_ZERO_SX} />
+                <Box sx={RECENT_CONTENT_SX}>
                   <Skeleton width="70%" height={24} />
                   <Skeleton width="50%" height={18} />
                 </Box>
-                <Skeleton variant="rounded" width={88} height={24} sx={{ flexShrink: 0 }} />
-                <Skeleton variant="circular" width={17} height={17} sx={{ flexShrink: 0 }} />
+                <Skeleton variant="rounded" width={88} height={24} sx={FLEX_SHRINK_ZERO_SX} />
+                <Skeleton variant="circular" width={17} height={17} sx={FLEX_SHRINK_ZERO_SX} />
               </Box>
             )
           )
         ) : recentWork.length === 0 ? (
-          <Box sx={{ flex: 1, display: 'grid', placeContent: 'center', textAlign: 'center', p: 2 }}>
+          <Box sx={EMPTY_RECENT_BOX_SX}>
             <Typography variant="body2" color="text.secondary">
               {homeCopy.noConversationsToContinue}
             </Typography>
-            <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+            <Typography variant="caption" color="text.secondary" sx={EMPTY_RECENT_HINT_SX}>
               {homeCopy.chooseAProjectOrStartANewConversation}
             </Typography>
           </Box>
@@ -369,9 +484,9 @@ export function HomeRecentWorkCard({
       </Box>
     </Box>
   )
-}
+})
 
-export function HomeResourcesCard({
+export const HomeResourcesCard = memo(function HomeResourcesCard({
   resourcesLoading = false,
   resources,
   wrapperRanking,
@@ -379,63 +494,32 @@ export function HomeResourcesCard({
 }: HomeOverviewCardsProps): React.JSX.Element {
   useUiLanguage()
   return (
-    <Box
-      data-phi-home-resources-card="true"
-      sx={{
-        minWidth: 0,
-        border: 1,
-        borderColor: 'divider',
-        height: '100%',
-        borderRadius: 3,
-        bgcolor: 'background.paper',
-        px: { xs: 2, md: 2.5 },
-        py: 1.5
-      }}
-    >
-      <Typography variant="subtitle1" sx={{ fontWeight: 750 }}>
+    <Box data-phi-home-resources-card="true" sx={RESOURCES_CARD_SX}>
+      <Typography variant="subtitle1" sx={RESOURCES_HEADER_SX}>
         {resourceCatalogCopy.resourceOverview}
       </Typography>
       <Typography variant="caption" color="text.secondary">
         {resourceCatalogCopy.resourceOverviewScope}
       </Typography>
-      <Box
-        sx={{
-          mt: 0.75,
-          display: 'block'
-        }}
-      >
+      <Box sx={RESOURCES_LIST_SX}>
         {resourceRows.map(({ key, label, activeLabel, kind }, index) => {
-          const resource = {
-            ...resources[key],
-            loading: resourcesLoading || resources[key].loading
-          }
+          const resource = resources[key]
+          const isLoading = Boolean(resourcesLoading || resource.loading)
           return (
             <Box
               key={key}
               data-phi-home-resource={key}
-              data-phi-home-resource-loading={resource.loading ? 'true' : undefined}
-              sx={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 1.25,
-                py: 0.5,
-                borderBottom: index < resourceRows.length - 1 ? 1 : 0,
-                borderColor: 'divider'
-              }}
+              data-phi-home-resource-loading={isLoading ? 'true' : undefined}
+              sx={index < resourceRows.length - 1 ? RESOURCE_ROW_SX : RESOURCE_ROW_LAST_SX}
             >
-              <ResourcePreview resource={resource} kind={kind} />
-              <Box sx={{ flex: 1, minWidth: 0 }}>
-                <Typography variant="body2" sx={{ fontWeight: 700 }}>
+              <ResourcePreview resource={resource} loading={isLoading} kind={kind} />
+              <Box sx={RECENT_CONTENT_SX}>
+                <Typography variant="body2" sx={RECENT_TITLE_SX}>
                   {label}
                 </Typography>
                 <Typography variant="caption" color="text.secondary">
-                  {resource.loading ? (
-                    <Skeleton
-                      component="span"
-                      width={48}
-                      height={18}
-                      sx={{ display: 'inline-block', verticalAlign: 'top' }}
-                    />
+                  {isLoading ? (
+                    <Skeleton component="span" width={48} height={18} sx={INLINE_SKELETON_SX} />
                   ) : (
                     resourceCatalogCopy.total(resource.total)
                   )}
@@ -443,7 +527,7 @@ export function HomeResourcesCard({
               </Box>
               <Box
                 aria-label={
-                  resource.loading
+                  isLoading
                     ? resourceCatalogCopy.resourceLoading(label)
                     : resourceCatalogCopy.resourceCounts(
                         label,
@@ -452,49 +536,16 @@ export function HomeResourcesCard({
                         resource.total
                       )
                 }
-                sx={{
-                  width: 144,
-                  display: 'grid',
-                  gridTemplateColumns: 'minmax(0, 1fr) 5em',
-                  columnGap: 0.5,
-                  alignItems: 'center',
-                  flexShrink: 0
-                }}
+                sx={RESOURCE_COUNT_GRID_SX}
               >
-                <Typography
-                  component="span"
-                  sx={{
-                    fontSize: 23,
-                    fontWeight: 750,
-                    fontVariantNumeric: 'tabular-nums',
-                    lineHeight: 1,
-                    textAlign: 'right',
-                    whiteSpace: 'nowrap'
-                  }}
-                >
-                  {resource.loading ? (
-                    <Skeleton
-                      component="span"
-                      width={28}
-                      height={23}
-                      sx={{ display: 'inline-block', verticalAlign: 'top', justifySelf: 'end' }}
-                    />
+                <Typography component="span" sx={RESOURCE_COUNT_NUM_SX}>
+                  {isLoading ? (
+                    <Skeleton component="span" width={28} height={23} sx={COUNT_SKELETON_SX} />
                   ) : (
                     resource.active
                   )}
                 </Typography>
-                <Box
-                  component="span"
-                  sx={{
-                    width: '5em',
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    whiteSpace: 'nowrap',
-                    fontSize: '0.75rem',
-                    lineHeight: 1.2,
-                    color: 'text.secondary'
-                  }}
-                >
+                <Box component="span" sx={RESOURCE_ACTIVE_LABEL_SX}>
                   {Array.from(activeLabel, (character, characterIndex) => (
                     <Box component="span" key={`${key}-${characterIndex}`}>
                       {character}
@@ -509,21 +560,15 @@ export function HomeResourcesCard({
       <HomeWrapperRanking ranking={wrapperRanking} totalRuns={wrapperRunCount} embedded />
     </Box>
   )
-}
+})
 
-export function HomeOverviewCards(props: HomeOverviewCardsProps): React.JSX.Element {
+export const HomeOverviewCards = memo(function HomeOverviewCards(
+  props: HomeOverviewCardsProps
+): React.JSX.Element {
   return (
-    <Box
-      sx={{
-        display: 'grid',
-        gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 1.75fr) minmax(290px, 0.85fr)' },
-        gap: 2,
-        mt: 2,
-        alignItems: 'start'
-      }}
-    >
+    <Box sx={OVERVIEW_GRID_SX}>
       <HomeRecentWorkCard {...props} />
       <HomeResourcesCard {...props} />
     </Box>
   )
-}
+})
