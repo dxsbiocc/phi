@@ -1,6 +1,13 @@
 import { Box, IconButton, Tooltip, Typography } from '@mui/material'
-import { alpha, type Theme } from '@mui/material/styles'
-import { type KeyboardEvent, type PointerEvent, type ReactNode, useEffect, useRef } from 'react'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
+import {
+  memo,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+  useEffect,
+  useRef
+} from 'react'
 
 import { PhiIcons } from '../../../icons'
 import {
@@ -36,69 +43,167 @@ function resolveToneColor(theme: Theme, tone: ComposerNotificationTone = 'primar
   return theme.palette.primary.main
 }
 
-function cardSurfaceSx(
-  theme: Theme,
-  tone: ComposerNotificationTone | undefined,
-  clickable: boolean
-): Record<string, unknown> {
-  const toneColor = resolveToneColor(theme, tone)
-  const isDark = theme.palette.mode === 'dark'
-  return {
-    position: 'relative',
-    display: 'flex',
-    alignItems: 'center',
-    gap: 1.5,
-    width: '100%',
-    px: 1.5,
-    py: 1.125,
-    borderRadius: '14px',
-    border: '1px solid',
-    borderColor: 'divider',
-    bgcolor: 'background.paper',
-    boxShadow: isDark ? '0 1px 3px rgba(0, 0, 0, 0.36)' : '0 1px 2px rgba(15, 23, 42, 0.06)',
-    cursor: clickable ? 'pointer' : 'default',
-    userSelect: 'none',
-    touchAction: 'pan-y',
-    outline: 'none',
-    transition: 'border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease',
-    '&:hover': {
-      borderColor: alpha(toneColor, 0.45),
-      boxShadow: isDark ? '0 2px 8px rgba(0, 0, 0, 0.44)' : '0 2px 8px rgba(15, 23, 42, 0.08)',
-      '& .phi-notif-dismiss-btn': { opacity: 1 }
-    },
-    '&:focus-visible': {
-      borderColor: toneColor,
-      boxShadow: `0 0 0 2px ${alpha(toneColor, 0.22)}`
+function buildCardSurfaceSx(tone: ComposerNotificationTone, clickable: boolean): SxProps<Theme> {
+  return (theme) => {
+    const toneColor = resolveToneColor(theme, tone)
+    const isDark = theme.palette.mode === 'dark'
+    return {
+      position: 'relative',
+      display: 'flex',
+      alignItems: 'center',
+      gap: 1.5,
+      width: '100%',
+      px: 1.5,
+      py: 1.125,
+      borderRadius: '14px',
+      border: '1px solid',
+      borderColor: 'divider',
+      bgcolor: 'background.paper',
+      boxShadow: isDark ? '0 1px 3px rgba(0, 0, 0, 0.36)' : '0 1px 2px rgba(15, 23, 42, 0.06)',
+      cursor: clickable ? 'pointer' : 'default',
+      userSelect: 'none',
+      touchAction: 'pan-y',
+      outline: 'none',
+      transition: 'border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease',
+      '&:hover': {
+        borderColor: alpha(toneColor, 0.45),
+        boxShadow: isDark ? '0 2px 8px rgba(0, 0, 0, 0.44)' : '0 2px 8px rgba(15, 23, 42, 0.08)',
+        '& .phi-notif-dismiss-btn': { opacity: 1 }
+      },
+      '&:focus-visible': {
+        borderColor: toneColor,
+        boxShadow: `0 0 0 2px ${alpha(toneColor, 0.22)}`
+      }
     }
   }
 }
 
+function buildBadgeSx(tone: ComposerNotificationTone): SxProps<Theme> {
+  return (theme) => {
+    const toneColor = resolveToneColor(theme, tone)
+    return {
+      flexShrink: 0,
+      px: 0.75,
+      py: 0.125,
+      borderRadius: '6px',
+      fontSize: '0.72rem',
+      fontWeight: 600,
+      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      lineHeight: 1.4,
+      color: toneColor,
+      bgcolor: alpha(toneColor, theme.palette.mode === 'dark' ? 0.16 : 0.1)
+    }
+  }
+}
+
+function buildIconBoxSx(tone: ComposerNotificationTone): SxProps<Theme> {
+  return (theme) => {
+    const toneColor = resolveToneColor(theme, tone)
+    return {
+      width: 32,
+      height: 32,
+      borderRadius: '9px',
+      flexShrink: 0,
+      display: 'flex',
+      alignItems: 'center',
+      justifyContent: 'center',
+      bgcolor: alpha(toneColor, theme.palette.mode === 'dark' ? 0.18 : 0.12),
+      color: toneColor
+    }
+  }
+}
+
+const CARD_SURFACE_SX: Record<
+  ComposerNotificationTone,
+  { clickable: SxProps<Theme>; static: SxProps<Theme> }
+> = {
+  primary: {
+    clickable: buildCardSurfaceSx('primary', true),
+    static: buildCardSurfaceSx('primary', false)
+  },
+  info: {
+    clickable: buildCardSurfaceSx('info', true),
+    static: buildCardSurfaceSx('info', false)
+  },
+  warning: {
+    clickable: buildCardSurfaceSx('warning', true),
+    static: buildCardSurfaceSx('warning', false)
+  },
+  success: {
+    clickable: buildCardSurfaceSx('success', true),
+    static: buildCardSurfaceSx('success', false)
+  }
+}
+
+const BADGE_SX_BY_TONE: Record<ComposerNotificationTone, SxProps<Theme>> = {
+  primary: buildBadgeSx('primary'),
+  info: buildBadgeSx('info'),
+  warning: buildBadgeSx('warning'),
+  success: buildBadgeSx('success')
+}
+
+const ICON_BOX_SX_BY_TONE: Record<ComposerNotificationTone, SxProps<Theme>> = {
+  primary: buildIconBoxSx('primary'),
+  info: buildIconBoxSx('info'),
+  warning: buildIconBoxSx('warning'),
+  success: buildIconBoxSx('success')
+}
+
+const CARD_BODY_BASE_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1.5,
+  minWidth: 0,
+  flex: 1,
+  transition: 'opacity 180ms ease'
+} as const
+const CARD_BODY_ACTIVE_SX = { ...CARD_BODY_BASE_SX, opacity: 1 } as const
+const CARD_BODY_MUTED_SX = { ...CARD_BODY_BASE_SX, opacity: 0 } as const
+const CARD_TEXT_WRAP_SX = { minWidth: 0, flex: 1 } as const
+const CARD_TITLE_ROW_SX = { display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 } as const
+const CARD_TITLE_SX = {
+  fontWeight: 600,
+  fontSize: '0.84rem',
+  lineHeight: 1.35,
+  color: 'text.primary'
+} as const
+const CARD_BODY_TEXT_SX = {
+  display: 'block',
+  mt: 0.25,
+  fontSize: '0.78rem',
+  lineHeight: 1.4,
+  color: 'text.secondary',
+  overflow: 'hidden',
+  textOverflow: 'ellipsis',
+  whiteSpace: 'nowrap'
+} as const
+const DISMISS_BTN_SX: SxProps<Theme> = (theme) => ({
+  flexShrink: 0,
+  alignSelf: 'center',
+  width: 26,
+  height: 26,
+  p: 0,
+  color: 'text.secondary',
+  opacity: 0.65,
+  transition: 'opacity 150ms ease, background-color 150ms ease, color 150ms ease',
+  '&:hover': {
+    opacity: 1,
+    color: 'text.primary',
+    bgcolor: alpha(theme.palette.text.primary, 0.08)
+  },
+  '&:focus-visible': { opacity: 1 }
+})
+const DISMISS_ICON_SX = { fontSize: 15 } as const
+
 function NotificationBadge({
   label,
-  tone
+  tone = 'primary'
 }: {
   label: string
   tone?: ComposerNotificationTone
 }): React.JSX.Element {
   return (
-    <Box
-      component="span"
-      sx={(theme) => {
-        const toneColor = resolveToneColor(theme, tone)
-        return {
-          flexShrink: 0,
-          px: 0.75,
-          py: 0.125,
-          borderRadius: '6px',
-          fontSize: '0.72rem',
-          fontWeight: 600,
-          fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-          lineHeight: 1.4,
-          color: toneColor,
-          bgcolor: alpha(toneColor, theme.palette.mode === 'dark' ? 0.16 : 0.1)
-        }
-      }}
-    >
+    <Box component="span" sx={BADGE_SX_BY_TONE[tone]}>
       {label}
     </Box>
   )
@@ -111,61 +216,20 @@ function NotificationCardBody({
   item: ComposerNotificationItem
   muted: boolean
 }): React.JSX.Element {
+  const tone = item.tone ?? 'primary'
   return (
-    <Box
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        gap: 1.5,
-        minWidth: 0,
-        flex: 1,
-        opacity: muted ? 0 : 1,
-        transition: 'opacity 180ms ease'
-      }}
-    >
-      <Box
-        aria-hidden="true"
-        sx={(theme) => {
-          const toneColor = resolveToneColor(theme, item.tone)
-          return {
-            width: 32,
-            height: 32,
-            borderRadius: '9px',
-            flexShrink: 0,
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            bgcolor: alpha(toneColor, theme.palette.mode === 'dark' ? 0.18 : 0.12),
-            color: toneColor
-          }
-        }}
-      >
+    <Box sx={muted ? CARD_BODY_MUTED_SX : CARD_BODY_ACTIVE_SX}>
+      <Box aria-hidden="true" sx={ICON_BOX_SX_BY_TONE[tone]}>
         {item.icon}
       </Box>
-      <Box sx={{ minWidth: 0, flex: 1 }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>
-          <Typography
-            variant="body2"
-            noWrap
-            sx={{ fontWeight: 600, fontSize: '0.84rem', lineHeight: 1.35, color: 'text.primary' }}
-          >
+      <Box sx={CARD_TEXT_WRAP_SX}>
+        <Box sx={CARD_TITLE_ROW_SX}>
+          <Typography variant="body2" noWrap sx={CARD_TITLE_SX}>
             {item.title}
           </Typography>
-          {item.badge && <NotificationBadge label={item.badge} tone={item.tone} />}
+          {item.badge && <NotificationBadge label={item.badge} tone={tone} />}
         </Box>
-        <Typography
-          variant="caption"
-          sx={{
-            display: 'block',
-            mt: 0.25,
-            fontSize: '0.78rem',
-            lineHeight: 1.4,
-            color: 'text.secondary',
-            overflow: 'hidden',
-            textOverflow: 'ellipsis',
-            whiteSpace: 'nowrap'
-          }}
-        >
+        <Typography variant="caption" sx={CARD_BODY_TEXT_SX}>
           {item.body}
         </Typography>
       </Box>
@@ -193,24 +257,9 @@ function NotificationDismissButton({
           event.stopPropagation()
           onClick()
         }}
-        sx={(theme) => ({
-          flexShrink: 0,
-          alignSelf: 'center',
-          width: 26,
-          height: 26,
-          p: 0,
-          color: 'text.secondary',
-          opacity: 0.65,
-          transition: 'opacity 150ms ease, background-color 150ms ease, color 150ms ease',
-          '&:hover': {
-            opacity: 1,
-            color: 'text.primary',
-            bgcolor: alpha(theme.palette.text.primary, 0.08)
-          },
-          '&:focus-visible': { opacity: 1 }
-        })}
+        sx={DISMISS_BTN_SX}
       >
-        <CloseIcon sx={{ fontSize: 15 }} />
+        <CloseIcon sx={DISMISS_ICON_SX} />
       </IconButton>
     </Tooltip>
   )
@@ -402,7 +451,7 @@ export interface ComposerNotificationCardProps {
   onDismissComplete: (id: string) => void
 }
 
-export function ComposerNotificationCard({
+export const ComposerNotificationCard = memo(function ComposerNotificationCard({
   item,
   defaultDismissLabel,
   muted,
@@ -430,6 +479,8 @@ export function ComposerNotificationCard({
     onDismissStart,
     onDismissComplete
   })
+  const tone = item.tone ?? 'primary'
+  const surfaceSx = item.onAction ? CARD_SURFACE_SX[tone].clickable : CARD_SURFACE_SX[tone].static
 
   return (
     <Box
@@ -444,7 +495,7 @@ export function ComposerNotificationCard({
       onLostPointerCapture={onLostPointerCapture}
       onClick={onClick}
       onKeyDown={onKeyDown}
-      sx={(theme) => cardSurfaceSx(theme, item.tone, Boolean(item.onAction))}
+      sx={surfaceSx}
     >
       <NotificationCardBody item={item} muted={muted} />
       {!muted && (
@@ -456,4 +507,4 @@ export function ComposerNotificationCard({
       )}
     </Box>
   )
-}
+})

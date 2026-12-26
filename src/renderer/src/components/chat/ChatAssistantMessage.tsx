@@ -3,7 +3,7 @@ import { useUiLanguage } from '../../lib/i18n'
 import { splitPhiProtocolSegments, stripPhiProtocolBlocks } from '../../lib/phiProtocolTags'
 import { stripSuggestedNextActionFromText } from '../../lib/suggestedNextAction'
 import { Box, IconButton } from '@mui/material'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { PhiIcons } from '../../icons'
 import { splitStructuredJsonSegments } from '../../lib/structuredJson'
 import type { ChatMessage } from '../../types'
@@ -16,7 +16,13 @@ const CopyIcon = PhiIcons.action.copy
 const CopiedIcon = PhiIcons.state.check
 const ForkIcon = PhiIcons.action.fork
 
-const ASSISTANT_ACTIONS_HOVER_SX = {
+const ASSISTANT_ROOT_BASE_SX = {
+  alignSelf: 'stretch',
+  minWidth: 0
+} as const
+
+const ASSISTANT_ROOT_WITH_ACTIONS_SX = {
+  ...ASSISTANT_ROOT_BASE_SX,
   '& [data-phi-assistant-message-actions="true"]': {
     opacity: 0,
     pointerEvents: 'none',
@@ -38,6 +44,10 @@ const ASSISTANT_ACTIONS_HOVER_SX = {
   }
 } as const
 
+const SEGMENTS_STACK_SX = { display: 'flex', flexDirection: 'column', gap: 1 } as const
+const ACTIONS_ROW_SX = { display: 'flex', alignItems: 'center', gap: 0.5, minHeight: 28 } as const
+const ACTION_BTN_SX = { width: 28, height: 28, color: 'text.secondary' } as const
+
 type AssistantRenderSegment =
   | ReturnType<typeof splitStructuredJsonSegments>[number]
   | { kind: 'protocol'; tag: string; attributes: Record<string, string>; body: string }
@@ -55,7 +65,7 @@ function buildAssistantRenderSegments(content: string, settled: boolean): Assist
   return out
 }
 
-export function ChatAssistantMessage({
+export const ChatAssistantMessage = memo(function ChatAssistantMessage({
   message,
   forkUserMessageId,
   onFork,
@@ -87,9 +97,10 @@ export function ChatAssistantMessage({
     []
   )
 
-  const displayContent = showActions
-    ? stripSuggestedNextActionFromText(message.content)
-    : message.content
+  const displayContent = useMemo(
+    () => (showActions ? stripSuggestedNextActionFromText(message.content) : message.content),
+    [message.content, showActions]
+  )
   const settled = !isStreaming
   const segments = useMemo(
     () => buildAssistantRenderSegments(displayContent, settled),
@@ -97,7 +108,7 @@ export function ChatAssistantMessage({
   )
   const singleSegment = segments.length === 1 ? segments[0] : null
 
-  const copyMessage = async (): Promise<void> => {
+  const copyMessage = useCallback(async (): Promise<void> => {
     if (typeof navigator === 'undefined' || !navigator.clipboard) return
     try {
       const textToCopy = stripPhiProtocolBlocks(displayContent) || displayContent
@@ -108,18 +119,12 @@ export function ChatAssistantMessage({
     } catch {
       setCopied(false)
     }
-  }
+  }, [displayContent])
 
   if (segments.length === 0) return null
 
   return (
-    <Box
-      sx={{
-        alignSelf: 'stretch',
-        minWidth: 0,
-        ...(showActions ? ASSISTANT_ACTIONS_HOVER_SX : null)
-      }}
-    >
+    <Box sx={showActions ? ASSISTANT_ROOT_WITH_ACTIONS_SX : ASSISTANT_ROOT_BASE_SX}>
       {singleSegment?.kind === 'protocol' ? (
         <PhiProtocolBlock
           tag={singleSegment.tag}
@@ -139,7 +144,7 @@ export function ChatAssistantMessage({
           showColorPalettes
         />
       ) : (
-        <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <Box sx={SEGMENTS_STACK_SX}>
           {segments.map((segment, index) =>
             segment.kind === 'protocol' ? (
               <PhiProtocolBlock
@@ -170,17 +175,14 @@ export function ChatAssistantMessage({
         </Box>
       )}
       {showActions && segments.length > 0 && (
-        <Box
-          data-phi-assistant-message-actions="true"
-          sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minHeight: 28 }}
-        >
+        <Box data-phi-assistant-message-actions="true" sx={ACTIONS_ROW_SX}>
           <IconButton
             type="button"
             size="small"
             aria-label={copied ? chatCopy.messageCopied : chatCopy.copyMessage}
             title={copied ? chatCopy.messageCopied : chatCopy.copyMessage}
             onClick={() => void copyMessage()}
-            sx={{ width: 28, height: 28, color: 'text.secondary' }}
+            sx={ACTION_BTN_SX}
           >
             {copied ? <CopiedIcon size={14} /> : <CopyIcon size={14} />}
           </IconButton>
@@ -192,7 +194,7 @@ export function ChatAssistantMessage({
               aria-label={chatCopy.forkConversationFromThisMessage}
               title={chatCopy.forkConversationFromThisMessage}
               onClick={() => onFork(forkUserMessageId)}
-              sx={{ width: 28, height: 28, color: 'text.secondary' }}
+              sx={ACTION_BTN_SX}
             >
               <ForkIcon size={14} />
             </IconButton>
@@ -201,4 +203,4 @@ export function ChatAssistantMessage({
       )}
     </Box>
   )
-}
+})

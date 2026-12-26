@@ -1,5 +1,5 @@
 import { Box, Button, Typography } from '@mui/material'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import { defineCopy, useUiLanguage } from '../../../lib/i18n'
 import {
@@ -16,6 +16,48 @@ import {
 } from './ComposerNotificationCard'
 
 export type { ComposerNotificationItem, ComposerNotificationTone }
+
+const STACK_ROOT_SX = { width: '100%', mb: 1, overflowX: 'clip' } as const
+const STACK_HEADER_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  px: 0.75,
+  mb: 0.75
+} as const
+const STACK_HEADER_TITLE_SX = {
+  fontWeight: 600,
+  color: 'text.secondary',
+  fontSize: '0.76rem'
+} as const
+const STACK_HEADER_COUNT_SX = {
+  ml: 0.75,
+  opacity: 0.75,
+  fontVariantNumeric: 'tabular-nums'
+} as const
+const STACK_HEADER_BTN_SX = {
+  minWidth: 0,
+  px: 0.75,
+  py: 0.125,
+  fontSize: '0.74rem',
+  color: 'text.secondary',
+  '&:hover': { color: 'text.primary' }
+} as const
+const STACK_LIST_SX = {
+  position: 'relative',
+  m: 0,
+  p: 0,
+  listStyle: 'none',
+  transition: `height 280ms ${CARD_EASE_OUT}`,
+  '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
+} as const
+const STACK_SLOT_SX = {
+  position: 'absolute',
+  inset: '0 0 auto 0',
+  transformOrigin: 'top center',
+  transition: `transform 280ms ${CARD_EASE_OUT}, opacity 220ms ${CARD_EASE_OUT}`,
+  '@media (prefers-reduced-motion: reduce)': { transition: 'opacity 180ms ease' }
+} as const
 
 const stackCopy = defineCopy(
   {
@@ -101,21 +143,10 @@ function StackHeader({
   onToggle: () => void
 }): React.JSX.Element {
   return (
-    <Box
-      sx={{
-        display: 'flex',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        px: 0.75,
-        mb: 0.75
-      }}
-    >
-      <Typography
-        variant="caption"
-        sx={{ fontWeight: 600, color: 'text.secondary', fontSize: '0.76rem' }}
-      >
+    <Box sx={STACK_HEADER_SX}>
+      <Typography variant="caption" sx={STACK_HEADER_TITLE_SX}>
         {stackCopy.heading}
-        <Box component="span" sx={{ ml: 0.75, opacity: 0.75, fontVariantNumeric: 'tabular-nums' }}>
+        <Box component="span" sx={STACK_HEADER_COUNT_SX}>
           {count}
         </Box>
       </Typography>
@@ -125,14 +156,7 @@ function StackHeader({
         color="inherit"
         aria-expanded={expanded}
         onClick={onToggle}
-        sx={{
-          minWidth: 0,
-          px: 0.75,
-          py: 0.125,
-          fontSize: '0.74rem',
-          color: 'text.secondary',
-          '&:hover': { color: 'text.primary' }
-        }}
+        sx={STACK_HEADER_BTN_SX}
       >
         {expanded ? stackCopy.showLess : stackCopy.showAll}
       </Button>
@@ -197,30 +221,29 @@ function StackSlotItem({
     ? (layout.offsets[depth] ?? 0)
     : layout.frontHeight + depth * STACK_PEEK - layout.heightOf(item.id) * scale
   const y = isLeaving ? (leavingY[item.id] ?? 0) : restingY
+  const slotStyle = useMemo(
+    () => ({
+      transform: `translateY(${y}px) scale(${scale})`,
+      opacity: hiddenBehind ? 0 : 1,
+      zIndex: totalCount - depth,
+      pointerEvents: (hiddenBehind ? 'none' : 'auto') as 'none' | 'auto'
+    }),
+    [depth, hiddenBehind, scale, totalCount, y]
+  )
+  const handleDismissStart = useCallback(
+    (id: string): void => onDismissStart(id, restingY),
+    [onDismissStart, restingY]
+  )
 
   return (
-    <Box
-      component="li"
-      data-id={item.id}
-      sx={{
-        position: 'absolute',
-        inset: '0 0 auto 0',
-        transformOrigin: 'top center',
-        transform: `translateY(${y}px) scale(${scale})`,
-        opacity: hiddenBehind ? 0 : 1,
-        zIndex: totalCount - depth,
-        pointerEvents: hiddenBehind ? 'none' : 'auto',
-        transition: `transform 280ms ${CARD_EASE_OUT}, opacity 220ms ${CARD_EASE_OUT}`,
-        '@media (prefers-reduced-motion: reduce)': { transition: 'opacity 180ms ease' }
-      }}
-    >
+    <Box component="li" data-id={item.id} style={slotStyle} sx={STACK_SLOT_SX}>
       <ComposerNotificationCard
         item={item}
         defaultDismissLabel={stackCopy.dismiss}
         muted={!expanded && depth > 0}
         interactive={!hiddenBehind && (expanded || depth === 0)}
         canSwipe={expanded || depth === 0}
-        onDismissStart={(id) => onDismissStart(id, restingY)}
+        onDismissStart={handleDismissStart}
         onDismissComplete={onDismissComplete}
       />
     </Box>
@@ -245,15 +268,11 @@ export function ComposerNotificationStack({
   const [pinned, setPinned] = useState(false)
   const [leavingY, setLeavingY] = useState<Record<string, number>>({})
   const heights = useMeasuredCardHeights(listRef, items.map((item) => item.id).join('\u0000'))
-
-  if (items.length === 0) return null
-
-  const activeCount = items.filter((item) => !(item.id in leavingY)).length
-  const isStacked = activeCount > 1
-  const expanded = pinned && isStacked
-  const layout = computeStackLayout(items, leavingY, heights, expanded)
-
-  const handleDismissComplete = (id: string): void => {
+  const handleTogglePinned = useCallback((): void => setPinned((prev) => !prev), [])
+  const handleDismissStart = useCallback((id: string, y: number): void => {
+    setLeavingY((prev) => ({ ...prev, [id]: y }))
+  }, [])
+  const handleDismissComplete = useCallback((id: string): void => {
     setLeavingY((prev) => {
       if (!(id in prev)) return prev
       const next = { ...prev }
@@ -262,30 +281,30 @@ export function ComposerNotificationStack({
     })
     const remaining = itemsRef.current.filter((item) => item.id !== id).length
     if (remaining <= 1) setPinned(false)
-  }
+  }, [])
+
+  if (items.length === 0) return null
+
+  const activeCount = items.filter((item) => !(item.id in leavingY)).length
+  const isStacked = activeCount > 1
+  const expanded = pinned && isStacked
+  const layout = computeStackLayout(items, leavingY, heights, expanded)
 
   return (
-    <Box sx={{ width: '100%', mb: 1, overflowX: 'clip' }}>
+    <Box sx={STACK_ROOT_SX}>
       {isStacked && (
         <StackHeader
           count={layout.laidOut.length}
           expanded={expanded}
-          onToggle={() => setPinned((prev) => !prev)}
+          onToggle={handleTogglePinned}
         />
       )}
       <Box
         component="ol"
         ref={listRef}
         aria-label={stackCopy.heading}
-        sx={{
-          position: 'relative',
-          m: 0,
-          p: 0,
-          listStyle: 'none',
-          height: layout.stackHeight,
-          transition: `height 280ms ${CARD_EASE_OUT}`,
-          '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
-        }}
+        style={{ height: layout.stackHeight }}
+        sx={STACK_LIST_SX}
       >
         {items.map((item) => (
           <StackSlotItem
@@ -295,7 +314,7 @@ export function ComposerNotificationStack({
             totalCount={items.length}
             expanded={expanded}
             leavingY={leavingY}
-            onDismissStart={(id, y) => setLeavingY((prev) => ({ ...prev, [id]: y }))}
+            onDismissStart={handleDismissStart}
             onDismissComplete={handleDismissComplete}
           />
         ))}

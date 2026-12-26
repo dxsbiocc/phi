@@ -31,7 +31,16 @@ import {
   resolvePlanStepExecutionItem
 } from '../../features/workspace/lib/subagentTabs'
 import { PhiIcons } from '../../icons'
-import { chatContentMaxWidth } from '../../layout'
+import {
+  HISTORY_PAGING_SX,
+  JUMP_TO_LATEST_CENTER_SX,
+  JUMP_TO_LATEST_RIGHT_SX,
+  MESSAGE_LIST_ROOT_SX,
+  MESSAGE_SCROLL_CONTAINER_SX,
+  VIRTUAL_LIST_SX_GENERATING,
+  VIRTUAL_LIST_SX_IDLE,
+  VIRTUAL_LIST_SX_WITH_DOCK
+} from './chatMessageListStyles'
 import { agentExecutionItemById } from '../../lib/agentRunsOverview'
 import {
   EMPTY_ROW_HEIGHTS,
@@ -818,32 +827,16 @@ const ChatMessageList = memo(function ChatMessageList({
     ]
   )
 
+  const virtualListSx = hasBottomStatusPill
+    ? VIRTUAL_LIST_SX_WITH_DOCK
+    : isGenerating
+      ? VIRTUAL_LIST_SX_GENERATING
+      : VIRTUAL_LIST_SX_IDLE
+
   return (
-    <Box
-      sx={{
-        flex: 1,
-        minHeight: 0,
-        minWidth: 0,
-        position: 'relative',
-        display: 'flex',
-        flexDirection: 'column',
-        // Let messages fade through the composer's top gutter instead of stopping above it.
-        mb: -1.5,
-        '@container phi-chat (max-width: 560px)': { mb: -1 }
-      }}
-    >
+    <Box sx={MESSAGE_LIST_ROOT_SX}>
       {historyPaging ? (
-        <Box
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            flexWrap: 'wrap',
-            gap: 0.5,
-            flexShrink: 0,
-            px: 1
-          }}
-        >
+        <Box sx={HISTORY_PAGING_SX}>
           <Typography variant="caption" color="text.secondary" role="status">
             {historyPaging.loading
               ? chatCopy.loadingEarlierHistory
@@ -886,38 +879,11 @@ const ChatMessageList = memo(function ChatMessageList({
       <Box
         ref={handleMessagesContainerRef}
         onScroll={handleMessagesScroll}
-        sx={{
-          flex: 1,
-          minHeight: 0,
-          minWidth: 0,
-          overflowY: 'auto',
-          overflowX: 'hidden',
-          maskImage: 'linear-gradient(to bottom, #000 calc(100% - 24px), transparent)',
-          '@container phi-chat (max-width: 560px)': {
-            maskImage: 'linear-gradient(to bottom, #000 calc(100% - 12px), transparent)'
-          }
-        }}
+        sx={MESSAGE_SCROLL_CONTAINER_SX}
       >
-        <Box
-          ref={virtualListRef}
-          sx={{
-            maxWidth: `var(--phi-chat-content-max-width, ${chatContentMaxWidth}px)`,
-            // Use the full chat container, including the scrollbar slot, like the composer.
-            width: 'calc(100cqw - 2 * var(--phi-chat-gutter, 16px))',
-            ml: `max(var(--phi-chat-gutter, 16px), calc((100cqw - var(--phi-chat-content-max-width, ${chatContentMaxWidth}px)) / 2))`,
-            minWidth: 0,
-            pt: 3,
-            pb: hasBottomStatusPill ? 7.5 : isGenerating ? 6 : 3,
-            '@container phi-chat (max-width: 560px)': {
-              width: 'calc(100cqw - 2 * var(--phi-chat-compact-gutter, 8px))',
-              ml: 'var(--phi-chat-compact-gutter, 8px)',
-              pt: 1.5,
-              pb: hasBottomStatusPill ? 7 : isGenerating ? 3 : 1.5
-            }
-          }}
-        >
+        <Box ref={virtualListRef} sx={virtualListSx}>
           {virtualCells.beforeHeight > 0 && (
-            <Box aria-hidden="true" sx={{ height: virtualCells.beforeHeight }} />
+            <div aria-hidden="true" style={{ height: virtualCells.beforeHeight }} />
           )}
           <ExpandedStateProvider scopeKey={scrollResetKey} store={tabViewStateStore}>
             {virtualCells.items.map(({ item, index }) => {
@@ -936,7 +902,7 @@ const ChatMessageList = memo(function ChatMessageList({
             })}
           </ExpandedStateProvider>
           {virtualCells.afterHeight > 0 && (
-            <Box aria-hidden="true" sx={{ height: virtualCells.afterHeight }} />
+            <div aria-hidden="true" style={{ height: virtualCells.afterHeight }} />
           )}
           {queuedRun && activeProcessingIndex < 0 && (
             <ChatProcessingGroup
@@ -965,26 +931,7 @@ const ChatMessageList = memo(function ChatMessageList({
         <IconButton
           aria-label={chatCopy.goToLatestMessage}
           onClick={handleJumpToLatest}
-          sx={{
-            position: 'absolute',
-            left: hasBottomStatusPill ? 'auto' : '50%',
-            right: hasBottomStatusPill ? 16 : 'auto',
-            bottom: 12,
-            transform: hasBottomStatusPill ? 'none' : 'translateX(-50%)',
-            width: 36,
-            height: 36,
-            zIndex: 2,
-            color: 'primary.main',
-            bgcolor: 'background.paper',
-            border: 1,
-            borderColor: 'divider',
-            boxShadow: 2,
-            '&:hover': {
-              bgcolor: 'background.paper',
-              borderColor: 'primary.main',
-              boxShadow: 3
-            }
-          }}
+          sx={hasBottomStatusPill ? JUMP_TO_LATEST_RIGHT_SX : JUMP_TO_LATEST_CENTER_SX}
         >
           <JumpToLatestIcon fontSize="small" />
         </IconButton>

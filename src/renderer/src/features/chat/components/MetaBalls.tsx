@@ -280,11 +280,18 @@ const MetaBalls = ({
     if (!gl) return
 
     const program = gl.createProgram() as WebGLProgram
-    gl.attachShader(program, compile(gl, gl.VERTEX_SHADER, VERTEX))
-    gl.attachShader(program, compile(gl, gl.FRAGMENT_SHADER, FRAGMENT))
+    const vertShader = compile(gl, gl.VERTEX_SHADER, VERTEX)
+    const fragShader = compile(gl, gl.FRAGMENT_SHADER, FRAGMENT)
+    gl.attachShader(program, vertShader)
+    gl.attachShader(program, fragShader)
     gl.bindAttribLocation(program, 0, 'position')
     gl.linkProgram(program)
-    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) return
+    gl.deleteShader(vertShader)
+    gl.deleteShader(fragShader)
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+      gl.deleteProgram(program)
+      return
+    }
     gl.useProgram(program)
 
     const buffer = gl.createBuffer()

@@ -1,7 +1,7 @@
 import { chatCopy } from '../lib/chatCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { IconButton, Popover, Tooltip } from '@mui/material'
-import { useId, useMemo, useState } from 'react'
+import { memo, useCallback, useId, useMemo, useState } from 'react'
 import type { ContextUsageSnapshot } from '../../../../../shared/contextUsageTypes'
 import {
   SCROLL_UNROLL_TIMEOUT,
@@ -33,6 +33,37 @@ const POPOVER_PAPER_SX = composerPopupPaperSx({
   overflow: 'hidden'
 })
 
+const POPOVER_SLOTS = { transition: ScrollUnrollUpTransition } as const
+const POPOVER_ANCHOR_ORIGIN = { vertical: 'top', horizontal: 'right' } as const
+const POPOVER_TRANSFORM_ORIGIN = { vertical: 'bottom', horizontal: 'right' } as const
+
+function useContextUsagePopoverState(): {
+  anchorEl: HTMLButtonElement | null
+  open: boolean
+  mounted: boolean
+  close: () => void
+  handleToggle: (event: React.MouseEvent<HTMLButtonElement>) => void
+  handleExited: () => void
+} {
+  const [anchorEl, setAnchorEl] = useState<HTMLButtonElement | null>(null)
+  const [open, setOpen] = useState(false)
+  const mounted = open || anchorEl !== null
+  const close = useCallback((): void => setOpen(false), [])
+  const handleToggle = useCallback(
+    (event: React.MouseEvent<HTMLButtonElement>): void => {
+      if (open) {
+        setOpen(false)
+        return
+      }
+      setAnchorEl(event.currentTarget)
+      setOpen(true)
+    },
+    [open]
+  )
+  const handleExited = useCallback((): void => setAnchorEl(null), [])
+  return { anchorEl, open, mounted, close, handleToggle, handleExited }
+}
+
 interface ContextUsageIndicatorProps {
   usage: ContextUsageSnapshot | null
   loading: boolean
@@ -41,7 +72,7 @@ interface ContextUsageIndicatorProps {
   onCompact?: () => void
 }
 
-export function ContextUsageIndicator({
+export const ContextUsageIndicator = memo(function ContextUsageIndicator({
   usage,
   loading,
   compacting = false,
@@ -51,19 +82,22 @@ export function ContextUsageIndicator({
   useUiLanguage()
   const presentation = contextUsagePresentation(usage, loading)
   const categories = useMemo(() => contextUsageCategories(usage), [usage])
-  const [anchorEl, setAnchorEl] = useState<HTMLButtonElement | null>(null)
-  const [open, setOpen] = useState(false)
+  const { anchorEl, open, mounted, close, handleToggle, handleExited } =
+    useContextUsagePopoverState()
   const detailId = useId()
-  const mounted = open || anchorEl !== null
-  const close = (): void => setOpen(false)
-  const handleToggle = (event: React.MouseEvent<HTMLButtonElement>): void => {
-    if (open) {
-      setOpen(false)
-      return
-    }
-    setAnchorEl(event.currentTarget)
-    setOpen(true)
-  }
+  const detailsLabel = chatCopy.contextUsageDetails
+  const popoverSlotProps = useMemo(
+    () => ({
+      transition: { onExited: handleExited },
+      paper: {
+        id: detailId,
+        role: 'dialog',
+        'aria-label': detailsLabel,
+        sx: POPOVER_PAPER_SX
+      }
+    }),
+    [detailId, detailsLabel, handleExited]
+  )
 
   return (
     <>
@@ -98,21 +132,11 @@ export function ContextUsageIndicator({
           open={open && Boolean(anchorEl)}
           anchorEl={anchorEl}
           onClose={close}
-          slots={{ transition: ScrollUnrollUpTransition }}
+          slots={POPOVER_SLOTS}
           transitionDuration={SCROLL_UNROLL_TIMEOUT}
-          anchorOrigin={{ vertical: 'top', horizontal: 'right' }}
-          transformOrigin={{ vertical: 'bottom', horizontal: 'right' }}
-          slotProps={{
-            transition: {
-              onExited: () => setAnchorEl(null)
-            },
-            paper: {
-              id: detailId,
-              role: 'dialog',
-              'aria-label': chatCopy.contextUsageDetails,
-              sx: POPOVER_PAPER_SX
-            }
-          }}
+          anchorOrigin={POPOVER_ANCHOR_ORIGIN}
+          transformOrigin={POPOVER_TRANSFORM_ORIGIN}
+          slotProps={popoverSlotProps}
         >
           <ContextUsageBreakdownPanel
             usage={usage}
@@ -126,4 +150,4 @@ export function ContextUsageIndicator({
       ) : null}
     </>
   )
-}
+})
