@@ -6,6 +6,7 @@ import {
   type CSSProperties,
   type ReactElement
 } from 'react'
+import { useForkRef } from '@mui/material/utils'
 import { Transition } from 'react-transition-group'
 import type { TransitionProps } from '@mui/material/transitions'
 import {
@@ -49,6 +50,8 @@ export const DialogBloomTransition = forwardRef(function DialogBloomTransition(
 
   const cancelAnimations = (): void => {
     for (const animation of animationsRef.current) {
+      animation.onfinish = null
+      animation.oncancel = null
       animation.cancel()
     }
     animationsRef.current = []
@@ -58,14 +61,7 @@ export const DialogBloomTransition = forwardRef(function DialogBloomTransition(
 
   useEffect(() => cancelAnimations, [])
 
-  const setMergedRef = (node: HTMLElement | null): void => {
-    nodeRef.current = node
-    if (typeof ref === 'function') {
-      ref(node)
-    } else if (ref && typeof ref === 'object') {
-      ;(ref as React.MutableRefObject<HTMLElement | null>).current = node
-    }
-  }
+  const setMergedRef = useForkRef(nodeRef, ref)
 
   const enterMs =
     typeof timeout === 'number' ? timeout : (timeout.enter ?? MOTION_DIALOG_BLOOM_ENTER_MS)
@@ -84,7 +80,8 @@ export const DialogBloomTransition = forwardRef(function DialogBloomTransition(
       paper.style.transformOrigin = '50% 50%'
 
       if (!prefersReducedMotion() && typeof paper.animate === 'function') {
-        budgetReleaseRef.current = acquireUiTransitionBudget(enterMs)
+        const releaseBudget = acquireUiTransitionBudget(enterMs)
+        budgetReleaseRef.current = releaseBudget
         paper.style.willChange = 'transform, opacity'
 
         const enterAnim = paper.animate(
@@ -96,9 +93,13 @@ export const DialogBloomTransition = forwardRef(function DialogBloomTransition(
         )
 
         const clearWillChange = (): void => {
+          if (animationsRef.current[0] !== enterAnim) return
           paper.style.willChange = ''
-          budgetReleaseRef.current?.()
-          budgetReleaseRef.current = null
+          animationsRef.current = []
+          if (budgetReleaseRef.current === releaseBudget) {
+            budgetReleaseRef.current = null
+          }
+          releaseBudget()
         }
         enterAnim.onfinish = clearWillChange
         enterAnim.oncancel = clearWillChange
@@ -119,7 +120,8 @@ export const DialogBloomTransition = forwardRef(function DialogBloomTransition(
       paper.style.transformOrigin = '50% 50%'
 
       if (!prefersReducedMotion() && typeof paper.animate === 'function') {
-        budgetReleaseRef.current = acquireUiTransitionBudget(exitMs)
+        const releaseBudget = acquireUiTransitionBudget(exitMs)
+        budgetReleaseRef.current = releaseBudget
         paper.style.willChange = 'transform, opacity'
 
         const fadeOutAnim = paper.animate(
@@ -131,9 +133,13 @@ export const DialogBloomTransition = forwardRef(function DialogBloomTransition(
         )
 
         const clearWillChange = (): void => {
+          if (animationsRef.current[0] !== fadeOutAnim) return
           paper.style.willChange = ''
-          budgetReleaseRef.current?.()
-          budgetReleaseRef.current = null
+          animationsRef.current = []
+          if (budgetReleaseRef.current === releaseBudget) {
+            budgetReleaseRef.current = null
+          }
+          releaseBudget()
         }
         fadeOutAnim.onfinish = clearWillChange
         fadeOutAnim.oncancel = clearWillChange

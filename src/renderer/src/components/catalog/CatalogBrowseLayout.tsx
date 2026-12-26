@@ -1,5 +1,5 @@
 import { useUiLanguage } from '../../lib/i18n'
-import { useEffect, useRef } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, type ChangeEvent } from 'react'
 import {
   Box,
   IconButton,
@@ -250,7 +250,65 @@ const CATALOG_STAGE_SX = {
   flexDirection: 'column'
 } as const
 
-export function CatalogBrowseLayout({
+const CATALOG_TITLE_SX = { fontWeight: 700 } as const
+const CATALOG_HEADING_BOX_SX = { flex: 1, minWidth: 0 } as const
+const CATALOG_REFRESH_WRAP_STYLE = { display: 'inline-flex', flexShrink: 0 } as const
+const CATALOG_GROUP_LIST_SX = { display: { xs: 'flex', md: 'block' } } as const
+const CATALOG_GROUP_LABEL_SELECTED_SX = { flex: 1, fontWeight: 600 } as const
+const CATALOG_GROUP_LABEL_IDLE_SX = { flex: 1, fontWeight: 500 } as const
+const CATALOG_GROUP_COUNT_BASE_SX = {
+  flexShrink: 0,
+  fontVariantNumeric: 'tabular-nums',
+  transition: 'color 150ms ease, opacity 150ms ease'
+} as const
+const CATALOG_GROUP_COUNT_SELECTED_SX = { ...CATALOG_GROUP_COUNT_BASE_SX, opacity: 0.92 } as const
+const CATALOG_GROUP_COUNT_IDLE_SX = { ...CATALOG_GROUP_COUNT_BASE_SX, opacity: 0.78 } as const
+const CATALOG_SEARCH_ROW_SX = { alignItems: 'center', px: 3, pb: 1 } as const
+const CATALOG_FOOTER_SX = { px: 3, py: 1.5 } as const
+const CATALOG_SEARCH_START_ADORNMENT = (
+  <InputAdornment position="start">
+    <PhiIcons.action.search size={16} />
+  </InputAdornment>
+)
+
+const CatalogGroupItem = memo(function CatalogGroupItem({
+  group,
+  selected,
+  onSelect
+}: {
+  group: CatalogBrowseGroup
+  selected: boolean
+  onSelect: (id: string) => void
+}): React.JSX.Element {
+  const handleClick = useCallback(() => onSelect(group.id), [group.id, onSelect])
+  return (
+    <ListItemButton
+      disableRipple
+      selected={selected}
+      aria-pressed={selected}
+      onClick={handleClick}
+      sx={CATALOG_GROUP_ROW_SX}
+    >
+      <Typography
+        variant="body2"
+        noWrap
+        sx={selected ? CATALOG_GROUP_LABEL_SELECTED_SX : CATALOG_GROUP_LABEL_IDLE_SX}
+        title={group.label}
+      >
+        {group.label}
+      </Typography>
+      <Typography
+        variant="caption"
+        color={selected ? 'primary.main' : 'text.secondary'}
+        sx={selected ? CATALOG_GROUP_COUNT_SELECTED_SX : CATALOG_GROUP_COUNT_IDLE_SX}
+      >
+        {group.count}
+      </Typography>
+    </ListItemButton>
+  )
+})
+
+export const CatalogBrowseLayout = memo(function CatalogBrowseLayout({
   title,
   closeLabel,
   groups,
@@ -307,27 +365,40 @@ export function CatalogBrowseLayout({
     if (scroller) scroller.scrollTop = 0
   }, [query, selectedGroupId, page, rowsPerPage])
   const selected = groups.find((group) => group.id === selectedGroupId) ?? groups[0]
+  const handleQueryChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement>): void => {
+      onQueryChange(event.target.value)
+    },
+    [onQueryChange]
+  )
+  const searchSlotProps = useMemo(
+    () => ({
+      htmlInput: { 'aria-label': searchLabel },
+      input: { startAdornment: CATALOG_SEARCH_START_ADORNMENT }
+    }),
+    [searchLabel]
+  )
 
   return (
     <Box data-phi-catalog-browser={title} sx={CATALOG_SHELL_SX}>
       <Box data-phi-catalog-rail-header="true" sx={CATALOG_RAIL_HEADER_SX}>
-        <Typography variant="h6" sx={{ fontWeight: 700 }}>
+        <Typography variant="h6" sx={CATALOG_TITLE_SX}>
           {title}
         </Typography>
       </Box>
       <Stack direction="row" spacing={1} sx={CATALOG_HEADER_STACK_SX}>
-        <Box sx={{ flex: 1, minWidth: 0 }}>
+        <Box sx={CATALOG_HEADING_BOX_SX}>
           {heading != null && typeof heading !== 'string' ? (
             heading
           ) : (
-            <Typography variant="h5" noWrap sx={{ fontWeight: 700 }}>
+            <Typography variant="h5" noWrap sx={CATALOG_TITLE_SX}>
               {typeof heading === 'string' ? heading : (selected?.label ?? title)}
             </Typography>
           )}
         </Box>
         {onRefresh || loading ? (
           <Tooltip title={refreshLabel ?? (loading ? resourceUi.loading : resourceUi.refresh)}>
-            <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+            <span style={CATALOG_REFRESH_WRAP_STYLE}>
               <IconButton
                 disableRipple
                 type="button"
@@ -361,63 +432,28 @@ export function CatalogBrowseLayout({
         aria-label={resourceCatalogCopy.groups(title)}
         sx={CATALOG_RAIL_NAV_SX}
       >
-        <List disablePadding sx={{ display: { xs: 'flex', md: 'block' } }}>
-          {groups.map((group) => {
-            const isSelected = selectedGroupId === group.id
-            return (
-              <ListItemButton
-                key={group.id}
-                disableRipple
-                selected={isSelected}
-                aria-pressed={isSelected}
-                onClick={() => onGroupChange(group.id)}
-                sx={CATALOG_GROUP_ROW_SX}
-              >
-                <Typography
-                  variant="body2"
-                  noWrap
-                  sx={{ flex: 1, fontWeight: isSelected ? 600 : 500 }}
-                  title={group.label}
-                >
-                  {group.label}
-                </Typography>
-                <Typography
-                  variant="caption"
-                  color={isSelected ? 'primary.main' : 'text.secondary'}
-                  sx={{
-                    flexShrink: 0,
-                    fontVariantNumeric: 'tabular-nums',
-                    opacity: isSelected ? 0.92 : 0.78,
-                    transition: 'color 150ms ease, opacity 150ms ease'
-                  }}
-                >
-                  {group.count}
-                </Typography>
-              </ListItemButton>
-            )
-          })}
+        <List disablePadding sx={CATALOG_GROUP_LIST_SX}>
+          {groups.map((group) => (
+            <CatalogGroupItem
+              key={group.id}
+              group={group}
+              selected={selectedGroupId === group.id}
+              onSelect={onGroupChange}
+            />
+          ))}
         </List>
       </Box>
       <Box sx={CATALOG_CONTENT_COLUMN_SX}>
         {hideSearch ? null : (
-          <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', px: 3, pb: 1 }}>
+          <Stack direction="row" spacing={1.5} sx={CATALOG_SEARCH_ROW_SX}>
             <TextField
               fullWidth
               size="small"
               value={query}
               placeholder={searchLabel}
-              onChange={(event) => onQueryChange(event.target.value)}
+              onChange={handleQueryChange}
               sx={CATALOG_SEARCH_FIELD_SX}
-              slotProps={{
-                htmlInput: { 'aria-label': searchLabel },
-                input: {
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <PhiIcons.action.search size={16} />
-                    </InputAdornment>
-                  )
-                }
-              }}
+              slotProps={searchSlotProps}
             />
             {filters}
           </Stack>
@@ -431,8 +467,8 @@ export function CatalogBrowseLayout({
             {children}
           </Box>
         </Box>
-        {footer ? <Box sx={{ px: 3, py: 1.5 }}>{footer}</Box> : null}
+        {footer ? <Box sx={CATALOG_FOOTER_SX}>{footer}</Box> : null}
       </Box>
     </Box>
   )
-}
+})

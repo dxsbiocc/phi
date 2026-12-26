@@ -1,11 +1,29 @@
-import type { ReactNode } from 'react'
+import { memo, type ReactNode } from 'react'
 import { Box, Stack, Typography, type BoxProps, type SxProps, type Theme } from '@mui/material'
 import { alpha } from '@mui/material/styles'
+
+const TITLE_CENTERED_SX = {
+  minWidth: 0,
+  fontSize: '0.82rem',
+  lineHeight: 1.22,
+  fontWeight: 600
+} as const
+
+const TITLE_INLINE_SX = {
+  ...TITLE_CENTERED_SX,
+  flex: 1
+} as const
+
+const TITLE_ROW_STACK_SX = { alignItems: 'center', minWidth: 0 } as const
+const STATUS_TEXT_SX = { color: 'inherit' } as const
+const CONTENT_STACK_SX = { alignItems: 'center', minWidth: 0, width: '100%' } as const
+const BODY_COL_SX = { minWidth: 0, flex: 1, pr: 0 } as const
+const BODY_COL_RESERVED_SX = { minWidth: 0, flex: 1, pr: 3.5 } as const
+const SUBTITLE_SX = { fontSize: '0.7rem', lineHeight: 1.2 } as const
 
 function SidePanelCardTitleRow({
   title,
   tooltipTitle,
-  titleSx,
   centeredStatus,
   status,
   statusIcon,
@@ -13,7 +31,6 @@ function SidePanelCardTitleRow({
 }: {
   title: string
   tooltipTitle?: string
-  titleSx: { fontWeight: number }
   centeredStatus: boolean
   status?: string
   statusIcon?: ReactNode
@@ -21,24 +38,14 @@ function SidePanelCardTitleRow({
 }): React.JSX.Element {
   if (centeredStatus) {
     return (
-      <Typography
-        variant="body2"
-        noWrap
-        sx={[{ minWidth: 0, fontSize: '0.82rem', lineHeight: 1.22 }, titleSx]}
-        title={tooltipTitle}
-      >
+      <Typography variant="body2" noWrap sx={TITLE_CENTERED_SX} title={tooltipTitle}>
         {title}
       </Typography>
     )
   }
   return (
-    <Stack direction="row" spacing={0.75} sx={{ alignItems: 'center', minWidth: 0 }}>
-      <Typography
-        variant="body2"
-        noWrap
-        sx={[{ minWidth: 0, flex: 1, fontSize: '0.82rem', lineHeight: 1.22 }, titleSx]}
-        title={tooltipTitle}
-      >
+    <Stack direction="row" spacing={0.75} sx={TITLE_ROW_STACK_SX}>
+      <Typography variant="body2" noWrap sx={TITLE_INLINE_SX} title={tooltipTitle}>
         {title}
       </Typography>
       {status ? (
@@ -48,7 +55,7 @@ function SidePanelCardTitleRow({
           sx={{ alignItems: 'center', flexShrink: 0, color: statusColor }}
         >
           {statusIcon}
-          <Typography variant="caption" noWrap sx={{ color: 'inherit' }}>
+          <Typography variant="caption" noWrap sx={STATUS_TEXT_SX}>
             {status}
           </Typography>
         </Stack>
@@ -112,7 +119,7 @@ function resolveCardTooltip(
   return compact && trimmedSubtitle ? `${title} · ${trimmedSubtitle}` : title
 }
 
-export function SidePanelCard({
+export const SidePanelCard = memo(function SidePanelCard({
   icon,
   title,
   status,
@@ -130,20 +137,19 @@ export function SidePanelCard({
   ...boxProps
 }: SidePanelCardProps): React.JSX.Element {
   const centeredStatus = statusPlacement === 'center' || trailing !== undefined
-  const titleSx = { fontWeight: 600 }
   const trimmedSubtitle = subtitle.trim()
   const hasSubtitle = !compact && trimmedSubtitle.length > 0
   const tooltipTitle = resolveCardTooltip(disableTitleTooltip, compact, title, trimmedSubtitle)
-  const extraSx = Array.isArray(sx) ? sx : sx ? [sx] : []
+  const baseCardSx = compact ? CARD_SX_COMPACT : CARD_SX_DEFAULT
+  const mergedSx = sx ? (Array.isArray(sx) ? [baseCardSx, ...sx] : [baseCardSx, sx]) : baseCardSx
   return (
-    <Box {...boxProps} sx={[cardSx(compact), ...extraSx]}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', minWidth: 0, width: '100%' }}>
+    <Box {...boxProps} sx={mergedSx}>
+      <Stack direction="row" spacing={1} sx={CONTENT_STACK_SX}>
         {icon}
-        <Box sx={{ minWidth: 0, flex: 1, pr: reserveActionSpace ? 3.5 : 0 }}>
+        <Box sx={reserveActionSpace ? BODY_COL_RESERVED_SX : BODY_COL_SX}>
           <SidePanelCardTitleRow
             title={title}
             tooltipTitle={tooltipTitle}
-            titleSx={titleSx}
             centeredStatus={centeredStatus}
             status={status}
             statusIcon={statusIcon}
@@ -156,7 +162,7 @@ export function SidePanelCard({
               component="div"
               title={disableTitleTooltip ? undefined : subtitle}
               noWrap
-              sx={{ fontSize: '0.7rem', lineHeight: 1.2 }}
+              sx={SUBTITLE_SX}
             >
               {subtitle}
             </Typography>
@@ -173,9 +179,9 @@ export function SidePanelCard({
       {actions}
     </Box>
   )
-}
+})
 
-function cardSx(compact: boolean): SxProps<Theme> {
+function buildCardSx(compact: boolean): SxProps<Theme> {
   return {
     border: 1,
     borderColor: 'divider',
@@ -204,3 +210,6 @@ function cardSx(compact: boolean): SxProps<Theme> {
     '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', outlineOffset: 1 }
   }
 }
+
+const CARD_SX_COMPACT = buildCardSx(true)
+const CARD_SX_DEFAULT = buildCardSx(false)

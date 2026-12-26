@@ -1,6 +1,15 @@
 import { Accordion, AccordionDetails, AccordionSummary, Box, Typography } from '@mui/material'
 import { useForkRef } from '@mui/material/utils'
-import { useEffect, useRef, type ReactNode, type Ref } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+  type Ref
+} from 'react'
 import { PhiIcons } from '../icons'
 import { prefersReducedMotion } from '../lib/motionTokens'
 import {
@@ -31,13 +40,72 @@ const countBadgeSx = {
   flexShrink: 0
 } as const
 
+const ACCORDION_SLOT_PROPS = {
+  transition: { timeout: { enter: 200, exit: 120 } }
+} as const
+
+const ACCORDION_SX = {
+  bgcolor: 'transparent',
+  border: 0,
+  // The catalog sidebar supplies the same gutter as its search field.
+  px: 0,
+  '&::before': { display: 'none' }
+} as const
+
+const ACCORDION_SUMMARY_SX = {
+  height: SIDEBAR_GROUP_HEADER_HEIGHT,
+  minHeight: `${SIDEBAR_GROUP_HEADER_HEIGHT}px !important`,
+  px: 1.5,
+  py: 0,
+  borderRadius: 1,
+  WebkitAppRegion: 'no-drag',
+  transition: 'background-color 0.15s ease',
+  '&:hover': { bgcolor: 'action.hover' },
+  '& .MuiAccordionSummary-content': {
+    alignItems: 'center',
+    my: 0.5,
+    minWidth: 0
+  }
+} as const
+
+const ACCORDION_TITLE_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  minWidth: 0,
+  width: '100%',
+  fontSize: '0.8125rem',
+  fontWeight: 600,
+  letterSpacing: '0.01em'
+} as const
+
+const ACCORDION_DETAILS_BASE_SX = {
+  position: 'relative',
+  p: 0,
+  WebkitAppRegion: 'no-drag'
+} as const
+
+const ACCORDION_DETAILS_SCROLL_SX = {
+  ...ACCORDION_DETAILS_BASE_SX,
+  overflowY: 'auto'
+} as const
+
+const ACCORDION_DETAILS_ANIMATED_SX = {
+  ...ACCORDION_DETAILS_BASE_SX,
+  ...ANIMATED_LIST_VIEWPORT_SX
+} as const
+
+const ACCORDION_DETAILS_ANIMATED_SCROLL_SX = {
+  ...ACCORDION_DETAILS_ANIMATED_SX,
+  overflowY: 'auto'
+} as const
+
 /**
  * The sidebar collapsible group shared by wrappers, skills and MCP
  * connectors: a borderless accordion with a fixed-height rounded hover
  * header (title + optional count badge) and an unpadded body that can
  * optionally cap its height and scroll on its own.
  */
-export function SidebarAccordionGroup({
+export const SidebarAccordionGroup = memo(function SidebarAccordionGroup({
   expanded,
   onExpandedChange,
   title,
@@ -104,55 +172,49 @@ export function SidebarAccordionGroup({
     return () => animation.cancel()
   }, [animatedListDisabled, animatedListGroupIndex, animatedListResetKey, selfScrollAnimated])
 
+  const handleAccordionChange = useCallback(
+    (_event: React.SyntheticEvent, isExpanded: boolean): void => {
+      onExpandedChange(isExpanded)
+    },
+    [onExpandedChange]
+  )
+
+  const hasBoundedBody = expanded && expandedBodyMaxHeight !== undefined
+  const detailsSx = selfScrollAnimated
+    ? hasBoundedBody
+      ? ACCORDION_DETAILS_ANIMATED_SCROLL_SX
+      : ACCORDION_DETAILS_ANIMATED_SX
+    : hasBoundedBody
+      ? ACCORDION_DETAILS_SCROLL_SX
+      : ACCORDION_DETAILS_BASE_SX
+
+  // Keep dynamic resize maxHeight in inline style so vertical window resizes
+  // never inject per-pixel Emotion rules into <head>.
+  const detailsStyle = useMemo<CSSProperties | undefined>(() => {
+    if (selfScrollAnimated && hasBoundedBody) {
+      return { ...ANIMATED_LIST_VIEWPORT_STYLE, maxHeight: expandedBodyMaxHeight }
+    }
+    if (selfScrollAnimated) return ANIMATED_LIST_VIEWPORT_STYLE
+    if (hasBoundedBody) return { maxHeight: expandedBodyMaxHeight }
+    return undefined
+  }, [expandedBodyMaxHeight, hasBoundedBody, selfScrollAnimated])
+
   return (
     <Accordion
       expanded={expanded}
-      onChange={(_event, isExpanded) => onExpandedChange(isExpanded)}
+      onChange={handleAccordionChange}
       disableGutters
       elevation={0}
-      slotProps={{
-        transition: { timeout: { enter: 200, exit: 120 } }
-      }}
-      sx={{
-        bgcolor: 'transparent',
-        border: 0,
-        // The catalog sidebar supplies the same gutter as its search field.
-        px: 0,
-        '&::before': { display: 'none' }
-      }}
+      slotProps={ACCORDION_SLOT_PROPS}
+      sx={ACCORDION_SX}
     >
       <AccordionSummary
         ref={summaryRef}
         data-phi-animated-row={!selfScrollAnimated ? 'true' : undefined}
         expandIcon={<ExpandIcon fontSize="small" />}
-        sx={{
-          height: SIDEBAR_GROUP_HEADER_HEIGHT,
-          minHeight: `${SIDEBAR_GROUP_HEADER_HEIGHT}px !important`,
-          px: 1.5,
-          py: 0,
-          borderRadius: 1,
-          WebkitAppRegion: 'no-drag',
-          transition: 'background-color 0.15s ease',
-          '&:hover': { bgcolor: 'action.hover' },
-          '& .MuiAccordionSummary-content': {
-            alignItems: 'center',
-            my: 0.5,
-            minWidth: 0
-          }
-        }}
+        sx={ACCORDION_SUMMARY_SX}
       >
-        <Typography
-          color={expanded ? 'text.primary' : 'text.secondary'}
-          sx={{
-            display: 'flex',
-            alignItems: 'center',
-            minWidth: 0,
-            width: '100%',
-            fontSize: '0.8125rem',
-            fontWeight: 600,
-            letterSpacing: '0.01em'
-          }}
-        >
+        <Typography color={expanded ? 'text.primary' : 'text.secondary'} sx={ACCORDION_TITLE_SX}>
           {leading}
           {title}
           {titleExtras}
@@ -166,19 +228,11 @@ export function SidebarAccordionGroup({
       <AccordionDetails
         ref={setMergedDetailsRef}
         data-phi-animated-list={selfScrollAnimated ? 'true' : undefined}
-        style={selfScrollAnimated ? ANIMATED_LIST_VIEWPORT_STYLE : undefined}
-        sx={{
-          position: 'relative',
-          p: 0,
-          WebkitAppRegion: 'no-drag',
-          ...(selfScrollAnimated ? ANIMATED_LIST_VIEWPORT_SX : undefined),
-          ...(expanded && expandedBodyMaxHeight !== undefined
-            ? { maxHeight: expandedBodyMaxHeight, overflowY: 'auto' }
-            : {})
-        }}
+        style={detailsStyle}
+        sx={detailsSx}
       >
         {selfScrollAnimated ? <Box ref={contentTrackRef}>{children}</Box> : children}
       </AccordionDetails>
     </Accordion>
   )
-}
+})

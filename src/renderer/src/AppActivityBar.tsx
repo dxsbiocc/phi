@@ -67,20 +67,21 @@ function activityBarIconSize(
   return defaultSize
 }
 
+const ACTIVITY_BAR_ICON_BOX_SX = {
+  alignItems: 'center',
+  display: 'inline-flex',
+  flexShrink: 0,
+  height: activityBarIconBoxSize,
+  justifyContent: 'center',
+  lineHeight: 0,
+  width: activityBarIconBoxSize
+} as const
+
+const ACTIVITY_BAR_SPACER_SX = { flex: 1 } as const
+
 function ActivityBarIconBox({ children }: { children: React.ReactNode }): React.JSX.Element {
   return (
-    <Box
-      component="span"
-      sx={{
-        alignItems: 'center',
-        display: 'inline-flex',
-        flexShrink: 0,
-        height: activityBarIconBoxSize,
-        justifyContent: 'center',
-        lineHeight: 0,
-        width: activityBarIconBoxSize
-      }}
-    >
+    <Box component="span" sx={ACTIVITY_BAR_ICON_BOX_SX}>
       {children}
     </Box>
   )
@@ -203,13 +204,14 @@ function resetRailScales(lastScales: Map<HTMLButtonElement, string>): void {
 }
 
 function useRailProximityScale(): {
-  registerButton: (key: string, node: HTMLButtonElement | null) => void
+  getButtonRef: (key: string) => (node: HTMLButtonElement | null) => void
   handleMouseEnter: () => void
   handleMouseMove: (event: MouseEvent<HTMLDivElement>) => void
   handleMouseLeave: () => void
   getButtonNode: (key: string) => HTMLButtonElement | null
 } {
   const buttonMapRef = useRef(new Map<string, HTMLButtonElement>())
+  const buttonRefCallbacksRef = useRef(new Map<string, (node: HTMLButtonElement | null) => void>())
   const cachedButtonsRef = useRef<CachedRailButton[]>([])
   const lastScalesRef = useRef(new Map<HTMLButtonElement, string>())
   const rafIdRef = useRef<number | null>(null)
@@ -231,13 +233,20 @@ function useRailProximityScale(): {
     }
   }, [])
 
-  const registerButton = useCallback((key: string, node: HTMLButtonElement | null) => {
-    if (node) {
-      buttonMapRef.current.set(key, node)
-    } else {
-      buttonMapRef.current.delete(key)
+  const getButtonRef = useCallback((key: string) => {
+    let callback = buttonRefCallbacksRef.current.get(key)
+    if (!callback) {
+      callback = (node: HTMLButtonElement | null): void => {
+        if (node) {
+          buttonMapRef.current.set(key, node)
+        } else {
+          buttonMapRef.current.delete(key)
+        }
+        cachedButtonsRef.current = []
+      }
+      buttonRefCallbacksRef.current.set(key, callback)
     }
-    cachedButtonsRef.current = []
+    return callback
   }, [])
 
   const handleMouseEnter = useCallback(() => {
@@ -266,7 +275,7 @@ function useRailProximityScale(): {
 
   const getButtonNode = useCallback((key: string) => buttonMapRef.current.get(key) ?? null, [])
 
-  return { registerButton, handleMouseEnter, handleMouseMove, handleMouseLeave, getButtonNode }
+  return { getButtonRef, handleMouseEnter, handleMouseMove, handleMouseLeave, getButtonNode }
 }
 
 const NavChatIcon = createActivityBarReactIcon(GoComment)
@@ -351,6 +360,7 @@ function buildActivityBarSx(translucentHome: boolean, sidebarOpen: boolean): SxP
       : 'transparent',
     backgroundImage: 'none',
     backdropFilter: unifiedGlass ? 'blur(24px) saturate(165%)' : 'none',
+    WebkitBackdropFilter: unifiedGlass ? 'blur(24px) saturate(165%)' : 'none',
     borderRight: 'none',
     transition: 'background-color 320ms ease',
     WebkitAppRegion: 'drag',
@@ -412,7 +422,7 @@ function AppActivityBarImpl({
   sidebarOpen = false
 }: AppActivityBarProps): React.JSX.Element {
   useUiLanguage()
-  const { registerButton, handleMouseEnter, handleMouseMove, handleMouseLeave, getButtonNode } =
+  const { getButtonRef, handleMouseEnter, handleMouseMove, handleMouseLeave, getButtonNode } =
     useRailProximityScale()
 
   const navigationItems = [
@@ -453,18 +463,18 @@ function AppActivityBarImpl({
           label={label}
           icon={icon}
           active={activeMode === mode}
-          buttonRef={(node) => registerButton(mode, node)}
+          buttonRef={getButtonRef(mode)}
           onClick={() => onSelectWorkspaceSidebarMode(mode)}
         />
       ))}
-      <Box sx={{ flex: 1 }} />
+      <Box sx={ACTIVITY_BAR_SPACER_SX} />
       <Tooltip
         title={navigationCopy.settings}
         placement="right"
         enterDelay={activityBarTooltipDelayMs}
       >
         <IconButton
-          ref={(node) => registerButton('settings', node)}
+          ref={getButtonRef('settings')}
           size="small"
           aria-label={navigationCopy.settings}
           sx={ACTIVITY_BAR_SETTINGS_BUTTON_SX}
