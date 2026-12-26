@@ -18,6 +18,8 @@ export interface RemoteRuntimeWorkspace {
   runtimeHost: WorkspaceHost
   /** Stable host identifier (profile ID or SSH alias) to scope in-process build locks across hosts. */
   hostId?: string
+  /** Saved SSH host profile ID when opened from a remote host profile (used for on-demand tool bootstrap). */
+  hostProfileId?: string
   /** Canonical absolute POSIX project directory on the server. */
   projectRoot: string
   /** Canonical absolute POSIX Phi runtime root on the server. */

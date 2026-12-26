@@ -1765,3 +1765,47 @@ test('cross-project concurrent callers with separate confirmations do not re-run
     fixture.cleanup()
   }
 })
+
+test('remote env_request auto-installs micromamba when missing and hostProfileId is present', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    let installCalls = 0
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => ({
+        ...fixture.workspace,
+        hostProfileId: 'ssh-config:yzhang'
+      }),
+      confirm: async () => true,
+      resolveBaseEnvironment: async () => ({
+        packages: ['python=3.12'],
+        channels: ['conda-forge']
+      }),
+      installMicromamba: async (hostProfileId, req) => {
+        installCalls += 1
+        assert.equal(hostProfileId, 'ssh-config:yzhang')
+        assert.equal(req.runtimeRoot, fixture.workspace.runtimeRoot)
+        if (!req.confirmedWarnings?.length) {
+          return {
+            status: 'needs-confirmation',
+            warningCodes: ['shared-filesystem'],
+            message: 'The runtime root has risks requiring confirmation.'
+          } as Awaited<ReturnType<NonNullable<ConstructorParameters<typeof RemoteEnvironmentService>[0]['installMicromamba']>>>
+        }
+        assert.deepEqual(req.confirmedWarnings, ['shared-filesystem'])
+        const installedPath = installFakeMicromamba(fixture)
+        return {
+          status: 'installed',
+          installPath: installedPath,
+          warningCodes: [],
+          message: 'Installed fake micromamba'
+        } as Awaited<ReturnType<NonNullable<ConstructorParameters<typeof RemoteEnvironmentService>[0]['installMicromamba']>>>
+      }
+    })
+    const result = await service.request(request({ requestId: 'auto-install-micromamba' }))
+    assert.equal(installCalls, 2)
+    assert.ok('envId' in result, `unexpected result: ${JSON.stringify(result)}`)
+  } finally {
+    fixture.cleanup()
+  }
+})
