@@ -2,6 +2,7 @@ import { forwardRef, type CSSProperties, type ForwardedRef } from 'react'
 import { alpha, Box, Button, IconButton, Typography } from '@mui/material'
 import { appCopy } from '../lib/appCopy'
 import { useUiLanguage } from '../lib/i18n'
+import { ELEVATED_OVERLAY_SURFACE } from '../minimalTheme/tokens'
 import { FiAlertTriangle, FiCheckCircle, FiInfo, FiX, FiXCircle } from 'react-icons/fi'
 
 export type SnackbarSeverity = 'error' | 'info' | 'success' | 'warning'
@@ -100,9 +101,9 @@ export function AppSnackbarCardContent(
           overflow: 'hidden',
           borderRadius: '10px',
           border: isDark ? `1px solid ${alpha(color, 0.35)}` : '1px solid transparent',
-          bgcolor: isDark ? theme.palette.background.paper : backgroundColor,
+          bgcolor: isDark ? ELEVATED_OVERLAY_SURFACE.dark.solidBg : backgroundColor,
           boxShadow: isDark
-            ? '0 10px 28px rgba(0, 0, 0, 0.48)'
+            ? ELEVATED_OVERLAY_SURFACE.dark.shadow
             : '0 8px 24px rgba(149, 157, 165, 0.2)'
         }
       }}
@@ -179,7 +180,7 @@ export function AppSnackbarCardContent(
           p: '4px',
           color: theme.palette.mode === 'dark' ? theme.palette.text.secondary : '#555555',
           '&:hover': {
-            bgcolor: theme.palette.mode === 'dark' ? theme.palette.action.hover : '#F2F2F2'
+            bgcolor: theme.palette.action.hover
           }
         })}
       >

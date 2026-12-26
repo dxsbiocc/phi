@@ -4,6 +4,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { alpha, Box, IconButton, LinearProgress, Tooltip } from '@mui/material'
 
 import { PhiIcons } from '../../../icons'
+import { ELEVATED_OVERLAY_SURFACE } from '../../../minimalTheme/tokens'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { SidePanelCard } from '../../../components/SidePanelCard'
 import type { UnifiedBackgroundJob } from '../lib/backgroundJobs'
@@ -351,11 +352,15 @@ export function BackgroundJobRow({
             borderRadius: 1.5,
             border: 1,
             borderColor: theme.palette.mode === 'dark' ? alpha('#FFFFFF', 0.14) : 'divider',
-            bgcolor: theme.palette.mode === 'dark' ? '#1E1F22' : 'background.paper',
-            color: theme.palette.mode === 'dark' ? '#F3F4F6' : 'text.primary',
+            bgcolor:
+              theme.palette.mode === 'dark'
+                ? ELEVATED_OVERLAY_SURFACE.dark.solidBg
+                : 'background.paper',
+            color:
+              theme.palette.mode === 'dark' ? ELEVATED_OVERLAY_SURFACE.dark.text : 'text.primary',
             boxShadow:
               theme.palette.mode === 'dark'
-                ? '0 8px 24px rgba(0, 0, 0, 0.45)'
+                ? ELEVATED_OVERLAY_SURFACE.dark.shadow
                 : '0 8px 24px rgba(15, 23, 42, 0.14)'
           })
         }

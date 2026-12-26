@@ -3,6 +3,8 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { IconButton, Paper, Popper } from '@mui/material'
 import { useTheme } from '@mui/material/styles'
 import { FiBold, FiCode, FiHash, FiItalic, FiLink, FiList, FiMessageSquare } from 'react-icons/fi'
+import { MOTION_TOOLTIP_ENTER_DELAY_MS } from '../../../lib/motionTokens'
+import { elevatedOverlaySurface } from '../../../minimalTheme/tokens'
 import { markdownInsertLabel, type MarkdownInsertKind } from './markdownInsert'
 import WarmTooltip, { WarmTooltipGroup } from './WarmTooltip'
 
@@ -29,8 +31,9 @@ export function NotebookMarkdownToolbar({
 }): React.JSX.Element {
   useUiLanguage()
   const theme = useTheme()
-  const surface = theme.palette.mode === 'dark' ? theme.palette.background.paper : '#f5f5f5'
-  const ink = theme.palette.mode === 'dark' ? theme.palette.text.primary : '#18181b'
+  const overlaySurface = elevatedOverlaySurface(theme.palette.mode === 'dark')
+  const surface = overlaySurface.solidBg
+  const ink = overlaySurface.text
 
   return (
     <Popper
@@ -47,7 +50,12 @@ export function NotebookMarkdownToolbar({
         elevation={5}
         sx={{ display: 'flex', alignItems: 'center', gap: 0.25, p: 0.5, borderRadius: 2 }}
       >
-        <WarmTooltipGroup delay={400} warmWindow={300} travel={320} lean={0}>
+        <WarmTooltipGroup
+          delay={MOTION_TOOLTIP_ENTER_DELAY_MS}
+          warmWindow={300}
+          travel={320}
+          lean={0}
+        >
           {actions.map(({ kind, icon: Icon, shortcut }) => (
             <WarmTooltip
               key={kind}

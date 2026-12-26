@@ -193,7 +193,7 @@ const GroupContext = createContext<GroupApi | null>(null)
 
 export const WarmTooltipGroup = forwardRef<WarmTooltipGroupHandle, WarmTooltipGroupProps>(
   function WarmTooltipGroup(
-    { delay = 400, warmWindow = 300, travel = 320, lean = 0, onWarmChange, children },
+    { delay = 300, warmWindow = 300, travel = 320, lean = 0, onWarmChange, children },
     ref
   ) {
     const reduce = useReducedMotion()
@@ -691,8 +691,8 @@ const WarmTooltip: React.FC<WarmTooltipProps> = ({
   side = 'top',
   delay,
   warmWindow,
-  surfaceColor = '#f5f5f5',
-  inkColor = '#18181b',
+  surfaceColor = '#1C252E',
+  inkColor = '#FFFFFF',
   size = 'md',
   radius = 8,
   gap = 8,

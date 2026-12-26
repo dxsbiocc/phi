@@ -84,3 +84,43 @@ export const MINIMAL_FONT_STACK =
   '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans CJK SC", "Noto Sans SC", "WenQuanYi Micro Hei", system-ui, Arial, sans-serif'
 
 export const BRAND_FONT_STACK = '"DM Sans Variable", "DM Sans", ' + MINIMAL_FONT_STACK
+
+export interface ElevatedOverlaySurface {
+  /** Primary surface background (may include slight translucency in light mode). */
+  bg: string
+  /** Opaque surface background for elements with arrows or layered shadows. */
+  solidBg: string
+  /** High-contrast foreground text color (WCAG AAA >= 7:1). */
+  text: string
+  /** Hairline border separating the overlay from underlying panels. */
+  border: string
+  /** Layered elevation shadow tuned for the active polarity. */
+  shadow: string
+}
+
+/**
+ * Single source of truth for ephemeral floating overlays (MUI Tooltip,
+ * WarmTooltip, SnackbarContent, elevated dark toast/command cards).
+ * Dark mode uses an elevated charcoal surface (#262F3A) instead of inverted
+ * white to prevent glare while maintaining clear elevation over #141A21 paper.
+ */
+export const ELEVATED_OVERLAY_SURFACE: Record<'light' | 'dark', ElevatedOverlaySurface> = {
+  light: {
+    bg: 'rgba(28, 37, 46, 0.94)',
+    solidBg: MINIMAL_GREY[800],
+    text: '#FFFFFF',
+    border: '1px solid rgba(255, 255, 255, 0.08)',
+    shadow: '0 6px 18px -2px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.10)'
+  },
+  dark: {
+    bg: '#262F3A',
+    solidBg: '#262F3A',
+    text: '#F4F6F8',
+    border: '1px solid rgba(255, 255, 255, 0.14)',
+    shadow: '0 8px 24px -4px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.36)'
+  }
+}
+
+export function elevatedOverlaySurface(isDark: boolean): ElevatedOverlaySurface {
+  return isDark ? ELEVATED_OVERLAY_SURFACE.dark : ELEVATED_OVERLAY_SURFACE.light
+}

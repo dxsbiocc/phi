@@ -60,3 +60,26 @@ test('all theme factories inherit unified tooltip response timing defaults', () 
     )
   }
 })
+
+test('MuiSnackbarContent uses unified elevated overlay surface without dark-mode white glare', () => {
+  const darkTheme = createMinimalTheme('dark')
+  const darkRoot = darkTheme.components?.MuiSnackbarContent?.styleOverrides?.root as Record<
+    string,
+    unknown
+  >
+  assert.equal(darkRoot.backgroundColor, '#262F3A')
+  assert.notEqual(darkRoot.backgroundColor, '#FFFFFF')
+  assert.equal(darkRoot.color, '#F4F6F8')
+  assert.ok(
+    getContrastRatio(String(darkRoot.backgroundColor), String(darkRoot.color)) >= 7,
+    'Dark-mode SnackbarContent should achieve WCAG AAA contrast (>= 7:1)'
+  )
+
+  const lightTheme = createMinimalTheme('light')
+  const lightRoot = lightTheme.components?.MuiSnackbarContent?.styleOverrides?.root as Record<
+    string,
+    unknown
+  >
+  assert.equal(lightRoot.backgroundColor, '#1C252E')
+  assert.equal(lightRoot.color, '#FFFFFF')
+})

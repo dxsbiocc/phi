@@ -7,7 +7,7 @@ import {
   MOTION_TOOLTIP_TRANSITION_TIMEOUT
 } from '../lib/motionTokens'
 import { pxToRem } from './typography'
-import { MINIMAL_GREY, SEMANTIC_SCALES, type SemanticColor } from './tokens'
+import { elevatedOverlaySurface, MINIMAL_GREY, SEMANTIC_SCALES, type SemanticColor } from './tokens'
 
 const SEMANTIC_COLORS = Object.keys(SEMANTIC_SCALES) as SemanticColor[]
 
@@ -34,8 +34,7 @@ function paletteScale(
 export function buildMinimalComponents(isDark: boolean): ThemeOptions['components'] {
   const inkPrimary = isDark ? '#FFFFFF' : MINIMAL_GREY[800]
   const inkOnDark = isDark ? MINIMAL_GREY[800] : '#FFFFFF'
-  const tooltipBg = isDark ? '#262F3A' : alpha(MINIMAL_GREY[800], 0.94)
-  const tooltipText = isDark ? '#F4F6F8' : '#FFFFFF'
+  const overlaySurface = elevatedOverlaySurface(isDark)
   const popoverPaperStyle = ({ theme }: { theme: Theme }): Record<string, unknown> => ({
     borderRadius: 12,
     border: `1px solid ${alpha(theme.palette.text.primary, isDark ? 0.16 : 0.14)}`,
@@ -360,27 +359,25 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
       },
       styleOverrides: {
         tooltip: {
-          backgroundColor: tooltipBg,
-          color: tooltipText,
-          border: isDark
-            ? '1px solid rgba(255, 255, 255, 0.14)'
-            : '1px solid rgba(255, 255, 255, 0.08)',
-          boxShadow: isDark
-            ? '0 8px 24px -4px rgba(0, 0, 0, 0.56), 0 2px 8px rgba(0, 0, 0, 0.36)'
-            : '0 6px 18px -2px rgba(15, 23, 42, 0.22), 0 2px 6px rgba(15, 23, 42, 0.10)',
+          backgroundColor: overlaySurface.bg,
+          color: overlaySurface.text,
+          border: overlaySurface.border,
+          boxShadow: overlaySurface.shadow,
           fontSize: pxToRem(12),
           fontWeight: 500,
           borderRadius: 8,
           padding: '6px 10px'
         },
-        arrow: { color: tooltipBg }
+        arrow: { color: overlaySurface.bg }
       }
     },
     MuiSnackbarContent: {
       styleOverrides: {
         root: {
-          backgroundColor: inkPrimary,
-          color: inkOnDark,
+          backgroundColor: overlaySurface.solidBg,
+          color: overlaySurface.text,
+          border: overlaySurface.border,
+          boxShadow: overlaySurface.shadow,
           fontWeight: 500,
           borderRadius: 8
         }
