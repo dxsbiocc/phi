@@ -1,4 +1,4 @@
-import { useEffect, useRef, useSyncExternalStore } from 'react'
+import { memo, useEffect, useRef, useSyncExternalStore, type CSSProperties } from 'react'
 import { prefersReducedMotion, subscribePrefersReducedMotion } from '../../lib/motionTokens'
 
 // Adapted from React Bits PromptBar (TS-TW): https://reactbits.dev/micro/prompt-bar
@@ -16,6 +16,59 @@ type Spark = {
 }
 
 const SPARK_COLOR = '#b39dff'
+const SPARK_SPRITE_SIZE = 32
+const SPARK_SPRITE_HALF = SPARK_SPRITE_SIZE / 2
+const SPARK_SPRITE_DRAW_SCALE = 4.2
+
+const INACTIVE_STYLE: CSSProperties = { display: 'none' }
+const CANVAS_STYLE: CSSProperties = {
+  position: 'absolute',
+  inset: 0,
+  width: '100%',
+  height: '100%',
+  pointerEvents: 'none',
+  borderRadius: 'inherit',
+  zIndex: 0
+}
+
+let cachedSparkSprite: HTMLCanvasElement | null | undefined
+
+/**
+ * Pre-renders a single soft radial-glow spark sprite once per process so
+ * per-frame rendering uses GPU-accelerated `drawImage` instead of invoking
+ * Canvas 2D `shadowBlur` (~1,800 Gaussian blurs/sec at 60fps).
+ */
+function getSparkSprite(): HTMLCanvasElement | null {
+  if (cachedSparkSprite !== undefined) return cachedSparkSprite
+  if (typeof document === 'undefined' || typeof document.createElement !== 'function') {
+    cachedSparkSprite = null
+    return null
+  }
+  const sprite = document.createElement('canvas')
+  sprite.width = SPARK_SPRITE_SIZE
+  sprite.height = SPARK_SPRITE_SIZE
+  const ctx = sprite.getContext?.('2d')
+  if (!ctx || typeof ctx.createRadialGradient !== 'function') {
+    cachedSparkSprite = null
+    return null
+  }
+  const grad = ctx.createRadialGradient(
+    SPARK_SPRITE_HALF,
+    SPARK_SPRITE_HALF,
+    0,
+    SPARK_SPRITE_HALF,
+    SPARK_SPRITE_HALF,
+    SPARK_SPRITE_HALF
+  )
+  grad.addColorStop(0, 'rgba(218, 206, 255, 1)')
+  grad.addColorStop(0.24, 'rgba(179, 157, 255, 0.95)')
+  grad.addColorStop(0.52, 'rgba(179, 157, 255, 0.32)')
+  grad.addColorStop(1, 'rgba(179, 157, 255, 0)')
+  ctx.fillStyle = grad
+  ctx.fillRect(0, 0, SPARK_SPRITE_SIZE, SPARK_SPRITE_SIZE)
+  cachedSparkSprite = sprite
+  return sprite
+}
 
 export class SparkAnimation {
   private frame = 0
@@ -26,11 +79,14 @@ export class SparkAnimation {
   private clock = 0
   private disposed = false
   private readonly sparks: Spark[] = []
+  private readonly sprite: HTMLCanvasElement | null
 
   constructor(
     private readonly canvas: HTMLCanvasElement,
     private readonly context: CanvasRenderingContext2D
-  ) {}
+  ) {
+    this.sprite = typeof context.drawImage === 'function' ? getSparkSprite() : null
+  }
 
   start(): () => void {
     this.disposed = false
@@ -43,35 +99,39 @@ export class SparkAnimation {
     const onVisibility = (): void => {
       if (this.disposed) return
       if (typeof document !== 'undefined' && document.hidden) {
-        if (this.frame) {
-          cancelAnimationFrame(this.frame)
-          this.frame = 0
-        }
+        this.stopLoop()
         return
       }
-      if (!this.frame) {
-        this.last = performance.now()
-        this.frame = requestAnimationFrame(this.tick)
-      }
+      this.ensureLoop()
     }
     if (hasDoc) {
       document.addEventListener('visibilitychange', onVisibility)
     }
-    if (!(typeof document !== 'undefined' && document.hidden)) {
-      this.frame = requestAnimationFrame(this.tick)
-    }
+    this.ensureLoop()
     return () => {
       this.disposed = true
-      if (this.frame) {
-        cancelAnimationFrame(this.frame)
-        this.frame = 0
-      }
+      this.stopLoop()
       if (hasDoc) {
         document.removeEventListener('visibilitychange', onVisibility)
       }
       observer.disconnect()
       this.context.clearRect(0, 0, this.width, this.height)
     }
+  }
+
+  private stopLoop(): void {
+    if (this.frame) {
+      cancelAnimationFrame(this.frame)
+      this.frame = 0
+    }
+  }
+
+  private ensureLoop(): void {
+    if (this.disposed || this.frame) return
+    if (typeof document !== 'undefined' && document.hidden) return
+    if (this.width <= 0 || this.height <= 0) return
+    this.last = performance.now()
+    this.frame = requestAnimationFrame(this.tick)
   }
 
   private readonly resize = (): void => {
@@ -82,6 +142,11 @@ export class SparkAnimation {
     this.canvas.width = Math.round(this.width * dpr)
     this.canvas.height = Math.round(this.height * dpr)
     this.context.setTransform(dpr, 0, 0, dpr, 0, 0)
+    if (this.width <= 0 || this.height <= 0) {
+      this.stopLoop()
+    } else {
+      this.ensureLoop()
+    }
   }
 
   private spawn(burst: boolean): void {
@@ -101,6 +166,7 @@ export class SparkAnimation {
     this.frame = 0
     if (this.disposed) return
     if (typeof document !== 'undefined' && document.hidden) return
+    if (this.width <= 0 || this.height <= 0) return
     if (
       typeof document !== 'undefined' &&
       document.documentElement?.dataset?.phiGenieActive === 'true'
@@ -123,14 +189,17 @@ export class SparkAnimation {
 
   private drawSparks(dt: number): void {
     this.context.clearRect(0, 0, this.width, this.height)
-    this.context.fillStyle = SPARK_COLOR
-    this.context.shadowColor = SPARK_COLOR
-    this.context.shadowBlur = 6
+    if (!this.sprite) {
+      this.context.fillStyle = SPARK_COLOR
+    }
     for (let index = this.sparks.length - 1; index >= 0; index -= 1) {
       const spark = this.sparks[index]
       spark.life += dt
       if (spark.life > spark.span) {
-        this.sparks.splice(index, 1)
+        const last = this.sparks.pop()
+        if (last && index < this.sparks.length) {
+          this.sparks[index] = last
+        }
         continue
       }
       this.drawSpark(spark, dt)
@@ -147,15 +216,19 @@ export class SparkAnimation {
       spark.x = Math.random() * this.width
     }
     const edge = Math.min(1, Math.max(0, spark.y / 14), Math.max(0, (this.height - spark.y) / 14))
-    this.context.globalAlpha = Math.min(1, Math.sin(progress * Math.PI) * 0.9 * twinkle) * edge
+    const alpha = Math.min(1, Math.sin(progress * Math.PI) * 0.9 * twinkle) * edge
+    if (alpha <= 0.005) return
+    const drawX = spark.x + Math.sin(this.clock * 1.11 + spark.phase) * spark.sway
+    const drawR = spark.radius * twinkle
+    this.context.globalAlpha = alpha
+    if (this.sprite) {
+      const size = drawR * SPARK_SPRITE_DRAW_SCALE * 2
+      const half = size * 0.5
+      this.context.drawImage(this.sprite, drawX - half, spark.y - half, size, size)
+      return
+    }
     this.context.beginPath()
-    this.context.arc(
-      spark.x + Math.sin(this.clock * 1.11 + spark.phase) * spark.sway,
-      spark.y,
-      spark.radius * twinkle,
-      0,
-      Math.PI * 2
-    )
+    this.context.arc(drawX, spark.y, drawR, 0, Math.PI * 2)
     this.context.fill()
   }
 }
@@ -165,7 +238,11 @@ const subscribeReducedMotionStore = (onStoreChange: () => void): (() => void) =>
 
 const getServerReducedMotionSnapshot = (): boolean => false
 
-export function PromptBarSparkles({ active }: { active: boolean }): React.JSX.Element {
+export const PromptBarSparkles = memo(function PromptBarSparkles({
+  active
+}: {
+  active: boolean
+}): React.JSX.Element {
   const canvasRef = useRef<HTMLCanvasElement>(null)
   const reducedMotion = useSyncExternalStore(
     subscribeReducedMotionStore,
@@ -185,11 +262,7 @@ export function PromptBarSparkles({ active }: { active: boolean }): React.JSX.El
 
   if (!isActive) {
     return (
-      <span
-        aria-hidden="true"
-        data-phi-prompt-bar-sparkles="inactive"
-        style={{ display: 'none' }}
-      />
+      <span aria-hidden="true" data-phi-prompt-bar-sparkles="inactive" style={INACTIVE_STYLE} />
     )
   }
 
@@ -198,15 +271,7 @@ export function PromptBarSparkles({ active }: { active: boolean }): React.JSX.El
       ref={canvasRef}
       aria-hidden="true"
       data-phi-prompt-bar-sparkles="active"
-      style={{
-        position: 'absolute',
-        inset: 0,
-        width: '100%',
-        height: '100%',
-        pointerEvents: 'none',
-        borderRadius: 'inherit',
-        zIndex: 0
-      }}
+      style={CANVAS_STYLE}
     />
   )
-}
+})

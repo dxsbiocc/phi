@@ -1,6 +1,6 @@
 import { Box, type BoxProps, type SxProps, type Theme } from '@mui/material'
 import { useForkRef } from '@mui/material/utils'
-import { useLayoutEffect, useRef, type CSSProperties, type Ref } from 'react'
+import { useLayoutEffect, useMemo, useRef, type CSSProperties, type Ref } from 'react'
 
 const overlayScrollContentSx = {
   position: 'relative',
@@ -22,10 +22,6 @@ const rootSx = {
   minHeight: 0,
   display: 'flex',
   flexDirection: 'column'
-}
-
-function joinedSx(base: SxProps<Theme>, extra?: SxProps<Theme>): SxProps<Theme> {
-  return extra ? ([base, extra] as SxProps<Theme>) : base
 }
 
 /**
@@ -54,6 +50,12 @@ export function OverlayScroll({
 } & Omit<BoxProps, 'children'>): React.JSX.Element {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const mergedViewportRef = useForkRef(scrollerRef, viewportRef)
+  const mergedRootSx = useMemo(() => (sx ? ([rootSx, sx] as SxProps<Theme>) : rootSx), [sx])
+  const mergedContentSx = useMemo(
+    () =>
+      contentSx ? ([overlayScrollContentSx, contentSx] as SxProps<Theme>) : overlayScrollContentSx,
+    [contentSx]
+  )
 
   useLayoutEffect(() => {
     const scroller = scrollerRef.current
@@ -61,12 +63,8 @@ export function OverlayScroll({
   }, [scrollKey])
 
   return (
-    <Box data-phi-overlay-scroll="true" {...rest} sx={joinedSx(rootSx, sx)}>
-      <Box
-        ref={mergedViewportRef}
-        style={viewportStyle}
-        sx={joinedSx(overlayScrollContentSx, contentSx)}
-      >
+    <Box data-phi-overlay-scroll="true" {...rest} sx={mergedRootSx}>
+      <Box ref={mergedViewportRef} style={viewportStyle} sx={mergedContentSx}>
         {children}
       </Box>
     </Box>

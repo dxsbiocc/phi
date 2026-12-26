@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Box, Skeleton, Stack, TableCell, TableRow } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { prefersReducedMotion } from '../../lib/motionTokens'
@@ -68,6 +69,12 @@ const tableSkeletonActionSx: SxProps<Theme> = (theme) => ({
   ml: 'auto'
 })
 
+const CARD_BODY_SX = { flex: 1, minWidth: 0 } as const
+const CARD_CHIPS_SX = { mt: 1 } as const
+const TABLE_FIRST_CELL_SX = { pl: 2 } as const
+const TABLE_FIRST_CELL_ROW_SX = { display: 'flex', alignItems: 'center', gap: 1.25 } as const
+const TABLE_HIDE_XS_CELL_SX = { display: { xs: 'none', sm: 'table-cell' } } as const
+
 const CARD_TITLE_WIDTHS = ['54%', '62%', '48%', '58%', '52%', '64%'] as const
 const CARD_SUMMARY_WIDTHS = ['86%', '78%', '82%', '74%', '88%', '76%'] as const
 
@@ -75,7 +82,11 @@ const CARD_SUMMARY_WIDTHS = ['86%', '78%', '82%', '74%', '88%', '76%'] as const
  * 2-column skeleton card grid matching Plugins and MCP Connectors card geometry 1:1.
  * Rendered only on cold empty loads (after anti-flash delay), never during background refresh.
  */
-export function CatalogCardGridSkeleton({ count = 6 }: { count?: number }): React.JSX.Element {
+export const CatalogCardGridSkeleton = memo(function CatalogCardGridSkeleton({
+  count = 6
+}: {
+  count?: number
+}): React.JSX.Element {
   const animation = prefersReducedMotion() ? false : 'wave'
 
   return (
@@ -94,7 +105,7 @@ export function CatalogCardGridSkeleton({ count = 6 }: { count?: number }): Reac
             height={42}
             sx={cardSkeletonIconSx}
           />
-          <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Box sx={CARD_BODY_SX}>
             <Skeleton
               variant="text"
               animation={animation}
@@ -109,7 +120,7 @@ export function CatalogCardGridSkeleton({ count = 6 }: { count?: number }): Reac
               height={18}
               sx={cardSkeletonSummarySx}
             />
-            <Stack direction="row" spacing={0.75} sx={{ mt: 1 }}>
+            <Stack direction="row" spacing={0.75} sx={CARD_CHIPS_SX}>
               <Skeleton
                 variant="rounded"
                 animation={animation}
@@ -137,7 +148,7 @@ export function CatalogCardGridSkeleton({ count = 6 }: { count?: number }): Reac
       ))}
     </Box>
   )
-}
+})
 
 const ROW_TITLE_WIDTHS = ['44%', '56%', '38%', '50%', '46%', '58%'] as const
 const ROW_SUMMARY_WIDTHS = ['78%', '68%', '84%', '72%', '80%', '66%'] as const
@@ -145,15 +156,19 @@ const ROW_SUMMARY_WIDTHS = ['78%', '68%', '84%', '72%', '80%', '66%'] as const
 /**
  * Table-body skeleton rows matching CatalogResultsTable's 4-column layout for Skills and Wrappers.
  */
-export function CatalogTableSkeletonRows({ count = 6 }: { count?: number }): React.JSX.Element {
+export const CatalogTableSkeletonRows = memo(function CatalogTableSkeletonRows({
+  count = 6
+}: {
+  count?: number
+}): React.JSX.Element {
   const animation = prefersReducedMotion() ? false : 'wave'
 
   return (
     <>
       {Array.from({ length: count }, (_, index) => (
         <TableRow key={index} data-phi-catalog-skeleton-row="true" sx={tableSkeletonRowSx}>
-          <TableCell sx={{ pl: 2 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 1.25 }}>
+          <TableCell sx={TABLE_FIRST_CELL_SX}>
+            <Box sx={TABLE_FIRST_CELL_ROW_SX}>
               <Skeleton
                 variant="rounded"
                 animation={animation}
@@ -161,7 +176,7 @@ export function CatalogTableSkeletonRows({ count = 6 }: { count?: number }): Rea
                 height={24}
                 sx={tableSkeletonIconSx}
               />
-              <Box sx={{ flex: 1, minWidth: 0 }}>
+              <Box sx={CARD_BODY_SX}>
                 <Skeleton
                   variant="text"
                   animation={animation}
@@ -179,7 +194,7 @@ export function CatalogTableSkeletonRows({ count = 6 }: { count?: number }): Rea
               </Box>
             </Box>
           </TableCell>
-          <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
+          <TableCell sx={TABLE_HIDE_XS_CELL_SX}>
             <Skeleton
               variant="text"
               animation={animation}
@@ -188,7 +203,7 @@ export function CatalogTableSkeletonRows({ count = 6 }: { count?: number }): Rea
               sx={skeletonFillSx}
             />
           </TableCell>
-          <TableCell sx={{ display: { xs: 'none', sm: 'table-cell' } }}>
+          <TableCell sx={TABLE_HIDE_XS_CELL_SX}>
             <Skeleton
               variant="text"
               animation={animation}
@@ -210,4 +225,4 @@ export function CatalogTableSkeletonRows({ count = 6 }: { count?: number }): Rea
       ))}
     </>
   )
-}
+})

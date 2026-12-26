@@ -9,7 +9,14 @@ import {
   Paper,
   Typography
 } from '@mui/material'
-import { forwardRef, memo, useMemo, type CSSProperties, type ReactNode } from 'react'
+import {
+  forwardRef,
+  memo,
+  useMemo,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode
+} from 'react'
 import { directoryIconForPath, fileIconForPath } from '../../icons'
 import type { FileTreeEntry } from '../../types'
 import {
@@ -19,6 +26,29 @@ import {
 } from './composerControlStyles'
 
 const FILE_ROW_SX = composerPopupRowSx({ minHeight: 36, gap: 0.75 })
+const FILE_STATUS_ROW_SX = {
+  px: 1.25,
+  py: 0.75,
+  minHeight: 34,
+  fontSize: '0.82rem',
+  display: 'flex',
+  alignItems: 'center',
+  gap: 1
+} as const
+const FILE_MENU_HEADER_SX = { px: 1, pt: 0.25, pb: 0.5 } as const
+const FILE_MENU_TITLE_SX = {
+  fontSize: '0.75rem',
+  fontWeight: 700,
+  letterSpacing: '0.01em'
+} as const
+const FILE_ROW_TEXT_SLOT_PROPS = {
+  primary: { noWrap: true, sx: { fontSize: '0.825rem', fontWeight: 650 } },
+  secondary: { noWrap: true, sx: { fontSize: '0.74rem' } }
+} as const
+
+function preventMouseDownDefault(event: MouseEvent): void {
+  event.preventDefault()
+}
 
 export type InputFileReferenceMenuState =
   | { status: 'loading'; query: string; directoryPath: string }
@@ -36,19 +66,7 @@ type InputFileReferenceMenuProps = {
 
 function InputFileReferenceStatusRow({ children }: { children: ReactNode }): React.JSX.Element {
   return (
-    <Typography
-      variant="body2"
-      color="text.secondary"
-      sx={{
-        px: 1.25,
-        py: 0.75,
-        minHeight: 34,
-        fontSize: '0.82rem',
-        display: 'flex',
-        alignItems: 'center',
-        gap: 1
-      }}
-    >
+    <Typography variant="body2" color="text.secondary" sx={FILE_STATUS_ROW_SX}>
       {children}
     </Typography>
   )
@@ -72,6 +90,7 @@ const InputFileReferenceRow = memo(function InputFileReferenceRow({
       ? directoryIconForPath(entry.path, false)
       : fileIconForPath(entry.path)
   const EntryIcon = iconMeta.Icon
+  const iconSx = useMemo(() => ({ minWidth: 28, color: iconMeta.color }), [iconMeta.color])
 
   return (
     <ListItemButton
@@ -81,20 +100,17 @@ const InputFileReferenceRow = memo(function InputFileReferenceRow({
       selected={highlighted}
       title={entry.displayPath}
       onMouseEnter={() => onHighlight(index)}
-      onMouseDown={(event) => event.preventDefault()}
+      onMouseDown={preventMouseDownDefault}
       onClick={() => onSelect(entry)}
       sx={FILE_ROW_SX}
     >
-      <ListItemIcon sx={{ minWidth: 28, color: iconMeta.color }}>
+      <ListItemIcon sx={iconSx}>
         <EntryIcon fontSize="small" />
       </ListItemIcon>
       <ListItemText
         primary={entry.name}
         secondary={entry.displayPath}
-        slotProps={{
-          primary: { noWrap: true, sx: { fontSize: '0.825rem', fontWeight: 650 } },
-          secondary: { noWrap: true, sx: { fontSize: '0.74rem' } }
-        }}
+        slotProps={FILE_ROW_TEXT_SLOT_PROPS}
       />
     </ListItemButton>
   )
@@ -128,12 +144,8 @@ export const InputFileReferenceMenu = memo(
         style={style}
         sx={paperSx}
       >
-        <Box sx={{ px: 1, pt: 0.25, pb: 0.5 }}>
-          <Typography
-            variant="caption"
-            color="text.secondary"
-            sx={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.01em' }}
-          >
+        <Box sx={FILE_MENU_HEADER_SX}>
+          <Typography variant="caption" color="text.secondary" sx={FILE_MENU_TITLE_SX}>
             @{state.query || chatCopy.currentWorkingDirectory}
           </Typography>
         </Box>

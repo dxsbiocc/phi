@@ -1,11 +1,13 @@
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, Divider, IconButton, Paper } from '@mui/material'
+import type { SxProps, Theme } from '@mui/material/styles'
 import {
   memo,
   useCallback,
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -52,6 +54,110 @@ import {
   composerSurfaceSx,
   resolveAutoCompactComposerWidth
 } from './composerControlStyles'
+
+const COMPOSER_ROOT_SX = { position: 'relative', width: '100%' } as const
+const COMPOSER_OVERLAY_SX: SxProps<Theme> = {
+  position: 'absolute',
+  left: 0,
+  right: 0,
+  bottom: '100%',
+  zIndex: (theme) => theme.zIndex.modal - 1,
+  pointerEvents: 'none',
+  '& > *': { pointerEvents: 'auto' }
+}
+const COMPOSER_STOP_MARK_SX = {
+  width: COMPOSER_STOP_MARK_SIZE,
+  height: COMPOSER_STOP_MARK_SIZE,
+  borderRadius: '3px',
+  bgcolor: 'currentColor',
+  flexShrink: 0
+} as const
+const COMPOSER_HEADER_COMPACT_SX = { mx: -1.25, mt: -1.5, mb: 1.25 } as const
+const COMPOSER_HEADER_REGULAR_SX = { mx: -2, mt: -1.5, mb: 1.25 } as const
+const COMPOSER_TOOLBAR_BASE_SX = {
+  display: 'flex',
+  flexWrap: 'nowrap',
+  alignItems: 'center',
+  justifyContent: 'space-between',
+  minWidth: 0,
+  mt: 1
+} as const
+const COMPOSER_TOOLBAR_COMPACT_SX = { ...COMPOSER_TOOLBAR_BASE_SX, columnGap: 0.5 } as const
+const COMPOSER_TOOLBAR_REGULAR_SX = { ...COMPOSER_TOOLBAR_BASE_SX, columnGap: 1 } as const
+const COMPOSER_LEFT_GROUP_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  gap: 0.25,
+  flexShrink: 0
+} as const
+const COMPOSER_DIVIDER_COMPACT_SX = { my: 0.75, mx: 0.125, borderColor: 'divider' } as const
+const COMPOSER_DIVIDER_REGULAR_SX = { my: 0.75, mx: 0.25, borderColor: 'divider' } as const
+const COMPOSER_RIGHT_GROUP_BASE_SX = {
+  display: 'flex',
+  alignItems: 'center',
+  minWidth: 0,
+  flexShrink: 1,
+  overflow: 'hidden',
+  ml: 'auto'
+} as const
+const COMPOSER_RIGHT_GROUP_COMPACT_SX = { ...COMPOSER_RIGHT_GROUP_BASE_SX, gap: 0.25 } as const
+const COMPOSER_RIGHT_GROUP_REGULAR_SX = { ...COMPOSER_RIGHT_GROUP_BASE_SX, gap: 1 } as const
+
+function buildComposerSubmitButtonSx(size: number): SxProps<Theme> {
+  return {
+    boxSizing: 'border-box',
+    width: size,
+    height: size,
+    minWidth: size,
+    minHeight: size,
+    p: 0,
+    flexShrink: 0,
+    bgcolor: 'transparent',
+    color: 'primary.main',
+    transition: 'background-color 200ms',
+    '&:hover': { bgcolor: 'action.hover' },
+    '&.Mui-disabled': {
+      bgcolor: 'transparent',
+      color: 'action.disabled'
+    }
+  }
+}
+
+const COMPOSER_SUBMIT_COMPACT_SX = buildComposerSubmitButtonSx(COMPACT_COMPOSER_CONTROL_SIZE)
+const COMPOSER_SUBMIT_REGULAR_SX = buildComposerSubmitButtonSx(REGULAR_COMPOSER_ACTION_SIZE)
+
+function useAutoCompactComposer(
+  paperRef: RefObject<HTMLDivElement | null>,
+  compact: boolean,
+  hasAccessory: boolean
+): boolean {
+  const [autoCompact, setAutoCompact] = useState(false)
+  useLayoutEffect(() => {
+    if (compact) return undefined
+    const paper = paperRef.current
+    if (!paper) return undefined
+    const syncWidth = (width: number): void => {
+      if (width > 0) {
+        setAutoCompact((prev) => resolveAutoCompactComposerWidth(width, prev, hasAccessory))
+      }
+    }
+    syncWidth(paper.offsetWidth)
+    if (typeof ResizeObserver === 'undefined') return undefined
+    const observer = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      const borderWidth = entry.borderBoxSize?.[0]?.inlineSize
+      const measuredWidth =
+        typeof borderWidth === 'number' && borderWidth > 0
+          ? borderWidth
+          : paper.offsetWidth || entry.contentRect.width
+      syncWidth(measuredWidth)
+    })
+    observer.observe(paper)
+    return () => observer.disconnect()
+  }, [compact, hasAccessory, paperRef])
+  return compact || autoCompact
+}
 
 function useComposerAddMenu(
   surfaceRef: RefObject<HTMLDivElement | null>,
@@ -137,35 +243,13 @@ const ComposerSubmitButton = memo(function ComposerSubmitButton({
       data-phi-composer-action={showStop ? 'stop' : 'send'}
       data-phi-home-send={!showStop && markHomeSend ? 'true' : undefined}
       data-phi-composer-size={actionControlSize}
-      sx={{
-        boxSizing: 'border-box',
-        width: actionControlSize,
-        height: actionControlSize,
-        minWidth: actionControlSize,
-        minHeight: actionControlSize,
-        p: 0,
-        flexShrink: 0,
-        bgcolor: 'transparent',
-        color: 'primary.main',
-        transition: 'background-color 200ms',
-        '&:hover': { bgcolor: 'action.hover' },
-        '&.Mui-disabled': {
-          bgcolor: 'transparent',
-          color: 'action.disabled'
-        }
-      }}
+      sx={compact ? COMPOSER_SUBMIT_COMPACT_SX : COMPOSER_SUBMIT_REGULAR_SX}
     >
       {showStop ? (
         <Box
           aria-hidden="true"
           data-phi-stop-mark-size={COMPOSER_STOP_MARK_SIZE}
-          sx={{
-            width: COMPOSER_STOP_MARK_SIZE,
-            height: COMPOSER_STOP_MARK_SIZE,
-            borderRadius: '3px',
-            bgcolor: 'currentColor',
-            flexShrink: 0
-          }}
+          sx={COMPOSER_STOP_MARK_SX}
         />
       ) : (
         <GoPaperAirplane size={COMPOSER_ICON_SIZE} aria-hidden="true" />
@@ -229,6 +313,12 @@ const ComposerOverlayMenus = memo(function ComposerOverlayMenus({
   const renderedFileMenuState = activeFileMenuState ?? retainedFileMenuState
   const renderedInvocationMenuState = activeInvocationMenuState ?? retainedInvocationMenuState
 
+  const clearRetainedFileMenu = useCallback((): void => setRetainedFileMenuState(null), [])
+  const clearRetainedInvocationMenu = useCallback(
+    (): void => setRetainedInvocationMenuState(null),
+    []
+  )
+
   const overlayRootRef = useRef<HTMLDivElement | null>(null)
   const [maxHeightPx, setMaxHeightPx] = useState<number | null>(null)
   const anyOverlayOpen =
@@ -247,25 +337,13 @@ const ComposerOverlayMenus = memo(function ComposerOverlayMenus({
   }, [anyOverlayOpen])
 
   return (
-    <Box
-      ref={overlayRootRef}
-      data-phi-composer-overlay="true"
-      sx={{
-        position: 'absolute',
-        left: 0,
-        right: 0,
-        bottom: '100%',
-        zIndex: (theme) => theme.zIndex.modal - 1,
-        pointerEvents: 'none',
-        '& > *': { pointerEvents: 'auto' }
-      }}
-    >
+    <Box ref={overlayRootRef} data-phi-composer-overlay="true" sx={COMPOSER_OVERLAY_SX}>
       {renderedFileMenuState ? (
         <ScrollUnrollUpTransition
           in={Boolean(activeFileMenuState)}
           timeout={SCROLL_UNROLL_TIMEOUT}
           appear
-          onExited={() => setRetainedFileMenuState(null)}
+          onExited={clearRetainedFileMenu}
         >
           <InputFileReferenceMenu
             state={renderedFileMenuState}
@@ -281,7 +359,7 @@ const ComposerOverlayMenus = memo(function ComposerOverlayMenus({
           in={Boolean(activeInvocationMenuState)}
           timeout={SCROLL_UNROLL_TIMEOUT}
           appear
-          onExited={() => setRetainedInvocationMenuState(null)}
+          onExited={clearRetainedInvocationMenu}
         >
           <InputInvocationReferenceMenu
             state={renderedInvocationMenuState}
@@ -425,32 +503,7 @@ export function ChatComposer({
   useUiLanguage()
   const hasAccessory = Boolean(accessory)
   const paperRef = useRef<HTMLDivElement | null>(null)
-  const [autoCompact, setAutoCompact] = useState(false)
-  useLayoutEffect(() => {
-    if (compact) return undefined
-    const paper = paperRef.current
-    if (!paper) return undefined
-    const syncWidth = (width: number): void => {
-      if (width > 0) {
-        setAutoCompact((prev) => resolveAutoCompactComposerWidth(width, prev, hasAccessory))
-      }
-    }
-    syncWidth(paper.offsetWidth)
-    if (typeof ResizeObserver === 'undefined') return undefined
-    const observer = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      if (!entry) return
-      const borderWidth = entry.borderBoxSize?.[0]?.inlineSize
-      const measuredWidth =
-        typeof borderWidth === 'number' && borderWidth > 0
-          ? borderWidth
-          : paper.offsetWidth || entry.contentRect.width
-      syncWidth(measuredWidth)
-    })
-    observer.observe(paper)
-    return () => observer.disconnect()
-  }, [compact, hasAccessory])
-  const effectiveCompact = compact || autoCompact
+  const effectiveCompact = useAutoCompactComposer(paperRef, compact, hasAccessory)
   const effectivePlaceholder =
     effectiveCompact && compactPlaceholder ? compactPlaceholder : placeholder
   const surfaceRef = useRef<HTMLDivElement | null>(null)
@@ -549,9 +602,24 @@ export function ChatComposer({
   const activeFileMenuState = !editorDisabled ? interactions.fileReferenceMenu.menuState : null
   const activeInvocationMenuState =
     !editorDisabled && !activeFileMenuState ? interactions.invocationReferenceMenu.menuState : null
+  const dragActive = allowFileDrop && interactions.isDragActive
+  const surfaceSx = useMemo(
+    () =>
+      composerSurfaceSx({
+        compact: effectiveCompact,
+        dragActive,
+        highestEffort,
+        disabled: editorDisabled
+      }),
+    [dragActive, editorDisabled, effectiveCompact, highestEffort]
+  )
+  const editorWrapperSx = useMemo(
+    () => (editorMinHeight ? { minHeight: editorMinHeight } : undefined),
+    [editorMinHeight]
+  )
 
   return (
-    <Box ref={surfaceRef} sx={{ position: 'relative', width: '100%' }}>
+    <Box ref={surfaceRef} sx={COMPOSER_ROOT_SX}>
       <ComposerOverlayMenus
         activeFileMenuState={activeFileMenuState}
         fileHighlightedIndex={interactions.fileReferenceMenu.highlightedIndex}
@@ -585,25 +653,16 @@ export function ChatComposer({
         onPaste={allowPaste ? onPaste : undefined}
         aria-label={ariaLabel}
         data-phi-highest-effort={highestEffort ? 'true' : undefined}
-        data-phi-drag-active={allowFileDrop && interactions.isDragActive ? 'true' : undefined}
+        data-phi-drag-active={dragActive ? 'true' : undefined}
         data-phi-file-drop-target={allowFileDrop ? 'chat-composer' : undefined}
-        sx={composerSurfaceSx({
-          compact: effectiveCompact,
-          dragActive: allowFileDrop && interactions.isDragActive,
-          highestEffort,
-          disabled: editorDisabled
-        })}
+        sx={surfaceSx}
       >
         <PromptBarSparkles active={highestEffort} />
         {header ? (
           <Box
             data-phi-composer-header="true"
             data-phi-composer-surface-ignore="true"
-            sx={{
-              mx: effectiveCompact ? -1.25 : -2,
-              mt: -1.5,
-              mb: 1.25
-            }}
+            sx={effectiveCompact ? COMPOSER_HEADER_COMPACT_SX : COMPOSER_HEADER_REGULAR_SX}
           >
             {header}
           </Box>
@@ -622,7 +681,7 @@ export function ChatComposer({
           />
         ) : null}
         {aboveEditor}
-        <Box sx={editorMinHeight ? { minHeight: editorMinHeight } : undefined}>
+        <Box sx={editorWrapperSx}>
           <ComposerTextEditor
             resetKey={editorKey}
             inputRef={inputRef}
@@ -638,18 +697,8 @@ export function ChatComposer({
             onKeyDown={interactions.handleKeyDown}
           />
         </Box>
-        <Box
-          sx={{
-            display: 'flex',
-            flexWrap: 'nowrap',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            columnGap: effectiveCompact ? 0.5 : 1,
-            minWidth: 0,
-            mt: 1
-          }}
-        >
-          <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.25, flexShrink: 0 }}>
+        <Box sx={effectiveCompact ? COMPOSER_TOOLBAR_COMPACT_SX : COMPOSER_TOOLBAR_REGULAR_SX}>
+          <Box sx={COMPOSER_LEFT_GROUP_SX}>
             <InputAddControl
               open={addMenu.open && !editorDisabled}
               disabled={editorDisabled}
@@ -666,7 +715,7 @@ export function ChatComposer({
             <Divider
               orientation="vertical"
               flexItem
-              sx={{ my: 0.75, mx: effectiveCompact ? 0.125 : 0.25, borderColor: 'divider' }}
+              sx={effectiveCompact ? COMPOSER_DIVIDER_COMPACT_SX : COMPOSER_DIVIDER_REGULAR_SX}
             />
             <WorkModeSelector
               mode={workMode}
@@ -676,15 +725,9 @@ export function ChatComposer({
             />
           </Box>
           <Box
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: effectiveCompact ? 0.25 : 1,
-              minWidth: 0,
-              flexShrink: 1,
-              overflow: 'hidden',
-              ml: 'auto'
-            }}
+            sx={
+              effectiveCompact ? COMPOSER_RIGHT_GROUP_COMPACT_SX : COMPOSER_RIGHT_GROUP_REGULAR_SX
+            }
           >
             <MemoizedModelSelectorControl
               models={models}

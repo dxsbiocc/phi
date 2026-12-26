@@ -4,7 +4,7 @@ import { nestedFoldChevronRevealSx } from '../../features/chat/lib/nestedFoldChe
 import { useUiLanguage } from '../../lib/i18n'
 import { splitPhiProtocolSegments } from '../../lib/phiProtocolTags'
 import { Box, Collapse, Tooltip, Typography } from '@mui/material'
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, type ReactNode } from 'react'
 import { usePersistedExpanded } from '../../lib/tabViewState'
 import { PhiIcons } from '../../icons'
 import { PhiProtocolBlock } from './PhiProtocolBlock'
@@ -18,6 +18,7 @@ const ChevronRightIcon = PhiIcons.action.back
 const THINKING_SCROLL_MAX_HEIGHT = 240
 const AUTO_SCROLL_BOTTOM_THRESHOLD = 24
 
+const THINKING_ROOT_SX = { alignSelf: 'stretch', minWidth: 0 } as const
 const THINKING_TOGGLE_BASE_SX = {
   display: 'flex',
   alignItems: 'center',
@@ -37,6 +38,43 @@ const THINKING_TOGGLE_BASE_SX = {
   '&:hover': { color: 'text.primary' },
   '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
 } as const
+const THINKING_TOGGLE_RUNNING_SX = { ...THINKING_TOGGLE_BASE_SX, color: 'primary.main' } as const
+const THINKING_TOGGLE_IDLE_SX = { ...THINKING_TOGGLE_BASE_SX, color: 'text.secondary' } as const
+const THINKING_LABEL_SX = { flex: '0 1 auto', minWidth: 0 } as const
+const THINKING_CHEVRON_EXPANDED_SX = {
+  fontSize: 16,
+  flexShrink: 0,
+  transform: 'rotate(90deg)'
+} as const
+const THINKING_CHEVRON_COLLAPSED_SX = {
+  fontSize: 16,
+  flexShrink: 0,
+  transform: 'none'
+} as const
+const THINKING_RAIL_SX = { py: 1 } as const
+const THINKING_SCROLL_SX = {
+  maxHeight: THINKING_SCROLL_MAX_HEIGHT,
+  overflowY: 'auto',
+  pr: 0.75,
+  display: 'flex',
+  flexDirection: 'column',
+  gap: 1
+} as const
+const THINKING_TEXT_SX = {
+  whiteSpace: 'pre-wrap',
+  overflowWrap: 'anywhere',
+  fontStyle: 'italic',
+  color: 'text.secondary',
+  textAlign: 'left'
+} as const
+const THINKING_ICON_DEFAULT_SX = {
+  width: 18,
+  height: 18,
+  flexShrink: 0,
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center'
+} as const
 
 function formatThinkingDuration(durationMs?: number): string {
   if (typeof durationMs !== 'number' || !Number.isFinite(durationMs)) return chatCopy.thinking
@@ -52,7 +90,7 @@ function formatThinkingDuration(durationMs?: number): string {
     : chatCopy.thoughtForValueM(minutes)
 }
 
-export function ThinkingBlock({
+export const ThinkingBlock = memo(function ThinkingBlock({
   persistKey,
   content,
   durationMs,
@@ -74,18 +112,18 @@ export function ThinkingBlock({
     () => splitPhiProtocolSegments(content, { settled: !isRunning }),
     [content, isRunning]
   )
-  const toggle = (): void => {
+  const toggle = useCallback((): void => {
     setExpanded((value) => !value)
     notifyContentResize()
-  }
+  }, [notifyContentResize, setExpanded])
   const label = isRunning ? chatCopy.thinkingInProgress : formatThinkingDuration(durationMs)
 
-  const handleScroll = (): void => {
+  const handleScroll = useCallback((): void => {
     const el = scrollRef.current
     if (!el) return
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight
     stickToBottomRef.current = distanceFromBottom <= AUTO_SCROLL_BOTTOM_THRESHOLD
-  }
+  }, [])
 
   useEffect(() => {
     if (!expanded || !isRunning) return
@@ -95,7 +133,7 @@ export function ThinkingBlock({
   }, [content, expanded, isRunning])
 
   return (
-    <Box sx={{ alignSelf: 'stretch', minWidth: 0 }}>
+    <Box sx={THINKING_ROOT_SX}>
       <Box
         component="button"
         type="button"
@@ -103,23 +141,16 @@ export function ThinkingBlock({
         aria-label={label}
         aria-expanded={expanded}
         data-phi-thinking-status={isRunning ? 'running' : 'complete'}
-        sx={{
-          ...THINKING_TOGGLE_BASE_SX,
-          color: isRunning ? 'primary.main' : 'text.secondary'
-        }}
+        sx={isRunning ? THINKING_TOGGLE_RUNNING_SX : THINKING_TOGGLE_IDLE_SX}
       >
         <ThinkingIcon active={isRunning} />
-        <Typography component="span" variant="body2" noWrap sx={{ flex: '0 1 auto', minWidth: 0 }}>
+        <Typography component="span" variant="body2" noWrap sx={THINKING_LABEL_SX}>
           {label}
         </Typography>
         <ChevronRightIcon
           className="phi-nested-fold-chevron"
           data-phi-thinking-chevron="true"
-          sx={{
-            fontSize: 16,
-            flexShrink: 0,
-            transform: expanded ? 'rotate(90deg)' : 'none'
-          }}
+          sx={expanded ? THINKING_CHEVRON_EXPANDED_SX : THINKING_CHEVRON_COLLAPSED_SX}
         />
       </Box>
       <Collapse
@@ -132,19 +163,12 @@ export function ThinkingBlock({
         onExiting={notifyContentResize}
         onExited={notifyContentResize}
       >
-        <TimelineRail sx={{ py: 1 }}>
+        <TimelineRail sx={THINKING_RAIL_SX}>
           <Box
             ref={scrollRef}
             onScroll={handleScroll}
             data-phi-thinking-scroll="true"
-            sx={{
-              maxHeight: THINKING_SCROLL_MAX_HEIGHT,
-              overflowY: 'auto',
-              pr: 0.75,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 1
-            }}
+            sx={THINKING_SCROLL_SX}
           >
             {segments.map((segment, index) =>
               segment.kind === 'protocol' ? (
@@ -156,17 +180,7 @@ export function ThinkingBlock({
                   onContentResize={onContentResize}
                 />
               ) : (
-                <Typography
-                  key={`text-${index}`}
-                  variant="body2"
-                  sx={{
-                    whiteSpace: 'pre-wrap',
-                    overflowWrap: 'anywhere',
-                    fontStyle: 'italic',
-                    color: 'text.secondary',
-                    textAlign: 'left'
-                  }}
-                >
+                <Typography key={`text-${index}`} variant="body2" sx={THINKING_TEXT_SX}>
                   {segment.text}
                 </Typography>
               )
@@ -176,16 +190,29 @@ export function ThinkingBlock({
       </Collapse>
     </Box>
   )
-}
+})
 
-function ThinkingIcon({
+const ThinkingIcon = memo(function ThinkingIcon({
   size = 16,
   active = false
 }: {
   size?: number
   active?: boolean
 }): ReactNode {
-  useUiLanguage()
+  const boxSx = useMemo(
+    () =>
+      size === 16
+        ? THINKING_ICON_DEFAULT_SX
+        : {
+            width: size + 2,
+            height: size + 2,
+            flexShrink: 0,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center'
+          },
+    [size]
+  )
   return (
     <Tooltip title={chatCopy.thinking} enterDelay={500}>
       <Box
@@ -193,17 +220,10 @@ function ThinkingIcon({
         role="img"
         aria-label={chatCopy.thinking}
         data-phi-thinking-icon="true"
-        sx={{
-          width: size + 2,
-          height: size + 2,
-          flexShrink: 0,
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center'
-        }}
+        sx={boxSx}
       >
         <ThinkingOrb size={size} active={active} />
       </Box>
     </Tooltip>
   )
-}
+})

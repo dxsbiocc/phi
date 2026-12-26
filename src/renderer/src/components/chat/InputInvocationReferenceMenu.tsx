@@ -1,16 +1,15 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { Box, ListItemButton, ListItemIcon, ListItemText, Paper, Typography } from '@mui/material'
+import { useForkRef } from '@mui/material/utils'
 import {
   forwardRef,
   memo,
-  useCallback,
   useEffect,
   useMemo,
   useRef,
   type CSSProperties,
-  type MutableRefObject,
-  type Ref
+  type MouseEvent
 } from 'react'
 import type { ResourceIconRef } from '../../../../shared/resourceIconTypes'
 import type { InputInvocationReferenceKind } from '../../lib/inputReferences'
@@ -25,6 +24,32 @@ import {
 } from './composerControlStyles'
 
 const INVOCATION_ROW_SX = composerPopupRowSx({ minHeight: 38, gap: 0.75 })
+const INVOCATION_DIAGNOSTICS_SX = { pl: '40px', pr: 1.25, pb: 0.5 } as const
+const INVOCATION_DIAGNOSTICS_LINE_SX = { display: 'block' } as const
+const INVOCATION_ICON_SX = { minWidth: 28, color: 'primary.main' } as const
+const INVOCATION_TEXT_SX = { minWidth: 0 } as const
+const INVOCATION_TEXT_SLOT_PROPS = {
+  primary: { noWrap: true, sx: { fontSize: '0.825rem', fontWeight: 650 } },
+  secondary: { noWrap: true, sx: { fontSize: '0.74rem' } }
+} as const
+const INVOCATION_HEADER_SX = { px: 1, pt: 0.25, pb: 0.5 } as const
+const INVOCATION_TITLE_SX = {
+  fontSize: '0.75rem',
+  fontWeight: 700,
+  letterSpacing: '0.01em'
+} as const
+const INVOCATION_EMPTY_SX = {
+  px: 1.25,
+  py: 0.75,
+  minHeight: 34,
+  fontSize: '0.82rem',
+  display: 'flex',
+  alignItems: 'center'
+} as const
+
+function preventMouseDownDefault(event: MouseEvent): void {
+  event.preventDefault()
+}
 
 export type InputInvocationReferenceCandidate = {
   id?: string
@@ -54,15 +79,6 @@ type InputInvocationReferenceMenuProps = {
   onTrustChanged?: () => Promise<void>
 }
 
-function assignRef<T>(target: Ref<T> | undefined, value: T | null): void {
-  if (!target) return
-  if (typeof target === 'function') {
-    target(value)
-  } else {
-    ;(target as MutableRefObject<T | null>).current = value
-  }
-}
-
 function menuTitle(state: InputInvocationReferenceMenuState): string {
   const label = state.kind === 'skill' ? 'Skill' : chatCopy.agent
   return state.query ? `${state.operator}${state.query}` : label
@@ -81,7 +97,7 @@ function InvocationDiagnosticSummary({
   if (summary.length === 0) return null
   const tooltip = diagnostics?.join('\n')
   return (
-    <Box sx={{ pl: '40px', pr: 1.25, pb: 0.5 }}>
+    <Box sx={INVOCATION_DIAGNOSTICS_SX}>
       {summary.map((message) => (
         <Typography
           key={message}
@@ -90,7 +106,7 @@ function InvocationDiagnosticSummary({
           color="text.secondary"
           noWrap
           title={tooltip}
-          sx={{ display: 'block' }}
+          sx={INVOCATION_DIAGNOSTICS_LINE_SX}
         >
           {message}
         </Typography>
@@ -128,21 +144,18 @@ const InputInvocationReferenceRow = memo(function InputInvocationReferenceRow({
         disabled={candidate.available === false}
         title={[candidate.description, ...(candidate.diagnostics ?? [])].filter(Boolean).join('\n')}
         onMouseEnter={() => onHighlight(index)}
-        onMouseDown={(event) => event.preventDefault()}
+        onMouseDown={preventMouseDownDefault}
         onClick={candidate.available === false ? undefined : () => onSelect(candidate)}
         sx={INVOCATION_ROW_SX}
       >
-        <ListItemIcon sx={{ minWidth: 28, color: 'primary.main' }}>
+        <ListItemIcon sx={INVOCATION_ICON_SX}>
           <ResourceIcon icon={candidate.icon} kind={candidate.kind} size={20} fallbackSize={16} />
         </ListItemIcon>
         <ListItemText
           primary={candidate.name}
           secondary={candidate.description || undefined}
-          sx={{ minWidth: 0 }}
-          slotProps={{
-            primary: { noWrap: true, sx: { fontSize: '0.825rem', fontWeight: 650 } },
-            secondary: { noWrap: true, sx: { fontSize: '0.74rem' } }
-          }}
+          sx={INVOCATION_TEXT_SX}
+          slotProps={INVOCATION_TEXT_SLOT_PROPS}
         />
         {candidate.kind === 'agent' && (
           <PromptAgentStatus agent={candidate} compact hideDiagnostics />
@@ -170,13 +183,7 @@ export const InputInvocationReferenceMenu = memo(
     ): React.JSX.Element {
       useUiLanguage()
       const menuRef = useRef<HTMLDivElement | null>(null)
-      const setMergedRef = useCallback(
-        (node: HTMLDivElement | null): void => {
-          menuRef.current = node
-          assignRef(forwardedRef, node)
-        },
-        [forwardedRef]
-      )
+      const setMergedRef = useForkRef(menuRef, forwardedRef)
 
       useEffect(() => {
         menuRef.current
@@ -206,28 +213,13 @@ export const InputInvocationReferenceMenu = memo(
           style={style}
           sx={paperSx}
         >
-          <Box sx={{ px: 1, pt: 0.25, pb: 0.5 }}>
-            <Typography
-              variant="caption"
-              color="text.secondary"
-              sx={{ fontSize: '0.75rem', fontWeight: 700, letterSpacing: '0.01em' }}
-            >
+          <Box sx={INVOCATION_HEADER_SX}>
+            <Typography variant="caption" color="text.secondary" sx={INVOCATION_TITLE_SX}>
               {menuTitle(state)}
             </Typography>
           </Box>
           {state.candidates.length === 0 ? (
-            <Typography
-              variant="body2"
-              color="text.secondary"
-              sx={{
-                px: 1.25,
-                py: 0.75,
-                minHeight: 34,
-                fontSize: '0.82rem',
-                display: 'flex',
-                alignItems: 'center'
-              }}
-            >
+            <Typography variant="body2" color="text.secondary" sx={INVOCATION_EMPTY_SX}>
               {emptyText(state.kind)}
             </Typography>
           ) : (

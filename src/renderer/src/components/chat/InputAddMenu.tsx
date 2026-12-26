@@ -10,13 +10,13 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
+import { useForkRef } from '@mui/material/utils'
 import {
   forwardRef,
   memo,
   useCallback,
   useMemo,
   type CSSProperties,
-  type MutableRefObject,
   type ReactNode,
   type Ref
 } from 'react'
@@ -90,15 +90,6 @@ const INPUT_ADD_BUTTON_CLOSED_SX = {
   bgcolor: 'transparent',
   '&:hover': { bgcolor: 'action.hover' }
 } as const
-
-function assignRef<T>(target: Ref<T> | undefined, value: T | null): void {
-  if (!target) return
-  if (typeof target === 'function') {
-    target(value)
-  } else {
-    ;(target as MutableRefObject<T | null>).current = value
-  }
-}
 
 function InputAddGroup({
   title,
@@ -205,13 +196,7 @@ export const InputAddPanel = memo(
       }
       return byKind
     }, [resources])
-    const setMergedRef = useCallback(
-      (node: HTMLDivElement | null): void => {
-        assignRef(panelRef, node)
-        assignRef(forwardedRef, node)
-      },
-      [forwardedRef, panelRef]
-    )
+    const setMergedRef = useForkRef(panelRef, forwardedRef)
     const insertReference = useCallback(
       (reference: string): void => {
         onClose()

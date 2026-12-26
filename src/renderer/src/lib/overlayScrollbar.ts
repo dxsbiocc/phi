@@ -134,6 +134,8 @@ function scrollViewportRect(el: HTMLElement): {
   return { top, left, right: left + width, bottom: top + height, width, height }
 }
 
+type ViewportRect = ReturnType<typeof scrollViewportRect>
+
 function hideAxis(ctrl: AxisController, immediateRelease = false): void {
   window.clearTimeout(ctrl.hideTimer)
   ctrl.hideTimer = 0
@@ -144,12 +146,16 @@ function hideAxis(ctrl: AxisController, immediateRelease = false): void {
   ctrl.el.style.backgroundColor = THUMB_BG
   if (immediateRelease) {
     ctrl.el.style.willChange = ''
+    ctrl.target = null
     return
   }
   ctrl.releaseTimer = window.setTimeout(() => {
     ctrl.releaseTimer = 0
     if (ctrl.el.style.opacity === '0') {
       ctrl.el.style.willChange = ''
+      if (!ctrl.hovering && !ctrl.dragging) {
+        ctrl.target = null
+      }
     }
   }, 220)
 }
@@ -161,7 +167,11 @@ function scheduleHide(ctrl: AxisController): void {
   }, HIDE_DELAY_MS)
 }
 
-function positionAxis(ctrl: AxisController, target: HTMLElement): boolean {
+function positionAxis(
+  ctrl: AxisController,
+  target: HTMLElement,
+  sharedRect?: { value: ViewportRect | null }
+): boolean {
   const isVertical = ctrl.axis === 'vertical'
   const scrollSize = isVertical ? target.scrollHeight : target.scrollWidth
   const clientSize = isVertical ? target.clientHeight : target.clientWidth
@@ -173,7 +183,9 @@ function positionAxis(ctrl: AxisController, target: HTMLElement): boolean {
   const overflowValue = readCachedOverflow(target, ctrl.axis)
   if (overflowValue === 'hidden' || overflowValue === 'clip') return false
 
-  const rect = scrollViewportRect(target)
+  const rect = sharedRect
+    ? (sharedRect.value ?? (sharedRect.value = scrollViewportRect(target)))
+    : scrollViewportRect(target)
   if (rect.width <= THUMB_THICKNESS * 2 || rect.height <= THUMB_THICKNESS * 2) return false
 
   const geometry = computeOverlayThumbGeometry({
@@ -344,13 +356,14 @@ export function initGlobalOverlayScrollbars(): () => void {
     pendingScrollTarget = null
     if (!el || !el.isConnected) return
 
-    if (positionAxis(vertical, el)) {
+    const sharedRect: { value: ViewportRect | null } = { value: null }
+    if (positionAxis(vertical, el, sharedRect)) {
       scheduleHide(vertical)
     } else if (vertical.target === el) {
       hideAxis(vertical)
     }
 
-    if (positionAxis(horizontal, el)) {
+    if (positionAxis(horizontal, el, sharedRect)) {
       scheduleHide(horizontal)
     } else if (horizontal.target === el) {
       hideAxis(horizontal)
