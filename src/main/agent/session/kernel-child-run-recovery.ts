@@ -56,11 +56,22 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
+function agentIdentifier(value: unknown): value is string {
+  return (
+    typeof value === 'string' &&
+    value.trim().length > 0 &&
+    Buffer.byteLength(value, 'utf8') <= 256 &&
+    !Array.from(value).some(
+      (character) => character.charCodeAt(0) < 32 || character.charCodeAt(0) === 127
+    )
+  )
+}
+
 function identifier(value: unknown): value is string {
   return (
     typeof value === 'string' &&
     value.length > 0 &&
-    value.length <= 256 &&
+    Buffer.byteLength(value, 'utf8') <= 256 &&
     !Array.from(value).some(
       (character) => character.charCodeAt(0) <= 32 || character.charCodeAt(0) === 127
     )
@@ -102,7 +113,7 @@ function parseReceipts(content: string): Map<string, ReceiptState> {
     if (state === 'accepted') {
       if (
         states.has(requestId) ||
-        !identifier(receipt.agent) ||
+        !agentIdentifier(receipt.agent) ||
         !text(receipt.task) ||
         (receipt.origin !== 'tool' && receipt.origin !== 'host') ||
         typeof receipt.background !== 'boolean'

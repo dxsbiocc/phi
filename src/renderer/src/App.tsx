@@ -115,7 +115,7 @@ import { useEnvironmentBuildNotices } from './features/jobs/hooks/useEnvironment
 import type { LocalPathKind } from './components/MarkdownContent'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
-import { useWrapperCatalog } from './features/wrapper/hooks/useWrapperCatalog'
+import { useWrapperCatalogCore } from './features/wrapper/hooks/useWrapperCatalog'
 import { startHorizontalResizeDrag } from './lib/horizontalResizeDrag'
 import { wrapperResultBelongsToProject } from './features/wrapper/lib/resultFiles'
 import { useSkillCatalog } from './features/skill/hooks/useSkillCatalog'
@@ -587,7 +587,6 @@ function App(): React.JSX.Element {
   } = useMcpServerCatalog(getActiveCwd)
   const {
     catalog: wrapperCatalog,
-    runs: wrapperRuns,
     selectedWrapperId,
     isLoadingWrappers,
     wrapperError,
@@ -600,7 +599,7 @@ function App(): React.JSX.Element {
     cancelWrapperRun,
     exportWrapperReproducibility,
     setPackageEnabled
-  } = useWrapperCatalog()
+  } = useWrapperCatalogCore()
   const [wrapperUpdatesOnly, setWrapperUpdatesOnly] = useState(false)
 
   const showSnackbar = useCallback(
@@ -689,6 +688,7 @@ function App(): React.JSX.Element {
     availableModels,
     isModelStateReady,
     selectedModel,
+    savedSelectedModel,
     setSelectedModel,
     thinkingLevel,
     setThinkingLevel,
@@ -2314,7 +2314,11 @@ function App(): React.JSX.Element {
     await sendHomePrompt({
       isModelStateReady: () => modelStateReadyRef.current,
       send: async () => {
-        if (project?.location?.kind === 'ssh' && request.model) {
+        const shouldApplySessionModel =
+          Boolean(request.model) &&
+          (request.explicitModelOverride === true ||
+            (project?.location?.kind === 'ssh' && !project.defaultModel))
+        if (shouldApplySessionModel && request.model) {
           await rendererApi.selectModel(request.model.providerId, request.model.modelId, 'session')
         }
         if (request.permissionMode !== target.permissionMode) {
@@ -3821,7 +3825,6 @@ function App(): React.JSX.Element {
       <Suspense fallback={null}>
         <WrapperDetail
           catalog={wrapperCatalog}
-          runs={wrapperRuns}
           selectedId={activeWorkspaceResourceTab.itemId}
           error={wrapperError}
           onOpenLocalPath={onOpenLocalPath}
@@ -4352,7 +4355,6 @@ function App(): React.JSX.Element {
       projects={projects}
       onFetchProjectSessions={fetchHomeProjectSessions}
       resources={homeResources}
-      wrapperRuns={wrapperRuns}
       wrapperCatalog={wrapperCatalog}
       lastClosedSessionPath={activeSessionPath}
       onLoadResources={loadHomeResources}
@@ -4360,6 +4362,7 @@ function App(): React.JSX.Element {
       selectedModel={selectedModel}
       thinkingLevel={thinkingLevel}
       busy={isSessionChanging}
+      savedSelectedModel={savedSelectedModel}
       onSelectModel={(model) => void onSelectModel(model)}
       onSelectThinkingLevel={(level) => void onSelectThinkingLevel(level)}
       projectSelection={homeProjectSelection}
@@ -4396,6 +4399,74 @@ function App(): React.JSX.Element {
     />
   )
 
+  const notebookViewStateScope = useMemo(
+    () =>
+      JSON.stringify([
+        activeProjectId,
+        activeCwd,
+        activeProjectLocation,
+        activeProject?.remoteHostAlias
+      ]),
+    [activeCwd, activeProject?.remoteHostAlias, activeProjectId, activeProjectLocation]
+  )
+  const handleStartJupyterForCell = useCallback((): void => {
+    void onStartJupyterForPendingCell()
+  }, [onStartJupyterForPendingCell])
+  const handleRefreshAnalysisNotebooks = useCallback((): void => {
+    void refreshAnalysisNotebooks()
+  }, [refreshAnalysisNotebooks])
+  const handleSyncAnalysisNotebookDraft = useCallback(
+    (
+      file: Parameters<typeof onSyncAnalysisNotebookDraft>[0],
+      document: Parameters<typeof onSyncAnalysisNotebookDraft>[1]
+    ): void => {
+      void onSyncAnalysisNotebookDraft(file, document)
+    },
+    [onSyncAnalysisNotebookDraft]
+  )
+  const handleRunAnalysisNotebookCell = useCallback(
+    (
+      file: Parameters<typeof onRunAnalysisNotebookCell>[0],
+      document: Parameters<typeof onRunAnalysisNotebookCell>[1],
+      cellId: string
+    ): void => {
+      void onRunAnalysisNotebookCell(file, document, cellId)
+    },
+    [onRunAnalysisNotebookCell]
+  )
+  const handleStopAnalysisNotebookCell = useCallback(
+    (file: Parameters<typeof onStopAnalysisNotebookCell>[0], cellId: string): void => {
+      void onStopAnalysisNotebookCell(file, cellId)
+    },
+    [onStopAnalysisNotebookCell]
+  )
+  const handleInitializeProjectAnalysis = useCallback(
+    (cwd: string): void => {
+      void onInitializeProjectAnalysis(cwd)
+    },
+    [onInitializeProjectAnalysis]
+  )
+  const handleOpenAnalysisNotebook = useCallback(
+    (path: string): void => {
+      onOpenNotebookWorkspaceFile(path)
+    },
+    [onOpenNotebookWorkspaceFile]
+  )
+  const handleCloseAnalysisNotebook = useCallback((): void => {
+    closeActiveNotebook()
+    navigateToView(workspaceSidebarMode === 'projects' ? 'projects' : 'chat')
+  }, [closeActiveNotebook, navigateToView, workspaceSidebarMode])
+  const handleCreateAnalysisNotebook = useCallback(
+    (cwd: string): void => {
+      void onCreateAnalysisNotebook(cwd)
+    },
+    [onCreateAnalysisNotebook]
+  )
+  const handlePersonaMarkdownChange = useCallback((next: string): void => {
+    setPersonaMarkdownState(next)
+    setNeedsPersonaSetup(false)
+  }, [])
+
   const activeAnalysisView = (
     <Suspense
       fallback={
@@ -4416,12 +4487,7 @@ function App(): React.JSX.Element {
         notebookRegistry={analysisNotebookRegistry}
         notebookFile={activeAnalysisNotebook}
         notebookViewStateStore={notebookViewStateStore}
-        notebookViewStateScope={JSON.stringify([
-          activeProjectId,
-          activeCwd,
-          activeProjectLocation,
-          activeProject?.remoteHostAlias
-        ])}
+        notebookViewStateScope={notebookViewStateScope}
         workspaceFileTabs={workspaceFileTabs}
         activeWorkspaceFilePath={activeWorkspaceFilePath}
         onSelectWorkspaceFileTab={onSelectWorkspaceFileTab}
@@ -4441,29 +4507,17 @@ function App(): React.JSX.Element {
         pendingJupyterCellStart={pendingJupyterCellStart}
         isStartingJupyterForCell={isStartingAnalysisJupyter}
         jupyterCellStartError={analysisJupyterError}
-        onStartJupyterForCell={() => void onStartJupyterForPendingCell()}
+        onStartJupyterForCell={handleStartJupyterForCell}
         onDismissJupyterCellStart={onDismissJupyterCellStart}
         agentFocus={analysisAgentFocus}
-        onRefreshNotebooks={() => {
-          void refreshAnalysisNotebooks()
-        }}
-        onStartNotebookSession={(file, document) => {
-          return onStartAnalysisNotebookSession(file, document)
-        }}
-        onSyncNotebookDraft={(file, document) => {
-          void onSyncAnalysisNotebookDraft(file, document)
-        }}
+        onRefreshNotebooks={handleRefreshAnalysisNotebooks}
+        onStartNotebookSession={onStartAnalysisNotebookSession}
+        onSyncNotebookDraft={handleSyncAnalysisNotebookDraft}
         onNotebookDirtyChange={onNotebookDirtyChange}
-        onStopNotebookSession={(file) => {
-          return onStopAnalysisNotebookSession(file)
-        }}
-        onRunNotebookCell={(file, document, cellId) => {
-          void onRunAnalysisNotebookCell(file, document, cellId)
-        }}
+        onStopNotebookSession={onStopAnalysisNotebookSession}
+        onRunNotebookCell={handleRunAnalysisNotebookCell}
         onOpenWebUrl={onOpenWebUrl}
-        onStopNotebookCell={(file, cellId) => {
-          void onStopAnalysisNotebookCell(file, cellId)
-        }}
+        onStopNotebookCell={handleStopAnalysisNotebookCell}
         onCompleteNotebookCell={onCompleteAnalysisNotebookCell}
         onFormatNotebookCell={onFormatAnalysisNotebookCell}
         onGenerateNotebookCode={onGenerateAnalysisNotebookCode}
@@ -4471,20 +4525,11 @@ function App(): React.JSX.Element {
         notebookAiModelOptions={availableModels}
         notebookAiDefaultModel={notebookAiDefaultModel}
         onPickNotebookContextFiles={onPickInputFiles}
-        onInitializeProjectAnalysis={(cwd) => {
-          void onInitializeProjectAnalysis(cwd)
-        }}
-        onOpenNotebook={(path) => {
-          onOpenNotebookWorkspaceFile(path)
-        }}
-        onCloseNotebook={() => {
-          closeActiveNotebook()
-          navigateToView(workspaceSidebarMode === 'projects' ? 'projects' : 'chat')
-        }}
+        onInitializeProjectAnalysis={handleInitializeProjectAnalysis}
+        onOpenNotebook={handleOpenAnalysisNotebook}
+        onCloseNotebook={handleCloseAnalysisNotebook}
         onSaveNotebook={onSaveAnalysisNotebook}
-        onCreateNotebook={(cwd) => {
-          void onCreateAnalysisNotebook(cwd)
-        }}
+        onCreateNotebook={handleCreateAnalysisNotebook}
       />
     </Suspense>
   )
@@ -5019,10 +5064,7 @@ function App(): React.JSX.Element {
           providerHints={providerHints}
           personaMarkdown={personaMarkdown}
           onSavePersonaMarkdown={onSavePersonaMarkdown}
-          onPersonaMarkdownChange={(next) => {
-            setPersonaMarkdownState(next)
-            setNeedsPersonaSetup(false)
-          }}
+          onPersonaMarkdownChange={handlePersonaMarkdownChange}
           refreshAuthStatuses={refreshAuthStatuses}
           openProviderDialog={openProviderDialog}
           logoutProvider={logoutProvider}
@@ -5055,11 +5097,7 @@ function App(): React.JSX.Element {
           isSavingAppSettings={isSavingAppSettings}
           onUpdateAppSettings={onUpdateAppSettings}
           onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
-          autoCompactionTarget={{
-            sessionPath: activeSessionPath,
-            phiSessionId: activePhiSessionId ?? null,
-            sessionGeneration: activeSessionGeneration
-          }}
+          autoCompactionTarget={chatContextUsageTarget}
           autoCompactionDisabled={
             currentSessionIsBusy || currentSessionIsCompacting || isSessionTransitioning
           }

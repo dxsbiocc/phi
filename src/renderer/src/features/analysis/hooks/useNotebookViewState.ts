@@ -64,12 +64,19 @@ export function useNotebookViewState<T extends { id: string }>({
   const latestStateRef = useRef(renderState)
   const restoredKeyRef = useRef<string | null>(null)
   const value = renderState.key === key ? renderState.value : cached
-  // Cache by immutable measurement snapshot, not viewport. This also handles
-  // ResizeObserver -> capture -> React render without rebuilding the geometry twice.
+  const cellOrderSignature = useMemo(() => cells.map((cell) => cell.id).join('\0'), [cells])
+  // Cache sparse geometry by cell-ID sequence + immutable measurement snapshot, not cell source edits.
+  // Typing inside a cell keeps `cellOrderSignature` identical, preserving the `WeakMap`
+  // of `MeasuredVirtualWindowIndex` instances in O(1) while projecting the fresh `cells` array.
   const geometry = useMemo(() => {
-    const order = createNotebookVirtualRowOrder(cells)
-    const indexes = new WeakMap<NotebookViewState['rowHeights'], MeasuredVirtualWindowIndex<T>>()
-    const getIndex = (state: NotebookViewState): MeasuredVirtualWindowIndex<T> => {
+    const idItems =
+      cellOrderSignature.length > 0 ? cellOrderSignature.split('\0').map((id) => ({ id })) : []
+    const order = createNotebookVirtualRowOrder(idItems)
+    const indexes = new WeakMap<
+      NotebookViewState['rowHeights'],
+      MeasuredVirtualWindowIndex<{ id: string }>
+    >()
+    const getIndex = (state: NotebookViewState): MeasuredVirtualWindowIndex<{ id: string }> => {
       const heights = state.rowHeights
       let index = indexes.get(heights)
       if (!index) {
@@ -79,8 +86,12 @@ export function useNotebookViewState<T extends { id: string }>({
       return index
     }
     return { order, getIndex }
-  }, [cells])
-  const virtualWindowIndex = geometry.getIndex(value)
+  }, [cellOrderSignature])
+  const baseWindowIndex = geometry.getIndex(value)
+  const virtualWindowIndex = useMemo<MeasuredVirtualWindowIndex<T>>(
+    () => ({ ...baseWindowIndex, items: cells }),
+    [baseWindowIndex, cells]
+  )
   const viewLease = useMemo(() => ({ key, ready, store }), [key, ready, store])
   const activeViewRef = useRef<{ lease: object; geometry: typeof geometry } | null>(null)
   useLayoutEffect(() => {

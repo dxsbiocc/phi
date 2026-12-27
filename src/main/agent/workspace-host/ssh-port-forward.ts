@@ -183,9 +183,10 @@ async function stopChild(monitor: ChildMonitor, graceMs: number): Promise<void> 
 export async function waitForLoopbackListener(
   port: number,
   child: ChildProcessWithoutNullStreams,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  timeoutMs = 20_000
 ): Promise<void> {
-  const deadline = Date.now() + 2_000
+  const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     throwIfAborted(signal)
     if (child.exitCode !== null || child.signalCode !== null) throw new Error('SSH 隧道提前退出')

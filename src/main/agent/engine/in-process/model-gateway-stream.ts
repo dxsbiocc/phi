@@ -399,6 +399,7 @@ class BoundedGatewayStream {
   private queueHead = 0
   private queuedBytes = 0
   private pendingText = ''
+  private pendingSearchFrom = 0
   private pendingBytes = 0
   private seenTerminal = false
   private seenDone = false
@@ -609,13 +610,12 @@ class BoundedGatewayStream {
     }
   }
 
-  private consumeFrame(frame: string, boundary: number): boolean {
-    const frameBytes = encoder.encode(frame).byteLength + 2
+  private consumeFrame(frame: string): boolean {
+    const frameBytes = Buffer.byteLength(frame, 'utf8') + 2
     if (frameBytes > this.limits.maxEventBytes) {
       this.fail()
       return false
     }
-    this.pendingText = this.pendingText.slice(boundary + 2)
     this.pendingBytes -= frameBytes
     const nonEmptyLines = frame.split('\n').filter((line) => line.length > 0)
     if (nonEmptyLines.length > 0 && nonEmptyLines.every((line) => line.startsWith(':'))) {
@@ -645,11 +645,18 @@ class BoundedGatewayStream {
   private processPart(part: Uint8Array): void {
     this.pendingBytes += part.byteLength
     this.pendingText += this.decoder.decode(part, { stream: true })
-    let boundary: number
-    while (!this.stopped && (boundary = this.pendingText.indexOf('\n\n')) !== -1) {
-      const frame = this.pendingText.slice(0, boundary)
-      if (!this.consumeFrame(frame, boundary)) break
+    let offset = 0
+    let boundary = this.pendingText.indexOf('\n\n', Math.max(0, this.pendingSearchFrom - 1))
+    while (!this.stopped && boundary !== -1) {
+      const frame = this.pendingText.slice(offset, boundary)
+      offset = boundary + 2
+      if (!this.consumeFrame(frame)) break
+      boundary = this.pendingText.indexOf('\n\n', offset)
     }
+    if (offset > 0) {
+      this.pendingText = offset < this.pendingText.length ? this.pendingText.slice(offset) : ''
+    }
+    this.pendingSearchFrom = this.pendingText.length
     if (this.pendingBytes > this.limits.maxEventBytes) this.fail()
   }
 

@@ -12,10 +12,13 @@ export function withConnectorMetadata(
   catalog: readonly FeaturedMcpConnector[]
 ): McpServerSummary[] {
   return servers.map((server) => {
-    const connector = catalog.find(
-      (entry) =>
-        entry.id === server.packageId || (server.url !== undefined && entry.url === server.url)
-    )
+    const isRemoteProjectServer = server.sourcePath?.startsWith('ssh://') === true
+    const connector = isRemoteProjectServer
+      ? undefined
+      : catalog.find(
+          (entry) =>
+            entry.id === server.packageId || (server.url !== undefined && entry.url === server.url)
+        )
     const icon =
       server.icon ??
       connector?.icon ??

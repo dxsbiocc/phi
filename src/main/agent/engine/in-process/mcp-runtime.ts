@@ -380,7 +380,10 @@ async function connectConfiguredMcpServer(
     const failed = errorDetail !== undefined
     if (failed && errorOut) errorOut.message = errorDetail
     markUnavailable(failed)
-    if (!failed && lease) {
+    if (failed) {
+      await drainAndDisconnectServer(session, name, manager)
+      session.ownedStdioTransports?.delete(name)
+    } else if (lease) {
       session.mcpLeases ??= new Map()
       session.mcpLeases.set(name, lease)
       lease = undefined
@@ -388,6 +391,8 @@ async function connectConfiguredMcpServer(
     return true
   } catch (error) {
     markUnavailable(true)
+    await drainAndDisconnectServer(session, name, manager).catch(() => undefined)
+    session.ownedStdioTransports?.delete(name)
     throw error
   } finally {
     if (lease) {

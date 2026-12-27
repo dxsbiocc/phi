@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -121,11 +121,55 @@ interface AgentScan {
   accept?: (agent: PhiAgentDefinition) => boolean
 }
 
+const MAX_CACHED_VALIDATED_AGENTS = 512
+const validatedAgentFileCache = new Map<
+  string,
+  {
+    dev: number
+    ino: number
+    mtimeMs: number
+    size: number
+    source: PhiAgentSource
+    result: ReturnType<typeof validateAgentFile>
+  }
+>()
+
+function loadValidatedAgentCached(
+  filePath: string,
+  source: PhiAgentSource
+): ReturnType<typeof validateAgentFile> {
+  const st = statSync(filePath)
+  const cached = validatedAgentFileCache.get(filePath)
+  const hit =
+    cached &&
+    cached.dev === st.dev &&
+    cached.ino === st.ino &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.size === st.size &&
+    cached.source === source
+  if (hit) return cached.result
+  const result = validateAgentFile(filePath, readFileSync(filePath, 'utf-8'), source)
+  if (validatedAgentFileCache.size >= MAX_CACHED_VALIDATED_AGENTS) {
+    const oldest = validatedAgentFileCache.keys().next().value
+    if (oldest !== undefined) validatedAgentFileCache.delete(oldest)
+  }
+  validatedAgentFileCache.set(filePath, {
+    dev: st.dev,
+    ino: st.ino,
+    mtimeMs: st.mtimeMs,
+    size: st.size,
+    source,
+    result
+  })
+  return result
+}
+
 function scanAgentFile(filePath: string, root: Root, scan: AgentScan): void {
-  let content: string
+  let result: ReturnType<typeof validateAgentFile>
   try {
-    content = readFileSync(filePath, 'utf-8')
+    result = loadValidatedAgentCached(filePath, root.source)
   } catch (error) {
+    validatedAgentFileCache.delete(filePath)
     scan.diagnostics.push({
       filePath,
       level: 'error',
@@ -133,7 +177,6 @@ function scanAgentFile(filePath: string, root: Root, scan: AgentScan): void {
     })
     return
   }
-  const result = validateAgentFile(filePath, content, root.source)
   if (!result.ok || !result.agent) {
     for (const error of result.errors) {
       scan.diagnostics.push({ filePath, level: 'error', message: error.message })

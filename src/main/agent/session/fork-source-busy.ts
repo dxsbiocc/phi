@@ -14,10 +14,11 @@ interface ForkSourceStatus {
 const RUNNING_STATUSES = new Set(['queued', 'running', 'needs_approval', 'needs_input'])
 
 export function forkSourceBusy(
-  source: { sessionId: string; status?: string },
+  source: { sessionId: string; status?: string; openAgentExecutions?: readonly unknown[] },
   status: ForkSourceStatus
 ): boolean {
   if (source.status && RUNNING_STATUSES.has(source.status)) return true
+  if (source.openAgentExecutions && source.openAgentExecutions.length > 0) return true
   if (status.runnerGetActiveRun(source.sessionId)) return true
   return status
     .activePromptEntries()

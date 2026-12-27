@@ -276,6 +276,11 @@ export async function runSlurmWrapperExecution(
     hpc: environment.hpc
   }
 
+  const preSubmit = readWrapperRun(run.runId, agentDir)
+  if (preSubmit?.state === 'cancelled') {
+    await session.close()
+    return preSubmit
+  }
   const running = transition(provisioning, agentDir, 'running', {
     startedAt: new Date().toISOString()
   })
@@ -304,6 +309,13 @@ export async function runSlurmWrapperExecution(
   // design doc's storage layout. Read back by `executor-slurm-reconcile.ts`'s
   // startup pass and by `runs.ts`'s `cancelWrapperRun`.
   writeRemoteRunSnapshot(run.runId, agentDir, { remoteRunDir, jobId: handle.jobId })
+  const postSubmit = readWrapperRun(run.runId, agentDir)
+  if (postSubmit?.state === 'cancelled') {
+    await runner.cancel(handle).catch(() => undefined)
+    await runner.close().catch(() => undefined)
+    await session.close()
+    return postSubmit
+  }
 
   try {
     const status = await pollUntilTerminal(runner, handle, pollIntervalMs)

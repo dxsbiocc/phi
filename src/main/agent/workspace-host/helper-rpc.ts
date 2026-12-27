@@ -106,7 +106,9 @@ function encodeFrame(value: unknown, maxFrameBytes: number): Buffer {
 }
 
 export class HelperRpcClient {
-  private buffer = Buffer.alloc(0)
+  private readonly chunks: Buffer[] = []
+  private chunkOffset = 0
+  private bufferedBytes = 0
   private nextId = 1
   private readonly pending = new Map<number, PendingRequest>()
   private readonly maxFrameBytes: number
@@ -288,7 +290,9 @@ export class HelperRpcClient {
   async close(): Promise<void> {
     if (this.closed) return
     this.closed = true
-    this.buffer = Buffer.alloc(0)
+    this.chunks.length = 0
+    this.chunkOffset = 0
+    this.bufferedBytes = 0
     this.rejectPending(new Error('remote helper connection is closed'))
     await this.process.close()
   }
@@ -318,24 +322,78 @@ export class HelperRpcClient {
     )
   }
 
+  private peekUInt32BE(): number {
+    const first = this.chunks[0]!
+    const avail = first.byteLength - this.chunkOffset
+    if (avail >= 4) return first.readUInt32BE(this.chunkOffset)
+    const header = Buffer.allocUnsafe(4)
+    let copied = 0
+    let chunkIndex = 0
+    let offset = this.chunkOffset
+    while (copied < 4) {
+      const cur = this.chunks[chunkIndex]!
+      const take = Math.min(4 - copied, cur.byteLength - offset)
+      cur.copy(header, copied, offset, offset + take)
+      copied += take
+      chunkIndex += 1
+      offset = 0
+    }
+    return header.readUInt32BE(0)
+  }
+
+  private consumeBytes(count: number): Buffer {
+    const first = this.chunks[0]!
+    const firstAvail = first.byteLength - this.chunkOffset
+    if (firstAvail >= count) {
+      const slice = first.subarray(this.chunkOffset, this.chunkOffset + count)
+      this.chunkOffset += count
+      this.bufferedBytes -= count
+      if (this.chunkOffset >= first.byteLength) {
+        this.chunks.shift()
+        this.chunkOffset = 0
+      }
+      return slice
+    }
+    const out = Buffer.allocUnsafe(count)
+    let written = 0
+    while (written < count) {
+      const cur = this.chunks[0]!
+      const avail = cur.byteLength - this.chunkOffset
+      const take = Math.min(count - written, avail)
+      cur.copy(out, written, this.chunkOffset, this.chunkOffset + take)
+      written += take
+      this.chunkOffset += take
+      this.bufferedBytes -= take
+      if (this.chunkOffset >= cur.byteLength) {
+        this.chunks.shift()
+        this.chunkOffset = 0
+      }
+    }
+    return out
+  }
+
+  private clearBuffer(): void {
+    this.chunks.length = 0
+    this.chunkOffset = 0
+    this.bufferedBytes = 0
+  }
+
   private receive(chunk: Buffer): void {
-    if (this.closed) return
-    this.buffer = Buffer.concat([this.buffer, chunk])
+    if (this.closed || chunk.byteLength === 0) return
+    this.chunks.push(chunk)
+    this.bufferedBytes += chunk.byteLength
     try {
-      while (this.buffer.byteLength >= 4) {
+      while (this.bufferedBytes >= 4) {
         if (this.closed) {
-          this.buffer = Buffer.alloc(0)
+          this.clearBuffer()
           return
         }
-        const length = this.buffer.readUInt32BE(0)
+        const length = this.peekUInt32BE()
         if (length > this.maxFrameBytes)
           throw new Error('remote helper response frame is too large')
-        if (this.buffer.byteLength < length + 4) return
-        const payload = this.buffer.subarray(4, length + 4)
-        this.buffer =
-          this.buffer.byteLength === length + 4
-            ? Buffer.alloc(0)
-            : Buffer.from(this.buffer.subarray(length + 4))
+        if (this.bufferedBytes < length + 4) return
+        this.consumeBytes(4)
+        const payload = this.consumeBytes(length)
         this.handle(JSON.parse(payload.toString('utf8')) as RpcResponse)
       }
     } catch (error) {
@@ -356,7 +414,7 @@ export class HelperRpcClient {
   private fail(error: Error): void {
     if (this.closed) return
     this.closed = true
-    this.buffer = Buffer.alloc(0)
+    this.clearBuffer()
     this.rejectPending(error)
     this.options.onDisconnect?.(error)
     void this.process.close().catch(() => undefined)

@@ -472,6 +472,10 @@ export class KernelProtocolCore {
       return
     }
     state.requestIds.add(request.id)
+    if (state.requestIds.size > 4096) {
+      const oldest = state.requestIds.values().next().value
+      if (oldest !== undefined) state.requestIds.delete(oldest)
+    }
 
     if (request.method === 'kernel.hello') {
       this.handleHello(state, request)

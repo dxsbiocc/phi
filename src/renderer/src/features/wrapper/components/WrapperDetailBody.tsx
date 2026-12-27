@@ -1,6 +1,6 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { wrapperCopy } from '../lib/wrapperCopy'
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { Box, Chip, Divider, Link, Stack, Typography } from '@mui/material'
 import { type Theme } from '@mui/material/styles'
 
@@ -19,9 +19,20 @@ import { WrapperFlowDiagram } from './WrapperFlowDiagram'
  * disk, whatever fields it actually has, rather than only the
  * `channels`/`dependencies` shape this component happened to expect.
  */
-function WrapperYamlBlock({ yaml }: { yaml: string }): React.JSX.Element {
+const WrapperYamlBlock = memo(function WrapperYamlBlock({
+  yaml
+}: {
+  yaml: string
+}): React.JSX.Element {
   useUiLanguage()
-  const lines = useMemo(() => yaml.replace(/\n$/, '').split('\n'), [yaml])
+  const tokenizedLines = useMemo(
+    () =>
+      yaml
+        .replace(/\n$/, '')
+        .split('\n')
+        .map((line) => highlightLine(line, 'yaml')),
+    [yaml]
+  )
   return (
     <Box
       sx={{
@@ -36,9 +47,9 @@ function WrapperYamlBlock({ yaml }: { yaml: string }): React.JSX.Element {
         lineHeight: 1.6
       }}
     >
-      {lines.map((line, index) => (
+      {tokenizedLines.map((tokens, index) => (
         <Box key={index} sx={{ whiteSpace: 'pre' }}>
-          {highlightLine(line, 'yaml').map((token, tokenIndex) => (
+          {tokens.map((token, tokenIndex) => (
             <Box
               key={tokenIndex}
               component="span"
@@ -51,7 +62,7 @@ function WrapperYamlBlock({ yaml }: { yaml: string }): React.JSX.Element {
       ))}
     </Box>
   )
-}
+})
 
 /**
  * Everything the wrapper page and the catalog preview share: identity, structure, contract and

@@ -225,7 +225,9 @@ export const jobsCopy = defineCopy(
     olderKernelWaitResuming: (count: number) =>
       `Lock released on poll #${count}; resuming task automatically`,
     olderKernelWaitPolled: (count: number) => `Polled ${count} time(s) in background`,
-    olderKernelWaitDone: 'Lock released and task resumed automatically'
+    olderKernelWaitDone: 'Lock released and task resumed automatically',
+    olderKernelAutoResumeFailed: 'Failed to resume task automatically',
+    olderKernelPollFailed: 'Failed to poll older kernel status'
   },
   {
     unableToStopTask: '停止任务失败',
@@ -444,6 +446,8 @@ export const jobsCopy = defineCopy(
     olderKernelWaitResuming: (count: number) =>
       `第 ${count} 次轮询检测到锁已释放，正在自动恢复任务`,
     olderKernelWaitPolled: (count: number) => `已后台轮询 ${count} 次`,
-    olderKernelWaitDone: '锁已释放并已自动恢复任务'
+    olderKernelWaitDone: '锁已释放并已自动恢复任务',
+    olderKernelAutoResumeFailed: '自动恢复任务失败',
+    olderKernelPollFailed: '轮询旧内核状态失败'
   }
 )

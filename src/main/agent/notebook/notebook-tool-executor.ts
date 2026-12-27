@@ -170,6 +170,19 @@ export class AnalysisNotebookToolExecutor {
     return this.drafts.syncDraft(input)
   }
 
+  existingDraftFile(cwd: string, notebookPath: string): AnalysisNotebookFile | undefined {
+    const project = this.drafts.workspaceForCwd(cwd)
+    return this.drafts.existingStateFor(project, notebookPath)?.file
+  }
+
+  evictDraft(projectCwd: string, notebookPath: string): void {
+    this.drafts.evict(projectCwd, notebookPath)
+  }
+
+  evictProjectDrafts(projectCwd: string): void {
+    this.drafts.evictProject(projectCwd)
+  }
+
   private async list(project: NotebookWorkspaceRef): Promise<NotebookToolResult> {
     const registry = await this.drafts.notebookWorkspace(project).list()
     return buildNotebookListToolResult(project.workingDirectory, registry)

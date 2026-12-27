@@ -76,6 +76,7 @@ export type ModelSelectionState = {
   availableModels: ModelOption[]
   isModelStateReady: boolean
   selectedModel: ModelOption | null
+  savedSelectedModel: ModelOption | null
   setSelectedModel: (
     model: ModelOption | null | ((prev: ModelOption | null) => ModelOption | null)
   ) => void
@@ -303,6 +304,7 @@ export function useModelSelection(
     availableModels,
     isModelStateReady,
     selectedModel: effectiveSelectedModel,
+    savedSelectedModel: selectedModel,
     setSelectedModel,
     thinkingLevel,
     setThinkingLevel,

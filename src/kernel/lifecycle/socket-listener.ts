@@ -137,8 +137,8 @@ function authenticateSocket(
       transport.close()
       return
     }
-    const remaining = preamble.subarray(delimiter + 1).toString('utf8')
-    if (remaining) transport.receive(remaining)
+    const remaining = preamble.subarray(delimiter + 1)
+    if (remaining.byteLength > 0) transport.receiveBytes(remaining)
     socket.resume()
   }
 

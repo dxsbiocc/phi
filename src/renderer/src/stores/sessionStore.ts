@@ -318,8 +318,7 @@ type SessionStoreState = {
   ) => Promise<void>
 }
 
-/** The app shell observes the message-derived title and empty state, not stream deltas, composer keystrokes, or sidebar refresh versions. */
-export function selectSessionShellState(state: SessionStoreState): Omit<
+type SessionShellState = Omit<
   SessionStoreState,
   | 'agentEventState'
   | 'draftInputs'
@@ -330,7 +329,25 @@ export function selectSessionShellState(state: SessionStoreState): Omit<
 > & {
   hasMessages: boolean
   messageTitle: string | null
-} {
+}
+
+let cachedShellInputState: SessionStoreState | null = null
+let cachedShellOutputState: SessionShellState | null = null
+
+function shallowEqualShellSlice(a: SessionShellState, b: SessionShellState): boolean {
+  const keys = Object.keys(a) as Array<keyof SessionShellState>
+  if (keys.length !== Object.keys(b).length) return false
+  for (const key of keys) {
+    if (!Object.is(a[key], b[key])) return false
+  }
+  return true
+}
+
+/** The app shell observes the message-derived title and empty state, not stream deltas, composer keystrokes, or sidebar refresh versions. */
+export function selectSessionShellState(state: SessionStoreState): SessionShellState {
+  if (state === cachedShellInputState && cachedShellOutputState !== null) {
+    return cachedShellOutputState
+  }
   const {
     agentEventState,
     draftInputs,
@@ -346,13 +363,43 @@ export function selectSessionShellState(state: SessionStoreState): Omit<
   void projectSessionRefreshVersions
   void projectSessionRefreshSequence
   const transcript = agentEventTranscript(agentEventState)
-  return {
-    ...shellState,
-    hasMessages: transcript.length > 0,
-    messageTitle: messageContentTitleText(shellState.activeSessionName)
-      ? null
-      : sessionTitleFromTranscript(transcript)
+  const hasMessages = transcript.length > 0
+  let messageTitle: string | null
+  if (messageContentTitleText(shellState.activeSessionName)) {
+    messageTitle = null
+  } else if (
+    cachedShellInputState !== null &&
+    cachedShellOutputState !== null &&
+    cachedShellInputState.activeAgentEventStateKey === shellState.activeAgentEventStateKey &&
+    cachedShellInputState.activeSessionName === shellState.activeSessionName &&
+    cachedShellOutputState.hasMessages === hasMessages &&
+    cachedShellOutputState.messageTitle !== null
+  ) {
+    // Once a non-null title has been derived from the first user turn of this session,
+    // streaming assistant/tool deltas at the tail cannot change it; skip scanning transcript.
+    const prevFirst = agentEventTranscript(cachedShellInputState.agentEventState)[0]
+    const nextFirst = transcript[0]
+    messageTitle =
+      prevFirst !== undefined && prevFirst === nextFirst
+        ? cachedShellOutputState.messageTitle
+        : sessionTitleFromTranscript(transcript)
+  } else {
+    messageTitle = sessionTitleFromTranscript(transcript)
   }
+  const nextOutput: SessionShellState = {
+    ...shellState,
+    hasMessages,
+    messageTitle
+  }
+  cachedShellInputState = state
+  if (
+    cachedShellOutputState !== null &&
+    shallowEqualShellSlice(cachedShellOutputState, nextOutput)
+  ) {
+    return cachedShellOutputState
+  }
+  cachedShellOutputState = nextOutput
+  return nextOutput
 }
 
 export const useSessionStore = create<SessionStoreState>()((set, get) => ({

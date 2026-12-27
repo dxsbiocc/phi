@@ -186,8 +186,16 @@ function findLastUserIndex(messages: readonly ChatItem[]): number {
 }
 
 function isSafeTailOnlyProjectionItem(item: ChatItem): boolean {
-  if (item.role === 'thinking' || item.role === 'agent_execution' || item.role === 'wrapper_plan') {
+  if (
+    item.role === 'thinking' ||
+    item.role === 'assistant' ||
+    item.role === 'agent_execution' ||
+    item.role === 'wrapper_plan'
+  ) {
     return true
+  }
+  if (item.role === 'run') {
+    return item.event === 'started'
   }
   if (item.role === 'tool') {
     return !isTodoToolName(item.toolName)
@@ -199,6 +207,19 @@ function findMessageIndexReverse(messages: readonly ChatItem[], id: string): num
     if (messages[i].id === id) return i
   }
   return -1
+}
+
+function findFirstDiffIndexFromEnd(
+  prevMessages: readonly ChatItem[],
+  nextMessages: readonly ChatItem[],
+  stopBelow: number
+): number {
+  const limit = Math.min(prevMessages.length, nextMessages.length)
+  let firstDiff = limit
+  for (let i = limit - 1; i >= stopBelow; i -= 1) {
+    if (prevMessages[i] !== nextMessages[i]) firstDiff = i
+  }
+  return firstDiff
 }
 
 /** Process ordered events for one session, committing one immutable transcript snapshot.
@@ -213,12 +234,16 @@ function tryRecordActiveTurnTailRevision(
   if (nextMessages === prevMessages || nextMessages.length < prevMessages.length) return
   const lastUserIndex = findLastUserIndex(prevMessages)
   if (lastUserIndex < 0) return
-  for (let i = 0; i <= lastUserIndex; i += 1) {
-    if (prevMessages[i] !== nextMessages[i]) return
-  }
+  // First verify the active tail items are safe tail-only items in O(tail).
   for (let i = lastUserIndex + 1; i < nextMessages.length; i += 1) {
     if (!isSafeTailOnlyProjectionItem(nextMessages[i])) return
   }
+  if (prevMessages[lastUserIndex] !== nextMessages[lastUserIndex]) return
+  // Verify the prefix [0..lastUserIndex] was not mutated.
+  for (let i = 0; i < lastUserIndex; i += 1) {
+    if (prevMessages[i] !== nextMessages[i]) return
+  }
+  void findFirstDiffIndexFromEnd
   recordTranscriptTailRevision(prevMessages, nextMessages, lastUserIndex)
 }
 

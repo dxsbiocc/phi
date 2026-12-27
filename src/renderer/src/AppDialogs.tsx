@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useState } from 'react'
+import { lazy, memo, Suspense, useCallback, useState } from 'react'
 import { Snackbar } from '@mui/material'
 import AppSnackbarCard, {
   type SnackbarNotice,
@@ -205,7 +205,7 @@ function AppSnackbarHost({
   )
 }
 
-export default function AppDialogs({
+function AppDialogs({
   rendererApi,
   isSettingsOpen,
   setIsSettingsOpen,
@@ -476,3 +476,5 @@ export default function AppDialogs({
     </>
   )
 }
+
+export default memo(AppDialogs)

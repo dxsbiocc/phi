@@ -409,6 +409,7 @@ export async function createPhiAgentSession(
   }
 
   const currentSkillTools = deps.getSkillTools ? deps.getSkillTools() : deps.skillTools
+  let liveAgentSession: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined
   const capabilityTools = isPlanStep
     ? [
         ...buildCapabilityTools(requestHost, {
@@ -489,6 +490,13 @@ export async function createPhiAgentSession(
                 ...nextScriptTools,
                 ...refreshedProxiedMcpTools
               ])
+              if (liveAgentSession) {
+                injectNativeToolAbortSignal(
+                  liveAgentSession,
+                  deps.signal,
+                  nextScriptTools.map((tool) => tool.name)
+                )
+              }
             }
           }
         }),
@@ -607,12 +615,17 @@ export async function createPhiAgentSession(
   }
   const initiallyBound = Boolean(liveBinding)
   const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
-    if (
-      initiallyBound &&
-      (!liveBinding ||
-        classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
-          classifyBindingEcosystem(next.ref, next.variables))
-    ) {
+    const canAdoptPrimaryBinding =
+      (initiallyBound &&
+        (!liveBinding ||
+          classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
+            classifyBindingEcosystem(next.ref, next.variables))) ||
+      (!initiallyBound &&
+        !owningPluginId &&
+        (!liveBinding ||
+          classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
+            classifyBindingEcosystem(next.ref, next.variables)))
+    if (canAdoptPrimaryBinding) {
       liveBinding = next
       skillHost.environmentBinding = next
       const effectiveNextPluginId = next.pluginId ?? owningPluginId
@@ -817,6 +830,7 @@ export async function createPhiAgentSession(
       ...(deps.agentRunId ? { runId: deps.agentRunId } : {})
     })
 
+    liveAgentSession = result.session
     injectNativeToolAbortSignal(
       result.session,
       deps.signal,

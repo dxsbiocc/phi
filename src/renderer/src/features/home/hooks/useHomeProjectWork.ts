@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import {
   loadProjectSessionsCached,
@@ -26,6 +26,69 @@ interface CachedProjectSessionsState {
   readonly sessionsByProjectId: Readonly<Record<string, readonly SessionSummary[]>>
   readonly failedProjectIds: Readonly<Record<string, true>>
   readonly hydratedOnce: boolean
+}
+
+function mergeFetchedProjectSessions(
+  previous: CachedProjectSessionsState,
+  projects: readonly Project[],
+  targets: ReadonlyArray<{ project: Project; perProjectRefreshKey: number }>,
+  results: ReadonlyArray<PromiseSettledResult<{ sessions: SessionSummary[] }>>,
+  loadedKeys: Record<string, number>
+): CachedProjectSessionsState {
+  const nextById: Record<string, readonly SessionSummary[]> = {}
+  const nextFailed: Record<string, true> = {}
+  for (const project of projects) {
+    if (previous.sessionsByProjectId[project.id]) {
+      nextById[project.id] = previous.sessionsByProjectId[project.id]
+    }
+    if (previous.failedProjectIds[project.id]) {
+      nextFailed[project.id] = true
+    }
+  }
+  targets.forEach(({ project, perProjectRefreshKey }, index) => {
+    const outcome = results[index]
+    if (outcome?.status === 'fulfilled') {
+      loadedKeys[project.id] = perProjectRefreshKey
+      nextById[project.id] = outcome.value.sessions
+      delete nextFailed[project.id]
+    } else {
+      nextFailed[project.id] = true
+    }
+  })
+  return {
+    sessionsByProjectId: nextById,
+    failedProjectIds: nextFailed,
+    hydratedOnce: true
+  }
+}
+
+function useProjectSessionEvictionSync(
+  projects: readonly Project[],
+  setCacheState: React.Dispatch<React.SetStateAction<CachedProjectSessionsState>>
+): void {
+  useEffect(() => {
+    if (projects.length === 0) return undefined
+    const unsubscribes = projects.map((project) =>
+      subscribeProjectSessionEviction(project.id, (removedPath) => {
+        setCacheState((previous) => {
+          const existing = previous.sessionsByProjectId[project.id]
+          if (!existing) return previous
+          const filtered = existing.filter((session) => session.path !== removedPath)
+          if (filtered.length === existing.length) return previous
+          return {
+            ...previous,
+            sessionsByProjectId: {
+              ...previous.sessionsByProjectId,
+              [project.id]: filtered
+            }
+          }
+        })
+      })
+    )
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe()
+    }
+  }, [projects, setCacheState])
 }
 
 /**
@@ -56,49 +119,56 @@ export function useHomeProjectWork({
     failedProjectIds: {},
     hydratedOnce: false
   }))
+  const loadedKeyByProjectRef = useRef<Record<string, number>>({})
+  const fetchFnRef = useRef(onFetchProjectSessions)
 
   useEffect(() => {
     if (projects.length === 0) return
+    const fetchChanged = fetchFnRef.current !== onFetchProjectSessions
+    fetchFnRef.current = onFetchProjectSessions
+    const currentProjectIds = new Set(projects.map((project) => project.id))
+    for (const cachedId of Object.keys(loadedKeyByProjectRef.current)) {
+      if (!currentProjectIds.has(cachedId)) delete loadedKeyByProjectRef.current[cachedId]
+    }
+    const baseKey = projectSessionRefreshKey + storeGlobalRefreshKey
+    const targets = projects.flatMap((project) => {
+      const perProjectRefreshKey = baseKey + (storeRefreshVersions[project.id] ?? 0)
+      const upToDate =
+        !fetchChanged &&
+        loadedKeyByProjectRef.current[project.id] === perProjectRefreshKey &&
+        cacheState.hydratedOnce &&
+        !cacheState.failedProjectIds[project.id]
+      return upToDate ? [] : [{ project, perProjectRefreshKey }]
+    })
+    if (targets.length === 0) return
+
     let active = true
     void Promise.allSettled(
-      projects.map(async (project): Promise<{ projectId: string; sessions: SessionSummary[] }> => {
-        const perProjectRefreshKey =
-          projectSessionRefreshKey + storeGlobalRefreshKey + (storeRefreshVersions[project.id] ?? 0)
-        const projectSessions = await loadProjectSessionsCached(
-          project.id,
-          perProjectRefreshKey,
-          () => onFetchProjectSessions(project)
+      targets.map(async ({ project, perProjectRefreshKey }) => {
+        const sessions = await loadProjectSessionsCached(project.id, perProjectRefreshKey, () =>
+          onFetchProjectSessions(project)
         )
-        registerProjectSessions(project.id, projectSessions)
-        return { projectId: project.id, sessions: projectSessions }
+        registerProjectSessions(project.id, sessions)
+        return { sessions }
       })
     ).then((results) => {
       if (!active) return
-      setCacheState((previous) => {
-        const nextById: Record<string, readonly SessionSummary[]> = {}
-        const nextFailed: Record<string, true> = {}
-        projects.forEach((project, index) => {
-          const outcome = results[index]
-          if (outcome?.status === 'fulfilled') {
-            nextById[project.id] = outcome.value.sessions
-          } else {
-            nextFailed[project.id] = true
-            if (previous.sessionsByProjectId[project.id]) {
-              nextById[project.id] = previous.sessionsByProjectId[project.id]
-            }
-          }
-        })
-        return {
-          sessionsByProjectId: nextById,
-          failedProjectIds: nextFailed,
-          hydratedOnce: true
-        }
-      })
+      setCacheState((previous) =>
+        mergeFetchedProjectSessions(
+          previous,
+          projects,
+          targets,
+          results,
+          loadedKeyByProjectRef.current
+        )
+      )
     })
     return () => {
       active = false
     }
   }, [
+    cacheState.failedProjectIds,
+    cacheState.hydratedOnce,
     onFetchProjectSessions,
     projectScopeKey,
     projectSessionRefreshKey,
@@ -107,29 +177,7 @@ export function useHomeProjectWork({
     storeRefreshVersions
   ])
 
-  useEffect(() => {
-    if (projects.length === 0) return undefined
-    const unsubscribes = projects.map((project) =>
-      subscribeProjectSessionEviction(project.id, (removedPath) => {
-        setCacheState((previous) => {
-          const existing = previous.sessionsByProjectId[project.id]
-          if (!existing) return previous
-          const filtered = existing.filter((session) => session.path !== removedPath)
-          if (filtered.length === existing.length) return previous
-          return {
-            ...previous,
-            sessionsByProjectId: {
-              ...previous.sessionsByProjectId,
-              [project.id]: filtered
-            }
-          }
-        })
-      })
-    )
-    return () => {
-      for (const unsubscribe of unsubscribes) unsubscribe()
-    }
-  }, [projects])
+  useProjectSessionEvictionSync(projects, setCacheState)
 
   const projectWork = useMemo<HomeRecentWorkItem[]>(
     () =>

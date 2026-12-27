@@ -170,7 +170,10 @@ function registerNotebookSaveIpc(options: AnalysisIpcOptions): void {
       if (!workspace) {
         throw new Error('请选择一个已添加的项目或当前 workspace')
       }
-      const file = await options.notebooks.operations.openFile(workspace, notebookPath)
+      const file = await options.notebooks.operations.resolveOpenOrDraftFile(
+        workspace,
+        notebookPath
+      )
       options.notebooks.activePathByProjectCwd.set(workspace.workingDirectory, file.path)
       return options.notebooks.operations.syncDraft(
         workspace,
@@ -408,7 +411,10 @@ function registerNotebookSessionIpc(options: AnalysisIpcOptions): void {
       if (!workspace) {
         throw new Error('请选择一个已添加的项目或当前 workspace')
       }
-      const file = await options.notebooks.operations.openFile(workspace, notebookPath)
+      const file = await options.notebooks.operations.resolveOpenOrDraftFile(
+        workspace,
+        notebookPath
+      )
       return options.notebooks.operations.sessions(workspace).status({
         projectCwd: workspace.workingDirectory,
         notebookPath: file.path,
@@ -461,7 +467,10 @@ function registerNotebookSessionIpc(options: AnalysisIpcOptions): void {
       if (!workspace) {
         throw new Error('请选择一个已添加的项目或当前 workspace')
       }
-      const file = await options.notebooks.operations.openFile(workspace, notebookPath)
+      const file = await options.notebooks.operations.resolveOpenOrDraftFile(
+        workspace,
+        notebookPath
+      )
       return options.notebooks.operations
         .sessions(workspace)
         .interruptSession(workspace.workingDirectory, file.path)
@@ -488,7 +497,7 @@ function registerNotebookCompletionIpc(options: AnalysisIpcOptions): void {
         throw new Error('请选择一个已添加的项目或当前 workspace')
       }
       const remote = options.notebooks.operations.remoteBackendFor(workspace)
-      const file = await options.notebooks.operations.openFile(workspace, input.path)
+      const file = await options.notebooks.operations.resolveOpenOrDraftFile(workspace, input.path)
       const cell = input.document.cells.find((item) => item.id === input.cellId)
       const cursorPosition = Number.isFinite(input.cursorPosition)
         ? Math.max(0, Math.min(input.cursorPosition, input.source.length))
@@ -552,7 +561,7 @@ function registerNotebookFormattingIpc(options: AnalysisIpcOptions): void {
       if (!workspace) {
         throw new Error('请选择一个已添加的项目或当前 workspace')
       }
-      await options.notebooks.operations.openFile(workspace, input.path)
+      await options.notebooks.operations.resolveOpenOrDraftFile(workspace, input.path)
       const cell = input.document.cells.find((item) => item.id === input.cellId)
       if (!cell || cell.cellType !== 'code') {
         return {

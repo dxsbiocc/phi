@@ -1,5 +1,5 @@
 import { Box, Stack, Typography } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
 
 import type {
   PlanRunState,
@@ -129,6 +129,10 @@ function StepReport({
   const full = details?.steps[step.id]
   const report = full?.report?.text
   const error = full?.error ?? step.error
+  const reportSegments = useMemo(
+    () => (report ? splitPhiProtocolSegments(report, { settled: true }) : []),
+    [report]
+  )
   if (step.status === 'unknown') {
     return (
       <Typography variant="body2" color="warning.main">
@@ -142,7 +146,6 @@ function StepReport({
         {planCopy.missingInputs(step.missingInputs.join(planCopy.listSeparator))}
       </Typography>
     ) : null
-  const reportSegments = report ? splitPhiProtocolSegments(report, { settled: true }) : []
   const body = loading ? (
     <Typography variant="body2">{planCopy.loading}</Typography>
   ) : reportSegments.length > 0 ? (
@@ -285,7 +288,7 @@ function StepOpenSessionButton({
   )
 }
 
-export function PlanStepRow({
+export const PlanStepRow = memo(function PlanStepRow({
   run,
   step,
   index,
@@ -359,4 +362,4 @@ export function PlanStepRow({
       </PlanTimelineStep>
     </Box>
   )
-}
+})

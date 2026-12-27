@@ -24,7 +24,7 @@ import { type PhiAgentDefinition } from '../../agents/definition'
 import { type PhiTool } from '../types'
 import { AgentRunRegistry, type AgentRunFn } from '../../agents/registry'
 import { createAgentRunner } from '../../agents/runner'
-import { appendAgentUsageRecord, pruneAgentUsageLogs } from '../../agents/usage-log'
+import { appendAgentUsageRecord, maybePruneAgentUsageLogs } from '../../agents/usage-log'
 import { filterPersonaContextFile } from '../../main-system-prompt'
 import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env-build-tool'
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
@@ -306,7 +306,7 @@ export async function createSessionToolRegistry(deps: {
   const mainSkillTools = skillTools
     ? filterMainScriptTools(skillTools, liveSkills.allowedSkills)
     : undefined
-  if (phiAgents.length > 0) pruneAgentUsageLogs(agentDir)
+  if (phiAgents.length > 0) maybePruneAgentUsageLogs(agentDir)
   const desktopServices = record.desktopServices === true
   const executionHost: 'local' | 'ssh' =
     record.executionHost === 'ssh' || record.remoteProject !== undefined ? 'ssh' : 'local'

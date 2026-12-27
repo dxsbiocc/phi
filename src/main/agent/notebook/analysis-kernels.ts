@@ -145,11 +145,44 @@ function preferredKernel(kernels: AnalysisKernelSummary[]): string | undefined {
   )
 }
 
+const HOST_KERNEL_CACHE_TTL_MS = 30_000
+const hostKernelDetectionCache = new Map<
+  string,
+  { expiresAt: number; diagnostics: AnalysisKernelDiagnostics }
+>()
+
 export function detectAnalysisKernels(
   runner?: CommandRunner,
   jupyterCommand = 'jupyter'
 ): AnalysisKernelDiagnostics {
-  const run = runner ?? runCommand
+  if (!runner) {
+    const now = Date.now()
+    const cached = hostKernelDetectionCache.get(jupyterCommand)
+    if (cached && cached.expiresAt > now) {
+      return {
+        ...cached.diagnostics,
+        kernels: [...cached.diagnostics.kernels],
+        messages: [...cached.diagnostics.messages]
+      }
+    }
+    const fresh = detectAnalysisKernelsUncached(runCommand, jupyterCommand)
+    hostKernelDetectionCache.set(jupyterCommand, {
+      expiresAt: now + HOST_KERNEL_CACHE_TTL_MS,
+      diagnostics: fresh
+    })
+    return {
+      ...fresh,
+      kernels: [...fresh.kernels],
+      messages: [...fresh.messages]
+    }
+  }
+  return detectAnalysisKernelsUncached(runner, jupyterCommand)
+}
+
+function detectAnalysisKernelsUncached(
+  run: CommandRunner,
+  jupyterCommand: string
+): AnalysisKernelDiagnostics {
   const messages: string[] = []
   let jupyterServer: JupyterServerStatus
 

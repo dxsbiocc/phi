@@ -363,11 +363,17 @@ function useServerPendingReplan(
       const revision = replanRevision.current
       try {
         const pending = await api.getPendingPlanRunReplan(sessionId, runId)
-        if (active && revision === replanRevision.current)
-          setServerReplan({ key, pending: pending !== null })
+        if (active && revision === replanRevision.current) {
+          const nextPending = pending !== null
+          setServerReplan((prev) =>
+            prev?.key === key && prev.pending === nextPending ? prev : { key, pending: nextPending }
+          )
+        }
       } catch (cause) {
         if (active && revision === replanRevision.current) {
-          setServerReplan({ key, pending: true })
+          setServerReplan((prev) =>
+            prev?.key === key && prev.pending === true ? prev : { key, pending: true }
+          )
           setError(formatPlanRunActionError(cause))
         }
       } finally {

@@ -39,6 +39,7 @@ import { WrapperRunResultActions } from './components/WrapperRunResultActions'
 import { WrapperExecutionTargetControl } from './components/WrapperExecutionTargetControl'
 import { WrapperPackageBadge, WrapperPackageToggle } from './components/WrapperPackageControl'
 import { useWrapperCatalog } from './hooks/useWrapperCatalog'
+import { useBackgroundWrapperRuns } from '../jobs/hooks/useBackgroundJobsData'
 import { useWrapperUpdates } from './hooks/useWrapperUpdates'
 import type { SnackbarSeverity } from '../../components/AppSnackbarCard'
 import { WrapperSidebar } from './components/WrapperSidebar'
@@ -50,7 +51,7 @@ const CancelRunIcon = PhiIcons.action.cancel
 const macTitlebarHeight = 44
 export interface WrapperDetailProps {
   catalog: WrapperCompositionCatalogItem[]
-  runs: WrapperRun[]
+  runs?: WrapperRun[]
   selectedId: string | null
   error: string | null
   onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
@@ -185,6 +186,8 @@ export function WrapperDetail({
   onNotify
 }: WrapperDetailProps): React.JSX.Element {
   useUiLanguage()
+  const liveRuns = useBackgroundWrapperRuns()
+  const effectiveRuns = runs ?? liveRuns
   const wrapperUpdates = useWrapperUpdates(onRefresh, onNotify)
   const selected = useMemo(
     () => catalog.find((entry) => entry.id === selectedId),
@@ -198,8 +201,8 @@ export function WrapperDetail({
     (wrapperUpdates.updatingAll || wrapperUpdates.updatingPackageId === pendingUpdate.id)
   )
   const selectedRuns = useMemo(
-    () => runs.filter((run) => run.wrapper.canonicalId === selectedId),
-    [runs, selectedId]
+    () => effectiveRuns.filter((run) => run.wrapper.canonicalId === selectedId),
+    [effectiveRuns, selectedId]
   )
   const detailData = useWrapperDetailData(selected)
   const groupKey = selected && isManagedWrapper(selected) ? wrapperGroupKey(selected) : undefined

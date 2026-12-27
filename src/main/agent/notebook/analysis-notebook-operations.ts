@@ -75,6 +75,24 @@ export class AnalysisNotebookOperations {
     )
   }
 
+  async resolveOpenOrDraftFile(
+    workspace: AnalysisWorkspaceContext,
+    notebookPath: string
+  ): Promise<Awaited<ReturnType<RemoteAnalysisNotebookBackend['workspace']['open']>>> {
+    const remote = this.remoteBackendFor(workspace)
+    const tools = remote?.tools ?? this.options.notebookToolExecutor
+    if (typeof tools.existingDraftFile === 'function') {
+      try {
+        const targetCwd = remote ? remote.projectCwd : workspace.workingDirectory
+        const existing = tools.existingDraftFile(targetCwd, notebookPath)
+        if (existing) return existing
+      } catch {
+        // Fall through to full open validation when workspace lookup fails.
+      }
+    }
+    return this.openFile(workspace, notebookPath)
+  }
+
   syncDraft(
     workspace: AnalysisWorkspaceContext,
     file: Awaited<ReturnType<AnalysisNotebookOperations['openFile']>>,
@@ -136,11 +154,16 @@ export class AnalysisNotebookOperations {
     notebookPath: string
   ): Promise<{ path: string }> {
     const remote = this.remoteBackendFor(workspace)
-    if (remote) return remote.close(notebookPath)
-    const file = openProjectNotebook(workspace.workingDirectory, notebookPath)
-    await this.options.notebookSessionRegistry.closeSession(workspace.workingDirectory, file.path)
-    this.options.notebookFileWatcher.unwatchFile(workspace.workingDirectory, file)
-    return closeProjectNotebook(workspace.workingDirectory, notebookPath)
+    if (remote) {
+      const closed = await remote.close(notebookPath)
+      this.options.notebookToolExecutor.evictDraft(remote.projectCwd, closed.path)
+      return closed
+    }
+    const closed = closeProjectNotebook(workspace.workingDirectory, notebookPath)
+    await this.options.notebookSessionRegistry.closeSession(workspace.workingDirectory, closed.path)
+    this.options.notebookFileWatcher.unwatch(workspace.workingDirectory, closed.path)
+    this.options.notebookToolExecutor.evictDraft(workspace.workingDirectory, closed.path)
+    return closed
   }
 
   async deleteFile(
@@ -148,10 +171,15 @@ export class AnalysisNotebookOperations {
     notebookPath: string
   ): Promise<{ path: string; relativePath: string }> {
     const remote = this.remoteBackendFor(workspace)
-    if (remote) return remote.delete(notebookPath)
-    const file = openProjectNotebook(workspace.workingDirectory, notebookPath)
-    await this.options.notebookSessionRegistry.closeSession(workspace.workingDirectory, file.path)
-    this.options.notebookFileWatcher.unwatchFile(workspace.workingDirectory, file)
+    if (remote) {
+      const deleted = await remote.delete(notebookPath)
+      this.options.notebookToolExecutor.evictDraft(remote.projectCwd, deleted.path)
+      return deleted
+    }
+    const closed = closeProjectNotebook(workspace.workingDirectory, notebookPath)
+    await this.options.notebookSessionRegistry.closeSession(workspace.workingDirectory, closed.path)
+    this.options.notebookFileWatcher.unwatch(workspace.workingDirectory, closed.path)
+    this.options.notebookToolExecutor.evictDraft(workspace.workingDirectory, closed.path)
     return deleteProjectNotebook(workspace.workingDirectory, notebookPath)
   }
 }

@@ -58,6 +58,30 @@ export function shouldRefreshContextUsageForEvent(
     : event.sessionPath === sessionPath
 }
 
+function settleContextUsageState(
+  prev: UsageState | null,
+  key: string,
+  nextUsage: ContextUsageSnapshot | null
+): UsageState {
+  const resolvedUsage = nextUsage ?? (prev?.key === key ? prev.usage : null)
+  if (
+    prev &&
+    prev.key === key &&
+    prev.settled === true &&
+    prev.usage?.tokens === resolvedUsage?.tokens &&
+    prev.usage?.contextWindow === resolvedUsage?.contextWindow
+  ) {
+    return prev
+  }
+  return { key, usage: resolvedUsage, settled: true }
+}
+
+function settleContextUsageErrorState(prev: UsageState | null, key: string): UsageState {
+  return prev?.key === key && prev.settled === true
+    ? prev
+    : { key, usage: prev?.key === key ? prev.usage : null, settled: true }
+}
+
 export function useContextUsage(
   target: ContextUsageTarget | undefined,
   modelKey: string | null,
@@ -94,18 +118,10 @@ export function useContextUsage(
           result?.phiSessionId === phiSessionId &&
           result?.sessionGeneration === sessionGeneration
         const nextUsage = matches ? (result?.usage ?? null) : null
-        setState((prev) => ({
-          key,
-          usage: nextUsage ?? (prev?.key === key ? prev.usage : null),
-          settled: true
-        }))
+        setState((prev) => settleContextUsageState(prev, key, nextUsage))
       } catch {
         if (!cancelled) {
-          setState((prev) => ({
-            key,
-            usage: prev?.key === key ? prev.usage : null,
-            settled: true
-          }))
+          setState((prev) => settleContextUsageErrorState(prev, key))
         }
       } finally {
         refreshing = false
@@ -122,7 +138,16 @@ export function useContextUsage(
       }
     })
     const timer = window.setInterval(
-      () => void refresh(),
+      () => {
+        if (
+          !isGenerating &&
+          typeof document !== 'undefined' &&
+          document.visibilityState === 'hidden'
+        ) {
+          return
+        }
+        void refresh()
+      },
       isGenerating ? ACTIVE_CONTEXT_USAGE_POLL_MS : IDLE_CONTEXT_USAGE_POLL_MS
     )
     return () => {

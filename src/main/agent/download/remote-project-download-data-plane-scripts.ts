@@ -174,7 +174,7 @@ export function copyCommand(
     '  phi_now=$(date +%s)',
     '  phi_delta=$((phi_current - phi_last))',
     '  if [ "$phi_current" -gt "$phi_last" ] && { [ "$phi_force" -eq 1 ] || [ "$phi_delta" -ge 67108864 ] || [ $((phi_now - phi_last_at)) -ge 5 ]; }; then',
-    '    sync "$phi_part" 2>/dev/null || sync',
+    '    sync "$phi_part" 2>/dev/null || true',
     `    phi_chunk_hash=$(tail -c +$((phi_last + 1)) "$phi_part" | head -c "$phi_delta" | ${hashStdinScript(hashTool)}) || return 1`,
     '    printf \'PHI_PROGRESS_V1\\t%s\\t%s\\t%s\\t%s\\n\' "$phi_current" "$phi_last" "$phi_delta" "$phi_chunk_hash"',
     '    phi_last=$phi_current',

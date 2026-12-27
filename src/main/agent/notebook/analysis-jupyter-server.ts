@@ -310,6 +310,27 @@ export class JupyterServerRegistry {
     this.idleReaper.touchActivity(this.projectKey(workingDirectory))
   }
 
+  private isPortOwnedByAnotherActiveProject(projectCwd: string, port: number): boolean {
+    for (const [otherCwd, other] of this.records) {
+      if (otherCwd === projectCwd) continue
+      if ((other.state === 'starting' || other.state === 'ready') && other.port === port) {
+        return true
+      }
+    }
+    return false
+  }
+
+  private allocateProjectPort(projectCwd: string): number {
+    if (this.port !== undefined) return this.port
+    let candidate = jupyterPortForProject(projectCwd)
+    let attempts = 0
+    while (this.isPortOwnedByAnotherActiveProject(projectCwd, candidate) && attempts < 64) {
+      candidate += 1
+      attempts += 1
+    }
+    return candidate
+  }
+
   start(workingDirectory: string, context: JupyterLaunchContext = {}): JupyterServerPublicStatus {
     const projectCwd = resolveProjectCwd(workingDirectory)
     const existing = this.records.get(projectCwd)
@@ -320,7 +341,7 @@ export class JupyterServerRegistry {
 
     const record: JupyterServerRecord = {
       projectCwd,
-      port: this.port ?? jupyterPortForProject(projectCwd),
+      port: this.allocateProjectPort(projectCwd),
       state: 'starting',
       startedAt: this.now().toISOString(),
       message: 'Starting Jupyter Server',
@@ -614,7 +635,10 @@ export class JupyterServerRegistry {
     ) {
       return
     }
-    if (isJupyterServer) {
+    if (
+      isJupyterServer &&
+      !this.isPortOwnedByAnotherActiveProject(record.projectCwd, record.port)
+    ) {
       this.markReady(record, { url, port: record.port })
       return
     }

@@ -7,6 +7,20 @@ import type { SkillHostRequest } from './skill-tools'
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
+const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base|r)(?:$|[-@:_/])/i
+
+function classifyBindingEcosystem(
+  ref: string | undefined,
+  variables: Readonly<Record<string, string>>
+): 'python' | 'r' {
+  const explicit = variables.PHI_ENV_RUNTIME?.trim().toLowerCase()
+  if (explicit === 'r') return 'r'
+  if (explicit === 'python') return 'python'
+  if (ref && R_REF_RE.test(ref)) return 'r'
+  if (variables.R_HOME) return 'r'
+  return 'python'
+}
+
 export const PHI_ENV_REQUEST_DESCRIPTION =
   'Ask the user to add conda packages to an environment in this project. On confirmation Phi solves a project environment, installs it, and (in a bound session) switches the session to it. Does not modify the original environment. Each call triggers a user approval prompt and a full conda solve, so plan ahead and bundle all packages needed for the task into a single call (up to 20 specs) instead of making incremental or channel-split calls. On Linux/macOS both conda-forge and bioconda are searched automatically. If a solve fails, identify the offending spec and retry once with the complete corrected package list. Before requesting standalone bioinformatics CLI tools (e.g. BLAST, FastQC, SAMtools, aligners, assemblers), check `capability_search` first for an official Phi Wrapper.'
 
@@ -203,9 +217,21 @@ async function rebind(
     return errorResult('environments.bindSession returned an unexpected result')
   }
   if (binding) {
-    binding.ref = bound.ref
-    binding.variables = variables
-    options.onEnvironmentReady?.(binding)
+    if (
+      !binding.ref ||
+      classifyBindingEcosystem(binding.ref, binding.variables) ===
+        classifyBindingEcosystem(bound.ref, variables)
+    ) {
+      binding.ref = bound.ref
+      binding.variables = variables
+      options.onEnvironmentReady?.(binding)
+    } else {
+      options.onEnvironmentReady?.({
+        ref: bound.ref,
+        variables,
+        ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
+      })
+    }
   } else {
     const nextBinding: EnvRequestBinding = {
       ref: bound.ref,

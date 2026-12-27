@@ -117,32 +117,57 @@ function coalesceableDeltaInfo(event: PhiAgentEvent): CoalesceableDeltaInfo | nu
   return { deltaType: ame.type, contentIndex, delta: ame.delta }
 }
 
+function compactTranscriptDeltaEvent(
+  event: PhiAgentEvent,
+  deltaType: 'thinking_delta' | 'text_delta',
+  contentIndex: number | undefined,
+  delta: string
+): PhiAgentEvent {
+  return {
+    type: 'message_update',
+    ...(typeof event.createdAt === 'string' ? { createdAt: event.createdAt } : {}),
+    message: { role: 'assistant', content: [] },
+    assistantMessageEvent: {
+      type: deltaType,
+      ...(contentIndex !== undefined ? { contentIndex } : {}),
+      delta
+    }
+  } as unknown as PhiAgentEvent
+}
+
 function pushCoalescedTranscriptEvent(buffer: PhiAgentEvent[], event: PhiAgentEvent): void {
   const nextInfo = coalesceableDeltaInfo(event)
-  if (nextInfo && buffer.length > 0) {
-    const previous = buffer[buffer.length - 1]
-    const prevInfo = coalesceableDeltaInfo(previous)
-    if (
-      prevInfo &&
-      prevInfo.deltaType === nextInfo.deltaType &&
-      prevInfo.contentIndex === nextInfo.contentIndex
-    ) {
-      const ame = (event as { assistantMessageEvent: Record<string, unknown> })
-        .assistantMessageEvent
-      buffer[buffer.length - 1] = {
-        ...event,
-        assistantMessageEvent: {
-          ...ame,
-          delta: prevInfo.delta + nextInfo.delta
-        }
-      } as PhiAgentEvent
-      return
+  if (nextInfo) {
+    if (buffer.length > 0) {
+      const previous = buffer[buffer.length - 1]
+      const prevInfo = coalesceableDeltaInfo(previous)
+      if (
+        prevInfo &&
+        prevInfo.deltaType === nextInfo.deltaType &&
+        prevInfo.contentIndex === nextInfo.contentIndex
+      ) {
+        buffer[buffer.length - 1] = compactTranscriptDeltaEvent(
+          event,
+          nextInfo.deltaType,
+          nextInfo.contentIndex,
+          prevInfo.delta + nextInfo.delta
+        )
+        return
+      }
     }
+    buffer.push(
+      compactTranscriptDeltaEvent(event, nextInfo.deltaType, nextInfo.contentIndex, nextInfo.delta)
+    )
+    return
   }
   buffer.push(event)
 }
 
 function approxEventBytes(event: PhiAgentEvent): number {
+  const delta = coalesceableDeltaInfo(event)
+  if (delta) {
+    return Buffer.byteLength(delta.delta, 'utf8') + 220
+  }
   try {
     return Buffer.byteLength(JSON.stringify(event), 'utf8')
   } catch {

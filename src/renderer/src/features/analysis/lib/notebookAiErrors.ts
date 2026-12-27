@@ -1,3 +1,4 @@
+import { getUiLanguage } from '../../../lib/i18n'
 import { analysisCopy } from './analysisUiCopy'
 export function notebookAiEmptyGenerationMessage(): string {
   return analysisCopy.aiEmptyGeneration
@@ -26,7 +27,10 @@ function stripFrameworkErrorPrefixes(value: string): string {
 function emptyGenerationDetail(message: string): string {
   if (message.startsWith('Agent 没有返回可插入的 cell')) {
     const suffix = message.slice('Agent 没有返回可插入的 cell'.length).trim()
-    return suffix ? `${emptyGenerationBareMessage}。${suffix}` : notebookAiEmptyGenerationMessage()
+    if (!suffix) return notebookAiEmptyGenerationMessage()
+    return getUiLanguage() === 'en'
+      ? `AI did not generate insertable content. ${suffix}`
+      : `${emptyGenerationBareMessage}。${suffix}`
   }
   if (message === emptyGenerationBareMessage) return notebookAiEmptyGenerationMessage()
   return message

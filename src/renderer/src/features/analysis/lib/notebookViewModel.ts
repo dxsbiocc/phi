@@ -761,23 +761,36 @@ export function plainMarkdownInlineText(text: string): string {
     .trim()
 }
 
+const outlineItemsByMarkdownCell = new WeakMap<
+  CanvasCell,
+  { source: string; items: NotebookOutlineItem[] }
+>()
+
 export function notebookOutline(cells: CanvasCell[]): NotebookOutlineItem[] {
-  return cells.flatMap((cell) => {
-    if (cell.type !== 'markdown') return []
-    return cell.source
-      .split(/\r?\n/)
-      .map((line, lineIndex) => {
-        const heading = markdownHeadingTitle(line)
-        if (!heading) return null
-        return {
-          id: `${cell.id}:heading-${lineIndex}`,
-          cellId: cell.id,
-          level: heading.level,
-          title: heading.title
-        }
-      })
-      .filter((item): item is NotebookOutlineItem => Boolean(item))
-  })
+  const result: NotebookOutlineItem[] = []
+  for (const cell of cells) {
+    if (cell.type !== 'markdown') continue
+    let cached = outlineItemsByMarkdownCell.get(cell)
+    if (!cached || cached.source !== cell.source) {
+      const items = cell.source
+        .split(/\r?\n/)
+        .map((line, lineIndex) => {
+          const heading = markdownHeadingTitle(line)
+          if (!heading) return null
+          return {
+            id: `${cell.id}:heading-${lineIndex}`,
+            cellId: cell.id,
+            level: heading.level,
+            title: heading.title
+          }
+        })
+        .filter((item): item is NotebookOutlineItem => Boolean(item))
+      cached = { source: cell.source, items }
+      outlineItemsByMarkdownCell.set(cell, cached)
+    }
+    for (const item of cached.items) result.push(item)
+  }
+  return result
 }
 
 export function cellExecutionDurationMs(metadata: JsonObject): number | undefined {

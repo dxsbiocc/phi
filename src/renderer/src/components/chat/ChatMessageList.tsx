@@ -60,8 +60,8 @@ import {
 import { useLostAgentRunsStore } from '../../stores/lostAgentRunsStore'
 import { todoProgress } from '../../lib/todoPanel'
 import {
-  projectChatTranscript,
-  projectedRenderGroupAt
+  projectedRenderGroupAt,
+  resolveChatTranscriptProjection
 } from '../../features/chat/lib/chatTranscriptProjection'
 import type { AgentExecutionItem, ChatItem, NotebookCellJumpTarget } from '../../types'
 import {
@@ -170,19 +170,16 @@ const ChatMessageList = memo(function ChatMessageList({
   const virtualListRef = useRef<HTMLDivElement | null>(null)
   const messagesRef = useRef(messages)
   const lostAgentRuns = useLostAgentRunsStore((state) => state.lost)
-  const projectionOptions = {
-    activeRun: isGenerating,
-    awaitingUser,
-    openPlanReviewId,
-    lostAgentRuns
-  }
-  const [cachedProjection, setCachedProjection] = useState(() =>
-    projectChatTranscript(null, messages, projectionOptions)
+  const projection = useMemo(
+    () =>
+      resolveChatTranscriptProjection(messages, {
+        activeRun: isGenerating,
+        awaitingUser,
+        openPlanReviewId,
+        lostAgentRuns
+      }),
+    [awaitingUser, isGenerating, lostAgentRuns, messages, openPlanReviewId]
   )
-  // Render-phase state adjustment preserves React's snapshot semantics; older
-  // renders never mutate the cached groups or virtual item identity.
-  const projection = projectChatTranscript(cachedProjection, messages, projectionOptions)
-  if (projection !== cachedProjection) setCachedProjection(projection)
   const projectionRef = useRef(projection)
   projectionRef.current = projection
   const {

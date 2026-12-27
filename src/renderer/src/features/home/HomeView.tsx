@@ -17,7 +17,10 @@ import {
   type HomeComposerResources,
   type HomePromptRequest
 } from './components/HomePrompt'
-import { useSessionBackgroundActivity } from '../jobs/hooks/useBackgroundJobsData'
+import {
+  useBackgroundWrapperRuns,
+  useSessionBackgroundActivity
+} from '../jobs/hooks/useBackgroundJobsData'
 import { withSessionBackgroundActivity } from '../jobs/lib/sessionBackgroundActivity'
 import { useHomeActivity } from './hooks/useHomeActivity'
 import { useHomeProjectWork } from './hooks/useHomeProjectWork'
@@ -35,12 +38,13 @@ interface HomeViewProps {
   projectSessionRefreshKey?: number
   onFetchProjectSessions: (project: Project) => Promise<SessionSummary[]>
   resources: HomeResourceCounts
-  wrapperRuns: WrapperRun[]
+  wrapperRuns?: WrapperRun[]
   wrapperCatalog: WrapperCompositionCatalogItem[]
   lastClosedSessionPath: string | null
   onLoadResources: () => Promise<void>
   models: ModelOption[]
   selectedModel: ModelOption | null
+  savedSelectedModel?: ModelOption | null
   thinkingLevel: ThinkingLevel
   busy: boolean
   onSelectModel: (model: ModelOption | null) => void
@@ -68,6 +72,7 @@ export function HomeView({
   onLoadResources,
   models,
   selectedModel,
+  savedSelectedModel,
   thinkingLevel,
   busy,
   onSelectModel,
@@ -82,6 +87,8 @@ export function HomeView({
   onDismissPersonaSetup
 }: HomeViewProps): React.JSX.Element {
   useUiLanguage()
+  const liveWrapperRuns = useBackgroundWrapperRuns()
+  const effectiveWrapperRuns = wrapperRuns ?? liveWrapperRuns
   const sessionBackgroundActivity = useSessionBackgroundActivity()
   const muiTheme = useTheme()
   const darkTheme = muiTheme.palette.mode === 'dark'
@@ -145,7 +152,7 @@ export function HomeView({
       session.status === 'needs_input' ||
       session.status === 'failed'
   ).length
-  const wrapperRanking = rankHomeWrapperRuns(wrapperRuns, wrapperCatalog)
+  const wrapperRanking = rankHomeWrapperRuns(effectiveWrapperRuns, wrapperCatalog)
   const homeOverview: HomeOverviewCardsProps = {
     projectCount: projects.length,
     sessionsLoading,
@@ -159,7 +166,7 @@ export function HomeView({
     resources,
     resourcesLoading: !resourcesLoaded,
     wrapperRanking,
-    wrapperRunCount: wrapperRuns.length,
+    wrapperRunCount: effectiveWrapperRuns.length,
     onOpenSession
   }
 
@@ -229,7 +236,7 @@ export function HomeView({
           <HomePrompt
             projects={projects}
             models={models}
-            selectedModel={selectedModel}
+            selectedModel={savedSelectedModel !== undefined ? savedSelectedModel : selectedModel}
             thinkingLevel={thinkingLevel}
             busy={busy}
             onSelectModel={onSelectModel}

@@ -255,6 +255,11 @@ export async function runRemoteBackgroundWrapperExecution(
     )
   }
 
+  const preSubmit = readWrapperRun(run.runId, agentDir)
+  if (preSubmit?.state === 'cancelled') {
+    await session.close()
+    return preSubmit
+  }
   const running = transition(provisioning, agentDir, 'running', {
     startedAt: new Date().toISOString()
   })
@@ -281,6 +286,13 @@ export async function runRemoteBackgroundWrapperExecution(
   // Enough to rebuild a RemoteJobHandle and resume polling after a restart.
   // The startup remote reconciliation pass reads the same snapshot for both controllers.
   writeRemoteRunSnapshot(run.runId, agentDir, { remoteRunDir, pid: handle.pid })
+  const postSubmit = readWrapperRun(run.runId, agentDir)
+  if (postSubmit?.state === 'cancelled') {
+    await runner.cancel(handle).catch(() => undefined)
+    await runner.close().catch(() => undefined)
+    await session.close()
+    return postSubmit
+  }
 
   try {
     const status = await pollUntilTerminal(runner, handle, pollIntervalMs)

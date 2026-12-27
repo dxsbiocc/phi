@@ -1,5 +1,5 @@
 import { MODEL_AVAILABILITY_CHANGED } from './lib/modelAvailabilityEvents'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   defaultLocalProviderConfig,
   type CustomProviderConfigInput
@@ -321,12 +321,18 @@ export function useProviderAuth(
     return false
   }, [])
 
+  const providerHints = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(providerHintEvents).map(([id, event]) => [id, providerHintText(event)])
+      ),
+    [providerHintEvents]
+  )
+
   return {
     providerStatuses,
     activePrompts,
-    providerHints: Object.fromEntries(
-      Object.entries(providerHintEvents).map(([id, event]) => [id, providerHintText(event)])
-    ),
+    providerHints,
     isProviderDialogOpen,
     providerDialogProviderId,
     refreshAuthStatuses,

@@ -296,11 +296,10 @@ export default function NotebookCanvas({
   const hasAiPrompt = aiPromptDraft !== null
   // Context previews contain localized labels; update them without replacing notebook state.
   // Skip O(N^2) context extraction across all cell sources/outputs unless the AI prompt cell is open.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  const aiContextOptions = useMemo(
-    () => (hasAiPrompt ? buildNotebookAiContextOptions(cells) : EMPTY_AI_CONTEXT_OPTIONS),
-    [cells, hasAiPrompt, uiLanguage]
-  )
+  const aiContextOptions = useMemo(() => {
+    void uiLanguage
+    return hasAiPrompt ? buildNotebookAiContextOptions(cells) : EMPTY_AI_CONTEXT_OPTIONS
+  }, [cells, hasAiPrompt, uiLanguage])
   const insertCodeLanguage = draftDocument ? notebookSyntaxLanguage(draftDocument) : 'plain'
   const displayCells = useMemo(
     () => notebookCellsWithAiPreview(cells, aiPromptDraft, insertCodeLanguage),
@@ -569,13 +568,20 @@ export default function NotebookCanvas({
     notebookFile?.path
   ])
 
+  const liveProgressStateRef = useRef({ draftDocument, notebookFile })
+  useLayoutEffect(() => {
+    liveProgressStateRef.current = { draftDocument, notebookFile }
+  })
+
   useEffect(() => {
     if (!onNotebookCodeGenerationProgress) return undefined
     return onNotebookCodeGenerationProgress((progress) => {
+      const { draftDocument: currentDocument, notebookFile: currentFile } =
+        liveProgressStateRef.current
       setAiPromptDraft((draft) => {
         if (
           !draft ||
-          !draftDocument ||
+          !currentDocument ||
           !draft.isGenerating ||
           draft.id !== progress.requestId ||
           progress.cells.length === 0
@@ -583,22 +589,22 @@ export default function NotebookCanvas({
           return draft
         }
         if (
-          notebookFile &&
+          currentFile &&
           (progress.path
-            ? progress.path !== notebookFile.path
-            : progress.relativePath !== notebookFile.relativePath)
+            ? progress.path !== currentFile.path
+            : progress.relativePath !== currentFile.relativePath)
         ) {
           return draft
         }
         return {
           ...draft,
-          stagedCells: stageGeneratedNotebookCells(draftDocument, draft, progress.cells),
+          stagedCells: stageGeneratedNotebookCells(currentDocument, draft, progress.cells),
           error: null,
           errorDetail: null
         }
       })
     })
-  }, [draftDocument, notebookFile, onNotebookCodeGenerationProgress])
+  }, [onNotebookCodeGenerationProgress])
 
   useLayoutEffect(() => {
     if (
@@ -629,7 +635,7 @@ export default function NotebookCanvas({
       resizeObserver?.disconnect()
       window.removeEventListener('resize', scheduleNotebookScrollState)
     }
-  }, [draftDocument?.revision, displayCells.length, outline.length, scheduleNotebookScrollState])
+  }, [displayCells.length, outline.length, scheduleNotebookScrollState])
 
   useEffect(() => {
     const updateFloatingActionAnchor = (): void => {
@@ -897,35 +903,57 @@ export default function NotebookCanvas({
     },
     [aiDefaultModel, cells, insertCodeLanguage, selectedCellId]
   )
-  useEffect(() => {
-    const handleNotebookAiRefactorShortcut = (event: KeyboardEvent): void => {
-      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'e') {
-        return
-      }
-      if (!draftDocument || !notebookFile || isOpening || aiPromptDraft?.isGenerating) return
-      if (shouldIgnoreNotebookAiRefactorShortcut(event.target)) return
-      const liveSelectedCellId =
-        selectedCellId && cells.some((cell) => cell.id === selectedCellId) ? selectedCellId : null
-      if (!liveSelectedCellId) return
-
-      event.preventDefault()
-      event.stopPropagation()
-      openAiPrompt({ mode: 'refactor', targetCellId: liveSelectedCellId })
-    }
-
-    document.addEventListener('keydown', handleNotebookAiRefactorShortcut, true)
-    return () => {
-      document.removeEventListener('keydown', handleNotebookAiRefactorShortcut, true)
-    }
-  }, [
-    aiPromptDraft?.isGenerating,
+  const liveRefactorShortcutRef = useRef({
+    aiIsGenerating: Boolean(aiPromptDraft?.isGenerating),
     cells,
     draftDocument,
     isOpening,
     notebookFile,
     openAiPrompt,
     selectedCellId
-  ])
+  })
+  useLayoutEffect(() => {
+    liveRefactorShortcutRef.current = {
+      aiIsGenerating: Boolean(aiPromptDraft?.isGenerating),
+      cells,
+      draftDocument,
+      isOpening,
+      notebookFile,
+      openAiPrompt,
+      selectedCellId
+    }
+  })
+  useEffect(() => {
+    const handleNotebookAiRefactorShortcut = (event: KeyboardEvent): void => {
+      if (!(event.metaKey || event.ctrlKey) || !event.shiftKey || event.key.toLowerCase() !== 'e') {
+        return
+      }
+      const current = liveRefactorShortcutRef.current
+      if (
+        !current.draftDocument ||
+        !current.notebookFile ||
+        current.isOpening ||
+        current.aiIsGenerating
+      ) {
+        return
+      }
+      if (shouldIgnoreNotebookAiRefactorShortcut(event.target)) return
+      const liveSelectedCellId =
+        current.selectedCellId && current.cells.some((cell) => cell.id === current.selectedCellId)
+          ? current.selectedCellId
+          : null
+      if (!liveSelectedCellId) return
+
+      event.preventDefault()
+      event.stopPropagation()
+      current.openAiPrompt({ mode: 'refactor', targetCellId: liveSelectedCellId })
+    }
+
+    document.addEventListener('keydown', handleNotebookAiRefactorShortcut, true)
+    return () => {
+      document.removeEventListener('keydown', handleNotebookAiRefactorShortcut, true)
+    }
+  }, [])
   const updateAiPrompt = (prompt: string): void => {
     setAiPromptDraft((draft) =>
       draft ? { ...draft, prompt, stagedCells: [], error: null, errorDetail: null } : draft
@@ -1176,73 +1204,7 @@ export default function NotebookCanvas({
       run?.(currentFile, currentDocument, cellId)
     }
   }, [])
-  useEffect(() => {
-    const handleNotebookShortcut = (event: KeyboardEvent): void => {
-      const canvas = notebookCanvasRef.current
-      const target = event.target instanceof HTMLElement ? event.target : null
-      if (!canvas || !target || !canvas.contains(target) || !draftDocument || !notebookFile) return
-
-      const key = event.key.toLowerCase()
-      const mod = event.metaKey || event.ctrlKey
-      if (mod && !event.shiftKey && !event.altKey && key === 's') {
-        event.preventDefault()
-        event.stopPropagation()
-        if (isDirty && !isOpening) onSave()
-        return
-      }
-
-      if (mod && event.shiftKey && !event.altKey && key === 'f') {
-        if (isNotebookCodeEditorShortcutTarget(target) || isOpening || isFormattingNotebook) return
-        event.preventDefault()
-        event.stopPropagation()
-        void onFormatNotebook()
-        return
-      }
-
-      if (
-        (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
-        !mod &&
-        !event.altKey &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        !isNotebookTextEntryShortcutTarget(target)
-      ) {
-        const liveSelectedCellId =
-          selectedCellId && cells.some((cell) => cell.id === selectedCellId) ? selectedCellId : null
-        if (!liveSelectedCellId) return
-        const selectedIndex = cells.findIndex((cell) => cell.id === liveSelectedCellId)
-        const adjacentCell = cells[selectedIndex + (event.key === 'ArrowDown' ? 1 : -1)] ?? null
-        event.preventDefault()
-        event.stopPropagation()
-        if (!adjacentCell) return
-        setSelectedCellId(adjacentCell.id)
-        scrollToNotebookCell(adjacentCell.id, 'nearest')
-        return
-      }
-
-      if (key !== 'enter' || event.altKey || isNotebookPromptShortcutTarget(target)) return
-      const runInPlace = mod && !event.shiftKey
-      const runAndAdvance = event.shiftKey && !mod
-      if (!runInPlace && !runAndAdvance) return
-
-      const liveSelectedCellId =
-        selectedCellId && cells.some((cell) => cell.id === selectedCellId) ? selectedCellId : null
-      const selectedCell = cells.find((cell) => cell.id === liveSelectedCellId)
-      if (!liveSelectedCellId || selectedCell?.type !== 'code' || !canRunCells) return
-
-      event.preventDefault()
-      event.stopPropagation()
-      onRunCell(liveSelectedCellId)
-      if (!runAndAdvance) return
-      const nextCell = cells[cells.findIndex((cell) => cell.id === liveSelectedCellId) + 1]
-      if (nextCell) setSelectedCellId(nextCell.id)
-    }
-
-    document.addEventListener('keydown', handleNotebookShortcut, true)
-    return () => {
-      document.removeEventListener('keydown', handleNotebookShortcut, true)
-    }
-  }, [
+  const liveKeyboardShortcutRef = useRef({
     canRunCells,
     cells,
     draftDocument,
@@ -1255,7 +1217,111 @@ export default function NotebookCanvas({
     onSave,
     scrollToNotebookCell,
     selectedCellId
-  ])
+  })
+  useLayoutEffect(() => {
+    liveKeyboardShortcutRef.current = {
+      canRunCells,
+      cells,
+      draftDocument,
+      isDirty,
+      isFormattingNotebook,
+      isOpening,
+      notebookFile,
+      onFormatNotebook,
+      onRunCell,
+      onSave,
+      scrollToNotebookCell,
+      selectedCellId
+    }
+  })
+  useEffect(() => {
+    const handleNotebookShortcut = (event: KeyboardEvent): void => {
+      const current = liveKeyboardShortcutRef.current
+      const canvas = notebookCanvasRef.current
+      const target = event.target instanceof HTMLElement ? event.target : null
+      if (
+        !canvas ||
+        !target ||
+        !canvas.contains(target) ||
+        !current.draftDocument ||
+        !current.notebookFile
+      ) {
+        return
+      }
+
+      const key = event.key.toLowerCase()
+      const mod = event.metaKey || event.ctrlKey
+      if (mod && !event.shiftKey && !event.altKey && key === 's') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (current.isDirty && !current.isOpening) current.onSave()
+        return
+      }
+
+      if (mod && event.shiftKey && !event.altKey && key === 'f') {
+        if (
+          isNotebookCodeEditorShortcutTarget(target) ||
+          current.isOpening ||
+          current.isFormattingNotebook
+        ) {
+          return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+        void current.onFormatNotebook()
+        return
+      }
+
+      if (
+        (event.key === 'ArrowUp' || event.key === 'ArrowDown') &&
+        !mod &&
+        !event.altKey &&
+        !event.shiftKey &&
+        !event.isComposing &&
+        !isNotebookTextEntryShortcutTarget(target)
+      ) {
+        const liveSelectedCellId =
+          current.selectedCellId && current.cells.some((cell) => cell.id === current.selectedCellId)
+            ? current.selectedCellId
+            : null
+        if (!liveSelectedCellId) return
+        const selectedIndex = current.cells.findIndex((cell) => cell.id === liveSelectedCellId)
+        const adjacentCell =
+          current.cells[selectedIndex + (event.key === 'ArrowDown' ? 1 : -1)] ?? null
+        event.preventDefault()
+        event.stopPropagation()
+        if (!adjacentCell) return
+        setSelectedCellId(adjacentCell.id)
+        current.scrollToNotebookCell(adjacentCell.id, 'nearest')
+        return
+      }
+
+      if (key !== 'enter' || event.altKey || isNotebookPromptShortcutTarget(target)) return
+      const runInPlace = mod && !event.shiftKey
+      const runAndAdvance = event.shiftKey && !mod
+      if (!runInPlace && !runAndAdvance) return
+
+      const liveSelectedCellId =
+        current.selectedCellId && current.cells.some((cell) => cell.id === current.selectedCellId)
+          ? current.selectedCellId
+          : null
+      const selectedCell = current.cells.find((cell) => cell.id === liveSelectedCellId)
+      if (!liveSelectedCellId || selectedCell?.type !== 'code' || !current.canRunCells) return
+
+      event.preventDefault()
+      event.stopPropagation()
+      current.onRunCell(liveSelectedCellId)
+      if (!runAndAdvance) return
+      const nextCell =
+        current.cells[current.cells.findIndex((cell) => cell.id === liveSelectedCellId) + 1]
+      if (nextCell) setSelectedCellId(nextCell.id)
+    }
+
+    document.addEventListener('keydown', handleNotebookShortcut, true)
+    return () => {
+      document.removeEventListener('keydown', handleNotebookShortcut, true)
+    }
+  }, [])
   const onStopCell = useCallback((cellId: string): void => {
     const { notebookFile: currentFile, onStopNotebookCell: stop } = liveCellCallbackStateRef.current
     if (currentFile) {
