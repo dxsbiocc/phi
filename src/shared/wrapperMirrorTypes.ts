@@ -102,6 +102,12 @@ export function normalizeRegistryMirrorHost(
   return withoutScheme
 }
 
+function isValidHttpMirrorUrl(parsed: URL): boolean {
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
+  if (parsed.username || parsed.password || parsed.search || parsed.hash) return false
+  return Boolean(parsed.hostname)
+}
+
 /**
  * Normalizes a Conda mirror base URL (`https://...` or `http://...` without credentials/query/hash).
  * Returns `undefined` when empty, `'direct'` when `allowDirect` is true and input is `'direct'`,
@@ -119,16 +125,11 @@ export function normalizeCondaMirrorBaseUrl(
     return options?.allowDirect ? WRAPPER_MIRROR_DIRECT : null
   }
   if (/[\s'"\\`$]/.test(trimmed)) return null
-  let parsed: URL
   try {
-    parsed = new URL(trimmed)
+    return isValidHttpMirrorUrl(new URL(trimmed)) ? trimmed.replace(/\/+$/, '') : null
   } catch {
     return null
   }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null
-  if (!parsed.hostname) return null
-  return trimmed.replace(/\/+$/, '')
 }
 
 /**

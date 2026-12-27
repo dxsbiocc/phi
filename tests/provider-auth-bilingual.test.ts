@@ -95,6 +95,7 @@ function harness(overrides: Partial<AuthApi> = {}): {
       ]
     },
     useCallback: <T>(callback: T): T => callback,
+    useMemo: <T>(factory: () => T): T => factory(),
     useRef<T>(initial: T): { current: T } {
       const index = cursor++
       slots[index] ??= { value: { current: initial } }
