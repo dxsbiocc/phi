@@ -1423,13 +1423,13 @@ test('remote bindSession joins an already in-flight build for the same envId wit
     chmodSync(mmPath, 0o755)
 
     let confirmCount = 0
+    const joinerProjectRoot = `${fixture.workspace.projectRoot}-joiner`
+    mkdirSync(joinerProjectRoot, { recursive: true })
     const service = new RemoteEnvironmentService({
       openWorkspace: async (runtimeSessionId) => ({
         ...fixture.workspace,
         projectRoot:
-          runtimeSessionId === 'runtime-joiner'
-            ? `${fixture.workspace.projectRoot}-joiner`
-            : fixture.workspace.projectRoot
+          runtimeSessionId === 'runtime-joiner' ? joinerProjectRoot : fixture.workspace.projectRoot
       }),
       micromambaVersion: 'test',
       confirm: async () => true,
@@ -1698,15 +1698,19 @@ test('cross-project concurrent callers with separate confirmations do not re-run
 
     let resolveFirstConfirm!: (ok: boolean) => void
     let resolveSecondConfirm!: (ok: boolean) => void
+    let markBothConfirmsOpen!: () => void
+    const bothConfirmsOpen = new Promise<void>((resolve) => {
+      markBothConfirmsOpen = resolve
+    })
     let confirmIndex = 0
+    const proj2Root = `${fixture.workspace.projectRoot}-proj2`
+    mkdirSync(proj2Root, { recursive: true })
     const service = new RemoteEnvironmentService({
       openWorkspace: async (runtimeSessionId) => ({
         ...fixture.workspace,
         hostId: 'profile:gpu-shared',
         projectRoot:
-          runtimeSessionId === 'runtime-proj-2'
-            ? `${fixture.workspace.projectRoot}-proj2`
-            : fixture.workspace.projectRoot
+          runtimeSessionId === 'runtime-proj-2' ? proj2Root : fixture.workspace.projectRoot
       }),
       micromambaVersion: 'test',
       confirm: async () => true,
@@ -1719,6 +1723,7 @@ test('cross-project concurrent callers with separate confirmations do not re-run
         }
         return new Promise<boolean>((resolve) => {
           resolveSecondConfirm = resolve
+          markBothConfirmsOpen()
         })
       },
       resolveBaseEnvironment: async () => ({
@@ -1742,9 +1747,9 @@ test('cross-project concurrent callers with separate confirmations do not re-run
       agent: 'BulkRnaSeq',
       cwd: fixture.localAnchor
     })
-    // Wait until both confirmation dialogs are open, then approve BOTH in the exact same tick
-    // so both enter createOrReuse simultaneously.
-    await new Promise((resolve) => setTimeout(resolve, 100))
+    // Wait deterministically until both confirmation dialogs are open, then approve BOTH
+    // in the exact same tick so both enter createOrReuse simultaneously.
+    await bothConfirmsOpen
     resolveFirstConfirm(true)
     resolveSecondConfirm(true)
 
@@ -1790,7 +1795,13 @@ test('remote env_request auto-installs micromamba when missing and hostProfileId
             status: 'needs-confirmation',
             warningCodes: ['shared-filesystem'],
             message: 'The runtime root has risks requiring confirmation.'
-          } as Awaited<ReturnType<NonNullable<ConstructorParameters<typeof RemoteEnvironmentService>[0]['installMicromamba']>>>
+          } as Awaited<
+            ReturnType<
+              NonNullable<
+                ConstructorParameters<typeof RemoteEnvironmentService>[0]['installMicromamba']
+              >
+            >
+          >
         }
         assert.deepEqual(req.confirmedWarnings, ['shared-filesystem'])
         const installedPath = installFakeMicromamba(fixture)
@@ -1799,7 +1810,13 @@ test('remote env_request auto-installs micromamba when missing and hostProfileId
           installPath: installedPath,
           warningCodes: [],
           message: 'Installed fake micromamba'
-        } as Awaited<ReturnType<NonNullable<ConstructorParameters<typeof RemoteEnvironmentService>[0]['installMicromamba']>>>
+        } as Awaited<
+          ReturnType<
+            NonNullable<
+              ConstructorParameters<typeof RemoteEnvironmentService>[0]['installMicromamba']
+            >
+          >
+        >
       }
     })
     const result = await service.request(request({ requestId: 'auto-install-micromamba' }))

@@ -75,10 +75,12 @@ function formatThinkingDuration(durationMs?: number): string {
     : chatCopy.thoughtForValueM(minutes)
 }
 
+/* eslint-disable react-refresh/only-export-components -- Re-exported for streaming thinking tests. */
 export {
   resolveStreamingProtocolSegments as resolveStreamingThinkingSegments,
   type StreamingProtocolCacheState
 }
+/* eslint-enable react-refresh/only-export-components */
 
 export interface StreamingThinkingChunkState {
   readonly source: string
@@ -134,6 +136,7 @@ function findNextChunkBreak(
  * prefix chunks + 1 active tail chunk in O(delta) time when `text` appends to `previous.source`.
  * Keeps React reconciliation and Chromium LayoutNG reflow O(1) per frame on 60KB+ streams.
  */
+// eslint-disable-next-line react-refresh/only-export-components -- Pure helper exported for streaming thinking chunk tests.
 export function splitStreamingThinkingChunks(
   text: string,
   previous?: StreamingThinkingChunkState | null,
@@ -173,11 +176,7 @@ export function splitStreamingThinkingChunks(
   }
 }
 
-const ThinkingTextChunk = memo(function ThinkingTextChunk({
-  text
-}: {
-  text: string
-}): ReactNode {
+const ThinkingTextChunk = memo(function ThinkingTextChunk({ text }: { text: string }): ReactNode {
   return (
     <Typography component="div" variant="body2" sx={THINKING_TEXT_SX}>
       {text}
@@ -196,6 +195,7 @@ const ThinkingTextSegment = memo(function ThinkingTextSegment({
     wasRunning: boolean
     state: StreamingThinkingChunkState
   } | null>(null)
+  /* eslint-disable react-hooks/refs -- Intentional render-time incremental chunk cache for streaming thinking text. */
   const prev = cacheRef.current
   const state = splitStreamingThinkingChunks(
     text,
@@ -205,6 +205,7 @@ const ThinkingTextSegment = memo(function ThinkingTextSegment({
     isRunning && prev?.wasRunning === true
   )
   cacheRef.current = { wasRunning: isRunning, state }
+  /* eslint-enable react-hooks/refs */
   if (state.chunks.length <= 1) {
     return (
       <Typography variant="body2" sx={THINKING_TEXT_SX}>
@@ -278,22 +279,22 @@ export const ThinkingBlock = memo(function ThinkingBlock({
   const [expanded, setExpanded] = usePersistedExpanded(persistKey, false)
   const [isExiting, setIsExiting] = useState(false)
   const expandedRef = useRef(expanded)
-  expandedRef.current = expanded
+  useEffect(() => {
+    expandedRef.current = expanded
+  }, [expanded])
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const stickToBottomRef = useRef(true)
   const notifyContentResize = useCollapseResizeNotifier(onContentResize)
   const shouldRenderBody = expanded || isExiting
   const protocolCacheRef = useRef<StreamingProtocolCacheState | null>(null)
+  /* eslint-disable react-hooks/refs -- Intentional render-time incremental cache for streaming protocol segments. */
   const segments = useMemo(() => {
     if (!shouldRenderBody) return EMPTY_PROTOCOL_SEGMENTS
-    const resolved = resolveStreamingProtocolSegments(
-      content,
-      isRunning,
-      protocolCacheRef.current
-    )
+    const resolved = resolveStreamingProtocolSegments(content, isRunning, protocolCacheRef.current)
     protocolCacheRef.current = resolved
     return resolved.segments
   }, [content, isRunning, shouldRenderBody])
+  /* eslint-enable react-hooks/refs */
   const toggle = useCallback((): void => {
     const wasExpanded = expandedRef.current
     if (wasExpanded) setIsExiting(true)

@@ -947,9 +947,8 @@ function bunTest(name: string, body: () => void | Promise<void>): void {
 bunTest(
   'production-default configureSessionModelStreams + execution-harness applies strictly one-shot recovery downgrade and tight clamp',
   async () => {
-    const { configureSessionModelStreams } = await import(
-      '../src/main/agent/engine/in-process/session-stream-setup'
-    )
+    const { configureSessionModelStreams } =
+      await import('../src/main/agent/engine/in-process/session-stream-setup')
     type SessionStreamFn = Parameters<
       typeof configureSessionModelStreams
     >[0]['session']['agent']['streamFn']
@@ -1035,7 +1034,10 @@ bunTest(
         }
         if (turn === 3) {
           return makeMockStream((push) => {
-            const msg = makeMessage([{ type: 'text', text: 'Proceeding with env_request.' }], 'stop')
+            const msg = makeMessage(
+              [{ type: 'text', text: 'Proceeding with env_request.' }],
+              'stop'
+            )
             push({
               type: 'text_delta',
               contentIndex: 0,
@@ -1108,85 +1110,94 @@ bunTest(
         return (await stream.result()) as unknown as Record<string, unknown>
       }
 
-    // Turn 1: initial user prompt at reasoning='high' -> hits pure-thinking length
-    handlers.get('before_agent_start')?.({ prompt: 'Run cis-mQTL with omicwas' }, mainCtx)
-    const opts1 = { reasoning: 'high' }
-    const msg1 = await runStream([{ role: 'user', content: 'Run cis-mQTL with omicwas' }], opts1)
-    assert.equal(recordedReasoning[0], 'high')
-    const stop1 = handlers.get('session_stop')?.({ last_assistant_message: msg1 }, mainCtx)
-    assert.equal(stop1?.continue, true)
-    assert.ok(stop1?.additionalContext && !stop1.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
-    assert.ok(stop1?.additionalContext?.includes('Turn 1: debating Option A vs Option B'))
+      // Turn 1: initial user prompt at reasoning='high' -> hits pure-thinking length
+      handlers.get('before_agent_start')?.({ prompt: 'Run cis-mQTL with omicwas' }, mainCtx)
+      const opts1 = { reasoning: 'high' }
+      const msg1 = await runStream([{ role: 'user', content: 'Run cis-mQTL with omicwas' }], opts1)
+      assert.equal(recordedReasoning[0], 'high')
+      const stop1 = handlers.get('session_stop')?.({ last_assistant_message: msg1 }, mainCtx)
+      assert.equal(stop1?.continue, true)
+      assert.ok(
+        stop1?.additionalContext &&
+          !stop1.additionalContext.includes(PHI_THINKING_RECOVERY_CLAMP_TAG)
+      )
+      assert.ok(stop1?.additionalContext?.includes('Turn 1: debating Option A vs Option B'))
 
-    // Turn 2: 1st recovery (soft steer delivered as OMP role='developer') -> still reasoning='high'
-    handlers.get('before_agent_start')?.({ prompt: stop1?.additionalContext }, mainCtx)
-    const opts2 = { reasoning: 'high' }
-    const msg2 = await runStream(
-      [
-        { role: 'user', content: 'Run cis-mQTL with omicwas' },
-        { role: 'assistant', content: msg1.content },
-        { role: 'developer', content: [{ type: 'text', text: stop1?.additionalContext }] }
-      ],
-      opts2
-    )
-    assert.equal(recordedReasoning[1], 'high')
-    const stop2 = handlers.get('session_stop')?.({ last_assistant_message: msg2 }, mainCtx)
-    assert.equal(stop2?.continue, true)
-    assert.ok(stop2?.additionalContext?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
+      // Turn 2: 1st recovery (soft steer delivered as OMP role='developer') -> still reasoning='high'
+      handlers.get('before_agent_start')?.({ prompt: stop1?.additionalContext }, mainCtx)
+      const opts2 = { reasoning: 'high' }
+      const msg2 = await runStream(
+        [
+          { role: 'user', content: 'Run cis-mQTL with omicwas' },
+          { role: 'assistant', content: msg1.content },
+          { role: 'developer', content: [{ type: 'text', text: stop1?.additionalContext }] }
+        ],
+        opts2
+      )
+      assert.equal(recordedReasoning[1], 'high')
+      const stop2 = handlers.get('session_stop')?.({ last_assistant_message: msg2 }, mainCtx)
+      assert.equal(stop2?.continue, true)
+      assert.ok(stop2?.additionalContext?.includes(PHI_THINKING_RECOVERY_CLAMP_TAG))
 
-    // Turn 3: 2nd recovery (one-shot clamp delivered via OMP role='developer' + trailing reminder) -> reasoning downgraded to 'low' WITHOUT mutating opts3
-    handlers.get('before_agent_start')?.({ prompt: stop2?.additionalContext }, mainCtx)
-    const opts3 = { reasoning: 'high' }
-    const msg3 = await runStream(
-      [
-        { role: 'user', content: 'Run cis-mQTL with omicwas' },
-        { role: 'assistant', content: msg1.content },
-        { role: 'developer', content: [{ type: 'text', text: stop1?.additionalContext }] },
-        { role: 'assistant', content: msg2.content },
-        { role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] },
-        { role: 'developer', content: [{ type: 'text', text: '<system-reminder>keep concise</system-reminder>' }] }
-      ],
-      opts3
-    )
-    assert.equal(recordedReasoning[2], 'low')
-    assert.equal(opts3.reasoning, 'high', 'caller options must never be mutated')
-    assert.deepEqual(getThinkingRecoveryMeta(msg3), {
-      recoveryClampApplied: true,
-      recoveryDowngraded: true,
-      originalReasoning: 'high',
-      effectiveReasoning: 'low'
-    })
+      // Turn 3: 2nd recovery (one-shot clamp delivered via OMP role='developer' + trailing reminder) -> reasoning downgraded to 'low' WITHOUT mutating opts3
+      handlers.get('before_agent_start')?.({ prompt: stop2?.additionalContext }, mainCtx)
+      const opts3 = { reasoning: 'high' }
+      const msg3 = await runStream(
+        [
+          { role: 'user', content: 'Run cis-mQTL with omicwas' },
+          { role: 'assistant', content: msg1.content },
+          { role: 'developer', content: [{ type: 'text', text: stop1?.additionalContext }] },
+          { role: 'assistant', content: msg2.content },
+          { role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] },
+          {
+            role: 'developer',
+            content: [{ type: 'text', text: '<system-reminder>keep concise</system-reminder>' }]
+          }
+        ],
+        opts3
+      )
+      assert.equal(recordedReasoning[2], 'low')
+      assert.equal(opts3.reasoning, 'high', 'caller options must never be mutated')
+      assert.deepEqual(getThinkingRecoveryMeta(msg3), {
+        recoveryClampApplied: true,
+        recoveryDowngraded: true,
+        originalReasoning: 'high',
+        effectiveReasoning: 'low'
+      })
 
-    // Turn 4: subsequent normal user turn -> reasoning restored to 'high' even with clamp tag earlier in history
-    const opts4 = { reasoning: 'high' }
-    const msg4 = await runStream(
-      [
-        { role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] },
-        { role: 'assistant', content: msg3.content },
-        { role: 'user', content: 'Now run downstream QC' }
-      ],
-      opts4
-    )
-    assert.equal(recordedReasoning[3], 'high')
-    assert.equal(getThinkingRecoveryMeta(msg4), undefined)
+      // Turn 4: subsequent normal user turn -> reasoning restored to 'high' even with clamp tag earlier in history
+      const opts4 = { reasoning: 'high' }
+      const msg4 = await runStream(
+        [
+          { role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] },
+          { role: 'assistant', content: msg3.content },
+          { role: 'user', content: 'Now run downstream QC' }
+        ],
+        opts4
+      )
+      assert.equal(recordedReasoning[3], 'high')
+      assert.equal(getThinkingRecoveryMeta(msg4), undefined)
 
-    // Turn 5: even when a local MLX server ignores reasoning='low', the 6,000-char clamp aborts runaway thinking
-    const msg5 = await runStream(
-      [{ role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] }],
-      { reasoning: 'high' }
-    )
-    assert.equal(isThinkingLoopInterruptedMessage(msg5), true)
-    const interruption = getThinkingLoopInterruption(msg5)
-    assert.ok(interruption)
-    assert.equal(interruption.detection.reason, 'excessive_thinking')
-    assert.ok(
-      interruption.detection.totalChars >= RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingChars &&
-        interruption.detection.totalChars < RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingChars + 200
-    )
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true })
+      // Turn 5: even when a local MLX server ignores reasoning='low', the 6,000-char clamp aborts runaway thinking
+      const msg5 = await runStream(
+        [{ role: 'developer', content: [{ type: 'text', text: stop2?.additionalContext }] }],
+        { reasoning: 'high' }
+      )
+      assert.equal(isThinkingLoopInterruptedMessage(msg5), true)
+      const interruption = getThinkingLoopInterruption(msg5)
+      assert.ok(interruption)
+      assert.equal(interruption.detection.reason, 'excessive_thinking')
+      assert.ok(
+        interruption.detection.totalChars >=
+          RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingChars &&
+          interruption.detection.totalChars <
+            RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingChars + 200
+      )
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true })
+    }
   }
-})
+)
 
 test('contextHasThinkingRecoveryClampMarker matches OMP developer continuations, ignores bare user paste, and never leaks past assistant turns', () => {
   const harnessMsg = `<phi_execution_harness>\n${PHI_THINKING_RECOVERY_CLAMP_TAG}\nStop deliberating.\n</phi_execution_harness>`
@@ -1197,7 +1208,10 @@ test('contextHasThinkingRecoveryClampMarker matches OMP developer continuations,
       messages: [
         { role: 'assistant', content: [{ type: 'thinking', thinking: 'loop' }] },
         { role: 'developer', content: [{ type: 'text', text: harnessMsg }] },
-        { role: 'developer', content: [{ type: 'text', text: '<system-reminder>extra</system-reminder>' }] }
+        {
+          role: 'developer',
+          content: [{ type: 'text', text: '<system-reminder>extra</system-reminder>' }]
+        }
       ]
     }),
     true
@@ -1324,9 +1338,8 @@ test('ThinkingLoopDetector catches arbitrary-period 300-char repetitive loops wi
 bunTest(
   'createThinkingLoopGuardStreamFn releases iterator and resolves downstream even if upstream ignores AbortSignal',
   async () => {
-    const { createThinkingLoopGuardStreamFn } = await import(
-      '../src/main/agent/engine/phi-extension/lib/thinking-loop-stream'
-    )
+    const { createThinkingLoopGuardStreamFn } =
+      await import('../src/main/agent/engine/phi-extension/lib/thinking-loop-stream')
     let iteratorReturnCalled = false
     const hangingUpstream: Parameters<typeof createThinkingLoopGuardStreamFn>[0] = () => {
       let emittedFirst = false
@@ -1379,8 +1392,15 @@ bunTest(
 
     const result = await stream.result()
     assert.equal(isThinkingLoopInterruptedMessage(result), true)
-    assert.equal(getThinkingLoopInterruption(result)?.detection.reason, 'excessive_thinking_duration')
-    assert.equal(iteratorReturnCalled, true, 'iterator.return() must be invoked immediately on watchdog abort')
+    assert.equal(
+      getThinkingLoopInterruption(result)?.detection.reason,
+      'excessive_thinking_duration'
+    )
+    assert.equal(
+      iteratorReturnCalled,
+      true,
+      'iterator.return() must be invoked immediately on watchdog abort'
+    )
   }
 )
 
@@ -1447,7 +1467,8 @@ test('multi-block thinking interruption does not persist duplicate or uncompacte
   // Turn 2: streams 2 thinking blocks (0 and 1), then ThinkingLoopDetector interrupts and compacts into 1 block
   run.thinkingBlocks.set(0, 'Raw block 0 before pause')
   run.thinkingBlocks.set(1, 'Raw uncompacted 55KB block 1 that must NOT leak as orphan')
-  const compactedText = 'Head...\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\n...Tail'
+  const compactedText =
+    'Head...\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\n...Tail'
   persistSessionEvent(
     run,
     {
@@ -1543,9 +1564,8 @@ test('recoveryClampApplied metadata enforces hard stop invariant and multi-hook 
 bunTest(
   'createThinkingLoopGuardStreamFn propagates inner.result() rejection without deadlocking and respects model.thinking.efforts',
   async () => {
-    const { createThinkingLoopGuardStreamFn } = await import(
-      '../src/main/agent/engine/phi-extension/lib/thinking-loop-stream'
-    )
+    const { createThinkingLoopGuardStreamFn } =
+      await import('../src/main/agent/engine/phi-extension/lib/thinking-loop-stream')
 
     // 1. Upstream closes iterator without done event and rejects result() -> must fail cleanly, never hang
     const brokenUpstream: Parameters<typeof createThinkingLoopGuardStreamFn>[0] = () =>
@@ -1583,7 +1603,7 @@ bunTest(
     ) => {
       observedReasoning = (opts as Record<string, unknown> | undefined)?.reasoning
       const supported =
-        ((m as unknown as { thinking?: { efforts?: string[] } }).thinking?.efforts) ?? []
+        (m as unknown as { thinking?: { efforts?: string[] } }).thinking?.efforts ?? []
       if (typeof observedReasoning === 'string' && !supported.includes(observedReasoning)) {
         throw new Error(`Thinking effort ${observedReasoning} is not supported`)
       }
@@ -1710,10 +1730,19 @@ test('renderer reconcileAssistantMessageContent prunes orphan streamed thinking 
     { id: 'thinking-1-0', role: 'thinking', content: 'Streamed block 0' },
     { id: 'thinking-2-1', role: 'thinking', content: 'Uncompacted 55KB orphan block 1' }
   ]
-  const compacted = 'Head...\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\n...Tail'
+  const compacted =
+    'Head...\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\n...Tail'
   reconcileAssistantMessageContent({
-    getMessages: () => liveMessages as Parameters<typeof reconcileAssistantMessageContent>[0]['getMessages'] extends () => infer R ? R : never,
-    edit: () => liveMessages as unknown as ReturnType<Parameters<typeof reconcileAssistantMessageContent>[0]['edit']>,
+    getMessages: () =>
+      liveMessages as Parameters<
+        typeof reconcileAssistantMessageContent
+      >[0]['getMessages'] extends () => infer R
+        ? R
+        : never,
+    edit: () =>
+      liveMessages as unknown as ReturnType<
+        Parameters<typeof reconcileAssistantMessageContent>[0]['edit']
+      >,
     event: {
       type: 'message_end',
       message: {
@@ -1908,9 +1937,8 @@ test('recovery marker requires strict tag enclosure, wire projection strips only
 bunTest(
   'createThinkingLoopGuardStreamFn protects image_end outputs, interrupts silent thinking_start hangs, and closes delta-only thinking streams',
   async () => {
-    const { createThinkingLoopGuardStreamFn } = await import(
-      '../src/main/agent/engine/phi-extension/lib/thinking-loop-stream'
-    )
+    const { createThinkingLoopGuardStreamFn } =
+      await import('../src/main/agent/engine/phi-extension/lib/thinking-loop-stream')
     type GuardStreamFn = ReturnType<typeof createThinkingLoopGuardStreamFn>
     const model = {
       id: 'multimodal-reasoner',
@@ -1921,7 +1949,7 @@ bunTest(
 
     // 1. image_end counts as actionable output and cancels the pure-thinking duration timer
     const imageGuard = createThinkingLoopGuardStreamFn(
-      (_m, _ctx) => {
+      () => {
         const events: Array<Record<string, unknown>> = []
         const finalMsg = {
           role: 'assistant',
@@ -1952,7 +1980,12 @@ bunTest(
               delta: 'Planning chart...',
               partial: finalMsg
             }
-            yield { type: 'thinking_end', contentIndex: 0, content: 'Planning chart...', partial: finalMsg }
+            yield {
+              type: 'thinking_end',
+              contentIndex: 0,
+              content: 'Planning chart...',
+              partial: finalMsg
+            }
             yield {
               type: 'image_end',
               contentIndex: 1,
@@ -1977,9 +2010,14 @@ bunTest(
       },
       { maxPureThinkingMs: 25, maxPureThinkingChars: 500 }
     )
-    const imageResult = await imageGuard(model, { messages: [] } as Parameters<GuardStreamFn>[1]).result()
+    const imageResult = await imageGuard(model, {
+      messages: []
+    } as Parameters<GuardStreamFn>[1]).result()
     assert.equal(isThinkingLoopInterruptedMessage(imageResult), false)
-    assert.equal(imageResult.content.some((b) => b.type === 'image'), true)
+    assert.equal(
+      imageResult.content.some((b) => b.type === 'image'),
+      true
+    )
 
     // 2. Silent server-side reasoning (thinking_start with 0 thinking_delta events) arms duration timer and interrupts
     const silentGuard = createThinkingLoopGuardStreamFn(
@@ -2015,7 +2053,9 @@ bunTest(
       },
       { maxPureThinkingMs: 30 }
     )
-    const silentResult = await silentGuard(model, { messages: [] } as Parameters<GuardStreamFn>[1]).result()
+    const silentResult = await silentGuard(model, {
+      messages: []
+    } as Parameters<GuardStreamFn>[1]).result()
     assert.equal(isThinkingLoopInterruptedMessage(silentResult), true)
     assert.equal(
       getThinkingLoopInterruption(silentResult)?.detection.reason,
@@ -2089,10 +2129,9 @@ bunTest(
         }
       } as unknown as ReturnType<GuardStreamFn>
     })
-    const fullResult = await windowFullGuard(
-      model,
-      { messages: [] } as Parameters<GuardStreamFn>[1]
-    ).result()
+    const fullResult = await windowFullGuard(model, {
+      messages: []
+    } as Parameters<GuardStreamFn>[1]).result()
     assert.equal(fullResult.stopReason, 'length')
     assert.equal(isThinkingLoopInterruptedMessage(fullResult), false)
   }
@@ -2104,13 +2143,11 @@ bunTest(
     const { createAgentSession, DefaultResourceLoader, SettingsManager, makeSessionManager } =
       await import('../src/main/agent/engine/in-process/session-factory')
     const { createReadOnlyAuthStorage } = await import('../src/kernel/model-access/auth-storage')
-    const { MemoryAuthCredentialStore } = await import(
-      '../src/kernel/model-access/memory-credential-store'
-    )
+    const { MemoryAuthCredentialStore } =
+      await import('../src/kernel/model-access/memory-credential-store')
     const { ModelRegistry } = await import('../src/kernel/omp/model-access')
-    const { configureSessionModelStreams } = await import(
-      '../src/main/agent/engine/in-process/session-stream-setup'
-    )
+    const { configureSessionModelStreams } =
+      await import('../src/main/agent/engine/in-process/session-stream-setup')
 
     const tempDir = mkdtempSync(join(tmpdir(), 'phi-real-agentsession-12stop-'))
     try {
@@ -2197,7 +2234,9 @@ bunTest(
           if (!Array.isArray(content)) return ''
           return content
             .map((part) =>
-              part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+              part &&
+              typeof part === 'object' &&
+              typeof (part as { text?: unknown }).text === 'string'
                 ? (part as { text: string }).text
                 : ''
             )
@@ -2258,7 +2297,11 @@ bunTest(
         configureSessionModelStreams({ session, agentDir: tempDir })
 
         await runPromptUntilAgentEnd('Run cis-mQTL analysis')
-        assert.equal(callCount, 3, 'must run exact 1 -> 2 -> stop (3 total calls, never 4 OMP empty-stop retries)')
+        assert.equal(
+          callCount,
+          3,
+          'must run exact 1 -> 2 -> stop (3 total calls, never 4 OMP empty-stop retries)'
+        )
         assert.deepEqual(reasonings, ['high', 'high', 'low'])
         assert.equal(session.thinkingLevel, 'high', 'session thinkingLevel must remain high')
         assert.deepEqual(leakedEmptyRedacted, [false, false, false])
@@ -2331,7 +2374,11 @@ bunTest(
         configureSessionModelStreams({ session, agentDir: tempDir })
 
         await runPromptUntilAgentEnd('Run SPT5 log2FC calculation')
-        assert.equal(callCount, 3, 'pure-thinking length stop must also follow 1 -> 2 -> stop without OMP incomplete-retry hijack')
+        assert.equal(
+          callCount,
+          3,
+          'pure-thinking length stop must also follow 1 -> 2 -> stop without OMP incomplete-retry hijack'
+        )
         assert.deepEqual(reasonings, ['high', 'high', 'low'])
         assert.equal(session.thinkingLevel, 'high')
         assert.deepEqual(leakedEmptyRedacted, [false, false, false])
@@ -2350,20 +2397,14 @@ bunTest(
 bunTest(
   'real AgentSession with active incomplete todo items preserves 1-2-stop thinking-loop escalation and user-denial stop without OMP TodoTracker hijack',
   async () => {
-    const {
-      createAgentSession,
-      DefaultResourceLoader,
-      SettingsManager,
-      makeSessionManager
-    } = await import('../src/main/agent/engine/in-process/session-factory')
+    const { createAgentSession, DefaultResourceLoader, SettingsManager, makeSessionManager } =
+      await import('../src/main/agent/engine/in-process/session-factory')
     const { createReadOnlyAuthStorage } = await import('../src/kernel/model-access/auth-storage')
-    const { MemoryAuthCredentialStore } = await import(
-      '../src/kernel/model-access/memory-credential-store'
-    )
+    const { MemoryAuthCredentialStore } =
+      await import('../src/kernel/model-access/memory-credential-store')
     const { ModelRegistry } = await import('../src/kernel/omp/model-access')
-    const { configureSessionModelStreams } = await import(
-      '../src/main/agent/engine/in-process/session-stream-setup'
-    )
+    const { configureSessionModelStreams } =
+      await import('../src/main/agent/engine/in-process/session-stream-setup')
 
     const tempDir = mkdtempSync(join(tmpdir(), 'phi-real-agentsession-todo-'))
     try {
@@ -2475,7 +2516,9 @@ bunTest(
           if (!Array.isArray(content)) return ''
           return content
             .map((part) =>
-              part && typeof part === 'object' && typeof (part as { text?: unknown }).text === 'string'
+              part &&
+              typeof part === 'object' &&
+              typeof (part as { text?: unknown }).text === 'string'
                 ? (part as { text: string }).text
                 : ''
             )
@@ -2629,7 +2672,12 @@ bunTest(
             return {
               async *[Symbol.asyncIterator]() {
                 yield { type: 'toolcall_start', contentIndex: 0, partial: msg }
-                yield { type: 'toolcall_end', contentIndex: 0, toolCall: todoViewCall, partial: msg }
+                yield {
+                  type: 'toolcall_end',
+                  contentIndex: 0,
+                  toolCall: todoViewCall,
+                  partial: msg
+                }
                 yield { type: 'toolcall_start', contentIndex: 1, partial: msg }
                 yield { type: 'toolcall_end', contentIndex: 1, toolCall: bashCall, partial: msg }
                 yield { type: 'done', reason: 'toolUse', message: msg }
@@ -2738,17 +2786,29 @@ test('StreamingEventCoalescer compacts O(N) accumulated message.content and part
 
   assert.equal(emitted.length, 900)
   const reconstructed = emitted
-    .map((p) => ((p.assistantMessageEvent as { delta?: string }).delta ?? ''))
+    .map((p) => (p.assistantMessageEvent as { delta?: string }).delta ?? '')
     .join('')
   assert.equal(reconstructed, accumulated)
 
   for (const frame of [emitted[0]!, emitted[450]!, emitted[899]!]) {
     const msg = frame.message as { role?: string; content?: unknown[]; timestamp?: number }
-    const ame = frame.assistantMessageEvent as { partial?: unknown; type?: string; contentIndex?: number }
+    const ame = frame.assistantMessageEvent as {
+      partial?: unknown
+      type?: string
+      contentIndex?: number
+    }
     assert.equal(msg.role, 'assistant')
-    assert.deepEqual(msg.content, [], 'accumulated message.content must be stripped from delta IPC frame')
+    assert.deepEqual(
+      msg.content,
+      [],
+      'accumulated message.content must be stripped from delta IPC frame'
+    )
     assert.equal(typeof msg.timestamp, 'number')
-    assert.equal(ame.partial, undefined, 'accumulated partial snapshot must be stripped from delta IPC frame')
+    assert.equal(
+      ame.partial,
+      undefined,
+      'accumulated partial snapshot must be stripped from delta IPC frame'
+    )
     assert.equal(ame.type, 'thinking_delta')
     assert.equal(ame.contentIndex, 0)
   }
@@ -2768,7 +2828,8 @@ test('live agentEventReducer and persistence maintain exact durationMs parity ac
           ...event,
           eventId: `ev-${appended.length + 1}`,
           sessionId: 'phi-dur',
-          createdAt: typeof event.createdAt === 'string' ? event.createdAt : '2026-12-25T00:00:00.000Z'
+          createdAt:
+            typeof event.createdAt === 'string' ? event.createdAt : '2026-12-25T00:00:00.000Z'
         }
         appended.push(stored)
         return stored as ReturnType<SessionEventPersistenceDeps['storage']['appendSessionEvent']>
@@ -2816,7 +2877,11 @@ test('live agentEventReducer and persistence maintain exact durationMs parity ac
       type: 'message_update',
       createdAt: '2026-12-25T00:01:35.000Z',
       message: { role: 'assistant', content: [] },
-      assistantMessageEvent: { type: 'thinking_delta', contentIndex: 0, delta: 'Summary after silent reasoning.' }
+      assistantMessageEvent: {
+        type: 'thinking_delta',
+        contentIndex: 0,
+        delta: 'Summary after silent reasoning.'
+      }
     },
     {
       type: 'message_end',
@@ -2922,7 +2987,11 @@ test('resolveStreamingThinkingSegments, splitStreamingThinkingChunks, coerceReco
   // 3. Incremental UI protocol & chunking parity with full-pass parser across inline code, fences, tags, surrogates, and compacted replacement
   const deltas = [
     'Inspecting `<phi_capabilities>` and `<phi_execution_harness>` constraints.\n',
-    ...Array.from({ length: 45 }, (_, idx) => `Line ${idx}: evaluating matrix QR decomposition and managed R libPath ${idx * 37}...\n`),
+    ...Array.from(
+      { length: 45 },
+      (_, idx) =>
+        `Line ${idx}: evaluating matrix QR decomposition and managed R libPath ${idx * 37}...\n`
+    ),
     '<phi_task_candidates generation="v2">\n{"candidates":[{"id":"skill:r-qtl"}]}\n</phi_task_candidates>\n',
     '```xml\n<phi_capabilities>\nliteral fenced tag\n</phi_capabilities>\n```\n',
     `Unbroken Emoji Tail ${'🧬'.repeat(2_200)}`
@@ -2941,10 +3010,15 @@ test('resolveStreamingThinkingSegments, splitStreamingThinkingChunks, coerceReco
       splitPhiProtocolSegments(acc, { settled: false }),
       'incremental streaming protocol cache must match full-pass splitPhiProtocolSegments'
     )
-    const firstText =
-      protoCache.segments[0]?.kind === 'text' ? protoCache.segments[0].text : ''
+    const firstText = protoCache.segments[0]?.kind === 'text' ? protoCache.segments[0].text : ''
     if (firstText) {
-      const nextChunks = splitStreamingThinkingChunks(firstText, chunkCache, 512, 1024, chunkCache !== null)
+      const nextChunks = splitStreamingThinkingChunks(
+        firstText,
+        chunkCache,
+        512,
+        1024,
+        chunkCache !== null
+      )
       if (nextChunks.frozenChunks.length > 0) {
         if (frozeFirstChunk === undefined) {
           frozeFirstChunk = nextChunks.frozenChunks[0]
@@ -2958,7 +3032,11 @@ test('resolveStreamingThinkingSegments, splitStreamingThinkingChunks, coerceReco
       }
       // Verify no lone UTF-16 surrogates in any chunk (including unbroken emoji hard-cuts)
       for (const ch of nextChunks.chunks) {
-        assert.equal(ch, ch.toWellFormed(), 'hard-cut thinking chunk must never split surrogate pairs')
+        assert.equal(
+          ch,
+          ch.toWellFormed(),
+          'hard-cut thinking chunk must never split surrogate pairs'
+        )
       }
       chunkCache = nextChunks
     }
@@ -2967,8 +3045,15 @@ test('resolveStreamingThinkingSegments, splitStreamingThinkingChunks, coerceReco
   // Settlement transition (`isRunning = false`) and compacted replacement (`message_end`)
   const settled = resolveStreamingThinkingSegments(acc, false, protoCache)
   assert.deepEqual(settled.segments, splitPhiProtocolSegments(acc, { settled: true }))
-  const compactedReplacement = 'HEAD\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\nTAIL'
-  const resetChunks = splitStreamingThinkingChunks(compactedReplacement, chunkCache, 512, 1024, false)
+  const compactedReplacement =
+    'HEAD\n\n[... truncated after 60000 chars (excessive thinking) ...]\n\nTAIL'
+  const resetChunks = splitStreamingThinkingChunks(
+    compactedReplacement,
+    chunkCache,
+    512,
+    1024,
+    false
+  )
   assert.deepEqual(resetChunks.chunks, [compactedReplacement])
 })
 
@@ -3410,9 +3495,7 @@ test('toJsonSafe fast path, resolveStreamingMarkdownBlocks incremental O(tail), 
   const remoteCtx = {
     hostAlias: 'hpc-gpu',
     canonicalRoot: '/work/qtl',
-    existsByPath: new Map<string, 'file' | 'directory'>([
-      ['/work/qtl/src/pipeline.nf', 'file']
-    ])
+    existsByPath: new Map<string, 'file' | 'directory'>([['/work/qtl/src/pipeline.nf', 'file']])
   }
   const refs1 = resolveMarkdownPathReferences({
     text: mdAcc,
@@ -3431,9 +3514,10 @@ test('toJsonSafe fast path, resolveStreamingMarkdownBlocks incremental O(tail), 
   assert.equal(refs2, refs1, 'unchanged path references must preserve exact array reference')
 
   // 4. Zero-allocation fast paths on structuredJson & stripSuggestedNextActionFromText
-  assert.deepEqual(splitStructuredJsonSegments('Pure markdown report\n\n```python\nx = {1: 2}\n```'), [
-    { kind: 'markdown', text: 'Pure markdown report\n\n```python\nx = {1: 2}\n```' }
-  ])
+  assert.deepEqual(
+    splitStructuredJsonSegments('Pure markdown report\n\n```python\nx = {1: 2}\n```'),
+    [{ kind: 'markdown', text: 'Pure markdown report\n\n```python\nx = {1: 2}\n```' }]
+  )
   assert.equal(
     stripSuggestedNextActionFromText(mdAcc).includes('Next steps:'),
     false,

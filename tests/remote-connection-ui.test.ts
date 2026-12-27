@@ -173,10 +173,7 @@ test('composer notifications dock renders remote connection status above compose
   assert.doesNotMatch(offlineHtml, /aria-label="重连"[^>]*>[^<]*重连/)
   // CJK detail joins cleanly without stray Latin space after full-width period
   assert.equal(
-    formatRemoteConnectionDetail(
-      { phase: 'offline', suggestion: '请重新连接。' },
-      'offline'
-    ),
+    formatRemoteConnectionDetail({ phase: 'offline', suggestion: '请重新连接。' }, 'offline'),
     '请重新连接。对话历史和草稿仍可查看；写入或命令结果未知时先在服务器核对。'
   )
   setUiLanguage('en')

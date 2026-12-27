@@ -167,8 +167,7 @@ export function resolveStreamingMarkdownPathReferences(input: {
       frozenSet.add(candidate)
     }
   }
-  frozenPaths ??=
-    frozenSet.size === 0 ? EMPTY_MARKDOWN_PATH_REFERENCES : Array.from(frozenSet)
+  frozenPaths ??= frozenSet.size === 0 ? EMPTY_MARKDOWN_PATH_REFERENCES : Array.from(frozenSet)
 
   if (frozenSet.size >= maxPaths) {
     const stablePaths = sameStringArray(prevPaths, frozenPaths) ? prevPaths : frozenPaths

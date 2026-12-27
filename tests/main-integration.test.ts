@@ -35,6 +35,7 @@ import {
 import * as jobContinue from '../src/main/agent/wrappers/composition/job-continue'
 import { MAX_AUTOMATIC_CONTINUATIONS } from '../src/main/agent/wrappers/composition/job-continue'
 import { deliverWrapperRunFinished } from '../src/main/agent/wrappers/composition/job-notify'
+import * as storedJobStatus from '../src/main/agent/wrappers/composition/stored-job-status'
 import { buildAgentLeaderPrompt } from '../src/main/agent/agents/leader-prompt'
 import { isSecretMetadataKey } from '../src/main/agent/redaction'
 import * as agentRunContinue from '../src/main/agent/agents/run-continue'
@@ -3055,6 +3056,22 @@ async function harness(
         cwd,
         ...(resume ? { path: `phi-session:${phiSessionId}` } : {})
       }),
+      createRemoteStartupDiagnostics: () => () => undefined,
+      createRemoteHostConnectionHandlers: (handlerOptions: {
+        noteHostDisconnected: (projectId: string, error?: Error) => void
+        noteHostConnected: (hostProfileId: string) => void
+        invalidateRemoteHostSessions: (hostProfileId: string, filter?: unknown) => Promise<unknown>
+      }) => ({
+        onHostDisconnected: ({ projectIds, error }: { projectIds: string[]; error?: Error }) =>
+          projectIds.forEach((id) => handlerOptions.noteHostDisconnected(id, error)),
+        onHostConnected: ({ hostKey }: { hostKey: string }) => {
+          if (!hostKey.startsWith('ssh:')) return
+          handlerOptions.noteHostConnected(hostKey.slice(4))
+        },
+        reclaimRemoteHost: async (hostProfileId: string) => {
+          await handlerOptions.invalidateRemoteHostSessions(hostProfileId)
+        }
+      }),
       installAppRemoteSessionRouting: (input: Record<string, unknown>): (() => void) => {
         remoteRoutingOptions.push(input)
         operationLog.push({ type: 'installRemoteRouting', enabled: true })
@@ -3838,6 +3855,7 @@ async function harness(
       }
     },
     './agent/wrappers/composition/job-continue': jobContinue,
+    './agent/wrappers/composition/stored-job-status': storedJobStatus,
     // The real delivery logic: this test is what proves index.ts wires it to the session timeline.
     './agent/wrappers/composition/job-notify': { deliverWrapperRunFinished },
     './agent/wrappers/composition/job-manager': {
@@ -4948,6 +4966,27 @@ async function harness(
             ...patches
           )
         }),
+      listPhiSessionsForCwd: (cwd: string) =>
+        createdPhiSessions
+          .map((session) => {
+            const patches = updatedSessionManifests
+              .filter((entry) => entry.sessionId === session.sessionId)
+              .map((entry) => entry.patch)
+            return Object.assign(
+              {
+                cwd: session.cwd ?? '/workspace',
+                status: 'idle',
+                unreadKind: null,
+                messageCount: 0,
+                createdAt: '2026-09-05T00:00:00.000Z',
+                updatedAt: '2026-09-05T00:00:00.000Z',
+                lastActivityAt: '2026-09-05T00:00:00.000Z'
+              },
+              session,
+              ...patches
+            )
+          })
+          .filter((manifest) => manifest.cwd === cwd),
       getMessagesPath: (sessionId: string): string => {
         const file = path.resolve('/fake-home', 'sessions', sessionId, 'messages.jsonl')
         const lines = readMockSessionEvents(sessionId).map((event) => JSON.stringify(event))
@@ -5170,6 +5209,8 @@ async function harness(
     '../shared/sharedReferenceTypes',
     '../shared/inputFileReferences',
     '../shared/uiLanguage',
+    '../shared/toolPayloadText',
+    '../shared/backgroundJobTypes',
     '../shared/providerErrors',
     './agent/persona-prompt',
     './agent/session/compaction-and-retry-event-persistence',
@@ -13894,7 +13935,7 @@ test('main IPC: saved retired Kimi Code model selection migrates before promptin
 })
 
 test(
-  'main IPC: starting another session in the same project emits one parallel warning',
+  'main IPC: starting another session in the same project runs cleanly without emitting a parallel warning',
   { timeout: 3000 },
   async () => {
     const app = await harness(async (_cwd, file) => {
@@ -13916,14 +13957,7 @@ test(
         event.channel === 'agent:event' &&
         (event.data as { type?: string }).type === 'project_parallel_warning'
     )
-    assert.equal(warnings.length, 1)
-    assert.deepEqual(warnings[0].data, {
-      type: 'project_parallel_warning',
-      sessionGeneration: 0,
-      sessionPath: 'phi-session:phi-2',
-      cwd: '/projects/parallel',
-      activeCount: 1
-    })
+    assert.equal(warnings.length, 0)
 
     app.sessions.forEach((session) => session.finish.resolve())
     await Promise.all([first, second])

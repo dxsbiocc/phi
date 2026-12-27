@@ -70,8 +70,6 @@ export const chatEventCopy = defineCopy(
     availableModel: 'Available model',
     modelFallback: (from: string, to: string) => `${from} request failed. Trying ${to}.`,
     modelMigrated: (from: string, to: string) => `${from} is unavailable. Switched to ${to}.`,
-    parallelWarning: (count: number) =>
-      `${count} other conversations in this project are running or awaiting permission. This conversation will start; switching conversations does not interrupt background work.`,
     referencedFilesPrefix: 'Referenced files:',
     agentReference: (name: string) => `/agent:${name}`
   },
@@ -141,8 +139,6 @@ export const chatEventCopy = defineCopy(
     availableModel: '可用模型',
     modelFallback: (from: string, to: string) => `${from} 请求失败，正在尝试 ${to}。`,
     modelMigrated: (from: string, to: string) => `${from} 当前不可用，已切换到 ${to}。`,
-    parallelWarning: (count: number) =>
-      `这个项目里还有 ${count} 个会话正在运行或等待权限。当前会话会继续启动，切换会话不会打断后台进程。`,
     referencedFilesPrefix: '引用文件：',
     agentReference: (name: string) => `调用智能体：${name}`
   }

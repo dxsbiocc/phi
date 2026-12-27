@@ -841,25 +841,6 @@ test('a late recovered message does not clear a later different assistant failur
   )
 })
 
-test('project parallel warning becomes an informational chat item', () => {
-  const state = reduceAgentEventState(
-    createAgentEventReducerState(),
-    agentEvent({
-      type: 'project_parallel_warning',
-      activeCount: 2
-    })
-  )
-
-  assert.deepEqual(state.messages, [
-    {
-      id: 'warning-0-0',
-      role: 'warning',
-      content:
-        '这个项目里还有 2 个会话正在运行或等待权限。当前会话会继续启动，切换会话不会打断后台进程。'
-    }
-  ])
-})
-
 test('model selection migration becomes a visible timeline item', () => {
   const state = reduceAgentEventState(
     createAgentEventReducerState(),

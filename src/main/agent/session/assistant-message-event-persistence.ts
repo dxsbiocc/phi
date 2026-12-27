@@ -330,3 +330,33 @@ export function persistAssistantContentInOrder(
   run.thinkingBlocks.clear()
   run.thinkingBlockStartedAtMs.clear()
 }
+
+export function recordStreamedThinkingUpdate(
+  run: SessionEventPersistenceRun,
+  summary: Record<string, unknown>,
+  ame: { type?: string; contentIndex?: unknown; delta?: unknown; content?: unknown } | undefined
+): void {
+  if (
+    ame?.type !== 'thinking_start' &&
+    ame?.type !== 'thinking_delta' &&
+    ame?.type !== 'thinking_end'
+  ) {
+    return
+  }
+  const contentIndex = typeof ame.contentIndex === 'number' ? ame.contentIndex : 0
+  if (!run.thinkingBlockStartedAtMs.has(contentIndex)) {
+    run.thinkingBlockStartedAtMs.set(contentIndex, summaryTimestampMs(summary))
+  }
+  if (ame.type === 'thinking_delta' && typeof ame.delta === 'string') {
+    const prev = run.thinkingBlocks.get(contentIndex)
+    if (prev === undefined || ame.delta.length > 0) {
+      run.thinkingBlocks.set(contentIndex, prev === undefined ? ame.delta : `${prev}${ame.delta}`)
+    }
+  } else if (
+    ame.type === 'thinking_end' &&
+    typeof ame.content === 'string' &&
+    ame.content.length > 0
+  ) {
+    run.thinkingBlocks.set(contentIndex, ame.content)
+  }
+}

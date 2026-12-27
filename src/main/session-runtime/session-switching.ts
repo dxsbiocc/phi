@@ -573,9 +573,7 @@ export function createSessionSwitching<TSessionResult, TPromptRun extends Switch
           : manifest?.projectId
             ? (() => {
                 const project = stores.getProject(manifest.projectId)
-                return project?.location.kind === 'ssh'
-                  ? project.location.hostProfileId
-                  : undefined
+                return project?.location.kind === 'ssh' ? project.location.hostProfileId : undefined
               })()
             : undefined
       return manifestHostId === hostProfileId

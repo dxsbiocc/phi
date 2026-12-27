@@ -250,7 +250,7 @@ index 59922fb..9adc50c 100644
 diff --git a/src/session/agent-storage.ts b/src/session/agent-storage.ts
 --- a/src/session/agent-storage.ts
 +++ b/src/session/agent-storage.ts
-@@ -396,52 +396,61 @@ export class AgentStorage {
+@@ -396,53 +396,62 @@ export class AgentStorage {
  	}
  
  	#applySchema(db: Database): void {

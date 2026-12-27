@@ -61,10 +61,7 @@ export function useWrapperUpdates(
     getMutationState
   )
 
-  const updatesById = useMemo(
-    () => new Map(updates.map((item) => [item.id, item])),
-    [updates]
-  )
+  const updatesById = useMemo(() => new Map(updates.map((item) => [item.id, item])), [updates])
 
   const updatePackage = useCallback(
     async (packageId: string): Promise<boolean> => {

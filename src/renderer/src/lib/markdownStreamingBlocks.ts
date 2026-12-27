@@ -289,7 +289,12 @@ function scanMarkdownBlocksFrom(
   text: string,
   startOffset: number,
   initialBlocks: readonly string[]
-): { blocks: string[]; frozenBlocks: readonly string[]; tailBlockStart: number; hasCrossBlockDep: boolean } {
+): {
+  blocks: string[]
+  frozenBlocks: readonly string[]
+  tailBlockStart: number
+  hasCrossBlockDep: boolean
+} {
   const state = createScanState(text)
   state.blockStart = startOffset
   let cursor = startOffset
@@ -388,7 +393,12 @@ export function resolveStreamingMarkdownBlocks(
     minLength = MIN_STREAMING_MARKDOWN_SPLIT_LENGTH,
     appendOnlyHint = false
   } = options
-  if (previous && previous.source === text && previous.inline === inline && previous.minLength === minLength) {
+  if (
+    previous &&
+    previous.source === text &&
+    previous.inline === inline &&
+    previous.minLength === minLength
+  ) {
     return previous
   }
   if (inline || text.length < minLength) {

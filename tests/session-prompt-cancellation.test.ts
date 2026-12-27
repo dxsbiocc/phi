@@ -571,7 +571,7 @@ for (const scenario of [
       })
       assert.match(result.stdout, new RegExp(MARKER))
     } finally {
-      await rm(home, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
     }
   })
 }

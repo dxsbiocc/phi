@@ -635,7 +635,11 @@ async function finishPreparedProcessTermination(
     typeof graceMsInput === 'number' && Number.isFinite(graceMsInput)
       ? Math.max(0, graceMsInput)
       : DEFAULT_GRACE_MS
-  const survivingPids = await waitForProcessesToExit(prepared.matchedPids, graceMs, POLL_INTERVAL_MS)
+  const survivingPids = await waitForProcessesToExit(
+    prepared.matchedPids,
+    graceMs,
+    POLL_INTERVAL_MS
+  )
   if (survivingPids.length === 0) {
     return {
       matchedPids: prepared.matchedPids,

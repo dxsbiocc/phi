@@ -643,6 +643,7 @@ function MarkdownContentImpl({
     [hasOnOpenLocalPath]
   )
   const blocksCacheRef = useRef<StreamingMarkdownBlocksState | null>(null)
+  /* eslint-disable react-hooks/refs -- Intentional render-time incremental caches for streaming Markdown blocks and path references. */
   const blockState = useMemo(() => {
     const nextState = resolveStreamingMarkdownBlocks(text, blocksCacheRef.current, {
       inline,
@@ -664,6 +665,7 @@ function MarkdownContentImpl({
     pathCacheRef.current = nextPathState
     return nextPathState.paths
   }, [blockState, cwd, remoteProject])
+  /* eslint-enable react-hooks/refs */
   const localStatPathKinds = useLocalPathKinds(cwd, pathReferencePaths, !remoteProject)
   const remoteStatPathKinds = useRemotePathKinds(remoteProject, pathReferencePaths)
   const localPathKinds = remoteProject ? remoteStatPathKinds : localStatPathKinds

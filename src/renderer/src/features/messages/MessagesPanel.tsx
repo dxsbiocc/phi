@@ -324,6 +324,7 @@ interface MessagesPanelController {
   closeNotice: () => void
 }
 
+// eslint-disable-next-line react-refresh/only-export-components -- Pure helper exported for message panel update tests.
 export function startBackgroundPackageUpdate({
   update,
   updatingKeys,
@@ -394,9 +395,7 @@ function openAppReleasesBestEffort(releasesUrl?: string): void {
   }
 }
 
-function useMessagesPanelController(
-  onOpenWrapperUpdates?: () => void
-): MessagesPanelController {
+function useMessagesPanelController(onOpenWrapperUpdates?: () => void): MessagesPanelController {
   const {
     packageUpdates,
     appUpdate,

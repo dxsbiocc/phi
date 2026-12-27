@@ -183,8 +183,7 @@ export class MessagesStore {
     }
     this.state = buildMessagesSnapshot({
       packageUpdates: patch.packageUpdates ?? this.state.packageUpdates,
-      availableWrapperUpdates:
-        patch.availableWrapperUpdates ?? this.state.availableWrapperUpdates,
+      availableWrapperUpdates: patch.availableWrapperUpdates ?? this.state.availableWrapperUpdates,
       appUpdate: patch.appUpdate !== undefined ? patch.appUpdate : this.state.appUpdate,
       systemNotices: patch.systemNotices ?? this.state.systemNotices,
       readIds: patch.readIds ?? this.state.readIds,

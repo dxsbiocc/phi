@@ -723,12 +723,19 @@ export class RemoteEnvironmentService {
           break
         }
         if (!inFlight.aborted && inFlight.error) throw new Error(inFlight.error)
-        if (await this.environmentReady(workspace, record, signal)) { buildDone = true; break }
+        if (await this.environmentReady(workspace, record, signal)) {
+          buildDone = true
+          break
+        }
         continue
       }
       // Register synchronously before any await so same-tick concurrent callers join this flight.
       let resolveBuild = (): void => undefined
-      const activeBuild: ActiveRemoteBuild = { promise: new Promise<void>((r) => { resolveBuild = r }) }
+      const activeBuild: ActiveRemoteBuild = {
+        promise: new Promise<void>((r) => {
+          resolveBuild = r
+        })
+      }
       this.activeBuilds.set(buildKey, activeBuild)
       try {
         if (!(await this.environmentReady(workspace, record, signal))) {
@@ -977,11 +984,7 @@ export class RemoteEnvironmentService {
     return `${workspace.hostId ?? ''}\0${workspace.runtimeRoot}\0${envId}`
   }
 
-  private withLock<T>(
-    key: string,
-    signal: AbortSignal,
-    operation: () => Promise<T>
-  ): Promise<T> {
+  private withLock<T>(key: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
     return this.locks.run(key, signal, operation)
   }
 }

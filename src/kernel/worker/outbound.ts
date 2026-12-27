@@ -168,7 +168,9 @@ const PRIMITIVE_ONLY_COMPACT_AME_TYPES = new Set([
 function isAlreadyJsonSafeCompactWireEvent(value: unknown): value is JsonValue {
   if (!isRecord(value) || value.streamingWire !== STREAMING_WIRE_VERSION) return false
   const ame = value.assistantMessageEvent
-  return isRecord(ame) && typeof ame.type === 'string' && PRIMITIVE_ONLY_COMPACT_AME_TYPES.has(ame.type)
+  return (
+    isRecord(ame) && typeof ame.type === 'string' && PRIMITIVE_ONLY_COMPACT_AME_TYPES.has(ame.type)
+  )
 }
 
 function routeEvent(
@@ -178,7 +180,8 @@ function routeEvent(
   payload: unknown,
   extra: Record<string, unknown>
 ): void {
-  const sessionId = isRecord(extra) && typeof extra.sessionId === 'string' ? extra.sessionId : undefined
+  const sessionId =
+    isRecord(extra) && typeof extra.sessionId === 'string' ? extra.sessionId : undefined
   const runId = sessionId ? options.activeRunId(sessionId) : undefined
   switch (name) {
     case 'sessionEvent': {

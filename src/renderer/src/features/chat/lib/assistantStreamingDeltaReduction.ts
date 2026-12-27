@@ -2,11 +2,7 @@ import type { AgentEventSummary, ChatItem } from '../../../types'
 import { extractToolText } from '../../../lib/chatItems'
 import { outputPreviewText } from '../../../lib/toolOutputPresentation'
 import type { AgentEventReducerState } from '../../../lib/agentEventReducer'
-import {
-  completedAtField,
-  createdAtField,
-  eventTimestampMs
-} from './agentEventTiming'
+import { completedAtField, createdAtField, eventTimestampMs } from './agentEventTiming'
 import {
   recordTranscriptContentRevision,
   recordTranscriptTailRevision

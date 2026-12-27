@@ -302,7 +302,9 @@ function SessionSidebarImpl({
   }, [mode, onProjectScrolled, projects, scrollToProjectTarget])
 
   const expandedProjectIdsRef = useRef(expandedProjectIds)
-  expandedProjectIdsRef.current = expandedProjectIds
+  useEffect(() => {
+    expandedProjectIdsRef.current = expandedProjectIds
+  }, [expandedProjectIds])
   const toggleProjectExpanded = useCallback(
     (id: string): void => {
       const isExpanded = expandedProjectIdsRef.current.has(id)

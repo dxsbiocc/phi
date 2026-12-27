@@ -57,6 +57,7 @@ import {
   hasActiveHostSessions,
   interruptHostBindings,
   openPersistentKernelSession,
+  reclaimSupersededKernelHost,
   resolveKernelHistoryOpen
 } from './kernel-host-idle'
 import {
@@ -921,18 +922,8 @@ export class KernelSessionFactory implements RoutedSessionFactory {
     this.options.onHostConnected?.({ hostKey })
   }
 
-  /**
-   * Evicts a superseded execution host so an explicit user-initiated Reconnect can
-   * establish a fresh controller connection without requiring an app restart.
-   */
   async reclaimSupersededHost(hostKey: string): Promise<boolean> {
-    const host = this.hosts.get(hostKey)
-    if (!host?.isSuperseded) return false
-    this.idleHostCloser.cancel(hostKey)
-    this.hosts.delete(hostKey)
-    clearHostEarlyEvents(this.earlyEvents, hostKey)
-    await host.close().catch(() => undefined)
-    return true
+    return reclaimSupersededKernelHost(this.hosts, this.idleHostCloser, this.earlyEvents, hostKey)
   }
 
   resetHostStreamingAccumulators(hostKey: string): void {

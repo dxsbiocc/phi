@@ -907,15 +907,12 @@ export function createExecutionHarnessExtension(
     const disableBuiltInMainTodoStopReminders = (ctx: unknown): void => {
       if (!isMainAgentContext(ctx)) return
       const agentId =
-        ctx && typeof ctx === 'object'
-          ? (ctx as { agent?: { id?: unknown } }).agent?.id
-          : undefined
+        ctx && typeof ctx === 'object' ? (ctx as { agent?: { id?: unknown } }).agent?.id : undefined
       if (typeof agentId !== 'string' || !agentId) return
       try {
         const ref = pi.pi?.AgentRegistry?.global?.().get(agentId)
         const liveSession = asLocalAgentSession(ref?.session) as
-          | { disableStopTimeTodoReminders?: () => void }
-          | undefined
+          { disableStopTimeTodoReminders?: () => void } | undefined
         liveSession?.disableStopTimeTodoReminders?.()
       } catch {
         // Synthetic unit-test ExtensionAPI mocks need not expose AgentRegistry.
@@ -932,7 +929,9 @@ export function createExecutionHarnessExtension(
       if (!isMainAgentContext(ctx)) return undefined
       const messages = (event as { messages?: unknown[] } | undefined)?.messages
       if (!Array.isArray(messages)) return undefined
-      return stripSyntheticRedactedThinkingFromMessages(messages) ? { messages: event.messages } : undefined
+      return stripSyntheticRedactedThinkingFromMessages(messages)
+        ? { messages: event.messages }
+        : undefined
     })
     pi.on('before_agent_start', (event, ctx) => {
       if (!isMainAgentContext(ctx)) return undefined

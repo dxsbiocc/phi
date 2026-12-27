@@ -2450,7 +2450,10 @@ test('composer buttons stay fixed on hover and use matching action icon sizes', 
   assert.match(source, /<GoPaperAirplane size=\{COMPOSER_ICON_SIZE\}/)
   assert.match(source, /data-phi-stop-mark-size=\{COMPOSER_STOP_MARK_SIZE\}/)
   assert.doesNotMatch(source, /GoSquare/)
-  assert.match(source, /data-phi-composer-action=\{showStop \? 'stop' : 'send'\}/)
+  assert.match(
+    source,
+    /data-phi-composer-action=\{stopping \? 'stopping' : showStop \? 'stop' : 'send'\}/
+  )
   assert.match(source, /bgcolor: 'transparent'/)
   assert.doesNotMatch(source, /spinHourglass|GoHourglass/)
 

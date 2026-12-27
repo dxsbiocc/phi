@@ -398,14 +398,7 @@ export function stripSyntheticRedactedThinkingFromMessages<T>(messages: T[]): bo
 
 function isWhitespaceCode(code: number): boolean {
   if (code <= 32) {
-    return (
-      code === 32 ||
-      code === 10 ||
-      code === 13 ||
-      code === 9 ||
-      code === 11 ||
-      code === 12
-    )
+    return code === 32 || code === 10 || code === 13 || code === 9 || code === 11 || code === 12
   }
   if (code < 0x00a0 || code > 0xfeff) return false
   return (
@@ -462,7 +455,12 @@ function extractHeadTailSlices(
   joiner: '' | '\n',
   headChars: number,
   tailChars: number
-): { readonly trimmedLength: number; readonly fullTrimmed?: string; readonly head: string; readonly tail: string } {
+): {
+  readonly trimmedLength: number
+  readonly fullTrimmed?: string
+  readonly head: string
+  readonly tail: string
+} {
   if (chunks.length === 0) return { trimmedLength: 0, fullTrimmed: '', head: '', tail: '' }
   const joinerLen = joiner.length
 
@@ -534,9 +532,7 @@ function extractHeadTailSlices(
         ? stripTrailingLoneHighSurrogate(head.slice(0, safeHeadChars)).trimEnd()
         : '',
     tail:
-      safeTailChars > 0
-        ? stripLeadingLoneLowSurrogate(tail.slice(-safeTailChars)).trimStart()
-        : ''
+      safeTailChars > 0 ? stripLeadingLoneLowSurrogate(tail.slice(-safeTailChars)).trimStart() : ''
   }
 }
 

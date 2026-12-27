@@ -258,10 +258,9 @@ test('legacy remote OMP failures without details use the generic localized copy'
 test('live reducer warnings and fallback errors follow the interface without changing run identity', () => {
   setUiLanguage('en')
   let state = reduceAgentEventState(createAgentEventReducerState(), {
-    type: 'project_parallel_warning',
-    activeCount: 3
+    type: 'auto_compaction_end',
+    aborted: true
   })
-  state = reduceAgentEventState(state, { type: 'auto_compaction_end', aborted: true })
   state = reduceAgentEventState(state, {
     type: 'message_end',
     runId: 'run-original',
@@ -272,19 +271,17 @@ test('live reducer warnings and fallback errors follow the interface without cha
     return item
   })
   const english = items.map((item) => item.content)
-  assert.match(english[0], /3 other conversations/)
-  assert.match(english[1], /Context compaction failed: Cancelled/)
-  assert.equal(english[2], 'Request failed')
+  assert.match(english[0], /Context compaction failed: Cancelled/)
+  assert.equal(english[1], 'Request failed')
   setUiLanguage('zh-CN')
-  assert.match(items[0].content, /还有 3 个会话/)
-  assert.match(items[1].content, /上下文压缩失败：已取消/)
-  assert.equal(items[2].content, '请求失败')
+  assert.match(items[0].content, /上下文压缩失败：已取消/)
+  assert.equal(items[1].content, '请求失败')
   setUiLanguage('en')
   assert.deepEqual(
     items.map((item) => item.content),
     english
   )
-  assert.equal(items[2].runId, 'run-original')
+  assert.equal(items[1].runId, 'run-original')
 })
 
 test('new file references are localized while both persisted syntaxes parse without rewriting the draft', () => {

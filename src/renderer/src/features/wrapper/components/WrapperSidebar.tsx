@@ -255,7 +255,8 @@ function WrapperTierGroupAccordion({
         const detail = `${provider} · ${wrapperCopy.toolCount(group.members.length)}`
         const groupBusy = Boolean(
           updatingAll ||
-            (busyPackageId && (busyPackageId === group.key || group.packageIds.includes(busyPackageId)))
+          (busyPackageId &&
+            (busyPackageId === group.key || group.packageIds.includes(busyPackageId)))
         )
         const groupHasUpdate = Boolean(
           updatablePackageIds && group.packageIds.some((id) => updatablePackageIds.has(id))
@@ -420,7 +421,9 @@ export function WrapperSidebar({
   const filteredCatalog = useMemo(() => {
     const byQuery = filterWrappers(chosenCatalog, query)
     if (!showUpdatesOnly) return byQuery
-    return byQuery.filter((entry) => Boolean(entry.packageId && updatablePackageIds.has(entry.packageId)))
+    return byQuery.filter((entry) =>
+      Boolean(entry.packageId && updatablePackageIds.has(entry.packageId))
+    )
   }, [chosenCatalog, query, showUpdatesOnly, updatablePackageIds])
   const groups = useMemo(() => {
     const grouped = groupByTier(groupWrapperPackages(filteredCatalog))
@@ -456,6 +459,7 @@ export function WrapperSidebar({
   const effectiveUpdateCount = wrapperUpdates.updates.length
   useEffect(() => {
     if (showUpdatesOnly && effectiveUpdateCount === 0 && !wrapperUpdates.updatingAll) {
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- Auto-reset the updates-only filter when the last pending update clears.
       setShowUpdatesOnly(false)
     }
   }, [showUpdatesOnly, effectiveUpdateCount, wrapperUpdates.updatingAll, setShowUpdatesOnly])
@@ -533,9 +537,7 @@ export function WrapperSidebar({
             border: 1,
             borderColor: 'divider',
             bgcolor: (theme) =>
-              theme.palette.mode === 'dark'
-                ? 'rgba(0, 155, 125, 0.12)'
-                : 'rgba(0, 155, 125, 0.06)',
+              theme.palette.mode === 'dark' ? 'rgba(0, 155, 125, 0.12)' : 'rgba(0, 155, 125, 0.06)',
             flexShrink: 0,
             WebkitAppRegion: 'no-drag'
           }}

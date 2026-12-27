@@ -554,7 +554,10 @@ test('startOwnedBackgroundProcessCleanup returns immediately after SIGTERM and s
     )
 
     const result = await handle.finish()
-    assert.ok(result.forceKilledPids.includes(pid), 'expected detached finish() to SIGKILL stubborn child')
+    assert.ok(
+      result.forceKilledPids.includes(pid),
+      'expected detached finish() to SIGKILL stubborn child'
+    )
 
     // Verify createdBeforeMs preserves containers spawned by a newer turn after the abort cutoff.
     const terminated = await terminateOwnedContainers({
