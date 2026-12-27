@@ -23,7 +23,11 @@ const provider: ProviderAuthStatus = {
   statusText: '未配置'
 }
 
-function renderDialog(initialProviderId: string | null, isProcessing = false): string {
+function renderDialog(
+  initialProviderId: string | null,
+  isProcessing = false,
+  onCancelOAuth?: () => void
+): string {
   const theme = createTheme({
     components: { MuiDialog: { defaultProps: { disablePortal: true } } }
   })
@@ -43,6 +47,7 @@ function renderDialog(initialProviderId: string | null, isProcessing = false): s
         onBackToList: () => undefined,
         onSubmitApiKey: async () => undefined,
         onStartOAuth: async () => undefined,
+        onCancelOAuth,
         onSubmitPrompt: async () => undefined,
         onUpdatePromptValue: () => undefined
       })
@@ -71,4 +76,16 @@ test('authenticating state replaces the OAuth button text with a spinner instead
   assert.match(markup, /aria-label="OAuth 登录"[^>]*>[\s\S]*?role="progressbar"[\s\S]*?<\/button>/)
   assert.doesNotMatch(markup, />OAuth 登录<\/button>/)
   assert.ok(markup.indexOf('role="progressbar"') < markup.indexOf('关闭'))
+})
+
+test('authenticating state renders in-place cancel button and remaining-time countdown in both languages', () => {
+  setUiLanguage('zh-CN')
+  const zhMarkup = renderDialog(provider.providerId, true, () => undefined)
+  assert.match(zhMarkup, /aria-label="取消授权"/)
+  assert.match(zhMarkup, /正在等待浏览器完成授权（剩余 2:00）/)
+
+  setUiLanguage('en')
+  const enMarkup = renderDialog(provider.providerId, true, () => undefined)
+  assert.match(enMarkup, /aria-label="Cancel sign-in"/)
+  assert.match(enMarkup, /Waiting for authorization in your browser \(2:00 remaining\)/)
 })

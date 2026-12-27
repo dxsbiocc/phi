@@ -97,6 +97,8 @@ export function McpDetailPanel({
   const toolsError = canReadTools ? (currentToolSnapshot?.error ?? null) : null
   const toolsLoading = canReadTools && toolNames === null && toolsError === null
   const [busy, setBusy] = useState(false)
+  const [authorizingId, setAuthorizingId] = useState<string | null>(null)
+  const authorizingIdRef = useRef<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   useAppSnackbarMessage(error, 'error', () => setError(null))
   const [pendingRemove, setPendingRemove] = useState<McpRemoveConfirmTarget | null>(null)
@@ -211,23 +213,58 @@ export function McpDetailPanel({
     })
   }
 
+  useEffect(() => {
+    const currentId = connector?.id ?? null
+    if (authorizingIdRef.current && authorizingIdRef.current !== currentId) {
+      const staleId = authorizingIdRef.current
+      authorizingIdRef.current = null
+      setAuthorizingId(null)
+      if (typeof window.api.cancelFeaturedMcpAuth === 'function') {
+        void window.api.cancelFeaturedMcpAuth(staleId).catch(() => undefined)
+      }
+    }
+  }, [connector?.id])
+
+  useEffect(
+    () => () => {
+      const activeId = authorizingIdRef.current
+      authorizingIdRef.current = null
+      if (activeId && typeof window.api.cancelFeaturedMcpAuth === 'function') {
+        void window.api.cancelFeaturedMcpAuth(activeId).catch(() => undefined)
+      }
+    },
+    []
+  )
+
   async function authorize(): Promise<void> {
-    if (!connector?.oauthAuthorizationOrigin) return
-    setBusy(true)
+    if (!connector?.oauthAuthorizationOrigin || authorizingId) return
+    const targetId = connector.id
+    const targetName = connector.name
+    authorizingIdRef.current = targetId
+    setAuthorizingId(targetId)
     setError(null)
     try {
-      await window.api.authorizeFeaturedMcp(connector.id)
-      setAuthStatusById((current) => ({ ...current, [connector.id]: 'authenticated' }))
+      await window.api.authorizeFeaturedMcp(targetId)
+      setAuthStatusById((current) => ({ ...current, [targetId]: 'authenticated' }))
       refreshTools()
     } catch (cause) {
       const message = formatUserFacingError(cause)
       setError(featuredAuthFailureNotice(message))
       setAuthStatusById((current) => ({
         ...current,
-        [connector.id]: featuredOAuthStatusFromError(message, connector.name)
+        [targetId]: featuredOAuthStatusFromError(message, targetName)
       }))
     } finally {
-      setBusy(false)
+      if (authorizingIdRef.current === targetId) {
+        authorizingIdRef.current = null
+      }
+      setAuthorizingId((current) => (current === targetId ? null : current))
+    }
+  }
+
+  function cancelAuthorize(targetId: string): void {
+    if (typeof window.api.cancelFeaturedMcpAuth === 'function') {
+      void window.api.cancelFeaturedMcpAuth(targetId).catch(() => undefined)
     }
   }
 
@@ -283,6 +320,8 @@ export function McpDetailPanel({
               onAdd={() => undefined}
               onRemove={onRemoveServer && !remoteProjectServer ? () => requestRemove() : undefined}
               onAuthorize={() => void authorize()}
+              onCancelAuthorize={() => cancelAuthorize(connector.id)}
+              authorizing={authorizingId === connector.id}
               onApiKey={() => setApiKeyDialogOpen(true)}
               onEnabledChange={
                 onRefreshServers && !remoteProjectServer

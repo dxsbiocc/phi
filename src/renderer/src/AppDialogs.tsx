@@ -128,6 +128,7 @@ export type AppDialogsProps = {
   submitProviderApiKey: (providerId: string, key: string) => Promise<void>
   saveCustomProvider: (input: CustomProviderConfigInput) => Promise<void>
   submitProviderOAuth: (providerId: string) => Promise<void>
+  cancelProviderOAuth: () => void
   onSubmitAuthPrompt: (requestId: string, value: string) => Promise<void>
   onUpdatePromptValue: (requestId: string, value: string) => void
 
@@ -273,6 +274,7 @@ function AppDialogs({
   submitProviderApiKey,
   saveCustomProvider,
   submitProviderOAuth,
+  cancelProviderOAuth,
   onSubmitAuthPrompt,
   onUpdatePromptValue,
   isNewProjectDialogOpen,
@@ -431,6 +433,7 @@ function AppDialogs({
             onSubmitApiKey={submitProviderApiKey}
             onSaveCustomProvider={saveCustomProvider}
             onStartOAuth={submitProviderOAuth}
+            onCancelOAuth={cancelProviderOAuth}
             onSubmitPrompt={onSubmitAuthPrompt}
             onUpdatePromptValue={onUpdatePromptValue}
           />

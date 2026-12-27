@@ -131,10 +131,31 @@ class FakeWebContents extends EventEmitter {
 
 class FakeWindow extends EventEmitter {
   destroyed = false
+  minimized = false
+  restoreCount = 0
+  showCount = 0
+  focusCount = 0
   readonly webContents = new FakeWebContents()
 
   isDestroyed(): boolean {
     return this.destroyed
+  }
+
+  isMinimized(): boolean {
+    return this.minimized
+  }
+
+  restore(): void {
+    this.minimized = false
+    this.restoreCount += 1
+  }
+
+  show(): void {
+    this.showCount += 1
+  }
+
+  focus(): void {
+    this.focusCount += 1
   }
 
   close(): void {
@@ -690,8 +711,12 @@ test('auth prompt resolves normally through the renderer response', async () => 
   )
   state.manager = manager
 
+  window.minimized = true
   assert.deepEqual(await manager.loginOAuth('provider'), [])
   assert.equal(window.listenerCount('closed'), 0)
+  assert.equal(window.restoreCount, 1)
+  assert.equal(window.showCount, 1)
+  assert.equal(window.focusCount, 1)
 })
 
 test('auth prompt abort rejects and cleans up stale renderer responses', async () => {
@@ -716,6 +741,7 @@ test('auth prompt abort rejects and cleans up stale renderer responses', async (
 
   await assert.rejects(() => manager.loginOAuth('provider'), /cancelled/)
   assert.equal(window.listenerCount('closed'), 0)
+  assert.equal(window.focusCount, 0)
   await manager.resolveInteraction(requestId, 'late')
 })
 

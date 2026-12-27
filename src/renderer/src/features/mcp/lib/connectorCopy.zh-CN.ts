@@ -80,6 +80,8 @@ export const connectorCopyZh = {
   configuredAuthUnverified: '已配置 · 授权未验证',
   authorizationUnavailable: '授权暂不可用',
   waitingAuthorization: '等待授权',
+  waitingAuthorizationCountdown: (remaining: string) =>
+    `正在等待浏览器完成授权（剩余 ${remaining}）。若已关闭浏览器标签页，可点击「取消授权」后重试。`,
   verified: '已验证',
   signedIn: '已登录',
   checking: '检查中',

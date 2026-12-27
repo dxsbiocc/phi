@@ -21,6 +21,8 @@ const mcpAuthPromptEnglish = {
   signInWithBrowser: 'Sign in with browser',
   waitingBrowserSignIn:
     'Waiting for sign-in in your browser… Complete authorization there to continue automatically.',
+  waitingBrowserSignInWithCountdown: (remaining: string) =>
+    `Waiting for sign-in in your browser (${remaining} remaining)… Complete authorization there to continue automatically.`,
   cancelSignIn: 'Cancel sign-in',
   verifyAndConnect: 'Verify and enable',
   verifying: 'Verifying…',
@@ -53,6 +55,8 @@ const mcpAuthPromptChinese: typeof mcpAuthPromptEnglish = {
   composioHint: '完成 Composio 登录后，可按需继续授权具体第三方应用。',
   signInWithBrowser: '打开浏览器授权登录',
   waitingBrowserSignIn: '正在等待浏览器完成登录授权… 授权成功后将自动继续当前对话。',
+  waitingBrowserSignInWithCountdown: (remaining: string) =>
+    `正在等待浏览器完成登录授权（剩余 ${remaining}）… 授权成功后将自动继续当前对话。`,
   cancelSignIn: '取消授权',
   verifyAndConnect: '验证并启用',
   verifying: '正在验证…',
