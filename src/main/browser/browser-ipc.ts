@@ -26,7 +26,7 @@ import type {
 import type { BrowserPolicyContext } from './browser-policy'
 import type { BrowserToolDispatchControl } from '../agent/browser/browser-tool-host'
 
-import { isRecord } from '../../shared/guards'
+import { hasExactKeys as exactKeys, isRecord } from '../../shared/guards'
 const MAX_ID_BYTES = 256
 const MAX_ORIGIN_ID_BYTES = 512
 const MAX_URL_BYTES = 16 * 1024
@@ -97,12 +97,6 @@ export class BrowserIpcError extends Error {
 
 function invalidRequest(): never {
   throw new BrowserIpcError('Invalid browser request')
-}
-
-function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  const wanted = [...expected].sort()
-  return actual.length === wanted.length && actual.every((key, index) => key === wanted[index])
 }
 
 function boundedString(

@@ -233,10 +233,20 @@ export function useWorkspaceFileTabs({
   showSnackbarError,
   setActiveView
 }: WorkspaceFileTabsDeps): WorkspaceFileTabsState {
-  const [filePreview, setFilePreview] = useState<FilePreviewPanelState | null>(null)
+  const [filePreview, setFilePreviewState] = useState<FilePreviewPanelState | null>(null)
   const [filePreviewCache, setFilePreviewCache] = useState<WorkspaceFilePreviewCache>({})
   const [workspaceFileTabs, setWorkspaceFileTabs] = useState<WorkspaceFileTab[]>([])
-  const [activeWorkspaceFilePath, setActiveWorkspaceFilePath] = useState<string | null>(null)
+  const [activeWorkspaceFilePath, setActiveWorkspaceFilePathState] = useState<string | null>(null)
+  const filePreviewRef = useRef<FilePreviewPanelState | null>(null)
+  const activeWorkspaceFilePathRef = useRef<string | null>(null)
+  const setFilePreview = useCallback((state: FilePreviewPanelState | null): void => {
+    filePreviewRef.current = state
+    setFilePreviewState(state)
+  }, [])
+  const setActiveWorkspaceFilePath = useCallback((path: string | null): void => {
+    activeWorkspaceFilePathRef.current = path
+    setActiveWorkspaceFilePathState(path)
+  }, [])
   const filePreviewRequestRef = useRef(0)
   const [activeWrapperResultScope, setActiveWrapperResultScope] =
     useState<WrapperResultFileScope | null>(null)
@@ -266,16 +276,24 @@ export function useWorkspaceFileTabs({
     () =>
       rendererApi.onWrapperResultDownloadProgress((progress) => {
         if (activeDownloadIdRef.current !== progress.requestId) return
-        setFileDownload((current) =>
-          current?.status === 'running' && current.requestId === progress.requestId
-            ? {
-                ...current,
-                phase: progress.phase,
-                bytesDownloaded: progress.bytesDownloaded,
-                totalBytes: progress.totalBytes
-              }
-            : current
-        )
+        setFileDownload((current) => {
+          if (current?.status !== 'running' || current.requestId !== progress.requestId) {
+            return current
+          }
+          if (
+            current.phase === progress.phase &&
+            current.bytesDownloaded === progress.bytesDownloaded &&
+            current.totalBytes === progress.totalBytes
+          ) {
+            return current
+          }
+          return {
+            ...current,
+            phase: progress.phase,
+            bytesDownloaded: progress.bytesDownloaded,
+            totalBytes: progress.totalBytes
+          }
+        })
       }),
     [rendererApi]
   )
@@ -528,11 +546,12 @@ export function useWorkspaceFileTabs({
   const previewFilePath = useCallback(
     (path: string): void => {
       const normalizedPath = absoluteWorkspacePath(getActiveCwd(), path)
+      const currentPreview = filePreviewRef.current
       const alreadyVisible =
-        activeWorkspaceFilePath === normalizedPath &&
-        filePreview?.status !== 'error' &&
-        filePreview !== null &&
-        filePreviewStatePath(filePreview) === normalizedPath
+        activeWorkspaceFilePathRef.current === normalizedPath &&
+        currentPreview?.status !== 'error' &&
+        currentPreview !== null &&
+        filePreviewStatePath(currentPreview) === normalizedPath
       openWorkspaceTab({
         id: normalizedPath,
         path: normalizedPath,
@@ -544,17 +563,18 @@ export function useWorkspaceFileTabs({
       })
       if (!alreadyVisible) loadFilePreview(normalizedPath)
     },
-    [activeWorkspaceFilePath, filePreview, getActiveCwd, loadFilePreview, openWorkspaceTab]
+    [getActiveCwd, loadFilePreview, openWorkspaceTab]
   )
 
   const previewDirectoryPath = useCallback(
     (path: string): void => {
       const normalizedPath = absoluteWorkspacePath(getActiveCwd(), path)
+      const currentPreview = filePreviewRef.current
       const alreadyVisible =
-        activeWorkspaceFilePath === normalizedPath &&
-        filePreview?.status !== 'error' &&
-        filePreview !== null &&
-        filePreviewStatePath(filePreview) === normalizedPath
+        activeWorkspaceFilePathRef.current === normalizedPath &&
+        currentPreview?.status !== 'error' &&
+        currentPreview !== null &&
+        filePreviewStatePath(currentPreview) === normalizedPath
       openWorkspaceTab({
         id: normalizedPath,
         path: normalizedPath,
@@ -566,7 +586,7 @@ export function useWorkspaceFileTabs({
       })
       if (!alreadyVisible) loadFilePreview(normalizedPath, 'directory')
     },
-    [activeWorkspaceFilePath, filePreview, getActiveCwd, loadFilePreview, openWorkspaceTab]
+    [getActiveCwd, loadFilePreview, openWorkspaceTab]
   )
 
   const openPathWithSystemDefault = useCallback(

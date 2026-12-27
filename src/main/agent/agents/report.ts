@@ -1,4 +1,5 @@
 import { isRecord } from '../../../shared/guards'
+import { extractFirstPhiAgentResultEnvelope } from '../../../shared/phiAgentResult'
 import { PLAN_MAX_REPORT_SUMMARY_BYTES } from '../../../shared/planRunTypes'
 import { scientificReport } from './research-handoff'
 
@@ -13,7 +14,6 @@ export interface AgentReport {
   structured: boolean
 }
 
-const RESULT_PATTERN = /<phi_agent_result>\s*([\s\S]*?)\s*<\/phi_agent_result>/i
 const STATUSES = new Set<AgentReportStatus>([
   'completed',
   'partial',
@@ -34,24 +34,18 @@ function optionalString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim() ? value.trim() : undefined
 }
 
-function stripCodeFence(value: string): string {
-  const trimmed = value.trim()
-  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed)
-  return match ? match[1].trim() : trimmed
-}
-
 /**
  * Reads optional machine metadata from an agent's final response. Plain prose
  * remains a completed report so installed/compat agents keep working.
  */
 export function parseAgentReport(value: string, researchQuestion?: string): AgentReport {
   const raw = value.trim()
-  const match = raw.match(RESULT_PATTERN)
-  if (!match) {
+  const envelope = extractFirstPhiAgentResultEnvelope(raw)
+  if (!envelope) {
     if (researchQuestion !== undefined) return scientificReport(researchQuestion, 'partial')
     return { status: 'completed', text: raw, missingInputs: [], structured: false }
   }
-  const payloadText = stripCodeFence(match[1])
+  const payloadText = envelope.innerBody
   if (
     researchQuestion !== undefined &&
     Buffer.byteLength(payloadText, 'utf8') > PLAN_MAX_REPORT_SUMMARY_BYTES
@@ -73,7 +67,7 @@ export function parseAgentReport(value: string, researchQuestion?: string): Agen
     return scientificReport(researchQuestion, metadata.status as AgentReportStatus, metadata)
   }
 
-  const body = raw.replace(match[0], '').trim()
+  const body = raw.replace(envelope.fullMatch, '').trim()
   const summary = optionalString(metadata.summary)
   const nextAgent = optionalString(metadata.nextAgent)
   const fallbackReason = optionalString(metadata.fallbackReason)

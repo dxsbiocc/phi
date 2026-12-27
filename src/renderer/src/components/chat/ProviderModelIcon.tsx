@@ -1,3 +1,4 @@
+import * as ReactModule from 'react'
 import { Box } from '@mui/material'
 import type { IconBaseProps, IconType } from 'react-icons'
 import {
@@ -22,6 +23,11 @@ import { GoDependabot } from 'react-icons/go'
 import { accentAt } from '../../theme'
 import { COMPOSER_ICON_SIZE } from './composerControlStyles'
 
+const safeMemo: typeof ReactModule.memo =
+  typeof ReactModule.memo === 'function'
+    ? ReactModule.memo
+    : (((component: unknown) => component) as typeof ReactModule.memo)
+
 /** Home mark from typesafe.ai, kept monochrome so it follows the surrounding text color. */
 function TypeSafeIcon({
   size = '1em',
@@ -39,13 +45,22 @@ function TypeSafeIcon({
 }
 
 type ProviderIconMeta = {
-  key: string
-  label: string
-  color: string
-  Icon: IconType
+  readonly key: string
+  readonly label: string
+  readonly color: string
+  readonly Icon: IconType
 }
 
-const PROVIDER_ICON_RULES: Array<ProviderIconMeta & { matches: string[] }> = [
+const GENERIC_PROVIDER_ICON_META: ProviderIconMeta = {
+  key: 'generic',
+  label: 'Model Provider',
+  color: 'text.secondary',
+  Icon: GoDependabot
+}
+
+const PROVIDER_ICON_RULES: ReadonlyArray<
+  ProviderIconMeta & { readonly matches: readonly string[] }
+> = [
   {
     key: 'openai',
     label: 'OpenAI',
@@ -358,6 +373,9 @@ const CUSTOM_PROVIDER_ICON_POOL: ReadonlyArray<{ key: string; Icon: IconType }> 
   }
 ]
 
+const MAX_PROVIDER_ICON_CACHE = 256
+const providerIconMetaCache = new Map<string, ProviderIconMeta>()
+
 function hashProviderId(value: string): number {
   let hash = 2166136261
   for (let index = 0; index < value.length; index += 1) {
@@ -368,37 +386,43 @@ function hashProviderId(value: string): number {
 }
 
 function providerIconMeta(providerId?: string): ProviderIconMeta {
-  const normalizedProviderId = providerId?.trim().toLowerCase() ?? ''
+  const trimmed = providerId?.trim() ?? ''
+  if (!trimmed) return GENERIC_PROVIDER_ICON_META
+  const cached = providerIconMetaCache.get(trimmed)
+  if (cached !== undefined) return cached
+
+  const normalizedProviderId = trimmed.toLowerCase()
+  let computed: ProviderIconMeta
   const matched = PROVIDER_ICON_RULES.find((rule) =>
     rule.matches.some((match) => normalizedProviderId.includes(match))
   )
   if (matched) {
-    return {
+    computed = {
       key: matched.key,
       label: matched.label,
       color: matched.color,
       Icon: matched.Icon
     }
-  }
-  if (normalizedProviderId) {
+  } else {
     const hash = hashProviderId(normalizedProviderId)
     const picked = CUSTOM_PROVIDER_ICON_POOL[hash % CUSTOM_PROVIDER_ICON_POOL.length]
-    return {
+    computed = {
       key: picked.key,
-      label: providerId!.trim(),
+      label: trimmed,
       color: accentAt(hash),
       Icon: picked.Icon
     }
   }
-  return {
-    key: 'generic',
-    label: 'Model Provider',
-    color: 'text.secondary',
-    Icon: GoDependabot
+
+  if (providerIconMetaCache.size >= MAX_PROVIDER_ICON_CACHE) {
+    const oldest = providerIconMetaCache.keys().next().value
+    if (oldest !== undefined) providerIconMetaCache.delete(oldest)
   }
+  providerIconMetaCache.set(trimmed, computed)
+  return computed
 }
 
-export function ProviderModelIcon({
+export const ProviderModelIcon = safeMemo(function ProviderModelIcon({
   providerId,
   disabled = false,
   tone = 'default',
@@ -434,4 +458,4 @@ export function ProviderModelIcon({
       <BrandIcon color="currentColor" focusable="false" size="1em" />
     </Box>
   )
-}
+})

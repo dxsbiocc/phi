@@ -195,8 +195,43 @@ export function reduceAgentEventBatch(
   const markContentChange = (index: number): void => {
     firstContentChange = Math.min(firstContentChange, index)
   }
+  const isCoalescableOrdinaryToolUpdate = (ev: AgentEventSummary): boolean => {
+    if (ev.type !== 'tool_execution_update' || typeof ev.toolCallId !== 'string') return false
+    if (isAgentToolName(ev.toolName)) return false
+    const pr = ev.partialResult
+    if (pr && typeof pr === 'object' && 'details' in pr && (pr as { details?: unknown }).details) {
+      return false
+    }
+    return true
+  }
   let next = state
-  for (const event of events) next = reduceAgentEvent(next, event, editMessages, markContentChange)
+  for (let i = 0; i < events.length; i += 1) {
+    let event = events[i]!
+    // Coalesce consecutive cumulative `tool_execution_update` events for ordinary (non-agent) tools
+    // by scanning backward from the run end so intermediate partialResult payloads are never extracted.
+    if (isCoalescableOrdinaryToolUpdate(event)) {
+      let runEnd = i
+      while (
+        runEnd + 1 < events.length &&
+        events[runEnd + 1]!.toolCallId === event.toolCallId &&
+        isCoalescableOrdinaryToolUpdate(events[runEnd + 1]!)
+      ) {
+        runEnd += 1
+      }
+      if (runEnd > i) {
+        let chosen = i
+        for (let k = runEnd; k > i; k -= 1) {
+          if (extractToolText(events[k]!.partialResult).length > 0) {
+            chosen = k
+            break
+          }
+        }
+        event = events[chosen]!
+        i = runEnd
+      }
+    }
+    next = reduceAgentEvent(next, event, editMessages, markContentChange)
+  }
   if (firstContentChange >= 0 && Number.isFinite(firstContentChange)) {
     recordTranscriptContentRevision(state.messages, next.messages, firstContentChange)
   }
@@ -230,6 +265,38 @@ function reduceAgentEvent(
     next === state.messages && nextId === state.nextId
       ? state
       : { ...state, messages: next, nextId }
+
+  // Fast dispatch for high-frequency ordinary tool stdout updates & tool-call argument deltas:
+  // bypasses unrelated timeline item factories while preserving agent_execution updates.
+  if (
+    event.type === 'tool_execution_update' &&
+    typeof event.toolCallId === 'string' &&
+    !isAgentToolName(event.toolName)
+  ) {
+    const pr = event.partialResult
+    const hasDetails =
+      pr &&
+      typeof pr === 'object' &&
+      'details' in pr &&
+      Boolean((pr as { details?: unknown }).details)
+    if (!hasDetails) {
+      const index = findMessageIndexReverse(next, event.toolCallId)
+      const current = index >= 0 ? next[index] : null
+      if (current?.role === 'tool') {
+        const partial = extractToolText(pr)
+        const output = partial ? outputPreviewText({ output: partial }) : current.output
+        if (output !== current.output) edit()[index] = { ...current, output }
+        return finish()
+      }
+      if (current === null || current.role === 'wrapper_plan') {
+        return finish()
+      }
+    }
+  }
+  if (event.type === 'message_update' && event.message?.role === 'assistant') {
+    applyStreamingToolCallEvent(next, edit, event)
+    return finish()
+  }
 
   if (
     event.type === 'remote_kernel_deployment_progress' &&
@@ -313,8 +380,6 @@ function reduceAgentEvent(
   }
 
   if (event.type === 'auto_retry_end') {
-    // The retry succeeded, so the failed attempts no longer belong in the finished turn. Drop the
-    // request errors this recovery superseded and keep independent approval/compaction/run failures.
     if (event.success === true)
       removeRetryErrorItems(edit(), event.runId, undefined, event.retryErrors)
     return finish()
@@ -366,7 +431,7 @@ function reduceAgentEvent(
 
   if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string') {
     const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
-    const existingIndex = next.findIndex((item) => item.id === event.toolCallId)
+    const existingIndex = findMessageIndexReverse(next, event.toolCallId)
     if (existingIndex >= 0 && next[existingIndex].role === 'agent_execution') {
       return finish()
     }
@@ -397,7 +462,7 @@ function reduceAgentEvent(
     (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') &&
     typeof event.toolCallId === 'string'
   ) {
-    const index = next.findIndex((item) => item.id === event.toolCallId)
+    const index = findMessageIndexReverse(next, event.toolCallId)
     const current = index >= 0 ? next[index] : null
     if (current && current.role === 'wrapper_plan') {
       if (event.type === 'tool_execution_end') {
@@ -478,9 +543,6 @@ function reduceAgentEvent(
 
     if (isError) {
       if (recovered) {
-        // Replaying a failed attempt that a retry recovered must not resurrect its error. Live,
-        // the `auto_retry_end` may already have removed it; either way it stays gone. Pass the
-        // message so removal is scoped to that attempt rather than every error in the run.
         removeRetryErrorItems(edit(), event.runId, event.message)
       } else {
         nextId = applyAssistantMessageError(edit(), event, textBlockIds, nextId)
@@ -500,6 +562,7 @@ function reduceAgentEvent(
 
     for (let i = next.length - 1; i >= 0; i -= 1) {
       const item = next[i]
+      if (item.role === 'user' && !thinkingStartedAtById?.size) break
       if (item.role === 'thinking' && thinkingStartedAtById?.size) {
         const startedAt = thinkingStartedAtById.get(item.id)
         if (startedAt !== undefined) {

@@ -3,6 +3,7 @@ import { join } from 'node:path'
 
 import { Decrypter, Encrypter } from 'age-encryption'
 
+import { hasExactKeys, isRecord } from '../../../shared/guards'
 import type { SafeStorageLike } from '../credentials/credential-store'
 import { registryKeyId } from '../packages/signature'
 import { isTeamPackError, teamPackError } from './errors'
@@ -464,14 +465,4 @@ function assertPassphrase(passphrase: string): void {
 
 function jsonBytes(value: unknown): Buffer {
   return Buffer.from(`${JSON.stringify(value, null, 2)}\n`)
-}
-
-function hasExactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  const expected = [...keys].sort()
-  return actual.length === expected.length && actual.every((key, index) => key === expected[index])
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

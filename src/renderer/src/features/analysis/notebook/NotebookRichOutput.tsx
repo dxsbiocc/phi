@@ -1,7 +1,17 @@
 import { analysisCopy } from '../lib/analysisUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { formatUserFacingError } from '../../../lib/userFacingError'
-import { useEffect, useMemo, useRef, useState, type MouseEventHandler, type ReactNode } from 'react'
+import * as ReactModule from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type MouseEventHandler,
+  type ReactNode
+} from 'react'
 import { Box, IconButton, Menu, MenuItem, Tooltip, Typography } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { GoCircleSlash, GoDownload, GoEye, GoSync, GoZoomIn, GoZoomOut } from 'react-icons/go'
@@ -17,6 +27,11 @@ import {
   vegaMode,
   zoomNumericDomain
 } from './notebookOutputUtils'
+
+const safeMemo: typeof ReactModule.memo =
+  typeof ReactModule.memo === 'function'
+    ? ReactModule.memo
+    : (((component: unknown) => component) as typeof ReactModule.memo)
 
 function containerWidth(spec: JsonObject): JsonObject[string] | undefined {
   if (spec.width !== undefined) return spec.width
@@ -69,7 +84,11 @@ function zoomChartView(view: View, factor: number): void {
   void view.runAsync()
 }
 
-function ChartModeButton({
+function stopButtonMouseDown(event: MouseEvent<HTMLButtonElement>): void {
+  event.stopPropagation()
+}
+
+const ChartModeButton = safeMemo(function ChartModeButton({
   label,
   disabled,
   menu,
@@ -93,7 +112,7 @@ function ChartModeButton({
           aria-label={label}
           aria-haspopup={menu ? 'menu' : undefined}
           data-phi-notebook-output-vega-action={label}
-          onMouseDown={(event) => event.stopPropagation()}
+          onMouseDown={stopButtonMouseDown}
           onClick={onClick}
           sx={{
             width: 32,
@@ -112,9 +131,9 @@ function ChartModeButton({
       </span>
     </Tooltip>
   )
-}
+})
 
-export function NotebookVegaOutput({
+export const NotebookVegaOutput = safeMemo(function NotebookVegaOutput({
   mime,
   metadata,
   spec
@@ -134,7 +153,9 @@ export function NotebookVegaOutput({
   const [tooltipEnabled, setTooltipEnabled] = useState(true)
   const downloadMenuOpen = downloadAnchorEl !== null
   const theme = useTheme()
-  const specText = useMemo(() => prettyJson(spec), [spec])
+  // Lazily serialize fallback JSON text ONLY when rendering actually fails, avoiding multi-MB
+  // main-thread `JSON.stringify(spec, null, 2)` stalls on every healthy Vega/Vega-Lite mount.
+  const specText = useMemo(() => (error ? prettyJson(spec) : ''), [error, spec])
   const shouldRemeasureContainer = useMemo(() => usesContainerWidth(spec), [spec])
 
   useEffect(() => {
@@ -233,7 +254,7 @@ export function NotebookVegaOutput({
     }
   }, [metadata?.height, metadata?.width, mime, shouldRemeasureContainer, spec, theme.palette.mode])
 
-  function resetChartZoom(): void {
+  const resetChartZoom = useCallback((): void => {
     const view = viewRef.current
     const initialState = initialStateRef.current
     if (!view || !initialState) return
@@ -242,23 +263,29 @@ export function NotebookVegaOutput({
     view.setState(initialState)
     view.width(width).height(height).resize()
     void view.runAsync()
-  }
+  }, [])
 
-  function zoomChart(factor: number): void {
+  const handleZoomIn = useCallback((): void => {
+    const view = viewRef.current
+    if (view) zoomChartView(view, zoomInFactor)
+  }, [])
+
+  const handleZoomOut = useCallback((): void => {
+    const view = viewRef.current
+    if (view) zoomChartView(view, zoomOutFactor)
+  }, [])
+
+  const toggleChartTooltip = useCallback((): void => {
     const view = viewRef.current
     if (!view) return
-    zoomChartView(view, factor)
-  }
+    setTooltipEnabled((prev) => {
+      const next = !prev
+      view.tooltip(next ? new Handler().call : () => undefined)
+      return next
+    })
+  }, [])
 
-  function toggleChartTooltip(): void {
-    const view = viewRef.current
-    if (!view) return
-    const next = !tooltipEnabled
-    setTooltipEnabled(next)
-    view.tooltip(next ? new Handler().call : () => undefined)
-  }
-
-  function exportChart(format: 'png' | 'svg'): void {
+  const exportChart = useCallback((format: 'png' | 'svg'): void => {
     setDownloadAnchorEl(null)
     const view = viewRef.current
     if (!view) return
@@ -275,7 +302,15 @@ export function NotebookVegaOutput({
       .catch((cause: unknown) => {
         console.error('Failed to export notebook chart:', cause)
       })
-  }
+  }, [])
+
+  const handleOpenDownloadMenu = useCallback((event: MouseEvent<HTMLButtonElement>): void => {
+    setDownloadAnchorEl(event.currentTarget)
+  }, [])
+
+  const handleCloseDownloadMenu = useCallback((): void => {
+    setDownloadAnchorEl(null)
+  }, [])
 
   return (
     <Box
@@ -317,32 +352,24 @@ export function NotebookVegaOutput({
           label={analysisCopy.downloadImage}
           disabled={!viewReady}
           menu
-          onClick={(event) => setDownloadAnchorEl(event.currentTarget)}
+          onClick={handleOpenDownloadMenu}
         >
           <GoDownload size={20} />
         </ChartModeButton>
         <Menu
           anchorEl={downloadAnchorEl}
           open={downloadMenuOpen}
-          onClose={() => setDownloadAnchorEl(null)}
+          onClose={handleCloseDownloadMenu}
           anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }}
           transformOrigin={{ vertical: 'top', horizontal: 'right' }}
         >
           <MenuItem onClick={() => exportChart('png')}>PNG</MenuItem>
           <MenuItem onClick={() => exportChart('svg')}>SVG</MenuItem>
         </Menu>
-        <ChartModeButton
-          label={analysisCopy.zoomIn}
-          disabled={!viewReady}
-          onClick={() => zoomChart(zoomInFactor)}
-        >
+        <ChartModeButton label={analysisCopy.zoomIn} disabled={!viewReady} onClick={handleZoomIn}>
           <GoZoomIn size={20} />
         </ChartModeButton>
-        <ChartModeButton
-          label={analysisCopy.zoomOut}
-          disabled={!viewReady}
-          onClick={() => zoomChart(zoomOutFactor)}
-        >
+        <ChartModeButton label={analysisCopy.zoomOut} disabled={!viewReady} onClick={handleZoomOut}>
           <GoZoomOut size={20} />
         </ChartModeButton>
         <ChartModeButton
@@ -413,9 +440,9 @@ export function NotebookVegaOutput({
       ) : null}
     </Box>
   )
-}
+})
 
-export function NotebookPlotlyOutput({
+export const NotebookPlotlyOutput = safeMemo(function NotebookPlotlyOutput({
   metadata,
   spec
 }: {
@@ -425,7 +452,8 @@ export function NotebookPlotlyOutput({
   useUiLanguage()
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [error, setError] = useState<string | null>(null)
-  const specText = useMemo(() => prettyJson(spec), [spec])
+  // Lazily serialize fallback JSON text ONLY when Plotly fails to mount.
+  const specText = useMemo(() => (error ? prettyJson(spec) : ''), [error, spec])
 
   useEffect(() => {
     const container = containerRef.current
@@ -520,4 +548,4 @@ export function NotebookPlotlyOutput({
       ) : null}
     </Box>
   )
-}
+})

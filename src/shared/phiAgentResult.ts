@@ -1,17 +1,19 @@
 /**
  * Shared `<phi_agent_result>` JSON envelope parser.
  *
- * Unifies structured `<phi_agent_result>` extraction across deliverable ledger
- * recording (`run-artifact-ledger.ts`) and scientific audit claim classification
- * (`plan-audit-step.ts`), using a zero-allocation pre-screen so ordinary tool
- * outputs and prose strings without `<phi_agent_result>` pay zero regex or
- * full-string lowercasing overhead.
+ * Unifies structured `<phi_agent_result>` extraction across agent report
+ * parsing (`report.ts`), scientific research handoffs (`research-handoff.ts`),
+ * deliverable ledger recording (`run-artifact-ledger.ts`), and scientific audit
+ * claim classification (`plan-audit-step.ts`), using a zero-allocation
+ * pre-screen so ordinary tool outputs and prose strings without
+ * `<phi_agent_result>` pay zero regex or full-string lowercasing overhead.
  */
 
 import { isRecord } from './guards'
 
 const PHI_AGENT_RESULT_ENVELOPE_RE =
   /<phi_agent_result\b[^>]*>\s*([\s\S]*?)\s*<\/phi_agent_result>/giu
+const PHI_AGENT_RESULT_SINGLE_RE = /<phi_agent_result\b[^>]*>\s*([\s\S]*?)\s*<\/phi_agent_result>/iu
 const NON_PROSE_AGENT_RESULT_KEYS = new Set([
   'evidence',
   'artifacts',
@@ -22,6 +24,17 @@ const NON_PROSE_AGENT_RESULT_KEYS = new Set([
   'status'
 ])
 const MAX_PROSE_VISIT_DEPTH = 6
+
+/**
+ * Strips an optional Markdown ```` ```json ... ``` ```` code fence surrounding
+ * the JSON body inside a `<phi_agent_result>` block.
+ */
+export function unwrapPhiAgentResultFence(value: string): string {
+  const trimmed = value.trim()
+  if (!trimmed.startsWith('```')) return trimmed
+  const match = /^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(trimmed)
+  return match ? match[1]!.trim() : trimmed
+}
 
 /**
  * Fast ASCII case-insensitive substring check for `<phi_agent_result` without
@@ -46,8 +59,25 @@ export function mayContainPhiAgentResult(text: string): boolean {
 }
 
 /**
+ * Extracts the first `<phi_agent_result>...</phi_agent_result>` block from `text`
+ * with optional Markdown code fences unwrapped, or `undefined` if absent.
+ */
+export function extractFirstPhiAgentResultEnvelope(
+  text: string | undefined
+): { readonly fullMatch: string; readonly innerBody: string } | undefined {
+  if (!text || !mayContainPhiAgentResult(text)) return undefined
+  const match = PHI_AGENT_RESULT_SINGLE_RE.exec(text)
+  if (!match) return undefined
+  return {
+    fullMatch: match[0],
+    innerBody: unwrapPhiAgentResultFence(match[1] ?? '')
+  }
+}
+
+/**
  * Parses all well-formed JSON payloads enclosed in `<phi_agent_result>...</phi_agent_result>`
- * blocks within `text`. Malformed JSON blocks are silently skipped.
+ * blocks within `text` (supporting optional fenced JSON bodies). Malformed JSON blocks
+ * are silently skipped.
  */
 export function parsePhiAgentResultPayloads(text: string | undefined): unknown[] {
   if (!text || !mayContainPhiAgentResult(text)) return []
@@ -55,7 +85,7 @@ export function parsePhiAgentResultPayloads(text: string | undefined): unknown[]
   const re = new RegExp(PHI_AGENT_RESULT_ENVELOPE_RE.source, PHI_AGENT_RESULT_ENVELOPE_RE.flags)
   let match: RegExpExecArray | null
   while ((match = re.exec(text)) !== null) {
-    const rawJson = match[1]?.trim()
+    const rawJson = unwrapPhiAgentResultFence(match[1] ?? '')
     if (!rawJson) continue
     try {
       payloads.push(JSON.parse(rawJson) as unknown)

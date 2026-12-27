@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { basename } from 'node:path'
 
+import { hasExactKeys as exactKeys, isRecord } from '../../shared/guards'
 import type { TerminalCommandDraft, TerminalSnapshot } from '../../shared/terminalTypes'
 import { TerminalError } from './terminal-error'
 
@@ -125,16 +126,8 @@ function truncateUtf8(value: string, maxBytes: number): { text: string; truncate
   return { text: encoded.subarray(0, end).toString('utf8'), truncated: true }
 }
 
-function exactKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  const expected = [...keys].sort()
-  return actual.length === expected.length && actual.every((key, index) => key === expected[index])
-}
-
 function jsonObject(value: unknown): Record<string, unknown> | undefined {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : undefined
+  return isRecord(value) ? value : undefined
 }
 
 function unwrapJsonFence(text: string): string {

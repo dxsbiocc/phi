@@ -30,6 +30,30 @@ function serializeArgsJson(args: unknown): string {
   }
 }
 
+interface FormattedToolArgs {
+  readonly argsPreview: string
+  readonly argsJson: string
+}
+
+const formattedArgsCache = new WeakMap<object, FormattedToolArgs>()
+
+function formatEventToolArgs(args: unknown): FormattedToolArgs {
+  if (args !== null && typeof args === 'object') {
+    const cached = formattedArgsCache.get(args)
+    if (cached !== undefined) return cached
+    const computed: FormattedToolArgs = {
+      argsPreview: toolArgsPreview(args),
+      argsJson: serializeArgsJson(args)
+    }
+    formattedArgsCache.set(args, computed)
+    return computed
+  }
+  return {
+    argsPreview: toolArgsPreview(args),
+    argsJson: serializeArgsJson(args)
+  }
+}
+
 function providerOutputFields(
   event: AgentEventSummary
 ): Pick<
@@ -81,13 +105,14 @@ export function createOrdinaryToolItem(
   toolCallId: string,
   toolName: string
 ): Extract<ChatItem, { role: 'tool' }> {
+  const { argsPreview, argsJson } = formatEventToolArgs(event.args)
   return {
     id: toolCallId,
     role: 'tool',
     ...runIdField(event.runId),
     toolName,
-    argsPreview: toolArgsPreview(event.args),
-    argsJson: serializeArgsJson(event.args),
+    argsPreview,
+    argsJson,
     output: '',
     status: 'running',
     ...createdAtField(event.createdAt)
@@ -114,11 +139,14 @@ export function startExistingToolItem(
   const forceSanitizedArgs = base.toolName === 'ask_user_form' || base.toolName === 'browser'
   const needsArgsBackfill =
     event.args !== undefined && (!base.argsJson || base.argsJson === '{}' || forceSanitizedArgs)
-  if (!needsArgsBackfill) return { ...base, status: 'running' }
+  if (!needsArgsBackfill) {
+    return base === existing && base.status === 'running' ? base : { ...base, status: 'running' }
+  }
+  const { argsPreview, argsJson } = formatEventToolArgs(event.args)
   return {
     ...base,
-    argsPreview: toolArgsPreview(event.args),
-    argsJson: serializeArgsJson(event.args),
+    argsPreview,
+    argsJson,
     status: 'running'
   }
 }
@@ -271,9 +299,8 @@ function applyStreamingToolCallBoundary(
   const call = resolveBoundaryToolCall(event, ame)
   if (!call || shouldSkipToolCard(call.name, ame.type, call.arguments)) return
 
-  const argsJson = serializeArgsJson(call.arguments)
-  const argsPreview = toolArgsPreview(call.arguments)
-  const existingIndex = next.findIndex((item) => item.id === call.id)
+  const { argsPreview, argsJson } = formatEventToolArgs(call.arguments)
+  const existingIndex = findItemIndexReverse(next, call.id)
   if (existingIndex < 0) {
     edit().push({
       id: call.id,
@@ -292,13 +319,23 @@ function applyStreamingToolCallBoundary(
   const existing = next[existingIndex]
   if (existing.role !== 'tool') return
   const base = ame.type === 'toolcall_end' ? clearStreamingToolArgs(existing) : existing
+  const needsTodoBackfill = base.status === 'done' && isTodoToolName(call.name) && !base.todo
+  if (
+    base === existing &&
+    !needsTodoBackfill &&
+    existing.toolName === call.name &&
+    existing.argsPreview === argsPreview &&
+    existing.argsJson === argsJson
+  ) {
+    return
+  }
   const updated: Extract<ChatItem, { role: 'tool' }> = {
     ...base,
     toolName: call.name,
     argsPreview,
     argsJson
   }
-  if (base.status === 'done' && isTodoToolName(call.name) && !base.todo) {
+  if (needsTodoBackfill) {
     const todo = extractTodoSnapshotFromArgs(
       call.arguments,
       latestTodoSnapshot(next, existingIndex)
@@ -361,7 +398,7 @@ export function applyProviderToolCallCompleted(
   edit: () => ChatItem[],
   event: AgentEventSummary & { toolCallId: string }
 ): void {
-  const existingIndex = next.findIndex((item) => item.id === event.toolCallId)
+  const existingIndex = findItemIndexReverse(next, event.toolCallId)
   const existing = existingIndex >= 0 ? next[existingIndex] : null
   if (existing?.role === 'tool') {
     const base = clearStreamingToolArgs(existing)
@@ -385,13 +422,13 @@ export function applyProviderToolCallCompleted(
   }
   if (existingIndex >= 0) return
   const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
-  const argsJson = serializeArgsJson(event.args)
+  const { argsPreview, argsJson } = formatEventToolArgs(event.args)
   edit().push({
     id: event.toolCallId,
     role: 'tool',
     ...runIdField(event.runId),
     toolName,
-    argsPreview: toolArgsPreview(event.args),
+    argsPreview,
     argsJson,
     output: event.output ?? '',
     ...providerOutputFields(event),

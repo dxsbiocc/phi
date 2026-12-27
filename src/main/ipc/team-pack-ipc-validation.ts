@@ -1,3 +1,4 @@
+import { hasExactKeys, isRecord } from '../../shared/guards'
 import type { TeamSourceInput } from '../../shared/teamPackTypes'
 import type { TeamPackageSelection } from '../agent/team-pack/admin-service'
 import { teamPackError } from '../agent/team-pack/errors'
@@ -318,15 +319,6 @@ function isBoundaryModelGrant(value: unknown): boolean {
     (value.baseUrl === undefined ||
       (typeof value.baseUrl === 'string' && value.baseUrl.length <= 2048))
   )
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const keys = Object.keys(value)
-  return keys.length === expected.length && expected.every((key) => keys.includes(key))
 }
 
 function invalidInput(): never {

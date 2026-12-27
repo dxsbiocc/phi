@@ -1,9 +1,6 @@
-import { isAbsolute, relative, resolve } from 'node:path'
+import { isPathInsideRoot } from '../../shared/pathContainment'
 
-export function isPathInsideRoot(root: string, target: string): boolean {
-  const relativePath = relative(resolve(root), resolve(target))
-  return relativePath === '' || (!relativePath.startsWith('..') && !isAbsolute(relativePath))
-}
+export { isPathInsideRoot }
 
 /** Session cwd, Phi's own directory, and every saved local project the user already added. */
 export function localFileAllowRoots(input: {

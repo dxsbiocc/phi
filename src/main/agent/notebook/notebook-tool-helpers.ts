@@ -1,4 +1,4 @@
-import { readdirSync } from 'node:fs'
+import { readdirSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { errorMessage } from '../../../shared/errorCodes'
@@ -146,6 +146,12 @@ export function summarizeCell(
   }
 }
 
+const CONDA_INTERPRETER_VERSION_CACHE = new Map<
+  string,
+  { condaMetaDir: string | null; mtimeMs: number; version: string | undefined }
+>()
+const MAX_CONDA_VERSION_CACHE_ENTRIES = 64
+
 export function applyExecutedCellMetadata(
   document: NotebookDocument,
   cell: NotebookCell,
@@ -157,11 +163,8 @@ export function applyExecutedCellMetadata(
   },
   kernels: ReturnType<typeof detectConfiguredAnalysisKernels>
 ): NotebookDocument {
-  const executionEnvironment = notebookExecutionEnvironmentForKernel(
-    kernelContext.sessionKernelName,
-    kernels
-  )
   const executedKernelName = kernelContext.sessionKernelName ?? kernelContext.targetKernelName
+  const executionEnvironment = notebookExecutionEnvironmentForKernel(executedKernelName, kernels)
   const executedKernel = kernels.kernels.find((item) => item.name === executedKernelName)
   const environmentProvenance = buildNotebookEnvironmentProvenance({
     kernelName: executedKernelName,
@@ -204,15 +207,33 @@ function condaMetaInterpreterVersion(
   language: string | undefined
 ): string | undefined {
   if (!executable || (language !== 'python' && language !== 'r')) return undefined
+  const cacheKey = `${language}\0${executable}`
+  const cached = CONDA_INTERPRETER_VERSION_CACHE.get(cacheKey)
+  if (cached) {
+    if (cached.condaMetaDir === null) return cached.version
+    try {
+      if (statSync(cached.condaMetaDir).mtimeMs === cached.mtimeMs) return cached.version
+    } catch {
+      CONDA_INTERPRETER_VERSION_CACHE.delete(cacheKey)
+    }
+  }
   const pattern =
     language === 'python' ? /^python-(\d[^-]*)-.*\.json$/ : /^r-base-(\d[^-]*)-.*\.json$/
   const label = language === 'python' ? 'Python' : 'R'
   let dir = dirname(executable)
   for (let depth = 0; depth < 5; depth += 1) {
+    const condaMetaDir = join(dir, 'conda-meta')
     try {
-      const record = readdirSync(join(dir, 'conda-meta')).find((file) => pattern.test(file))
+      const mtimeMs = statSync(condaMetaDir).mtimeMs
+      const record = readdirSync(condaMetaDir).find((file) => pattern.test(file))
       const match = record?.match(pattern)
-      if (match?.[1]) return `${label} ${match[1]}`
+      const version = match?.[1] ? `${label} ${match[1]}` : undefined
+      if (CONDA_INTERPRETER_VERSION_CACHE.size >= MAX_CONDA_VERSION_CACHE_ENTRIES) {
+        const oldest = CONDA_INTERPRETER_VERSION_CACHE.keys().next().value
+        if (oldest !== undefined) CONDA_INTERPRETER_VERSION_CACHE.delete(oldest)
+      }
+      CONDA_INTERPRETER_VERSION_CACHE.set(cacheKey, { condaMetaDir, mtimeMs, version })
+      if (version) return version
     } catch {
       // Not a conda prefix at this directory depth.
     }

@@ -12,7 +12,8 @@ import {
   TextField,
   Typography
 } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import * as ReactModule from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 
 import {
   DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL,
@@ -38,6 +39,11 @@ import {
 } from '../../../lib/appUpdateStore'
 import { useUiLanguage } from '../../../lib/i18n'
 import { settingsUi } from '../lib/settingsUi'
+
+const safeMemo: typeof ReactModule.memo =
+  typeof ReactModule.memo === 'function'
+    ? ReactModule.memo
+    : (((component: unknown) => component) as typeof ReactModule.memo)
 
 function resultText(result: AppUpdateCheck): string {
   if (result.status === 'available') {
@@ -72,7 +78,7 @@ function hasApplicableDownloadState(
   return downloadState.version === result.latestVersion
 }
 
-function AppUpdateStageButtons({
+const AppUpdateStageButtons = safeMemo(function AppUpdateStageButtons({
   hasDownloadState,
   downloadState,
   result,
@@ -144,9 +150,9 @@ function AppUpdateStageButtons({
     )
   }
   return null
-}
+})
 
-function DownloadedStageSummary({
+const DownloadedStageSummary = safeMemo(function DownloadedStageSummary({
   downloadState,
   fallbackVersion
 }: {
@@ -172,9 +178,9 @@ function DownloadedStageSummary({
       </Typography>
     </Stack>
   )
-}
+})
 
-function DownloadingStageSummary({
+const DownloadingStageSummary = safeMemo(function DownloadingStageSummary({
   downloadState
 }: {
   downloadState: AppUpdateDownloadState
@@ -209,9 +215,9 @@ function DownloadingStageSummary({
       ) : null}
     </Stack>
   )
-}
+})
 
-function AppUpdateStageSummary({
+const AppUpdateStageSummary = safeMemo(function AppUpdateStageSummary({
   hasDownloadState,
   downloadState,
   result
@@ -282,7 +288,136 @@ function AppUpdateStageSummary({
       {localizeAppUpdateError(downloadState.error) ?? appUpdateCopy.updateFailed}
     </Typography>
   )
-}
+})
+
+/**
+ * Isolated update-source & custom-mirror form subtree so high-frequency download progress ticks
+ * do not re-render mirror inputs and keystrokes in the mirror URL input do not re-render download
+ * progress bars or the release-notes dialog.
+ */
+const AppUpdateSourceConfigSection = safeMemo(function AppUpdateSourceConfigSection({
+  active,
+  initialUpdateSource,
+  initialCustomMirrorUrl
+}: {
+  active: boolean
+  initialUpdateSource: AppUpdateSourceMode
+  initialCustomMirrorUrl: string
+}): React.JSX.Element {
+  useUiLanguage()
+  const [updateSource, setUpdateSource] = useState<AppUpdateSourceMode>(initialUpdateSource)
+  const [customMirrorInput, setCustomMirrorInput] = useState(initialCustomMirrorUrl)
+  const [customMirrorError, setCustomMirrorError] = useState<string | null>(null)
+  const [savingSource, setSavingSource] = useState(false)
+  const settingsHydratedRef = useRef(false)
+
+  useEffect(() => {
+    if (!active || settingsHydratedRef.current) return
+    const api = typeof window === 'undefined' ? undefined : window.api
+    if (typeof api?.getAppSettings !== 'function') return
+    let mounted = true
+    void api
+      .getAppSettings()
+      .then((settings) => {
+        if (!mounted) return
+        settingsHydratedRef.current = true
+        setUpdateSource(settings.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
+        setCustomMirrorInput(
+          settings.appUpdateCustomMirrorUrl ?? DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL
+        )
+      })
+      .catch(() => undefined)
+    return () => {
+      mounted = false
+    }
+  }, [active])
+
+  const handleSourceChange = useCallback(async (nextSource: AppUpdateSourceMode): Promise<void> => {
+    setUpdateSource(nextSource)
+    setCustomMirrorError(null)
+    const api = typeof window === 'undefined' ? undefined : window.api
+    if (typeof api?.updateAppSettings !== 'function') return
+    setSavingSource(true)
+    try {
+      const saved = await api.updateAppSettings({ appUpdateSource: nextSource })
+      setUpdateSource(saved.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
+    } catch (error) {
+      setCustomMirrorError(formatUserFacingError(error))
+    } finally {
+      setSavingSource(false)
+    }
+  }, [])
+
+  const handleSaveCustomMirror = useCallback(async (): Promise<void> => {
+    const normalized = normalizeAppUpdateCustomMirrorUrl(customMirrorInput)
+    if (normalized === null) {
+      setCustomMirrorError(appUpdateCopy.customMirrorUrlInvalid)
+      return
+    }
+    setCustomMirrorError(null)
+    const api = typeof window === 'undefined' ? undefined : window.api
+    if (typeof api?.updateAppSettings !== 'function') return
+    setSavingSource(true)
+    try {
+      const saved = await api.updateAppSettings({
+        appUpdateSource: 'custom',
+        appUpdateCustomMirrorUrl: normalized
+      })
+      setUpdateSource(saved.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
+      setCustomMirrorInput(saved.appUpdateCustomMirrorUrl ?? DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL)
+    } catch (error) {
+      setCustomMirrorError(formatUserFacingError(error))
+    } finally {
+      setSavingSource(false)
+    }
+  }, [customMirrorInput])
+
+  return (
+    <Stack spacing={1} sx={{ mt: 1.5, maxWidth: 420 }} data-phi-app-update-source-config>
+      <FormControl size="small" fullWidth disabled={savingSource}>
+        <InputLabel id="app-update-source-label">{appUpdateCopy.updateSourceLabel}</InputLabel>
+        <Select
+          labelId="app-update-source-label"
+          label={appUpdateCopy.updateSourceLabel}
+          value={updateSource}
+          onChange={(event) => void handleSourceChange(event.target.value as AppUpdateSourceMode)}
+        >
+          <MenuItem value="auto">{appUpdateCopy.updateSourceAuto}</MenuItem>
+          <MenuItem value="official-mirror">{appUpdateCopy.updateSourceOfficialMirror}</MenuItem>
+          <MenuItem value="github">{appUpdateCopy.updateSourceGithub}</MenuItem>
+          <MenuItem value="custom">{appUpdateCopy.updateSourceCustom}</MenuItem>
+        </Select>
+      </FormControl>
+      {updateSource === 'custom' ? (
+        <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
+          <TextField
+            size="small"
+            fullWidth
+            disabled={savingSource}
+            label={appUpdateCopy.customMirrorUrlLabel}
+            placeholder={appUpdateCopy.customMirrorUrlPlaceholder}
+            value={customMirrorInput}
+            error={Boolean(customMirrorError)}
+            helperText={customMirrorError ?? appUpdateCopy.customMirrorUrlHint}
+            onChange={(event) => {
+              setCustomMirrorInput(event.target.value)
+              setCustomMirrorError((prev) => (prev ? null : prev))
+            }}
+          />
+          <Button
+            size="small"
+            variant="outlined"
+            disabled={savingSource}
+            onClick={() => void handleSaveCustomMirror()}
+            sx={{ mt: 0.5, flexShrink: 0 }}
+          >
+            {appUpdateCopy.saveMirror}
+          </Button>
+        </Stack>
+      ) : null}
+    </Stack>
+  )
+})
 
 function createCheckErrorResult(previous: AppUpdateCheck | null, error: unknown): AppUpdateCheck {
   return {
@@ -295,7 +430,7 @@ function createCheckErrorResult(previous: AppUpdateCheck | null, error: unknown)
 }
 
 /** Version and in-app update check, release notes dialog, and verified installer download. */
-export function AppUpdateSection({
+export const AppUpdateSection = safeMemo(function AppUpdateSection({
   active = true,
   initialResult = null,
   downloadStateOverride,
@@ -324,12 +459,9 @@ export function AppUpdateSection({
   const [result, setResult] = useState<AppUpdateCheck | null>(
     () => initialResult ?? getLatestAppUpdateCheck()
   )
+  const resultRef = useRef<AppUpdateCheck | null>(result)
+  resultRef.current = result
   const [dialogOpen, setDialogOpen] = useState(false)
-  const [updateSource, setUpdateSource] = useState<AppUpdateSourceMode>(initialUpdateSource)
-  const [customMirrorInput, setCustomMirrorInput] = useState(initialCustomMirrorUrl)
-  const [customMirrorError, setCustomMirrorError] = useState<string | null>(null)
-  const [savingSource, setSavingSource] = useState(false)
-  const settingsHydratedRef = useRef(false)
 
   useEffect(() => {
     return subscribeAppUpdateCheck((next) => {
@@ -337,68 +469,7 @@ export function AppUpdateSection({
     })
   }, [])
 
-  useEffect(() => {
-    if (!active || settingsHydratedRef.current) return
-    const api = typeof window === 'undefined' ? undefined : window.api
-    if (typeof api?.getAppSettings !== 'function') return
-    let mounted = true
-    void api
-      .getAppSettings()
-      .then((settings) => {
-        if (!mounted) return
-        settingsHydratedRef.current = true
-        setUpdateSource(settings.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
-        setCustomMirrorInput(
-          settings.appUpdateCustomMirrorUrl ?? DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL
-        )
-      })
-      .catch(() => undefined)
-    return () => {
-      mounted = false
-    }
-  }, [active])
-
-  const handleSourceChange = async (nextSource: AppUpdateSourceMode): Promise<void> => {
-    setUpdateSource(nextSource)
-    setCustomMirrorError(null)
-    const api = typeof window === 'undefined' ? undefined : window.api
-    if (typeof api?.updateAppSettings !== 'function') return
-    setSavingSource(true)
-    try {
-      const saved = await api.updateAppSettings({ appUpdateSource: nextSource })
-      setUpdateSource(saved.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
-    } catch (error) {
-      setCustomMirrorError(formatUserFacingError(error))
-    } finally {
-      setSavingSource(false)
-    }
-  }
-
-  const handleSaveCustomMirror = async (): Promise<void> => {
-    const normalized = normalizeAppUpdateCustomMirrorUrl(customMirrorInput)
-    if (normalized === null) {
-      setCustomMirrorError(appUpdateCopy.customMirrorUrlInvalid)
-      return
-    }
-    setCustomMirrorError(null)
-    const api = typeof window === 'undefined' ? undefined : window.api
-    if (typeof api?.updateAppSettings !== 'function') return
-    setSavingSource(true)
-    try {
-      const saved = await api.updateAppSettings({
-        appUpdateSource: 'custom',
-        appUpdateCustomMirrorUrl: normalized
-      })
-      setUpdateSource(saved.appUpdateSource ?? DEFAULT_APP_UPDATE_SOURCE)
-      setCustomMirrorInput(saved.appUpdateCustomMirrorUrl ?? DEFAULT_APP_UPDATE_CUSTOM_MIRROR_URL)
-    } catch (error) {
-      setCustomMirrorError(formatUserFacingError(error))
-    } finally {
-      setSavingSource(false)
-    }
-  }
-
-  const check = async (): Promise<void> => {
+  const check = useCallback(async (): Promise<void> => {
     setChecking(true)
     try {
       const next = await window.api.checkForAppUpdates()
@@ -406,11 +477,11 @@ export function AppUpdateSection({
       publishAppUpdateCheck(next, { userInitiated: true })
       if (next.status === 'available') setDialogOpen(true)
     } catch (error) {
-      setResult(createCheckErrorResult(result, error))
+      setResult(createCheckErrorResult(resultRef.current, error))
     } finally {
       setChecking(false)
     }
-  }
+  }, [])
 
   useEffect(() => {
     if (!autoCheckRequestId || handledAutoCheckIdRef.current === autoCheckRequestId) return
@@ -423,6 +494,26 @@ export function AppUpdateSection({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [autoCheckRequestId])
+
+  const handleOpenDialog = useCallback((): void => {
+    setDialogOpen(true)
+  }, [])
+
+  const handleCloseDialog = useCallback((): void => {
+    setDialogOpen(false)
+  }, [])
+
+  const handleCancelDownload = useCallback((): void => {
+    void cancelDownload()
+  }, [cancelDownload])
+
+  const handleInstallUpdate = useCallback((): void => {
+    void installUpdate()
+  }, [installUpdate])
+
+  const handleRetryDownload = useCallback((): void => {
+    void startDownload()
+  }, [startDownload])
 
   const hasDownloadState = hasApplicableDownloadState(downloadState, result)
 
@@ -444,10 +535,10 @@ export function AppUpdateSection({
           hasDownloadState={hasDownloadState}
           downloadState={downloadState}
           result={result}
-          onOpenDialog={() => setDialogOpen(true)}
-          onCancel={() => void cancelDownload()}
-          onInstall={() => void installUpdate()}
-          onRetry={() => void startDownload()}
+          onOpenDialog={handleOpenDialog}
+          onCancel={handleCancelDownload}
+          onInstall={handleInstallUpdate}
+          onRetry={handleRetryDownload}
         />
       </Stack>
       <AppUpdateStageSummary
@@ -455,55 +546,17 @@ export function AppUpdateSection({
         downloadState={downloadState}
         result={result}
       />
-      <Stack spacing={1} sx={{ mt: 1.5, maxWidth: 420 }} data-phi-app-update-source-config>
-        <FormControl size="small" fullWidth disabled={savingSource}>
-          <InputLabel id="app-update-source-label">{appUpdateCopy.updateSourceLabel}</InputLabel>
-          <Select
-            labelId="app-update-source-label"
-            label={appUpdateCopy.updateSourceLabel}
-            value={updateSource}
-            onChange={(event) => void handleSourceChange(event.target.value as AppUpdateSourceMode)}
-          >
-            <MenuItem value="auto">{appUpdateCopy.updateSourceAuto}</MenuItem>
-            <MenuItem value="official-mirror">{appUpdateCopy.updateSourceOfficialMirror}</MenuItem>
-            <MenuItem value="github">{appUpdateCopy.updateSourceGithub}</MenuItem>
-            <MenuItem value="custom">{appUpdateCopy.updateSourceCustom}</MenuItem>
-          </Select>
-        </FormControl>
-        {updateSource === 'custom' ? (
-          <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
-            <TextField
-              size="small"
-              fullWidth
-              disabled={savingSource}
-              label={appUpdateCopy.customMirrorUrlLabel}
-              placeholder={appUpdateCopy.customMirrorUrlPlaceholder}
-              value={customMirrorInput}
-              error={Boolean(customMirrorError)}
-              helperText={customMirrorError ?? appUpdateCopy.customMirrorUrlHint}
-              onChange={(event) => {
-                setCustomMirrorInput(event.target.value)
-                if (customMirrorError) setCustomMirrorError(null)
-              }}
-            />
-            <Button
-              size="small"
-              variant="outlined"
-              disabled={savingSource}
-              onClick={() => void handleSaveCustomMirror()}
-              sx={{ mt: 0.5, flexShrink: 0 }}
-            >
-              {appUpdateCopy.saveMirror}
-            </Button>
-          </Stack>
-        ) : null}
-      </Stack>
+      <AppUpdateSourceConfigSection
+        active={active}
+        initialUpdateSource={initialUpdateSource}
+        initialCustomMirrorUrl={initialCustomMirrorUrl}
+      />
       <AppUpdateDialog
         open={dialogOpen}
         update={resolveAppUpdateDialogData(result, downloadState)}
         downloadStateOverride={downloadStateOverride}
-        onClose={() => setDialogOpen(false)}
+        onClose={handleCloseDialog}
       />
     </Box>
   )
-}
+})

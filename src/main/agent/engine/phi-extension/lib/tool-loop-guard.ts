@@ -9,6 +9,8 @@ const MAX_ARG_FINGERPRINT_CHARS = 512
 const MAX_ERROR_FINGERPRINT_CHARS = 200
 const MAX_TRACKED_FAILED_CALLS = 256
 const MAX_NORMALIZE_DEPTH = 6
+const MAX_CACHEABLE_TEXT_CHARS = 16_384
+const MAX_MEMO_CACHE_ENTRIES = 256
 
 const POLLING_OR_STATUS_TOOLS = new Set(
   'wait await poll status ask_user_question todo todo_write'.split(' ')
@@ -61,6 +63,11 @@ const LINE_COL_RE = /:\d+:\d+\b/gu
 const LINE_NUM_RE = /\bline\s+\d+\b/giu
 const DURATION_RE = /\b\d+(?:\.\d+)?\s*(?:ms|msec|s|sec|secs|seconds)\b/giu
 
+const FROZEN_ARG_KEY_CACHE = new WeakMap<object, string>()
+const NORMALIZED_ERROR_KEY_CACHE = new Map<string, string>()
+const POLLING_TOOL_CACHE = new Map<string, boolean>()
+const READ_ONLY_SHELL_CACHE = new Map<string, boolean>()
+
 export interface LoopGuardCheckInput {
   toolCallId?: string
   toolName: string
@@ -71,6 +78,14 @@ export interface LoopGuardCheckInput {
 export interface LoopGuardResultInput extends LoopGuardCheckInput {
   resultText: string
   isError: boolean
+}
+
+function setBoundedCache<V>(cache: Map<string, V>, key: string, value: V): void {
+  if (cache.size >= MAX_MEMO_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value
+    if (oldest !== undefined) cache.delete(oldest)
+  }
+  cache.set(key, value)
 }
 
 function stringField(record: unknown, key: string): string {
@@ -97,7 +112,7 @@ function loopRecoveryFixExamples(activeTools: ReadonlySet<string>): string {
   }
   if (unrestricted || activeTools.has('capability_install')) candidates.push('`capability_install`')
   if (candidates.length === 0) return 'a different strategy or tool'
-  if (candidates.length === 1) return candidates[0]
+  if (candidates.length === 1) return candidates[0]!
   return `${candidates.slice(0, -1).join(', ')}, or ${candidates[candidates.length - 1]}`
 }
 
@@ -128,40 +143,84 @@ function fnv1aHashHex(text: string): string {
   return `${h1.toString(16).padStart(8, '0')}${h2.toString(16).padStart(8, '0')}`
 }
 
-function normalizeArgValue(value: unknown, depth: number, seen: Set<object>): unknown {
-  if (value === null || typeof value === 'boolean') return value
-  if (typeof value === 'string') return value.replace(/\r\n?/g, '\n').trim()
-  if (typeof value === 'number') return Number.isFinite(value) ? value : String(value)
-  if (typeof value !== 'object') return value === undefined ? null : String(value)
-  if (depth >= MAX_NORMALIZE_DEPTH) return '[max-depth]'
-  if (seen.has(value)) return '[circular]'
-  seen.add(value)
+function normalizeTrimmedLfString(value: string): string {
+  const normalizedLf = value.includes('\r') ? value.replace(/\r\n?/g, '\n') : value
+  const len = normalizedLf.length
+  if (len === 0) return ''
+  if (normalizedLf.charCodeAt(0) > 32 && normalizedLf.charCodeAt(len - 1) > 32) {
+    return normalizedLf
+  }
+  return normalizedLf.trim()
+}
+
+function serializeNormalizedArgValue(
+  value: unknown,
+  depth: number,
+  seen: Set<object> | null
+): string {
+  if (value === null || value === undefined) return 'null'
+  if (typeof value === 'boolean') return value ? 'true' : 'false'
+  if (typeof value === 'string') return JSON.stringify(normalizeTrimmedLfString(value))
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? JSON.stringify(value) : JSON.stringify(String(value))
+  }
+  if (typeof value !== 'object') return JSON.stringify(String(value))
+  if (depth >= MAX_NORMALIZE_DEPTH) return '"[max-depth]"'
+  const activeSeen = seen ?? new Set<object>()
+  if (activeSeen.has(value)) return '"[circular]"'
+  activeSeen.add(value)
   try {
     if (Array.isArray(value)) {
-      return value.map((item) => normalizeArgValue(item, depth + 1, seen))
+      if (value.length === 0) return '[]'
+      let out = '['
+      for (let i = 0; i < value.length; i += 1) {
+        if (i > 0) out += ','
+        out += serializeNormalizedArgValue(value[i], depth + 1, activeSeen)
+      }
+      return `${out}]`
     }
     const record = value as Record<string, unknown>
-    const normalized: Record<string, unknown> = {}
-    for (const key of Object.keys(record).sort()) {
+    const keys = Object.keys(record)
+    if (keys.length === 0) return '{}'
+    if (keys.length > 1) keys.sort()
+    let out = '{'
+    let emitted = false
+    for (let i = 0; i < keys.length; i += 1) {
+      const key = keys[i]!
       const entry = record[key]
       if (entry === undefined) continue
-      normalized[key] = normalizeArgValue(entry, depth + 1, seen)
+      if (emitted) out += ','
+      emitted = true
+      out += `${JSON.stringify(key)}:${serializeNormalizedArgValue(entry, depth + 1, activeSeen)}`
     }
-    return normalized
+    return `${out}}`
   } finally {
-    seen.delete(value)
+    activeSeen.delete(value)
   }
 }
 
 export function normalizeToolArgsKey(args: unknown): string {
+  if (args === undefined || args === null) return '{}'
+  const isObj = typeof args === 'object'
+  const isFrozenObj = isObj && Object.isFrozen(args)
+  if (isFrozenObj) {
+    const hit = FROZEN_ARG_KEY_CACHE.get(args)
+    if (hit !== undefined) return hit
+  }
   let canonical: string
   try {
-    canonical = JSON.stringify(normalizeArgValue(args ?? {}, 0, new Set())) ?? '{}'
+    canonical = serializeNormalizedArgValue(args, 0, null)
   } catch {
     canonical = String(args)
   }
-  if (canonical.length <= MAX_ARG_FINGERPRINT_CHARS) return canonical
-  return `${canonical.slice(0, 240)}#len=${canonical.length}#h=${fnv1aHashHex(canonical)}`
+  const result =
+    canonical.length <= MAX_ARG_FINGERPRINT_CHARS
+      ? canonical
+      : `${canonical.slice(0, 240)}#len=${canonical.length}#h=${fnv1aHashHex(canonical)}`
+  if (isFrozenObj) {
+    FROZEN_ARG_KEY_CACHE.set(args, result)
+  }
+  return result
 }
 
 export function toolCallFingerprint(toolName: string, args: unknown): string {
@@ -169,34 +228,75 @@ export function toolCallFingerprint(toolName: string, args: unknown): string {
 }
 
 function stripAnsiEscapes(text: string): string {
-  let out = ''
-  for (let i = 0; i < text.length; i += 1) {
-    if (text.charCodeAt(i) === 27 && text[i + 1] === '[') {
+  const firstEsc = text.indexOf('\x1b')
+  if (firstEsc === -1) return text
+  let out = text.slice(0, firstEsc)
+  let i = firstEsc
+  let chunkStart = firstEsc
+  while (i < text.length) {
+    if (text.charCodeAt(i) === 27 && text.charCodeAt(i + 1) === 91) {
+      if (i > chunkStart) out += text.slice(chunkStart, i)
       i += 2
       while (i < text.length && (text.charCodeAt(i) < 64 || text.charCodeAt(i) > 126)) i += 1
+      i += 1
+      chunkStart = i
       continue
     }
-    out += text[i]
+    i += 1
   }
+  if (chunkStart < text.length) out += text.slice(chunkStart)
   return out
 }
 
-export function normalizeToolErrorKey(resultText: string): string {
-  const cleaned = stripAnsiEscapes(resultText).replace(/\r\n?/g, '\n').trim()
+function computeNormalizedToolErrorKey(resultText: string): string {
+  const stripped = stripAnsiEscapes(resultText)
+  const cleaned = (stripped.includes('\r') ? stripped.replace(/\r\n?/g, '\n') : stripped).trim()
   if (!cleaned) return 'unknown_error'
-  const lines = cleaned
-    .split('\n')
-    .map((line) => line.trim())
-    .filter(Boolean)
+
+  const rawLines = cleaned.split('\n')
+  const lines: string[] = []
+  let hasTraceback = false
+  for (let i = 0; i < rawLines.length; i += 1) {
+    const trimmedLine = rawLines[i]!.trim()
+    if (!trimmedLine) continue
+    if (!hasTraceback && trimmedLine.startsWith('Traceback (most recent call last):')) {
+      hasTraceback = true
+    }
+    lines.push(trimmedLine)
+  }
   if (lines.length === 0) return 'unknown_error'
 
   let core: string
-  if (lines.some((line) => line.startsWith('Traceback (most recent call last):'))) {
-    const tail = [...lines].reverse().find((line) => !STACK_FRAME_LINE_RE.test(line))
-    core = tail ?? lines[lines.length - 1]
+  if (hasTraceback) {
+    let tail: string | undefined
+    for (let i = lines.length - 1; i >= 0; i -= 1) {
+      if (!STACK_FRAME_LINE_RE.test(lines[i]!)) {
+        tail = lines[i]
+        break
+      }
+    }
+    core = tail ?? lines[lines.length - 1]!
   } else {
-    const meaningful = lines.filter((line) => !STACK_FRAME_LINE_RE.test(line))
-    core = (meaningful.length > 0 ? meaningful : lines).slice(0, 2).join(' | ')
+    let firstMeaningful: string | undefined
+    let secondMeaningful: string | undefined
+    for (let i = 0; i < lines.length; i += 1) {
+      const candidate = lines[i]!
+      if (STACK_FRAME_LINE_RE.test(candidate)) continue
+      if (firstMeaningful === undefined) {
+        firstMeaningful = candidate
+      } else {
+        secondMeaningful = candidate
+        break
+      }
+    }
+    if (firstMeaningful !== undefined) {
+      core =
+        secondMeaningful !== undefined
+          ? `${firstMeaningful} | ${secondMeaningful}`
+          : firstMeaningful
+    } else {
+      core = lines.length > 1 ? `${lines[0]!} | ${lines[1]!}` : lines[0]!
+    }
   }
 
   const normalized = core
@@ -217,40 +317,79 @@ export function normalizeToolErrorKey(resultText: string): string {
   return normalized || 'unknown_error'
 }
 
+export function normalizeToolErrorKey(resultText: string): string {
+  if (!resultText) return 'unknown_error'
+  const cacheable = resultText.length <= MAX_CACHEABLE_TEXT_CHARS
+  if (cacheable) {
+    const hit = NORMALIZED_ERROR_KEY_CACHE.get(resultText)
+    if (hit !== undefined) return hit
+  }
+  const computed = computeNormalizedToolErrorKey(resultText)
+  if (cacheable) {
+    setBoundedCache(NORMALIZED_ERROR_KEY_CACHE, resultText, computed)
+  }
+  return computed
+}
+
 export function toolErrorFingerprint(toolName: string, resultText: string): string {
   return `${toolName}:${normalizeToolErrorKey(resultText)}`
 }
 
 export function isPollingOrStatusTool(toolName: string): boolean {
-  return POLLING_OR_STATUS_TOOLS.has(toolName) || POLLING_OR_STATUS_NAME_RE.test(toolName)
+  if (POLLING_OR_STATUS_TOOLS.has(toolName)) return true
+  const cached = POLLING_TOOL_CACHE.get(toolName)
+  if (cached !== undefined) return cached
+  const matched = POLLING_OR_STATUS_NAME_RE.test(toolName)
+  setBoundedCache(POLLING_TOOL_CACHE, toolName, matched)
+  return matched
 }
 
 function isReadOnlyShellCommand(command: string): boolean {
+  if (!command) return true
+  const cacheable = command.length <= MAX_ARG_FINGERPRINT_CHARS
+  if (cacheable) {
+    const hit = READ_ONLY_SHELL_CACHE.get(command)
+    if (hit !== undefined) return hit
+  }
   const trimmed = command.replace(SHELL_HARMLESS_REDIRECT_RE, ' ').trim()
-  if (!trimmed) return true
-  if (SHELL_MUTATION_OPERATOR_RE.test(trimmed)) return false
-  const segments = trimmed
-    .split(/(?:&&|\|\||[;|\n])/u)
-    .map((part) => part.trim())
-    .filter(Boolean)
-  if (segments.length === 0) return true
-  for (const segment of segments) {
-    const tokens = segment.split(/\s+/u).filter(Boolean)
-    let index = 0
-    while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index])) index += 1
-    const binary = tokens[index]?.replace(/^.*\//, '')
-    if (!binary || !READ_ONLY_SHELL_COMMANDS.has(binary)) return false
-    if (binary === 'git') {
-      const subcommand = tokens[index + 1]
-      if (!subcommand || !READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) return false
+  let readOnly = true
+  if (trimmed) {
+    if (SHELL_MUTATION_OPERATOR_RE.test(trimmed)) {
+      readOnly = false
+    } else {
+      const segments = trimmed
+        .split(/(?:&&|\|\||[;|\n])/u)
+        .map((part) => part.trim())
+        .filter(Boolean)
+      for (const segment of segments) {
+        const tokens = segment.split(/\s+/u).filter(Boolean)
+        let index = 0
+        while (index < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[index]!)) index += 1
+        const binary = tokens[index]?.replace(/^.*\//, '')
+        if (!binary || !READ_ONLY_SHELL_COMMANDS.has(binary)) {
+          readOnly = false
+          break
+        }
+        if (binary === 'git') {
+          const subcommand = tokens[index + 1]
+          if (!subcommand || !READ_ONLY_GIT_SUBCOMMANDS.has(subcommand)) {
+            readOnly = false
+            break
+          }
+        }
+      }
     }
   }
-  return true
+  if (cacheable) {
+    setBoundedCache(READ_ONLY_SHELL_CACHE, command, readOnly)
+  }
+  return readOnly
 }
 
 export function isStateModifyingToolCall(toolName: string, args: unknown): boolean {
   if (STATE_MODIFYING_TOOLS.has(toolName)) return true
-  if (/^[A-Z][A-Za-z0-9_-]*$/.test(toolName)) return true
+  const firstCode = toolName.charCodeAt(0)
+  if (firstCode >= 65 && firstCode <= 90 && /^[A-Z][A-Za-z0-9_-]*$/.test(toolName)) return true
   if (toolName === 'bash' || toolName === 'powershell') {
     const command = stringField(args, 'command')
     return !isReadOnlyShellCommand(command)
@@ -267,6 +406,11 @@ export interface ToolLoopGuardOptions {
   onHardBlockChange?: (block: ToolLoopHardBlock | undefined) => void
   /** Subagents cannot ask the user questions; direct them to report `status: "blocked"` instead. */
   isSubagent?: boolean
+}
+
+interface PendingToolCallEntry {
+  readonly args: unknown
+  readonly callKey?: string
 }
 
 export class ToolLoopGuard {
@@ -312,10 +456,10 @@ export class ToolLoopGuard {
     return 'or ask the user via `ask_user_question` if blocked'
   }
 
-  private markHardBlocked(input: LoopGuardCheckInput): void {
+  private markHardBlocked(input: LoopGuardCheckInput, precomputedCallKey?: string): void {
     this.markCallBlocked(input.toolCallId)
     if (!this.onHardBlockChange || !input.toolCallId) return
-    const key = toolCallFingerprint(input.toolName, input.args)
+    const key = precomputedCallKey ?? toolCallFingerprint(input.toolName, input.args)
     const block = { toolCallId: input.toolCallId }
     if (
       !this.unresolvedHardBlocks.has(key) &&
@@ -335,14 +479,14 @@ export class ToolLoopGuard {
   private readonly callFailures = new Map<string, number>()
   private readonly errorStreaks = new Map<string, { errorKey: string; count: number }>()
   private readonly blockedCallIds = new Set<string>()
-  private readonly pendingCallArgs = new Map<string, unknown>()
+  private readonly pendingCalls = new Map<string, PendingToolCallEntry>()
   private readOnlyBlindScanErrors = 0
 
   reset(): void {
     this.callFailures.clear()
     this.errorStreaks.clear()
     this.blockedCallIds.clear()
-    this.pendingCallArgs.clear()
+    this.pendingCalls.clear()
     this.hardBlockRecoveryCandidates.clear()
     this.readOnlyBlindScanErrors = 0
   }
@@ -356,33 +500,39 @@ export class ToolLoopGuard {
       if (oldest === undefined) break
       this.blockedCallIds.delete(oldest)
     }
-    this.pendingCallArgs.delete(toolCallId)
+    this.pendingCalls.delete(toolCallId)
     this.hardBlockRecoveryCandidates.delete(toolCallId)
   }
 
-  private rememberPendingCallArgs(toolCallId: string | undefined, args: unknown): void {
+  private rememberPendingCall(
+    toolCallId: string | undefined,
+    args: unknown,
+    callKey?: string
+  ): void {
     if (!toolCallId) return
-    this.pendingCallArgs.delete(toolCallId)
+    this.pendingCalls.delete(toolCallId)
     this.hardBlockRecoveryCandidates.delete(toolCallId)
-    this.pendingCallArgs.set(toolCallId, args)
-    while (this.pendingCallArgs.size > MAX_PENDING_CALL_ARGS) {
-      const oldest = this.pendingCallArgs.keys().next().value
+    this.pendingCalls.set(toolCallId, { args, callKey })
+    while (this.pendingCalls.size > MAX_PENDING_CALL_ARGS) {
+      const oldest = this.pendingCalls.keys().next().value
       if (oldest === undefined) break
-      this.pendingCallArgs.delete(oldest)
+      this.pendingCalls.delete(oldest)
       this.hardBlockRecoveryCandidates.delete(oldest)
     }
   }
 
-  private takePendingCallArgs(toolCallId: string | undefined): unknown {
-    if (!toolCallId || !this.pendingCallArgs.has(toolCallId)) return undefined
-    const args = this.pendingCallArgs.get(toolCallId)
-    this.pendingCallArgs.delete(toolCallId)
-    return args
+  private takePendingCall(toolCallId: string | undefined): PendingToolCallEntry | undefined {
+    if (!toolCallId) return undefined
+    const entry = this.pendingCalls.get(toolCallId)
+    if (entry !== undefined) {
+      this.pendingCalls.delete(toolCallId)
+    }
+    return entry
   }
 
   checkBeforeToolCall(input: LoopGuardCheckInput): string | undefined {
     if (isPollingOrStatusTool(input.toolName)) {
-      this.rememberPendingCallArgs(input.toolCallId, input.args)
+      this.rememberPendingCall(input.toolCallId, input.args)
       return undefined
     }
     if (
@@ -403,12 +553,12 @@ export class ToolLoopGuard {
     const callKey = toolCallFingerprint(input.toolName, input.args)
     const priorFailures = this.callFailures.get(callKey) ?? 0
     if (priorFailures < LOOP_BLOCK_IDENTICAL_FAILURES) {
-      this.rememberPendingCallArgs(input.toolCallId, input.args)
+      this.rememberPendingCall(input.toolCallId, input.args, callKey)
       const block = this.unresolvedHardBlocks.get(callKey)
       if (block && input.toolCallId) this.hardBlockRecoveryCandidates.set(input.toolCallId, block)
       return undefined
     }
-    this.markHardBlocked(input)
+    this.markHardBlocked(input, callKey)
     const envTools = envInspectionToolNames(input.activeTools)
     return (
       `Phi loop guard blocked a redundant repeat of \`${input.toolName}\`: this exact invocation has already failed ` +
@@ -420,14 +570,14 @@ export class ToolLoopGuard {
   }
 
   recordToolResult(input: LoopGuardResultInput): string | undefined {
-    const preRewriteArgs = this.takePendingCallArgs(input.toolCallId)
+    const pending = this.takePendingCall(input.toolCallId)
     const recoveryCandidate = input.toolCallId
       ? this.hardBlockRecoveryCandidates.get(input.toolCallId)
       : undefined
     if (input.toolCallId) this.hardBlockRecoveryCandidates.delete(input.toolCallId)
     if (input.toolCallId && this.blockedCallIds.delete(input.toolCallId)) return undefined
-    const effectiveArgs = preRewriteArgs !== undefined ? preRewriteArgs : input.args
-    const callKey = toolCallFingerprint(input.toolName, effectiveArgs)
+    const effectiveArgs = pending !== undefined ? pending.args : input.args
+    const callKey = pending?.callKey ?? toolCallFingerprint(input.toolName, effectiveArgs)
     if (!input.isError) {
       this.resolveHardBlock(callKey, recoveryCandidate)
       this.callFailures.delete(callKey)

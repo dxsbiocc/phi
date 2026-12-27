@@ -2,6 +2,8 @@ import { lstatSync, realpathSync, statSync } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { isAbsolute, relative, resolve, sep } from 'node:path'
 
+import { isPathInsideRoot } from '../../../../../shared/pathContainment'
+
 import type {
   CompareIdsOptions,
   InspectDatasetDetails,
@@ -40,7 +42,9 @@ const HDF5_TAIL_SCAN_BYTES = 128 * 1024
 
 const HDF5_MAGIC = Buffer.from([0x89, 0x48, 0x44, 0x46, 0x0d, 0x0a, 0x1a, 0x0a])
 const PARQUET_MAGIC = Buffer.from('PAR1', 'ascii')
-const ANNDATA_SLOTS = ['obs', 'var', 'X', 'raw', 'layers', 'obsm', 'varm', 'obsp', 'uns'] as const
+const ANNDATA_SLOT_PATTERNS = (
+  ['obs', 'var', 'X', 'raw', 'layers', 'obsm', 'varm', 'obsp', 'uns'] as const
+).map((slot) => [slot, new RegExp(`(?:^|[^A-Za-z0-9_])${slot}(?:$|[^A-Za-z0-9_])`)] as const)
 function hasControlCharacters(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
     const code = value.charCodeAt(index)
@@ -50,7 +54,7 @@ function hasControlCharacters(value: string): boolean {
 }
 
 function withinLocalRoot(candidate: string, root: string): boolean {
-  return candidate === root || candidate.startsWith(root + sep)
+  return isPathInsideRoot(root, candidate)
 }
 
 export function resolveSafeDatasetPath(cwd: string, rawPath: string): SafeDatasetPathResult {
@@ -498,8 +502,8 @@ export async function inspectHdf5File(
       await fh.read(tailBuf, 0, tailLen, safePath.sizeBytes - tailLen)
       scanText += '\0' + tailBuf.toString('latin1')
     }
-    const detectedGroups = ANNDATA_SLOTS.filter((slot) =>
-      new RegExp(`(?:^|[^A-Za-z0-9_])${slot}(?:$|[^A-Za-z0-9_])`).test(scanText)
+    const detectedGroups = ANNDATA_SLOT_PATTERNS.filter(([, re]) => re.test(scanText)).map(
+      ([slot]) => slot
     )
     const omics: OmicsBinarySummary = {
       format: 'hdf5',

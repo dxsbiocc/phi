@@ -1,7 +1,8 @@
 import { existsSync, lstatSync, readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, resolve, sep } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 
 import { isRecord } from '../../../shared/guards'
+import { isPathInsideRoot } from '../../../shared/pathContainment'
 import type {
   HypothesisOrigin,
   HypothesisVerdictStatus,
@@ -12,7 +13,10 @@ import type {
   ScientificKeyMetricRecord,
   StatisticalUnit
 } from '../../../shared/planRunTypes'
-import { extractStructuredScientificPayload } from '../agents/research-handoff'
+import {
+  extractStructuredScientificPayload,
+  type StructuredScientificHandoffPayload
+} from '../agents/research-handoff'
 import {
   capabilityRefsMatch,
   verifyMethodConstraintsForCompletion,
@@ -27,6 +31,7 @@ import {
 } from '../wrappers/reproducibility'
 
 const WRAPPER_RUN_ID_PATTERN = /\bwrun_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/gi
+const WRAPPER_RUN_ID_TEST_RE = /\bwrun_[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/i
 
 export interface ProvenanceHypothesisSummary {
   id: string
@@ -114,44 +119,64 @@ export interface CompilePlanProvenanceReportInput {
   wrapperRunIds?: readonly string[]
   /** When false, skip reading persisted wrapper run snapshots from disk (for zero-FS summaries). */
   includeWrapperStore?: boolean
+  /** When false, skip assembling the multi-KB markdown string (for structured-only audit checks). */
+  includeMarkdown?: boolean
   /** Optional runtime execution evidence records for P3/P4 method-constraint provenance (§3.4). */
   executionEvidence?: readonly ExecutionEvidenceRecord[]
   /** Optional user-authorized constraint substitutions preserved alongside original requirements. */
   authorizedConstraintChanges?: readonly AuthorizedConstraintChange[]
 }
 
-function withinLocalRoot(candidate: string, root: string): boolean {
-  return candidate === root || candidate.startsWith(root + sep)
-}
+type StepPayloadMap = ReadonlyMap<string, Partial<StructuredScientificHandoffPayload> | undefined>
 
-function safeResolveInProject(realRoot: string | undefined, relPath: string): string | undefined {
+function safeResolveInProject(
+  realRoot: string | undefined,
+  relPath: string,
+  cache?: Map<string, string | null>
+): string | undefined {
   if (!realRoot || isAbsolute(relPath) || relPath.split(/[\\/]+/).includes('..')) return undefined
+  if (cache?.has(relPath)) return cache.get(relPath) ?? undefined
   const target = resolve(realRoot, relPath)
-  if (!withinLocalRoot(target, realRoot)) return undefined
+  if (!isPathInsideRoot(realRoot, target)) {
+    cache?.set(relPath, null)
+    return undefined
+  }
   try {
-    if (!existsSync(target) || !lstatSync(target).isFile()) return undefined
+    if (!existsSync(target) || !lstatSync(target).isFile()) {
+      cache?.set(relPath, null)
+      return undefined
+    }
     const realTarget = realpathSync(target)
-    return withinLocalRoot(realTarget, realRoot) ? realTarget : undefined
+    const allowed = isPathInsideRoot(realRoot, realTarget) ? realTarget : undefined
+    cache?.set(relPath, allowed ?? null)
+    return allowed
   } catch {
+    cache?.set(relPath, null)
     return undefined
   }
 }
 
 function isWorkspaceArtifactEvidence(ev: string): boolean {
-  const isWrapperId = WRAPPER_RUN_ID_PATTERN.test(ev)
-  WRAPPER_RUN_ID_PATTERN.lastIndex = 0
-  return !isWrapperId && !ev.includes('://') && !ev.startsWith('PMID:')
+  return !WRAPPER_RUN_ID_TEST_RE.test(ev) && !ev.includes('://') && !ev.startsWith('PMID:')
+}
+
+function buildStepPayloadMap(state: PlanRunState): StepPayloadMap {
+  const map = new Map<string, Partial<StructuredScientificHandoffPayload> | undefined>()
+  for (const step of state.spec.steps) {
+    const reportText = state.steps[step.id]?.report?.text
+    map.set(step.id, reportText ? extractStructuredScientificPayload(reportText) : undefined)
+  }
+  return map
 }
 
 function addStepArtifactPaths(
   step: PlanStep,
-  reportText: string | undefined,
+  payload: Partial<StructuredScientificHandoffPayload> | undefined,
   paths: Set<string>
 ): void {
   for (const w of step.writes ?? []) paths.add(w)
   for (const c of step.checks ?? []) paths.add(c.path)
   for (const ic of step.inputContracts ?? []) paths.add(ic.path)
-  const payload = extractStructuredScientificPayload(reportText)
   if (!payload) return
   for (const ev of payload.evidence ?? []) {
     if (isWorkspaceArtifactEvidence(ev)) paths.add(ev)
@@ -159,10 +184,10 @@ function addStepArtifactPaths(
   for (const km of payload.keyMetrics ?? []) paths.add(km.sourcePath)
 }
 
-function collectReferencedArtifactPaths(state: PlanRunState): string[] {
+function collectReferencedArtifactPaths(state: PlanRunState, payloads: StepPayloadMap): string[] {
   const paths = new Set<string>()
   for (const step of state.spec.steps) {
-    addStepArtifactPaths(step, state.steps[step.id]?.report?.text, paths)
+    addStepArtifactPaths(step, payloads.get(step.id), paths)
   }
   return [...paths].filter((p) => !isAbsolute(p) && !p.split(/[\\/]+/).includes('..')).sort()
 }
@@ -171,6 +196,7 @@ function collectWrapperRunIds(state: PlanRunState, extra: readonly string[] = []
   const ids = new Set<string>(extra)
   for (const step of state.spec.steps) {
     const text = state.steps[step.id]?.report?.text ?? ''
+    if (!text.includes('wrun_') && !text.includes('WRUN_')) continue
     for (const match of text.matchAll(WRAPPER_RUN_ID_PATTERN)) {
       ids.add(match[0])
     }
@@ -180,9 +206,10 @@ function collectWrapperRunIds(state: PlanRunState, extra: readonly string[] = []
 
 function buildArtifactRecord(
   relPath: string,
-  realRoot: string | undefined
+  realRoot: string | undefined,
+  resolvedPathCache: Map<string, string | null>
 ): ProvenanceArtifactRecord {
-  const realTarget = safeResolveInProject(realRoot, relPath)
+  const realTarget = safeResolveInProject(realRoot, relPath, resolvedPathCache)
   const sha = realTarget ? (computeArtifactSha256(realTarget) ?? 'unknown') : 'unknown'
   const shortSha = sha === 'unknown' ? 'unknown' : sha.slice(0, 12)
   const anchor = `[artifact: ${relPath}#${shortSha}]`
@@ -219,10 +246,11 @@ function buildArtifactRecord(
 function inspectNotebookProvenance(
   relPath: string,
   realRoot: string | undefined,
-  sha256: string
+  sha256: string,
+  resolvedPathCache: Map<string, string | null>
 ): ProvenanceNotebookRecord | undefined {
   if (!relPath.toLowerCase().endsWith('.ipynb')) return undefined
-  const realTarget = safeResolveInProject(realRoot, relPath)
+  const realTarget = safeResolveInProject(realRoot, relPath, resolvedPathCache)
   if (!realTarget) {
     return {
       path: relPath,
@@ -238,22 +266,43 @@ function inspectNotebookProvenance(
     const meta = isRecord(raw) && isRecord(raw.metadata) ? raw.metadata : {}
     const phi = isRecord(meta.phi) ? meta.phi : {}
     const execEnv = isRecord(phi.executionEnvironment) ? phi.executionEnvironment : {}
+    const provEnv = isRecord(phi.environment) ? phi.environment : {}
     const kspec = isRecord(meta.kernelspec) ? meta.kernelspec : {}
     const kernelName =
-      typeof execEnv.kernelName === 'string'
+      typeof execEnv.kernelName === 'string' && execEnv.kernelName
         ? execEnv.kernelName
-        : typeof kspec.name === 'string'
-          ? kspec.name
+        : typeof provEnv.kernelName === 'string' && provEnv.kernelName
+          ? provEnv.kernelName
+          : typeof kspec.name === 'string' && kspec.name
+            ? kspec.name
+            : 'unknown'
+    const source: ProvenanceNotebookRecord['source'] =
+      execEnv.source === 'managed' || execEnv.source === 'host'
+        ? execEnv.source
+        : provEnv.managed === true
+          ? 'managed'
+          : provEnv.managed === false
+            ? 'host'
+            : 'unknown'
+    const envId =
+      typeof execEnv.envId === 'string' && execEnv.envId
+        ? execEnv.envId
+        : typeof provEnv.envId === 'string' && provEnv.envId
+          ? provEnv.envId
           : 'unknown'
-    const source =
-      execEnv.source === 'managed' || execEnv.source === 'host' ? execEnv.source : 'unknown'
+    const lockSha256 =
+      typeof execEnv.lockSha256 === 'string' && execEnv.lockSha256
+        ? execEnv.lockSha256
+        : typeof provEnv.lockSha256 === 'string' && provEnv.lockSha256
+          ? provEnv.lockSha256
+          : 'unknown'
     return {
       path: relPath,
       contentSha256: sha256,
       kernelName,
       source,
-      envId: typeof execEnv.envId === 'string' ? execEnv.envId : 'unknown',
-      lockSha256: typeof execEnv.lockSha256 === 'string' ? execEnv.lockSha256 : 'unknown'
+      envId,
+      lockSha256
     }
   } catch {
     return {
@@ -293,23 +342,32 @@ function inspectWrapperRunProvenance(
   }
 }
 
-function aggregateHypotheses(state: PlanRunState): ProvenanceHypothesisSummary[] {
+function aggregateHypotheses(
+  state: PlanRunState,
+  payloads: StepPayloadMap
+): ProvenanceHypothesisSummary[] {
   const verdictByHyp = new Map<string, HypothesisVerdictStatus>()
   const stepsByHyp = new Map<string, Set<string>>()
 
   for (const step of state.spec.steps) {
     for (const hid of step.hypothesisIds ?? []) {
-      const set = stepsByHyp.get(hid) ?? new Set<string>()
+      let set = stepsByHyp.get(hid)
+      if (!set) {
+        set = new Set<string>()
+        stepsByHyp.set(hid, set)
+      }
       set.add(step.id)
-      stepsByHyp.set(hid, set)
     }
     if (state.steps[step.id]?.status !== 'done') continue
-    const payload = extractStructuredScientificPayload(state.steps[step.id]?.report?.text)
+    const payload = payloads.get(step.id)
     for (const item of payload?.hypothesisVerdicts ?? []) {
       verdictByHyp.set(item.hypothesisId, item.verdict)
-      const set = stepsByHyp.get(item.hypothesisId) ?? new Set<string>()
+      let set = stepsByHyp.get(item.hypothesisId)
+      if (!set) {
+        set = new Set<string>()
+        stepsByHyp.set(item.hypothesisId, set)
+      }
       set.add(step.id)
-      stepsByHyp.set(item.hypothesisId, set)
     }
   }
 
@@ -328,7 +386,8 @@ function aggregateHypotheses(state: PlanRunState): ProvenanceHypothesisSummary[]
 
 function collectMetricsAndConfounders(
   state: PlanRunState,
-  anchorByPath: ReadonlyMap<string, string>
+  anchorByPath: ReadonlyMap<string, string>,
+  payloads: StepPayloadMap
 ): {
   keyMetrics: Array<ScientificKeyMetricRecord & { stepId: string; anchor: string }>
   confoundersChecked: string[]
@@ -337,7 +396,7 @@ function collectMetricsAndConfounders(
   const confounders = new Set<string>()
   for (const step of state.spec.steps) {
     if (state.steps[step.id]?.status !== 'done') continue
-    const payload = extractStructuredScientificPayload(state.steps[step.id]?.report?.text)
+    const payload = payloads.get(step.id)
     for (const c of payload?.confoundersChecked ?? []) confounders.add(c)
     for (const km of payload?.keyMetrics ?? []) {
       keyMetrics.push({
@@ -400,12 +459,10 @@ function buildEpistemicAudit(
   }
 }
 
-function formatStepLine(step: PlanStep, state: PlanRunState): string {
+function formatStepLine(step: PlanStep, state: PlanRunState, payloads: StepPayloadMap): string {
   const st = state.steps[step.id]
   const status = st?.status ?? 'pending'
-  const summary = st?.report?.text
-    ? extractStructuredScientificPayload(st.report.text)?.answer
-    : undefined
+  const summary = payloads.get(step.id)?.answer
   const detail = summary ?? st?.error ?? ''
   return `- **${step.id}** (${step.title}): \`${status}\`${detail ? ` — ${detail}` : ''}`
 }
@@ -504,10 +561,11 @@ function renderProvenanceMarkdown(bundle: Omit<PlanProvenanceReportBundle, 'mark
 
 function assembleMarkdown(
   state: PlanRunState,
-  bundle: Omit<PlanProvenanceReportBundle, 'markdown'>
+  bundle: Omit<PlanProvenanceReportBundle, 'markdown'>,
+  payloads: StepPayloadMap
 ): string {
   const header = renderProvenanceMarkdown(bundle)
-  const stepLines = state.spec.steps.map((s) => formatStepLine(s, state))
+  const stepLines = state.spec.steps.map((s) => formatStepLine(s, state, payloads))
   const metricLines =
     bundle.keyMetrics.length === 0
       ? ['- No structured quantitative keyMetrics recorded.']
@@ -583,12 +641,18 @@ export function compilePlanProvenanceReport(
     }
   }
   const phiVersion = input.phiVersion?.trim() || 'unknown'
-  const artifactPaths = collectReferencedArtifactPaths(input.state)
-  const artifacts = artifactPaths.map((relPath) => buildArtifactRecord(relPath, realRoot))
+  const payloads = buildStepPayloadMap(input.state)
+  const resolvedPathCache = new Map<string, string | null>()
+  const artifactPaths = collectReferencedArtifactPaths(input.state, payloads)
+  const artifacts = artifactPaths.map((relPath) =>
+    buildArtifactRecord(relPath, realRoot, resolvedPathCache)
+  )
   const anchorByPath = new Map(artifacts.map((a) => [a.path, a.anchor]))
 
   const notebooks = artifacts
-    .map((art) => inspectNotebookProvenance(art.path, realRoot, art.contentSha256))
+    .map((art) =>
+      inspectNotebookProvenance(art.path, realRoot, art.contentSha256, resolvedPathCache)
+    )
     .filter((nb): nb is ProvenanceNotebookRecord => nb !== undefined)
 
   const wrapperIds = collectWrapperRunIds(input.state, input.wrapperRunIds)
@@ -599,8 +663,12 @@ export function compilePlanProvenanceReport(
           .map((id) => inspectWrapperRunProvenance(id, input.agentDir))
           .filter((wr): wr is ProvenanceWrapperRunRecord => wr !== undefined)
 
-  const hypotheses = aggregateHypotheses(input.state)
-  const { keyMetrics, confoundersChecked } = collectMetricsAndConfounders(input.state, anchorByPath)
+  const hypotheses = aggregateHypotheses(input.state, payloads)
+  const { keyMetrics, confoundersChecked } = collectMetricsAndConfounders(
+    input.state,
+    anchorByPath,
+    payloads
+  )
   const campaignId = input.state.campaignId ?? input.state.spec.campaignId
   const roundIndex = input.state.roundIndex ?? input.state.spec.roundIndex
   const parentRunId = input.state.parentRunId ?? input.state.spec.parentRunId
@@ -696,6 +764,6 @@ export function compilePlanProvenanceReport(
 
   return {
     ...base,
-    markdown: assembleMarkdown(input.state, base)
+    markdown: input.includeMarkdown === false ? '' : assembleMarkdown(input.state, base, payloads)
   }
 }

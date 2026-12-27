@@ -17,7 +17,7 @@ import {
   browserToolParameters
 } from './browser-tool-schema'
 
-import { isRecord } from '../../../shared/guards'
+import { hasExactKeys as exactKeys, isRecord } from '../../../shared/guards'
 const MAX_ORIGIN_ID_LENGTH = 512
 const SAFE_KEYS = new Set<string>(BROWSER_SAFE_KEYS)
 
@@ -45,12 +45,6 @@ export interface BrowserToolOptions {
     placeholder: string
   ) => { text?: string; denied?: boolean } | undefined
   allowTypeText?: () => boolean
-}
-
-function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  const wanted = [...expected].sort()
-  return actual.length === wanted.length && actual.every((key, index) => key === wanted[index])
 }
 
 function exactOptionalTargetKeys(

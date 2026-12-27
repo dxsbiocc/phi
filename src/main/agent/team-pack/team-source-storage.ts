@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
+import { hasExactKeys, isRecord } from '../../../shared/guards'
 import { isTeamPackError, teamPackError } from './errors'
 import { assertManagedFile, writeAtomic } from './files'
 import { jsonBytes, validateTeamAnnouncements, validateTeamResourceMap } from './format'
@@ -324,15 +325,6 @@ function isIso(value: unknown): value is string {
   } catch {
     return false
   }
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const keys = Object.keys(value)
-  return keys.length === expected.length && expected.every((key) => keys.includes(key))
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function emptyState(): TeamSourcesState {

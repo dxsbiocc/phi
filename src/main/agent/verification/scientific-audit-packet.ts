@@ -1,7 +1,8 @@
 import { closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync } from 'node:fs'
-import { isAbsolute, resolve, sep } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 
 import { isRecord } from '../../../shared/guards'
+import { isPathInsideRoot } from '../../../shared/pathContainment'
 import type {
   PlanRunState,
   PlanStepState,
@@ -77,7 +78,7 @@ function createFindingCollector(): FindingCollector {
 }
 
 function withinLocalRoot(candidate: string, root: string): boolean {
-  return candidate === root || candidate.startsWith(root + sep)
+  return isPathInsideRoot(root, candidate)
 }
 
 function resolveRealRoot(projectRoot: string | undefined): string | undefined {
@@ -507,21 +508,61 @@ function collectRequiredAuditCompletionFinding(
  * Fast, synchronous, zero-filesystem audit summary attached to completed research
  * plan timeline snapshots. Returns `undefined` for incomplete or non-research runs.
  */
+interface CachedSyncAuditSummary {
+  readonly status: PlanRunState['status']
+  readonly spec: PlanRunState['spec']
+  readonly steps: PlanRunState['steps']
+  readonly replans: number
+  readonly summary: PlanRunAuditSummary | undefined
+}
+
+const syncAuditSummaryCache = new WeakMap<PlanRunState, CachedSyncAuditSummary>()
+
+function cloneAuditSummary(
+  summary: PlanRunAuditSummary | undefined
+): PlanRunAuditSummary | undefined {
+  return summary ? { ...summary, topWarnings: summary.topWarnings.slice() } : undefined
+}
+
 export function computeSyncPlanRunAuditSummary(
   state: PlanRunState,
   precompiledBundle?: PlanProvenanceReportBundle
 ): PlanRunAuditSummary | undefined {
   if (state.status !== 'completed') return undefined
+  if (precompiledBundle === undefined) {
+    const cached = syncAuditSummaryCache.get(state)
+    if (
+      cached &&
+      cached.status === state.status &&
+      cached.spec === state.spec &&
+      cached.steps === state.steps &&
+      cached.replans === state.replans
+    ) {
+      return cloneAuditSummary(cached.summary)
+    }
+  }
   const risk = assessPlanAuditRisk(state.spec)
   const hasScientificContext =
     state.spec.researchQuestion !== undefined ||
     (state.spec.hypotheses?.length ?? 0) > 0 ||
     risk.highRisk ||
     state.spec.steps.some(isScientificAuditStep)
-  if (!hasScientificContext) return undefined
+  if (!hasScientificContext) {
+    if (precompiledBundle === undefined) {
+      syncAuditSummaryCache.set(state, {
+        status: state.status,
+        spec: state.spec,
+        steps: state.steps,
+        replans: state.replans,
+        summary: undefined
+      })
+    }
+    return undefined
+  }
 
   const bundle =
-    precompiledBundle ?? compilePlanProvenanceReport({ state, includeWrapperStore: false })
+    precompiledBundle ??
+    compilePlanProvenanceReport({ state, includeWrapperStore: false, includeMarkdown: false })
   const collector = createFindingCollector()
 
   runEpistemicChecks(bundle, collector)
@@ -566,7 +607,17 @@ export function computeSyncPlanRunAuditSummary(
     collectSingleSyncStepFinding(step.id, state.steps[step.id], collector)
   }
 
-  return summarizeScientificAuditFindings(collector.list())
+  const summary = summarizeScientificAuditFindings(collector.list())
+  if (precompiledBundle === undefined) {
+    syncAuditSummaryCache.set(state, {
+      status: state.status,
+      spec: state.spec,
+      steps: state.steps,
+      replans: state.replans,
+      summary
+    })
+  }
+  return cloneAuditSummary(summary)
 }
 
 /**

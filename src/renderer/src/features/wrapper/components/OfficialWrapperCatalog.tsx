@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import * as ReactModule from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, CircularProgress, Typography } from '@mui/material'
 import type {
   PhiWrapperCatalogDetail,
@@ -35,9 +36,14 @@ import { WrapperResourceIcon } from './WrapperResourceIcon'
 
 export { OfficialWrapperSuiteSplitView as OfficialWrapperSuiteView }
 
+const safeMemo: typeof ReactModule.memo =
+  typeof ReactModule.memo === 'function'
+    ? ReactModule.memo
+    : (((component: unknown) => component) as typeof ReactModule.memo)
+
 const GROUP_PREFETCH_CONCURRENCY = 4
 
-export function OfficialWrapperGroupsView({
+export const OfficialWrapperGroupsView = safeMemo(function OfficialWrapperGroupsView({
   page,
   categoryId,
   query,
@@ -83,13 +89,86 @@ export function OfficialWrapperGroupsView({
   onRefresh?: () => void
   onClose: () => void
 }): React.JSX.Element {
-  useUiLanguage()
-  const categories = page
-    ? officialWrapperCategoryGroups(page)
-    : [{ id: 'all', label: wrapperCopy.allWrapperGroups, count: 0 }]
+  const language = useUiLanguage()
+  const categories = useMemo(
+    () =>
+      page
+        ? officialWrapperCategoryGroups(page)
+        : [{ id: 'all', label: wrapperCopy.allWrapperGroups, count: 0 }],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [language, page]
+  )
   const selectedCategory = categories.some((category) => category.id === categoryId)
     ? categoryId
     : 'all'
+  const groupsBySuite = useMemo(() => {
+    const map = new Map<string, PhiWrapperCatalogGroup>()
+    for (const item of page?.items ?? []) {
+      map.set(item.suite, item)
+    }
+    return map
+  }, [page?.items])
+
+  const handleOpenRow = useCallback(
+    (suite: string): void => {
+      const group = groupsBySuite.get(suite)
+      if (group) onOpen(group)
+    },
+    [groupsBySuite, onOpen]
+  )
+
+  const rows = useMemo(
+    () =>
+      (page?.items ?? []).map((group) => {
+        const resolved = officialWrapperGroupChoices(
+          group,
+          registryChoices,
+          suiteToolsBySuite?.[group.suite]
+        )
+        const action =
+          renderSuiteAction && !registryLoading && resolved.choices ? (
+            renderSuiteAction(group.suite, resolved.choices)
+          ) : renderPendingGroupAction ? (
+            renderPendingGroupAction(group)
+          ) : (
+            <Button
+              size="small"
+              variant="contained"
+              disabled
+              aria-label={`${resourceUi.install} ${group.suite}`}
+              data-phi-wrapper-suite-action="true"
+            >
+              {registryLoading ? <CircularProgress size={16} /> : resourceUi.install}
+            </Button>
+          )
+        return {
+          rowKey: group.suite,
+          id: group.suite,
+          icon: (
+            <WrapperResourceIcon
+              icon={officialWrapperGroupIcon(resolved.choices)}
+              tier={group.category || group.categoryLabel}
+            />
+          ),
+          title: officialWrapperGroupTitle(group, resolved.choices),
+          summary: '',
+          metadata: group.categoryLabel,
+          details: officialWrapperGroupRowDetails(group),
+          action
+        }
+      }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      language,
+      page?.items,
+      registryChoices,
+      registryLoading,
+      renderPendingGroupAction,
+      renderSuiteAction,
+      suiteToolsBySuite
+    ]
+  )
+
   const isRefreshing = loading || registryLoading
   return (
     <CatalogBrowseLayout
@@ -129,48 +208,8 @@ export function OfficialWrapperGroupsView({
         detailsLabel={wrapperCopy.tools}
         rowAttribute="data-phi-wrapper-catalog-group"
         loading={loading && !page}
-        onOpen={(suite) => {
-          const group = page?.items.find((item) => item.suite === suite)
-          if (group) onOpen(group)
-        }}
-        rows={(page?.items ?? []).map((group) => {
-          const resolved = officialWrapperGroupChoices(
-            group,
-            registryChoices,
-            suiteToolsBySuite?.[group.suite]
-          )
-          const action =
-            renderSuiteAction && !registryLoading && resolved.choices ? (
-              renderSuiteAction(group.suite, resolved.choices)
-            ) : renderPendingGroupAction ? (
-              renderPendingGroupAction(group)
-            ) : (
-              <Button
-                size="small"
-                variant="contained"
-                disabled
-                aria-label={`${resourceUi.install} ${group.suite}`}
-                data-phi-wrapper-suite-action="true"
-              >
-                {registryLoading ? <CircularProgress size={16} /> : resourceUi.install}
-              </Button>
-            )
-          return {
-            rowKey: group.suite,
-            id: group.suite,
-            icon: (
-              <WrapperResourceIcon
-                icon={officialWrapperGroupIcon(resolved.choices)}
-                tier={group.category || group.categoryLabel}
-              />
-            ),
-            title: officialWrapperGroupTitle(group, resolved.choices),
-            summary: '',
-            metadata: group.categoryLabel,
-            details: officialWrapperGroupRowDetails(group),
-            action
-          }
-        })}
+        onOpen={handleOpenRow}
+        rows={rows}
       />
       {!loading && !page?.items.length ? (
         <Typography color="text.secondary" sx={{ py: 4 }}>
@@ -179,9 +218,9 @@ export function OfficialWrapperGroupsView({
       ) : null}
     </CatalogBrowseLayout>
   )
-}
+})
 
-export function OfficialWrapperCatalog({
+export const OfficialWrapperCatalog = safeMemo(function OfficialWrapperCatalog({
   open,
   resetEpoch = 0,
   api,
@@ -442,42 +481,45 @@ export function OfficialWrapperCatalog({
     if (hasMissingRegistryEntry) onMissingRegistryEntry?.()
   }, [hasMissingRegistryEntry, onMissingRegistryEntry])
 
-  async function installPendingGroup(group: PhiWrapperCatalogGroup): Promise<void> {
-    if (
-      !open ||
-      !onInstallSuite ||
-      !api.listOfficialWrapperTools ||
-      resolvingSuitesRef.current.has(group.suite) ||
-      resolvingSuites.has(group.suite)
-    ) {
-      return
-    }
-    const epoch = prefetchEpochRef.current
-    resolvingSuitesRef.current.add(group.suite)
-    setResolvingSuites((current) => new Set(current).add(group.suite))
-    try {
-      const result = await loadOfficialWrapperSuiteTools(api, group.suite)
-      if (prefetchEpochRef.current !== epoch) return
-      if (result.source === 'fallback') {
-        onUnavailable()
+  const installPendingGroup = useCallback(
+    async (group: PhiWrapperCatalogGroup): Promise<void> => {
+      if (
+        !open ||
+        !onInstallSuite ||
+        !api.listOfficialWrapperTools ||
+        resolvingSuitesRef.current.has(group.suite) ||
+        resolvingSuites.has(group.suite)
+      ) {
         return
       }
-      setSuiteToolsBySuite((current) => ({ ...current, [group.suite]: result.data }))
-      const resolved = officialWrapperToolChoices(result.data, registryChoices)
-      if (prefetchEpochRef.current !== epoch) return
-      if (resolved.length > 0) await onInstallSuite(group.suite, resolved)
-    } finally {
-      resolvingSuitesRef.current.delete(group.suite)
-      if (prefetchEpochRef.current === epoch) {
-        setResolvingSuites((current) => {
-          if (!current.has(group.suite)) return current
-          const next = new Set(current)
-          next.delete(group.suite)
-          return next
-        })
+      const epoch = prefetchEpochRef.current
+      resolvingSuitesRef.current.add(group.suite)
+      setResolvingSuites((current) => new Set(current).add(group.suite))
+      try {
+        const result = await loadOfficialWrapperSuiteTools(api, group.suite)
+        if (prefetchEpochRef.current !== epoch) return
+        if (result.source === 'fallback') {
+          onUnavailable()
+          return
+        }
+        setSuiteToolsBySuite((current) => ({ ...current, [group.suite]: result.data }))
+        const resolved = officialWrapperToolChoices(result.data, registryChoices)
+        if (prefetchEpochRef.current !== epoch) return
+        if (resolved.length > 0) await onInstallSuite(group.suite, resolved)
+      } finally {
+        resolvingSuitesRef.current.delete(group.suite)
+        if (prefetchEpochRef.current === epoch) {
+          setResolvingSuites((current) => {
+            if (!current.has(group.suite)) return current
+            const next = new Set(current)
+            next.delete(group.suite)
+            return next
+          })
+        }
       }
-    }
-  }
+    },
+    [api, onInstallSuite, onUnavailable, open, registryChoices, resolvingSuites]
+  )
 
   const selectedGroupFallbackChoices = useMemo(
     () =>
@@ -487,7 +529,7 @@ export function OfficialWrapperCatalog({
     [registryChoices, selectedGroup, suiteTools]
   )
 
-  function resetSuite(): void {
+  const resetSuite = useCallback((): void => {
     setSelectedSuite(undefined)
     setSelectedGroup(undefined)
     setSuiteTools(undefined)
@@ -496,7 +538,79 @@ export function OfficialWrapperCatalog({
     setToolQuery('')
     setToolsLoading(false)
     setDetailLoading(false)
-  }
+  }, [])
+
+  const renderPendingGroupAction = useCallback(
+    (group: PhiWrapperCatalogGroup): React.ReactNode => {
+      const resolving = resolvingSuites.has(group.suite)
+      const prefetching =
+        Boolean(api.listOfficialWrapperTools) &&
+        !suiteToolsBySuite[group.suite] &&
+        !prefetchSettledSuites.has(group.suite)
+      const canResolve = Boolean(onInstallSuite && api.listOfficialWrapperTools)
+      return (
+        <Button
+          size="small"
+          variant="contained"
+          disabled={busy || registryLoading || resolving || prefetching || !canResolve}
+          onClick={() => void installPendingGroup(group)}
+          aria-label={`${resourceUi.install} ${group.suite}`}
+          data-phi-wrapper-suite-action="true"
+        >
+          {registryLoading || resolving ? <CircularProgress size={16} /> : resourceUi.install}
+        </Button>
+      )
+    },
+    [
+      api.listOfficialWrapperTools,
+      busy,
+      installPendingGroup,
+      onInstallSuite,
+      prefetchSettledSuites,
+      registryLoading,
+      resolvingSuites,
+      suiteToolsBySuite
+    ]
+  )
+
+  const handleCategoryChange = useCallback((id: string): void => {
+    setGroupsLoading(true)
+    setCategoryId(id)
+    setGroupPage(0)
+  }, [])
+
+  const handleQueryChange = useCallback((value: string): void => {
+    setGroupsLoading(true)
+    setGroupQuery(value)
+    setGroupPage(0)
+  }, [])
+
+  const handlePageChange = useCallback((nextPage: number): void => {
+    setGroupsLoading(true)
+    setGroupPage(nextPage)
+  }, [])
+
+  const handleRowsPerPageChange = useCallback((size: number): void => {
+    setGroupsLoading(true)
+    setGroupPageSize(size)
+    setGroupPage(0)
+  }, [])
+
+  const handleOpenGroup = useCallback(
+    (group: PhiWrapperCatalogGroup): void => {
+      const cached = suiteToolsBySuite[group.suite]
+      const firstToolId = cached ? officialWrapperDefaultToolId(cached) : undefined
+      setSelectedGroup(group)
+      setSuiteTools(cached)
+      setSelectedToolId(firstToolId)
+      setSuiteDetail(undefined)
+      setToolQuery('')
+      setDetailLoading(Boolean(firstToolId))
+      setToolsLoading(!cached)
+      setSelectedSuite(group.suite)
+    },
+    [suiteToolsBySuite]
+  )
 
   if (selectedSuite) {
     return (
@@ -538,45 +652,11 @@ export function OfficialWrapperCatalog({
       actions={actions}
       feedback={feedback}
       renderSuiteAction={renderSuiteAction}
-      renderPendingGroupAction={(group) => {
-        const resolving = resolvingSuites.has(group.suite)
-        const prefetching =
-          Boolean(api.listOfficialWrapperTools) &&
-          !suiteToolsBySuite[group.suite] &&
-          !prefetchSettledSuites.has(group.suite)
-        const canResolve = Boolean(onInstallSuite && api.listOfficialWrapperTools)
-        return (
-          <Button
-            size="small"
-            variant="contained"
-            disabled={busy || registryLoading || resolving || prefetching || !canResolve}
-            onClick={() => void installPendingGroup(group)}
-            aria-label={`${resourceUi.install} ${group.suite}`}
-            data-phi-wrapper-suite-action="true"
-          >
-            {registryLoading || resolving ? <CircularProgress size={16} /> : resourceUi.install}
-          </Button>
-        )
-      }}
-      onCategoryChange={(id) => {
-        setGroupsLoading(true)
-        setCategoryId(id)
-        setGroupPage(0)
-      }}
-      onQueryChange={(value) => {
-        setGroupsLoading(true)
-        setGroupQuery(value)
-        setGroupPage(0)
-      }}
-      onPageChange={(nextPage) => {
-        setGroupsLoading(true)
-        setGroupPage(nextPage)
-      }}
-      onRowsPerPageChange={(size) => {
-        setGroupsLoading(true)
-        setGroupPageSize(size)
-        setGroupPage(0)
-      }}
+      renderPendingGroupAction={renderPendingGroupAction}
+      onCategoryChange={handleCategoryChange}
+      onQueryChange={handleQueryChange}
+      onPageChange={handlePageChange}
+      onRowsPerPageChange={handleRowsPerPageChange}
       onRefresh={() => {
         prefetchEpochRef.current += 1
         inFlightPrefetchSuitesRef.current.clear()
@@ -589,19 +669,8 @@ export function OfficialWrapperCatalog({
         setRefreshRevision((value) => value + 1)
         onRefreshRegistry?.()
       }}
-      onOpen={(group) => {
-        const cached = suiteToolsBySuite[group.suite]
-        const firstToolId = cached ? officialWrapperDefaultToolId(cached) : undefined
-        setSelectedGroup(group)
-        setSuiteTools(cached)
-        setSelectedToolId(firstToolId)
-        setSuiteDetail(undefined)
-        setToolQuery('')
-        setDetailLoading(Boolean(firstToolId))
-        setToolsLoading(!cached)
-        setSelectedSuite(group.suite)
-      }}
+      onOpen={handleOpenGroup}
       onClose={onClose}
     />
   )
-}
+})

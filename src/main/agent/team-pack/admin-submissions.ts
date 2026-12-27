@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 
+import { hasExactKeys, isRecord } from '../../../shared/guards'
 import type { LocalRegistry, RegistryPackageEntry } from '../packages/installer-types'
 import type { PackageType } from '../packages/manifest'
 import { readRegistry } from '../packages/registry'
@@ -553,14 +554,4 @@ function isPlainDirectory(path: string): boolean {
 function ensurePlainDirectory(path: string): void {
   if (!existsSync(path)) mkdirSync(path, { recursive: false, mode: 0o700 })
   if (!isPlainDirectory(path)) throw teamPackError('INVALID_FORMAT', '投稿管理目录无效')
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  const sorted = [...expected].sort()
-  return actual.length === sorted.length && actual.every((key, index) => key === sorted[index])
 }

@@ -7,7 +7,7 @@ import {
   BROWSER_SAFE_MODIFIERS
 } from '../../../shared/browserTypes'
 
-import { isRecord } from '../../../shared/guards'
+import { hasExactKeys as exactKeys, isRecord } from '../../../shared/guards'
 const PLACEHOLDER_PREFIX = '__phi_browser_text_v1__:'
 const MAX_URL_BYTES = 16 * 1024
 const INVALID_BROWSER_INPUT = Object.freeze({ action: 'invalid' })
@@ -55,12 +55,6 @@ function boundedUrl(value: unknown): value is string {
     value.length > 0 &&
     Buffer.byteLength(value, 'utf8') <= MAX_URL_BYTES
   )
-}
-
-function exactKeys(input: Record<string, unknown>, expected: readonly string[]): boolean {
-  const actual = Object.keys(input).sort()
-  const wanted = [...expected].sort()
-  return actual.length === wanted.length && actual.every((key, index) => key === wanted[index])
 }
 
 function optionalTargetKeys(input: Record<string, unknown>, base: readonly string[]): boolean {

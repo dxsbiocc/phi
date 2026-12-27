@@ -6,6 +6,7 @@ import { getPhiAgentDir } from '../runtime-paths'
 import { listTeamSources, teamSourceRegistryDir, type TeamSource } from '../team-pack/team-source'
 import { readGithubSources, type GithubSourceRecord } from './github-source-store'
 import type { LocalRegistry, RegistryTrustTier } from './installer-types'
+import { hasExactKeys } from '../../../shared/guards'
 import { errorMessage, isRecord } from './installer-utils'
 import { readRegistry } from './registry'
 import { invalidateCapabilityIndex } from './capability-index-store'
@@ -486,11 +487,6 @@ function isKnownRegistriesState(value: unknown): value is KnownRegistriesState {
     paths.add(entry.path)
   }
   return true
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const keys = Object.keys(value)
-  return keys.length === expected.length && expected.every((key) => keys.includes(key))
 }
 
 function calendarDaysInMonth(year: number, month: number): number {

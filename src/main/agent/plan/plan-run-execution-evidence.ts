@@ -471,10 +471,9 @@ export class PlanRunExecutionEvidenceBridge {
     if (!this.ownsPlanRun(sessionId, planRunId)) return 0
     this.hydrateRun(sessionId, planRunId)
     const pending = this.deps.evidenceStore
-      .listExecutions()
+      .listExecutionsForPlanRun(planRunId)
       .filter(
         (rec) =>
-          rec.planRunId === planRunId &&
           !rec.terminalReceived &&
           typeof rec.wrapperRunId === 'string' &&
           rec.wrapperRunId.length > 0
@@ -564,9 +563,7 @@ export class PlanRunExecutionEvidenceBridge {
       resolvedSessionId &&
       this.deps.store.writeExecutionEvidence
     ) {
-      const runRecords = this.deps.evidenceStore
-        .listExecutions()
-        .filter((rec) => rec.planRunId === planRunId)
+      const runRecords = this.deps.evidenceStore.listExecutionsForPlanRun(planRunId)
       try {
         const maybePromise = this.deps.store.writeExecutionEvidence(
           resolvedSessionId,
@@ -592,9 +589,7 @@ export class PlanRunExecutionEvidenceBridge {
   ): ExecutionEvidenceRecord | undefined {
     if (!this.ownsPlanRun(sessionId, planRunId)) return undefined
     this.hydrateRun(sessionId, planRunId)
-    return this.deps.evidenceStore
-      .listExecutions()
-      .find((rec) => rec.planRunId === planRunId && rec.wrapperRunId === wrapperRunId)
+    return this.deps.evidenceStore.getExecutionByWrapperRun(planRunId, wrapperRunId)
   }
 
   readStepEvidence(runId: string, stepId: string): ExecutionEvidenceRecord[] {
@@ -603,8 +598,7 @@ export class PlanRunExecutionEvidenceBridge {
     const forbiddenIntents = (runState?.spec.methodIntents ?? []).filter(
       (intent) => intent.mode === 'forbidden'
     )
-    return this.deps.evidenceStore.listExecutions().filter((rec) => {
-      if (rec.planRunId !== runId || rec.stepId !== stepId) return false
+    return this.deps.evidenceStore.listExecutionsForPlanStep(runId, stepId).filter((rec) => {
       if (!stepAgentRunId || !rec.agentRunId || rec.agentRunId === stepAgentRunId) return true
       // Preserve cross-attempt reconciled async wrapper receipts (§3.4)
       if (rec.wrapperRunId && rec.terminalReceived) return true
@@ -633,8 +627,7 @@ export class PlanRunExecutionEvidenceBridge {
     const forbiddenIntents = (state.spec.methodIntents ?? []).filter(
       (intent) => intent.mode === 'forbidden'
     )
-    return this.deps.evidenceStore.listExecutions().filter((rec) => {
-      if (rec.planRunId !== state.id) return false
+    return this.deps.evidenceStore.listExecutionsForPlanRun(state.id).filter((rec) => {
       if (!rec.stepId) return true
       const step = state.steps[rec.stepId]
       if (!step) return false

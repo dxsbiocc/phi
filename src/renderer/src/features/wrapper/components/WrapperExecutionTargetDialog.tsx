@@ -1,3 +1,4 @@
+import * as ReactModule from 'react'
 import { useUiLanguage } from '../../../lib/i18n'
 import { localizeRemoteSetupMessage, remoteSetupCopy } from '../lib/remoteSetupCopy'
 import {
@@ -28,6 +29,11 @@ import { RemoteDoctorPanel } from './RemoteDoctorPanel'
 import { RemoteRuntimeRootControl } from './RemoteRuntimeRootControl'
 import { isBatchController } from '../../../../../shared/wrapperRemoteTypes'
 import { WrapperHpcSettingsFields } from './WrapperHpcSettingsFields'
+
+const safeMemo: typeof ReactModule.memo =
+  typeof ReactModule.memo === 'function'
+    ? ReactModule.memo
+    : (((component: unknown) => component) as typeof ReactModule.memo)
 
 const ExpandIcon = PhiIcons.action.expand
 
@@ -76,7 +82,15 @@ export interface WrapperExecutionTargetDialogActions {
   installNextflow: () => void
 }
 
-function SavedConnectionField({ model, actions }: DialogPartProps): React.JSX.Element | null {
+interface DialogPartProps {
+  model: WrapperExecutionTargetDialogModel
+  actions: WrapperExecutionTargetDialogActions
+}
+
+const SavedConnectionField = safeMemo(function SavedConnectionField({
+  model,
+  actions
+}: DialogPartProps): React.JSX.Element | null {
   useUiLanguage()
   if (model.isRemoteProject || model.connections.length === 0) return null
   return (
@@ -96,14 +110,12 @@ function SavedConnectionField({ model, actions }: DialogPartProps): React.JSX.El
       ))}
     </TextField>
   )
-}
+})
 
-interface DialogPartProps {
-  model: WrapperExecutionTargetDialogModel
-  actions: WrapperExecutionTargetDialogActions
-}
-
-function RemoteProjectSummary({ model, actions }: DialogPartProps): React.JSX.Element {
+const RemoteProjectSummary = safeMemo(function RemoteProjectSummary({
+  model,
+  actions
+}: DialogPartProps): React.JSX.Element {
   useUiLanguage()
   const hostUnavailable = !model.loading && !model.boundHostAvailable
   return (
@@ -156,9 +168,12 @@ function RemoteProjectSummary({ model, actions }: DialogPartProps): React.JSX.El
       )}
     </Stack>
   )
-}
+})
 
-function RemoteHostField({ model, actions }: DialogPartProps): React.JSX.Element {
+const RemoteHostField = safeMemo(function RemoteHostField({
+  model,
+  actions
+}: DialogPartProps): React.JSX.Element {
   useUiLanguage()
   return (
     <TextField
@@ -184,9 +199,12 @@ function RemoteHostField({ model, actions }: DialogPartProps): React.JSX.Element
       ))}
     </TextField>
   )
-}
+})
 
-function RemoteRootField({ model, actions }: DialogPartProps): React.JSX.Element {
+const RemoteRootField = safeMemo(function RemoteRootField({
+  model,
+  actions
+}: DialogPartProps): React.JSX.Element {
   useUiLanguage()
   return (
     <TextField
@@ -201,9 +219,12 @@ function RemoteRootField({ model, actions }: DialogPartProps): React.JSX.Element
       sx={{ '& input': { fontFamily: 'var(--font-mono)' } }}
     />
   )
-}
+})
 
-function RuntimeRootField({ model, actions }: DialogPartProps): React.JSX.Element {
+const RuntimeRootField = safeMemo(function RuntimeRootField({
+  model,
+  actions
+}: DialogPartProps): React.JSX.Element {
   useUiLanguage()
   return (
     <RemoteRuntimeRootControl
@@ -219,9 +240,12 @@ function RuntimeRootField({ model, actions }: DialogPartProps): React.JSX.Elemen
       onConfirmWarnings={actions.confirmRuntimeRootWarnings}
     />
   )
-}
+})
 
-function RuntimeFields({ model, actions }: DialogPartProps): React.JSX.Element {
+const RuntimeFields = safeMemo(function RuntimeFields({
+  model,
+  actions
+}: DialogPartProps): React.JSX.Element {
   useUiLanguage()
   const expandAdvanced = Boolean(model.runtimeRootValueError || model.runtimeRootHardBlocked)
   return (
@@ -305,9 +329,12 @@ function RuntimeFields({ model, actions }: DialogPartProps): React.JSX.Element {
       </Accordion>
     </>
   )
-}
+})
 
-function InputPathMapping({ model, actions }: DialogPartProps): React.JSX.Element | null {
+const InputPathMapping = safeMemo(function InputPathMapping({
+  model,
+  actions
+}: DialogPartProps): React.JSX.Element | null {
   useUiLanguage()
   if (model.isRemoteProject) return null
   return (
@@ -340,9 +367,12 @@ function InputPathMapping({ model, actions }: DialogPartProps): React.JSX.Elemen
       </AccordionDetails>
     </Accordion>
   )
-}
+})
 
-function EnvironmentSection({ model, actions }: DialogPartProps): React.JSX.Element {
+const EnvironmentSection = safeMemo(function EnvironmentSection({
+  model,
+  actions
+}: DialogPartProps): React.JSX.Element {
   useUiLanguage()
   return (
     <>
@@ -379,9 +409,9 @@ function EnvironmentSection({ model, actions }: DialogPartProps): React.JSX.Elem
       {model.error && <Alert severity="error">{localizeRemoteSetupMessage(model.error)}</Alert>}
     </>
   )
-}
+})
 
-function DialogBody(props: DialogPartProps): React.JSX.Element {
+const DialogBody = safeMemo(function DialogBody(props: DialogPartProps): React.JSX.Element {
   useUiLanguage()
   const { model, actions } = props
   return (
@@ -412,9 +442,9 @@ function DialogBody(props: DialogPartProps): React.JSX.Element {
       <EnvironmentSection {...props} />
     </Stack>
   )
-}
+})
 
-export function WrapperExecutionTargetDialog({
+export const WrapperExecutionTargetDialog = safeMemo(function WrapperExecutionTargetDialog({
   model,
   actions
 }: DialogPartProps): React.JSX.Element {
@@ -455,4 +485,4 @@ export function WrapperExecutionTargetDialog({
       </DialogActions>
     </Dialog>
   )
-}
+})

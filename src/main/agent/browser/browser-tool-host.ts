@@ -7,7 +7,7 @@ import {
   type BrowserOutcome
 } from '../../../shared/browserTypes'
 
-import { isRecord } from '../../../shared/guards'
+import { hasExactKeys as exactKeys, isRecord } from '../../../shared/guards'
 const MAX_ORIGIN_ID_BYTES = 512
 const MAX_ID_BYTES = 256
 const MAX_URL_BYTES = 16 * 1024
@@ -47,15 +47,6 @@ function boundedString(value: unknown, maxBytes: number): string {
     throw new Error('Invalid browser host request')
   }
   return value
-}
-
-function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  const sortedExpected = [...expected].sort()
-  return (
-    actual.length === sortedExpected.length &&
-    actual.every((key, index) => key === sortedExpected[index])
-  )
 }
 
 function documentRevision(value: unknown): number {

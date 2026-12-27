@@ -1,5 +1,10 @@
 import { isRecord } from '../../../shared/guards'
 import {
+  extractFirstPhiAgentResultEnvelope,
+  mayContainPhiAgentResult,
+  parsePhiAgentResultPayloads
+} from '../../../shared/phiAgentResult'
+import {
   HYPOTHESIS_VERDICTS,
   PLAN_MAX_HYPOTHESES,
   PLAN_MAX_REPORT_SUMMARY_BYTES,
@@ -458,12 +463,9 @@ function collectResearchFieldIssues(
 export function diagnoseResearchHandoffFailure(rawText: string, originalQuestion: string): string {
   const trimmed = rawText.trim()
   if (!trimmed) return 'Your previous turn produced no text output.'
-  const match = /<phi_agent_result>\s*([\s\S]*?)\s*<\/phi_agent_result>/i.exec(trimmed)
-  if (!match) return 'Missing the required <phi_agent_result>...</phi_agent_result> JSON block.'
-  const body = match[1]
-    .trim()
-    .replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1')
-    .trim()
+  const envelope = extractFirstPhiAgentResultEnvelope(trimmed)
+  if (!envelope) return 'Missing the required <phi_agent_result>...</phi_agent_result> JSON block.'
+  const body = envelope.innerBody
   if (Buffer.byteLength(body, 'utf8') > PLAN_MAX_REPORT_SUMMARY_BYTES) {
     return `The <phi_agent_result> JSON exceeds the ${PLAN_MAX_REPORT_SUMMARY_BYTES}-byte limit.`
   }
@@ -488,16 +490,50 @@ export function diagnoseResearchHandoffFailure(rawText: string, originalQuestion
   return 'The research handoff did not satisfy the required schema.'
 }
 
-function parseJsonObjectCandidate(rawText: string): Record<string, unknown> | undefined {
-  const blockMatch = /<phi_agent_result>\s*([\s\S]*?)\s*<\/phi_agent_result>/i.exec(rawText)
-  const jsonCandidate = blockMatch ? blockMatch[1] : rawText.trim()
-  if (!jsonCandidate.startsWith('{')) return undefined
-  try {
-    const parsed: unknown = JSON.parse(jsonCandidate)
-    return isRecord(parsed) ? parsed : undefined
-  } catch {
-    return undefined
+const MAX_PAYLOAD_CACHE_ENTRIES = 256
+const MAX_PAYLOAD_CACHE_TEXT_CHARS = 16_384
+const EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE = new Map<
+  string,
+  Partial<StructuredScientificHandoffPayload> | null
+>()
+
+function cloneScientificPayload(
+  payload: Partial<StructuredScientificHandoffPayload>
+): Partial<StructuredScientificHandoffPayload> {
+  const cloned: Partial<StructuredScientificHandoffPayload> = {}
+  if (payload.subquestion !== undefined) cloned.subquestion = payload.subquestion
+  if (payload.answer !== undefined) cloned.answer = payload.answer
+  if (payload.interpretation !== undefined) cloned.interpretation = payload.interpretation
+  if (payload.rationale !== undefined) cloned.rationale = payload.rationale
+  if (payload.evidence !== undefined) cloned.evidence = payload.evidence.slice()
+  if (payload.hypothesisVerdicts !== undefined) {
+    const src = payload.hypothesisVerdicts
+    const copy = new Array<HypothesisVerdictRecord>(src.length)
+    for (let i = 0; i < src.length; i += 1) {
+      const v = src[i]!
+      copy[i] = { hypothesisId: v.hypothesisId, verdict: v.verdict }
+    }
+    cloned.hypothesisVerdicts = copy
   }
+  if (payload.keyMetrics !== undefined) {
+    const src = payload.keyMetrics
+    const copy = new Array<ScientificKeyMetricRecord>(src.length)
+    for (let i = 0; i < src.length; i += 1) {
+      const m = src[i]!
+      copy[i] =
+        m.column !== undefined
+          ? { name: m.name, value: m.value, sourcePath: m.sourcePath, column: m.column }
+          : { name: m.name, value: m.value, sourcePath: m.sourcePath }
+    }
+    cloned.keyMetrics = copy
+  }
+  if (payload.confoundersChecked !== undefined) {
+    cloned.confoundersChecked = payload.confoundersChecked.slice()
+  }
+  if (payload.missingInputs !== undefined) {
+    cloned.missingInputs = payload.missingInputs.slice()
+  }
+  return cloned
 }
 
 function projectTextFields(
@@ -514,22 +550,72 @@ function projectTextFields(
   return out
 }
 
-/**
- * Extracts validated structured scientific fields from a serialized step or specialist report,
- * supporting both stored scientific handoff JSON and `<phi_agent_result>` blocks.
- */
-export function extractStructuredScientificPayload(
-  rawText: string | undefined
+function tryExtractScientificPayloadFromObject(
+  parsed: Record<string, unknown>
 ): Partial<StructuredScientificHandoffPayload> | undefined {
-  if (typeof rawText !== 'string' || !rawText.trim()) return undefined
-  const parsed = parseJsonObjectCandidate(rawText)
-  if (!parsed) return undefined
   const research = isRecord(parsed.research) ? parsed.research : parsed
   const extensions = parseOptionalScientificExtensions(research)
   if (!extensions.ok) return undefined
   const baseFields = projectTextFields(research)
-  if (!baseFields.subquestion && Object.keys(extensions.fields).length === 0) return undefined
+  if (
+    !baseFields.subquestion &&
+    extensions.fields.hypothesisVerdicts === undefined &&
+    extensions.fields.keyMetrics === undefined &&
+    extensions.fields.confoundersChecked === undefined
+  ) {
+    return undefined
+  }
   return { ...baseFields, ...extensions.fields }
+}
+
+function parseStructuredScientificPayloadUncached(
+  rawText: string
+): Partial<StructuredScientificHandoffPayload> | undefined {
+  if (mayContainPhiAgentResult(rawText)) {
+    const payloads = parsePhiAgentResultPayloads(rawText)
+    for (let i = payloads.length - 1; i >= 0; i -= 1) {
+      const candidate = payloads[i]
+      if (!isRecord(candidate)) continue
+      const extracted = tryExtractScientificPayloadFromObject(candidate)
+      if (extracted) return extracted
+    }
+    return undefined
+  }
+  const trimmed = rawText.trim()
+  if (!trimmed.startsWith('{')) return undefined
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    return isRecord(parsed) ? tryExtractScientificPayloadFromObject(parsed) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Extracts validated structured scientific fields from a serialized step or specialist report,
+ * supporting both stored scientific handoff JSON and `<phi_agent_result>` blocks (including
+ * fenced JSON bodies).
+ */
+export function extractStructuredScientificPayload(
+  rawText: string | undefined
+): Partial<StructuredScientificHandoffPayload> | undefined {
+  if (typeof rawText !== 'string' || rawText.length === 0) return undefined
+  const cacheable = rawText.length <= MAX_PAYLOAD_CACHE_TEXT_CHARS
+  if (cacheable && EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE.has(rawText)) {
+    const hit = EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE.get(rawText) ?? null
+    EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE.delete(rawText)
+    EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE.set(rawText, hit)
+    return hit ? cloneScientificPayload(hit) : undefined
+  }
+  const extracted = parseStructuredScientificPayloadUncached(rawText)
+  if (cacheable) {
+    if (EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE.size >= MAX_PAYLOAD_CACHE_ENTRIES) {
+      const oldest = EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE.keys().next().value
+      if (oldest !== undefined) EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE.delete(oldest)
+    }
+    EXTRACTED_SCIENTIFIC_PAYLOAD_CACHE.set(rawText, extracted ?? null)
+  }
+  return extracted ? cloneScientificPayload(extracted) : undefined
 }
 
 const CANCELLED_REPLAY_ACTORS: ReadonlyArray<AgentRunCancelActor | undefined> = [

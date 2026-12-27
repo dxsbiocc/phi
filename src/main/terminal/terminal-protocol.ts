@@ -7,7 +7,7 @@ import {
   TERMINAL_MIN_ROWS
 } from '../../shared/terminalTypes'
 
-import { isRecord } from '../../shared/guards'
+import { hasExactKeys, isRecord } from '../../shared/guards'
 export const TERMINAL_MAX_FRAME_BYTES = 256 * 1024
 export const TERMINAL_ID_PATTERN = /^[A-Za-z0-9_-]{8,64}$/u
 
@@ -106,12 +106,6 @@ function invalid(message?: string): never {
 
 function record(value: unknown): Record<string, unknown> {
   return isRecord(value) ? value : invalid()
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  const wanted = [...expected].sort()
-  return actual.length === wanted.length && actual.every((key, index) => key === wanted[index])
 }
 
 function exactRecord(value: unknown, expected: readonly string[]): Record<string, unknown> {

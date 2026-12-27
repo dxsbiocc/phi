@@ -1,6 +1,7 @@
 import { Box, Button, CircularProgress, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { useState, type ReactNode } from 'react'
+import * as ReactModule from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { type OlderKernelBusyErrorDetail } from '../../../../../shared/errorCodes'
 import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { OlderKernelTakeoverOutcome } from '../../../../../shared/olderKernelWaitJobTypes'
@@ -11,6 +12,11 @@ import {
   cancelOlderKernelWaitJob,
   startOlderKernelWaitJob
 } from '../../jobs/lib/olderKernelWaitRunner'
+
+const safeMemo: typeof ReactModule.memo =
+  typeof ReactModule.memo === 'function'
+    ? ReactModule.memo
+    : (((component: unknown) => component) as typeof ReactModule.memo)
 
 export interface OlderKernelResumePromptParams {
   sessionId: string
@@ -70,7 +76,7 @@ function isReleasedOutcome(outcome: OlderKernelTakeoverOutcome): boolean {
   return outcome === 'terminated' || outcome === 'already_released' || outcome === 'holder_changed'
 }
 
-function WaitingActions({
+const WaitingActions = safeMemo(function WaitingActions({
   pollCount,
   isResuming,
   canTakeover,
@@ -86,7 +92,7 @@ function WaitingActions({
   onOpenBackgroundJobs: () => void
   onCancelWait: () => void
   onTakeover: (force: boolean) => void
-}): ReactNode {
+}): React.JSX.Element {
   const statusText = isResuming
     ? '检测到旧内核已释放锁，正在自动恢复任务…'
     : pollCount > 0
@@ -131,9 +137,9 @@ function WaitingActions({
       ) : null}
     </Box>
   )
-}
+})
 
-function IdleActions({
+const IdleActions = safeMemo(function IdleActions({
   canTakeover,
   hasSession,
   phase,
@@ -145,7 +151,7 @@ function IdleActions({
   phase: TakeoverPhase
   onTakeover: (force: boolean) => void
   onStartWait: () => void
-}): ReactNode {
+}): React.JSX.Element {
   const busy = phase === 'terminating' || phase === 'resolved'
   const takeoverLabel =
     phase === 'terminating'
@@ -184,9 +190,9 @@ function IdleActions({
       ) : null}
     </Box>
   )
-}
+})
 
-function FeedbackLine({
+const FeedbackLine = safeMemo(function FeedbackLine({
   feedback,
   tone,
   failedWaitError
@@ -194,7 +200,7 @@ function FeedbackLine({
   feedback: string | null
   tone: 'info' | 'warning' | 'error'
   failedWaitError?: string
-}): ReactNode {
+}): React.JSX.Element | null {
   if (feedback) {
     const color =
       tone === 'error' ? 'error.main' : tone === 'warning' ? 'warning.main' : 'text.secondary'
@@ -210,7 +216,7 @@ function FeedbackLine({
       {`后台轮询失败：${failedWaitError}`}
     </Typography>
   )
-}
+})
 
 function resumeFromContext(context?: OlderKernelBusyContext): Promise<boolean> {
   if (!context?.retryTarget || !context.onResumePrompt) return Promise.resolve(true)
@@ -231,85 +237,107 @@ function useTakeoverController(
   phase: TakeoverPhase
   feedback: string | null
   feedbackTone: 'info' | 'warning' | 'error'
-  handleTakeover: (force: boolean) => Promise<void>
+  handleTakeover: (force: boolean) => void
   handleStartWait: () => void
   handleCancelWait: () => void
 } {
-  const sessionId = context?.sessionId
+  const detailRef = useRef(detail)
+  const contextRef = useRef(context)
+  useEffect(() => {
+    detailRef.current = detail
+    contextRef.current = context
+  }, [detail, context])
+
   const [phase, setPhase] = useState<TakeoverPhase>('idle')
   const [feedback, setFeedback] = useState<string | null>(null)
   const [feedbackTone, setFeedbackTone] = useState<'info' | 'warning' | 'error'>('info')
 
-  const applyFeedback = (
-    nextPhase: TakeoverPhase,
-    tone: 'info' | 'warning' | 'error',
-    message: string
-  ): void => {
-    setPhase(nextPhase)
-    setFeedbackTone(tone)
-    setFeedback(message)
-  }
+  const applyFeedback = useCallback(
+    (nextPhase: TakeoverPhase, tone: 'info' | 'warning' | 'error', message: string): void => {
+      setPhase(nextPhase)
+      setFeedbackTone(tone)
+      setFeedback(message)
+    },
+    []
+  )
 
-  const handleTakeover = async (force: boolean): Promise<void> => {
-    if (!sessionId || typeof window === 'undefined' || !window.api?.takeoverOlderKernel) return
-    cancelOlderKernelWaitJob(sessionId)
-    setPhase('terminating')
-    setFeedback(null)
-    try {
-      const result = await window.api.takeoverOlderKernel({
-        phiSessionId: sessionId,
-        expectedPid: detail.holderPid,
-        expectedStartedAt: detail.holderStartedAt,
-        force,
-        kernelSessionId: detail.kernelSessionId
-      })
-      if (isReleasedOutcome(result.outcome) && !(await resumeFromContext(context))) {
-        applyFeedback('idle', 'warning', '旧内核锁已释放，但自动重试未触发，请手动重新发送消息。')
-        return
-      }
-      const next = takeoverFeedback(
-        result.outcome,
-        Boolean(context?.retryTarget && context.onResumePrompt)
-      )
-      applyFeedback(next.phase, next.tone, next.message)
-    } catch (err) {
-      applyFeedback('idle', 'error', formatUserFacingError(err, '终止旧内核失败'))
-    }
-  }
+  const handleTakeover = useCallback(
+    (force: boolean): void => {
+      const currentContext = contextRef.current
+      const currentDetail = detailRef.current
+      const sessionId = currentContext?.sessionId
+      if (!sessionId || typeof window === 'undefined' || !window.api?.takeoverOlderKernel) return
+      cancelOlderKernelWaitJob(sessionId)
+      setPhase('terminating')
+      setFeedback(null)
+      void window.api
+        .takeoverOlderKernel({
+          phiSessionId: sessionId,
+          expectedPid: currentDetail.holderPid,
+          expectedStartedAt: currentDetail.holderStartedAt,
+          force,
+          kernelSessionId: currentDetail.kernelSessionId
+        })
+        .then(async (result) => {
+          const latestContext = contextRef.current
+          if (isReleasedOutcome(result.outcome) && !(await resumeFromContext(latestContext))) {
+            applyFeedback(
+              'idle',
+              'warning',
+              '旧内核锁已释放，但自动重试未触发，请手动重新发送消息。'
+            )
+            return
+          }
+          const next = takeoverFeedback(
+            result.outcome,
+            Boolean(latestContext?.retryTarget && latestContext.onResumePrompt)
+          )
+          applyFeedback(next.phase, next.tone, next.message)
+        })
+        .catch((err: unknown) => {
+          applyFeedback('idle', 'error', formatUserFacingError(err, '终止旧内核失败'))
+        })
+    },
+    [applyFeedback]
+  )
 
-  const handleStartWait = (): void => {
+  const handleStartWait = useCallback((): void => {
+    const currentContext = contextRef.current
+    const currentDetail = detailRef.current
+    const sessionId = currentContext?.sessionId
     if (!sessionId) return
     setFeedback(null)
     void startOlderKernelWaitJob({
       sessionId,
-      sessionPath: context?.sessionPath ?? null,
-      sessionTitle: context?.sessionTitle,
-      holderPid: detail.holderPid,
-      holderStartedAt: detail.holderStartedAt,
-      otherLockedSessions: detail.otherLockedSessions,
-      kernelSessionId: detail.kernelSessionId,
+      sessionPath: currentContext?.sessionPath ?? null,
+      sessionTitle: currentContext?.sessionTitle,
+      holderPid: currentDetail.holderPid,
+      holderStartedAt: currentDetail.holderStartedAt,
+      otherLockedSessions: currentDetail.otherLockedSessions,
+      kernelSessionId: currentDetail.kernelSessionId,
       onReleased: async () => {
-        if (!(await resumeFromContext(context))) {
+        if (!(await resumeFromContext(contextRef.current))) {
           throw new Error('锁已释放，但未能自动恢复原消息，请返回该会话手动重试。')
         }
       }
     })
-  }
+  }, [])
 
-  const handleCancelWait = (): void => {
+  const handleCancelWait = useCallback((): void => {
+    const sessionId = contextRef.current?.sessionId
     if (sessionId) cancelOlderKernelWaitJob(sessionId)
-  }
+  }, [])
 
   return { phase, feedback, feedbackTone, handleTakeover, handleStartWait, handleCancelWait }
 }
 
-function SiblingSessionWarning({
+const SiblingSessionWarning = safeMemo(function SiblingSessionWarning({
   holderPid,
   count
 }: {
   holderPid: number
   count: number
-}): ReactNode {
+}): React.JSX.Element | null {
   if (count <= 0) return null
   const WarningIcon = PhiIcons.state.warning
   return (
@@ -323,12 +351,13 @@ function SiblingSessionWarning({
       </Typography>
     </Box>
   )
-}
+})
 
-function CardActions({
+const CardActions = safeMemo(function CardActions({
   isReadOnlyHistorical,
   isWaiting,
-  waitJob,
+  pollCount = 0,
+  isResuming = false,
   canTakeover,
   hasSession,
   phase,
@@ -339,7 +368,8 @@ function CardActions({
 }: {
   isReadOnlyHistorical: boolean
   isWaiting: boolean
-  waitJob: ReturnType<typeof useOlderKernelWaitJob>
+  pollCount?: number
+  isResuming?: boolean
   canTakeover: boolean
   hasSession: boolean
   phase: TakeoverPhase
@@ -347,13 +377,13 @@ function CardActions({
   onCancelWait: () => void
   onTakeover: (force: boolean) => void
   onStartWait: () => void
-}): ReactNode {
+}): React.JSX.Element | null {
   if (isReadOnlyHistorical) return null
-  if (isWaiting && waitJob) {
+  if (isWaiting) {
     return (
       <WaitingActions
-        pollCount={waitJob.pollCount}
-        isResuming={waitJob.state === 'resuming'}
+        pollCount={pollCount}
+        isResuming={isResuming}
         canTakeover={canTakeover}
         phase={phase}
         onOpenBackgroundJobs={onOpenBackgroundJobs}
@@ -371,9 +401,9 @@ function CardActions({
       onStartWait={onStartWait}
     />
   )
-}
+})
 
-export function OlderKernelBusyCard({
+export const OlderKernelBusyCard = safeMemo(function OlderKernelBusyCard({
   messageText,
   detail,
   context,
@@ -383,11 +413,11 @@ export function OlderKernelBusyCard({
   detail: OlderKernelBusyErrorDetail
   context?: OlderKernelBusyContext
   onOpenBackgroundJobs: () => void
-}): ReactNode {
+}): React.JSX.Element {
   const sessionId = context?.sessionId
   const waitJob = useOlderKernelWaitJob(sessionId)
   const ctrl = useTakeoverController(detail, context)
-  const isWaiting = waitJob?.state === 'waiting' || waitJob?.state === 'resuming'
+  const isWaiting = Boolean(waitJob?.state === 'waiting' || waitJob?.state === 'resuming')
   const isReadOnlyHistorical = Boolean(context?.superseded && !isWaiting)
   const otherCount =
     typeof waitJob?.otherLockedSessions === 'number'
@@ -429,13 +459,14 @@ export function OlderKernelBusyCard({
       <CardActions
         isReadOnlyHistorical={isReadOnlyHistorical}
         isWaiting={isWaiting}
-        waitJob={waitJob}
+        pollCount={waitJob?.pollCount ?? 0}
+        isResuming={waitJob?.state === 'resuming'}
         canTakeover={Boolean(detail.canTakeover && sessionId)}
         hasSession={Boolean(sessionId)}
         phase={ctrl.phase}
         onOpenBackgroundJobs={onOpenBackgroundJobs}
         onCancelWait={ctrl.handleCancelWait}
-        onTakeover={(force) => void ctrl.handleTakeover(force)}
+        onTakeover={ctrl.handleTakeover}
         onStartWait={ctrl.handleStartWait}
       />
       <FeedbackLine
@@ -445,4 +476,4 @@ export function OlderKernelBusyCard({
       />
     </Box>
   )
-}
+})

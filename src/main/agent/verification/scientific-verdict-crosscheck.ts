@@ -7,9 +7,10 @@ import {
   statSync,
   type Stats
 } from 'node:fs'
-import { isAbsolute, posix, resolve, sep } from 'node:path'
+import { isAbsolute, posix, resolve } from 'node:path'
 
 import { isRecord } from '../../../shared/guards'
+import { isPathInsideRoot } from '../../../shared/pathContainment'
 import type { PlanSpec, PlanStep, ScientificKeyMetricRecord } from '../../../shared/planRunTypes'
 import { extractStructuredScientificPayload } from '../agents/research-handoff'
 import {
@@ -38,7 +39,7 @@ export type MetricSourceReadResult = BoundedFileSnapshot | { ok: false; reason: 
 export type MetricSourceReader = (relPath: string) => Promise<MetricSourceReadResult>
 
 function withinLocalRoot(candidate: string, root: string): boolean {
-  return candidate === root || candidate.startsWith(root + sep)
+  return isPathInsideRoot(root, candidate)
 }
 
 function decodeSnapshotUtf8(buf: Buffer, truncated: boolean): string {

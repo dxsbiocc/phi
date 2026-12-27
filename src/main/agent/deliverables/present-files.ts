@@ -1,6 +1,7 @@
 import { lstat, realpath } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { relative, resolve, sep } from 'node:path'
 
+import { isStrictSubpathOfRoot as inside } from '../../../shared/pathContainment'
 import type {
   PresentedFile,
   PresentedFileRejection,
@@ -10,11 +11,6 @@ import {
   parsePresentedFileDeclarations,
   type PresentedFileDeclaration
 } from './presented-file-declarations'
-
-function inside(root: string, target: string): boolean {
-  const part = relative(root, target)
-  return part !== '' && part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part)
-}
 
 function invalidFilePath(path: string): string | undefined {
   const slashes = sep === '\\' ? path.replaceAll('\\', '/') : path

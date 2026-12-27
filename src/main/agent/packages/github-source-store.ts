@@ -5,7 +5,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 import { getPhiAgentDir } from '../runtime-paths'
 import { invalidateCapabilityIndex } from './capability-index-store'
 
-import { isRecord } from '../../../shared/guards'
+import { hasExactKeys, isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 export interface GithubSourceRecord {
   id: string
@@ -209,11 +209,6 @@ function isIsoTimestamp(value: string): boolean {
   } catch {
     return false
   }
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const keys = Object.keys(value)
-  return keys.length === expected.length && expected.every((key) => keys.includes(key))
 }
 
 function emptyState(): GithubSourcesState {

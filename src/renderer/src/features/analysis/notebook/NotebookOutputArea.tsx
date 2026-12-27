@@ -1,6 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { analysisCopy } from '../lib/analysisUiCopy'
-import { useMemo, useState } from 'react'
+import * as ReactModule from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Box, Button } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import MarkdownContent from '../../../components/MarkdownContent'
@@ -31,6 +32,11 @@ import {
   prettyJson,
   textFromValue
 } from './notebookOutputUtils'
+
+const safeMemo: typeof ReactModule.memo =
+  typeof ReactModule.memo === 'function'
+    ? ReactModule.memo
+    : (((component: unknown) => component) as typeof ReactModule.memo)
 
 function mimeLabel(mime: string): string {
   if (isPlotlyMime(mime)) return 'Plotly'
@@ -67,7 +73,7 @@ function mediaSx(metadata?: NotebookMimeMetadata): Record<string, string | numbe
   }
 }
 
-function NotebookMimeOutput({
+const NotebookMimeOutput = safeMemo(function NotebookMimeOutput({
   metadata,
   mime,
   value,
@@ -235,9 +241,9 @@ function NotebookMimeOutput({
     return <NotebookPreOutput kind={mime} text={text} />
   }
   return value === undefined ? null : <NotebookPreOutput kind={mime} text={prettyJson(value)} />
-}
+})
 
-function NotebookDisplayData({
+const NotebookDisplayData = safeMemo(function NotebookDisplayData({
   data,
   metadata,
   notebookPath
@@ -251,12 +257,16 @@ function NotebookDisplayData({
   const [requestedMime, setRequestedMime] = useState<string | null>(null)
   const activeMime =
     requestedMime && mimes.includes(requestedMime) ? requestedMime : firstDisplayMime(data)
+  const activeMetadata = useMemo(
+    () => (activeMime ? metadataForMime({ data, metadata, mime: activeMime }) : undefined),
+    [activeMime, data, metadata]
+  )
   if (!activeMime) return null
 
   if (mimes.length <= 1) {
     return (
       <NotebookMimeOutput
-        metadata={metadataForMime({ data, metadata, mime: activeMime })}
+        metadata={activeMetadata}
         mime={activeMime}
         value={data[activeMime]}
         notebookPath={notebookPath}
@@ -317,7 +327,7 @@ function NotebookDisplayData({
       </Box>
       <Box>
         <NotebookMimeOutput
-          metadata={metadataForMime({ data, metadata, mime: activeMime })}
+          metadata={activeMetadata}
           mime={activeMime}
           value={data[activeMime]}
           notebookPath={notebookPath}
@@ -325,11 +335,18 @@ function NotebookDisplayData({
       </Box>
     </Box>
   )
-}
+})
 
-function NotebookStderrOutput({ text }: { text: string }): React.JSX.Element {
+const NotebookStderrOutput = safeMemo(function NotebookStderrOutput({
+  text
+}: {
+  text: string
+}): React.JSX.Element {
   useUiLanguage()
   const [isExpanded, setIsExpanded] = useState(false)
+  const handleToggleExpanded = useCallback((): void => {
+    setIsExpanded((current) => !current)
+  }, [])
 
   if (isLikelyErrorStderr(text)) {
     return <NotebookPreOutput kind="stream:stderr" text={text} tone="error" />
@@ -351,7 +368,7 @@ function NotebookStderrOutput({ text }: { text: string }): React.JSX.Element {
         size="small"
         variant="text"
         aria-expanded={isExpanded ? 'true' : 'false'}
-        onClick={() => setIsExpanded((current) => !current)}
+        onClick={handleToggleExpanded}
         data-phi-notebook-output-stderr-toggle="true"
         sx={{
           minWidth: 0,
@@ -375,9 +392,9 @@ function NotebookStderrOutput({ text }: { text: string }): React.JSX.Element {
       {isExpanded ? <NotebookPreOutput hideKindLabel kind="stream:stderr" text={text} /> : null}
     </Box>
   )
-}
+})
 
-function NotebookOutputItem({
+const NotebookOutputItem = safeMemo(function NotebookOutputItem({
   output,
   notebookPath
 }: {
@@ -408,9 +425,9 @@ function NotebookOutputItem({
       notebookPath={notebookPath}
     />
   )
-}
+})
 
-export default function NotebookOutputArea({
+const NotebookOutputArea = safeMemo(function NotebookOutputArea({
   notebookPath,
   outputs,
   executionCompletedAt,
@@ -425,6 +442,9 @@ export default function NotebookOutputArea({
 }): React.JSX.Element | null {
   useUiLanguage()
   const [wrapText, setWrapText] = useState(false)
+  const handleToggleWrap = useCallback((): void => {
+    setWrapText((current) => !current)
+  }, [])
   const copyText = useMemo(() => notebookOutputText(outputs), [outputs])
   const completedAtLabel = formatNotebookExecutionCompletedAt(executionCompletedAt)
   if (outputs.length === 0 && !completedAtLabel && !isRunning) return null
@@ -461,7 +481,7 @@ export default function NotebookOutputArea({
           copyText={copyText}
           hasOutputs={outputs.length > 0}
           wrapText={wrapText}
-          onToggleWrap={() => setWrapText((current) => !current)}
+          onToggleWrap={handleToggleWrap}
           onClearOutputs={onClearOutputs}
         />
         <Box>
@@ -477,4 +497,6 @@ export default function NotebookOutputArea({
       </Box>
     </NotebookOutputWrapContext.Provider>
   )
-}
+})
+
+export default NotebookOutputArea

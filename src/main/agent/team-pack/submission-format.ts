@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 
 import { Decrypter, Encrypter } from 'age-encryption'
 
+import { hasExactKeys, isRecord } from '../../../shared/guards'
 import { createDeterministicTarGz, parseTarGz } from '../packages/archive'
 import { assertSafePackagePath } from '../packages/installer-utils'
 import type { LocalRegistry } from '../packages/installer-types'
@@ -386,14 +387,4 @@ function normalizeCreatedAt(value: Date | string | undefined): string {
 
 function invalidManifest(): never {
   throw new TeamSubmissionError('format', '投稿清单格式无效')
-}
-
-function hasExactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  const sorted = [...expected].sort()
-  return actual.length === sorted.length && actual.every((key, index) => key === sorted[index])
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

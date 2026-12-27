@@ -9,6 +9,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
+import { hasExactKeys as exactKeys, isRecord as record } from '../../shared/guards'
 import type { BrowserTabSnapshot } from '../../shared/browserTypes'
 import { HUMAN_BROWSER_SESSION_ID } from '../../shared/browserSessionScope'
 import { getPhiAgentDir } from '../agent/runtime-paths'
@@ -64,15 +65,6 @@ const MAX_URL_BYTES = 16 * 1024
 
 function byteLength(value: string): number {
   return Buffer.byteLength(value, 'utf8')
-}
-
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function exactKeys(value: Record<string, unknown>, expected: readonly string[]): boolean {
-  const actual = Object.keys(value).sort()
-  return actual.length === expected.length && actual.every((key, index) => key === expected[index])
 }
 
 function parseCheckpoint(value: unknown): BrowserCheckpoint | null {

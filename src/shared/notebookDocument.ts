@@ -126,6 +126,136 @@ const OUTPUT_KEYS = new Set([
   'traceback'
 ])
 
+const FNV_OFFSET_BASIS = 0x811c9dc5
+const FNV_PRIME = 0x01000193
+const REVISION_BLOCK_STRIDE = 16
+
+const EMPTY_OWNED_JSON: JsonObject = Object.freeze({})
+
+const ownedImmutableJsonObjects = new WeakSet<JsonObject>([EMPTY_OWNED_JSON])
+const ownedCanonicalObjectTextCache = new WeakMap<JsonObject, string>([[EMPTY_OWNED_JSON, '{}']])
+const ownedNotebookOutputs = new WeakSet<NotebookOutput>()
+const ownedOutputCanonicalTextCache = new WeakMap<NotebookOutput, string>()
+const outputsHashCache = new WeakMap<readonly NotebookOutput[], string>()
+
+interface CachedCellPrefixHash {
+  readonly extraRef: JsonObject
+  readonly cellType: NotebookCellType
+  readonly executionCount: number | null
+  readonly outputsHash: string
+  readonly prefixHash: number
+}
+
+const cellPrefixHashCache = new WeakMap<JsonObject, CachedCellPrefixHash>()
+const cellPrefixHashByOwnedCell = new WeakMap<NotebookCell, number>()
+const notebookRevisionSuffixCache = new WeakMap<
+  JsonObject,
+  { readonly nbformat: number; readonly nbformatMinor: number; readonly suffixCodes: Uint16Array }
+>()
+
+interface CellsArrayMeta {
+  idMap?: Map<string, number>
+  /** Cached FNV-1a states right after each cell `i` (`0..prefixValidCount-1`) for O(N-idx) incremental suffix hashing. */
+  prefixHashes?: Int32Array
+  prefixValidCount?: number
+}
+
+const cellsArrayMetaCache = new WeakMap<readonly NotebookCell[], CellsArrayMeta>()
+
+/**
+ * 1-slot MRU register caches avoid ephemeron `WeakMap` hash probes and writes during
+ * consecutive keystrokes on the active cell / active notebook, spilling evicted entries
+ * to `WeakMap` only when switching cells or documents.
+ */
+let mruOwnedCellRef: NotebookCell | null = null
+let mruOwnedCellPrefixHash = 0
+let mruOwnedCellPersisted = true
+let mruSourceCellPrefixHash = 0
+let mruSourceText: string | null = null
+let mruSourceBodyHash = 0
+let mruCellsRef: readonly NotebookCell[] | null = null
+let mruCellsMeta: CellsArrayMeta | null = null
+let mruCellsPersisted = true
+let mruMetadataRef: JsonObject | null = null
+let mruMetadataNbformat = -1
+let mruMetadataNbformatMinor = -1
+let mruMetadataSuffixCodes: Uint16Array | null = null
+
+function spillMruOwnedCellIfNeeded(): void {
+  if (!mruOwnedCellPersisted && mruOwnedCellRef !== null) {
+    cellPrefixHashByOwnedCell.set(mruOwnedCellRef, mruOwnedCellPrefixHash)
+    mruOwnedCellPersisted = true
+  }
+}
+
+function spillMruCellsIfNeeded(): void {
+  if (!mruCellsPersisted && mruCellsRef !== null && mruCellsMeta !== null) {
+    cellsArrayMetaCache.set(mruCellsRef, mruCellsMeta)
+    mruCellsPersisted = true
+  }
+}
+
+function rememberOwnedCellPrefix(cell: NotebookCell, prefixHash: number): void {
+  spillMruOwnedCellIfNeeded()
+  mruOwnedCellRef = cell
+  mruOwnedCellPrefixHash = prefixHash
+  mruOwnedCellPersisted = true
+  cellPrefixHashByOwnedCell.set(cell, prefixHash)
+}
+
+function setTransientMruOwnedCellPrefix(cell: NotebookCell, prefixHash: number): void {
+  mruOwnedCellRef = cell
+  mruOwnedCellPrefixHash = prefixHash
+  mruOwnedCellPersisted = false
+}
+
+function getOwnedCellPrefix(cell: NotebookCell): number | undefined {
+  if (cell === mruOwnedCellRef) return mruOwnedCellPrefixHash
+  const hit = cellPrefixHashByOwnedCell.get(cell)
+  if (hit !== undefined) {
+    spillMruOwnedCellIfNeeded()
+    mruOwnedCellRef = cell
+    mruOwnedCellPrefixHash = hit
+    mruOwnedCellPersisted = true
+  }
+  return hit
+}
+
+function setTransientMruCellsMeta(cells: readonly NotebookCell[], meta: CellsArrayMeta): void {
+  mruCellsRef = cells
+  mruCellsMeta = meta
+  mruCellsPersisted = false
+}
+
+function getCellsArrayMeta(cells: readonly NotebookCell[]): CellsArrayMeta | undefined {
+  if (cells === mruCellsRef && mruCellsMeta) return mruCellsMeta
+  const hit = cellsArrayMetaCache.get(cells)
+  if (hit) {
+    spillMruCellsIfNeeded()
+    mruCellsRef = cells
+    mruCellsMeta = hit
+    mruCellsPersisted = true
+  }
+  return hit
+}
+
+function getOrCreateCellsArrayMeta(cells: readonly NotebookCell[]): CellsArrayMeta {
+  const existing = getCellsArrayMeta(cells)
+  if (existing) return existing
+  spillMruCellsIfNeeded()
+  const created: CellsArrayMeta = {}
+  cellsArrayMetaCache.set(cells, created)
+  mruCellsRef = cells
+  mruCellsMeta = created
+  mruCellsPersisted = true
+  return created
+}
+
+function markOwnedJsonObject(obj: JsonObject): JsonObject {
+  ownedImmutableJsonObjects.add(obj)
+  return obj
+}
+
 function isJsonObject(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -145,36 +275,85 @@ function nullableNumberValue(value: JsonValue | undefined): number | null {
 
 function stringArrayValue(value: JsonValue | undefined): string[] | undefined {
   if (!Array.isArray(value)) return undefined
-  const strings = value.filter((item): item is string => typeof item === 'string')
-  return strings.length === value.length ? strings : undefined
+  for (let i = 0; i < value.length; i += 1) {
+    if (typeof value[i] !== 'string') return undefined
+  }
+  return value.slice() as string[]
 }
 
 function cloneJsonObject(input: JsonObject | undefined): JsonObject {
-  return input ? (structuredClone(input) as JsonObject) : {}
+  if (!input) return markOwnedJsonObject({})
+  const keys = Object.keys(input)
+  if (keys.length === 0) return markOwnedJsonObject({})
+  return markOwnedJsonObject(structuredClone(input) as JsonObject)
 }
 
 function pickExtra(input: JsonObject, knownKeys: Set<string>): JsonObject {
   const extra: JsonObject = {}
-  for (const [key, value] of Object.entries(input)) {
+  const keys = Object.keys(input)
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!
     if (!knownKeys.has(key)) {
-      extra[key] = value
+      extra[key] = input[key]!
     }
   }
   return extra
 }
 
+function pickClonedExtra(input: JsonObject | undefined, knownKeys: Set<string>): JsonObject {
+  if (!input) return EMPTY_OWNED_JSON
+  const extra: JsonObject = {}
+  let hasExtra = false
+  const keys = Object.keys(input)
+  for (let i = 0; i < keys.length; i += 1) {
+    const key = keys[i]!
+    if (!knownKeys.has(key)) {
+      extra[key] = structuredClone(input[key]) as JsonValue
+      hasExtra = true
+    }
+  }
+  return hasExtra ? markOwnedJsonObject(extra) : EMPTY_OWNED_JSON
+}
+
+function hasExtraKeysOutside(input: JsonObject, knownKeys: Set<string>): boolean {
+  if (input === EMPTY_OWNED_JSON) return false
+  const keys = Object.keys(input)
+  for (let i = 0; i < keys.length; i += 1) {
+    if (!knownKeys.has(keys[i]!)) return true
+  }
+  return false
+}
+
 function normalizeSource(source: JsonValue | undefined): string {
   if (typeof source === 'string') return source
   if (Array.isArray(source)) {
-    return source.map((item) => (typeof item === 'string' ? item : '')).join('')
+    if (source.length === 0) return ''
+    if (source.length === 1) return typeof source[0] === 'string' ? source[0] : ''
+    let result = ''
+    for (let i = 0; i < source.length; i += 1) {
+      const item = source[i]
+      if (typeof item === 'string') result += item
+    }
+    return result
   }
   return ''
 }
 
 function serializeSource(source: string): string[] {
-  if (source.length === 0) return []
-  const lines = source.match(/[^\n]*\n|[^\n]+/g)
-  return lines ?? []
+  const len = source.length
+  if (len === 0) return []
+  const lines: string[] = []
+  let start = 0
+  while (start < len) {
+    const nl = source.indexOf('\n', start)
+    if (nl === -1) {
+      lines.push(source.slice(start))
+      break
+    }
+    lines.push(source.slice(start, nl + 1))
+    start = nl + 1
+  }
+  return lines
 }
 
 function normalizeCellType(value: JsonValue | undefined): NotebookCellType {
@@ -203,9 +382,9 @@ function normalizeOutput(input: JsonValue): NotebookOutput {
   const traceback = stringArrayValue(raw.traceback)
   const output: NotebookOutput = {
     outputType: stringValue(raw.output_type) ?? 'unknown',
-    data: isJsonObject(raw.data) ? cloneJsonObject(raw.data) : {},
-    metadata: isJsonObject(raw.metadata) ? cloneJsonObject(raw.metadata) : {},
-    extra: pickExtra(raw, OUTPUT_KEYS)
+    data: isJsonObject(raw.data) ? cloneJsonObject(raw.data) : markOwnedJsonObject({}),
+    metadata: isJsonObject(raw.metadata) ? cloneJsonObject(raw.metadata) : markOwnedJsonObject({}),
+    extra: pickClonedExtra(raw, OUTPUT_KEYS)
   }
   const name = stringValue(raw.name)
   const text = normalizeSource(raw.text)
@@ -219,12 +398,13 @@ function normalizeOutput(input: JsonValue): NotebookOutput {
   if (ename !== undefined) output.ename = ename
   if (evalue !== undefined) output.evalue = evalue
   if (traceback !== undefined) output.traceback = traceback
+  ownedNotebookOutputs.add(output)
   return output
 }
 
 function serializeOutput(output: NotebookOutput): JsonObject {
   const raw: JsonObject = {
-    ...cloneJsonObject(output.extra),
+    ...cloneJsonObject(output.extra === EMPTY_OWNED_JSON ? undefined : output.extra),
     output_type: output.outputType
   }
   if (
@@ -248,8 +428,12 @@ function serializeOutput(output: NotebookOutput): JsonObject {
 }
 
 function serializedOutputView(output: NotebookOutput): JsonObject {
+  const extraPart =
+    output.extra === EMPTY_OWNED_JSON || ownedImmutableJsonObjects.has(output.extra)
+      ? output.extra
+      : pickExtra(output.extra, OUTPUT_KEYS)
   const raw: JsonObject = {
-    ...pickExtra(output.extra, OUTPUT_KEYS),
+    ...extraPart,
     output_type: output.outputType
   }
   if (
@@ -272,29 +456,299 @@ function serializedOutputView(output: NotebookOutput): JsonObject {
   return raw
 }
 
-const outputsHashCache = new WeakMap<readonly NotebookOutput[], string>()
+function fnvFeedChar(hash: number, code: number): number {
+  return Math.imul(hash ^ code, FNV_PRIME)
+}
+
+function fnvFeedRaw(hash: number, text: string): number {
+  let h = hash
+  for (let index = 0; index < text.length; index += 1) {
+    h = Math.imul(h ^ text.charCodeAt(index), FNV_PRIME)
+  }
+  return h
+}
+
+function fnvFeedCodes(hash: number, codes: Uint16Array): number {
+  let h = hash
+  const len = codes.length
+  for (let index = 0; index < len; index += 1) {
+    h = Math.imul(h ^ codes[index]!, FNV_PRIME)
+  }
+  return h
+}
+
+function encodeStringCodes(text: string): Uint16Array {
+  const out = new Uint16Array(text.length)
+  for (let i = 0; i < text.length; i += 1) {
+    out[i] = text.charCodeAt(i)
+  }
+  return out
+}
+
+/** Feeds `str[startIndex..str.length-1]` as JSON-escaped characters; sets `fnvBodyBailedOut` if control/surrogate chars need full `JSON.stringify`. */
+let fnvBodyBailedOut = false
+function fnvFeedJsonStringBody(hash: number, str: string, startIndex: number): number {
+  fnvBodyBailedOut = false
+  let h = hash
+  for (let i = startIndex; i < str.length; i += 1) {
+    const code = str.charCodeAt(i)
+    if (code >= 32 && code !== 34 && code !== 92 && (code < 0xd800 || code > 0xdfff)) {
+      h = Math.imul(h ^ code, FNV_PRIME)
+      continue
+    }
+    if (code === 10) {
+      h = Math.imul(Math.imul(h ^ 92, FNV_PRIME) ^ 110, FNV_PRIME)
+    } else if (code === 34) {
+      h = Math.imul(Math.imul(h ^ 92, FNV_PRIME) ^ 34, FNV_PRIME)
+    } else if (code === 92) {
+      h = Math.imul(Math.imul(h ^ 92, FNV_PRIME) ^ 92, FNV_PRIME)
+    } else if (code === 9) {
+      h = Math.imul(Math.imul(h ^ 92, FNV_PRIME) ^ 116, FNV_PRIME)
+    } else if (code === 13) {
+      h = Math.imul(Math.imul(h ^ 92, FNV_PRIME) ^ 114, FNV_PRIME)
+    } else if (code === 8) {
+      h = Math.imul(Math.imul(h ^ 92, FNV_PRIME) ^ 98, FNV_PRIME)
+    } else if (code === 12) {
+      h = Math.imul(Math.imul(h ^ 92, FNV_PRIME) ^ 102, FNV_PRIME)
+    } else {
+      fnvBodyBailedOut = true
+      return 0
+    }
+  }
+  return h
+}
+
+function fnvFeedJsonString(hash: number, str: string): number {
+  const openQuoteHash = Math.imul(hash ^ 34, FNV_PRIME)
+  const bodyHash = fnvFeedJsonStringBody(openQuoteHash, str, 0)
+  if (fnvBodyBailedOut) {
+    return fnvFeedRaw(hash, JSON.stringify(str))
+  }
+  return Math.imul(bodyHash ^ 34, FNV_PRIME)
+}
+
+function fnvFeedCellIdHashPair(hash: number, id: string, contentHash: string): number {
+  let h = Math.imul(hash ^ 34, FNV_PRIME) // '"'
+  for (let i = 0; i < id.length; i += 1) {
+    const code = id.charCodeAt(i)
+    if (code >= 32 && code !== 34 && code !== 92 && (code < 0xd800 || code > 0xdfff)) {
+      h = Math.imul(h ^ code, FNV_PRIME)
+      continue
+    }
+    return fnvFeedRaw(hash, JSON.stringify(`${id}:${contentHash}`))
+  }
+  h = Math.imul(h ^ 58, FNV_PRIME) // ':'
+  for (let i = 0; i < contentHash.length; i += 1) {
+    const code = contentHash.charCodeAt(i)
+    if (code >= 32 && code !== 34 && code !== 92 && (code < 0xd800 || code > 0xdfff)) {
+      h = Math.imul(h ^ code, FNV_PRIME)
+      continue
+    }
+    return fnvFeedRaw(hash, JSON.stringify(`${id}:${contentHash}`))
+  }
+  return Math.imul(h ^ 34, FNV_PRIME) // '"'
+}
+
+const HEX_BYTES = Array.from({ length: 256 }, (_, idx) => idx.toString(16).padStart(2, '0'))
+
+function formatFnvHash(hash: number): string {
+  const u = hash >>> 0
+  return (
+    'nb-' +
+    HEX_BYTES[(u >>> 24) & 0xff]! +
+    HEX_BYTES[(u >>> 16) & 0xff]! +
+    HEX_BYTES[(u >>> 8) & 0xff]! +
+    HEX_BYTES[u & 0xff]!
+  )
+}
+
+function canonicalOwnedObjectText(object: JsonObject): string {
+  const cached = ownedCanonicalObjectTextCache.get(object)
+  if (cached !== undefined) return cached
+  const text = stableStringify(object)
+  ownedCanonicalObjectTextCache.set(object, text)
+  return text
+}
+
+function fnvFeedCanonicalValue(hash: number, value: unknown): number {
+  if (value === undefined) return fnvFeedRaw(hash, '"__undefined__"')
+  if (value === null) return fnvFeedRaw(hash, 'null')
+  if (typeof value === 'boolean') return fnvFeedRaw(hash, value ? 'true' : 'false')
+  if (typeof value === 'string') return fnvFeedJsonString(hash, value)
+  if (typeof value === 'number') return fnvFeedRaw(hash, JSON.stringify(value) ?? 'null')
+  if (Array.isArray(value)) {
+    let h = fnvFeedChar(hash, 91) // '['
+    for (let i = 0; i < value.length; i += 1) {
+      if (i > 0) h = fnvFeedChar(h, 44) // ','
+      h = fnvFeedCanonicalValue(h, value[i])
+    }
+    return fnvFeedChar(h, 93) // ']'
+  }
+  if (typeof value === 'object') {
+    const obj = value as JsonObject
+    if (obj === EMPTY_OWNED_JSON) return fnvFeedRaw(hash, '{}')
+    if (ownedImmutableJsonObjects.has(obj)) {
+      return fnvFeedRaw(hash, canonicalOwnedObjectText(obj))
+    }
+    const keys = Object.keys(obj)
+    if (keys.length === 0) return fnvFeedRaw(hash, '{}')
+    if (keys.length > 1) keys.sort()
+    let h = fnvFeedChar(hash, 123) // '{'
+    for (let i = 0; i < keys.length; i += 1) {
+      if (i > 0) h = fnvFeedChar(h, 44) // ','
+      const key = keys[i]!
+      h = fnvFeedJsonString(h, key)
+      h = fnvFeedChar(h, 58) // ':'
+      h = fnvFeedCanonicalValue(h, obj[key])
+    }
+    return fnvFeedChar(h, 125) // '}'
+  }
+  return fnvFeedRaw(hash, JSON.stringify(value) ?? 'null')
+}
+
+function fnvFeedSingleOutput(hash: number, output: NotebookOutput): number {
+  if (ownedNotebookOutputs.has(output)) {
+    let cached = ownedOutputCanonicalTextCache.get(output)
+    if (cached === undefined) {
+      const view = serializedOutputView(output)
+      if (output.text === undefined || output.text.length <= 32_768) {
+        cached = stableStringify(view)
+        ownedOutputCanonicalTextCache.set(output, cached)
+      } else {
+        return fnvFeedCanonicalValue(hash, view)
+      }
+    }
+    return fnvFeedRaw(hash, cached)
+  }
+  return fnvFeedCanonicalValue(hash, serializedOutputView(output))
+}
 
 function outputsContentHash(outputs: readonly NotebookOutput[]): string {
   if (outputs.length === 0) return 'nb-00000000'
   const cached = outputsHashCache.get(outputs)
   if (cached !== undefined) return cached
-  const computed = hashNotebookValue(outputs.map(serializedOutputView))
+  let h = fnvFeedChar(FNV_OFFSET_BASIS, 91) // '['
+  for (let i = 0; i < outputs.length; i += 1) {
+    if (i > 0) h = fnvFeedChar(h, 44) // ','
+    h = fnvFeedSingleOutput(h, outputs[i]!)
+  }
+  h = fnvFeedChar(h, 93) // ']'
+  const computed = formatFnvHash(h)
   outputsHashCache.set(outputs, computed)
   return computed
 }
 
 function cloneNotebookOutput(output: NotebookOutput): NotebookOutput {
-  return {
+  const cloned: NotebookOutput = {
     ...output,
     data: cloneJsonObject(output.data),
     metadata: cloneJsonObject(output.metadata),
     traceback: output.traceback ? [...output.traceback] : undefined,
-    extra: pickExtra(cloneJsonObject(output.extra), OUTPUT_KEYS)
+    extra: pickClonedExtra(output.extra, OUTPUT_KEYS)
   }
+  ownedNotebookOutputs.add(cloned)
+  if (ownedNotebookOutputs.has(output)) {
+    const cachedCanonical = ownedOutputCanonicalTextCache.get(output)
+    if (cachedCanonical !== undefined) {
+      ownedOutputCanonicalTextCache.set(cloned, cachedCanonical)
+    }
+  }
+  return cloned
+}
+
+function computeCellPrefixHash(cell: Omit<NotebookCell, 'contentHash'>): number {
+  const execCount = cell.cellType === 'code' ? cell.executionCount : null
+  const outputsHash = cell.cellType === 'code' ? outputsContentHash(cell.outputs) : 'nb-00000000'
+  const canUseMetadataCache =
+    ownedImmutableJsonObjects.has(cell.metadata) &&
+    (cell.extra === EMPTY_OWNED_JSON || ownedImmutableJsonObjects.has(cell.extra))
+
+  const cachedPrefix = canUseMetadataCache ? cellPrefixHashCache.get(cell.metadata) : undefined
+  if (
+    cachedPrefix &&
+    cachedPrefix.extraRef === cell.extra &&
+    cachedPrefix.cellType === cell.cellType &&
+    cachedPrefix.executionCount === execCount &&
+    cachedPrefix.outputsHash === outputsHash
+  ) {
+    return cachedPrefix.prefixHash
+  }
+
+  let h = fnvFeedRaw(FNV_OFFSET_BASIS, '{"cell_type":')
+  h = fnvFeedJsonString(h, cell.cellType)
+  h = fnvFeedRaw(h, ',"execution_count":')
+  h = execCount === null ? fnvFeedRaw(h, 'null') : fnvFeedCanonicalValue(h, execCount)
+  h = fnvFeedRaw(h, ',"extra":')
+  const extraObj =
+    cell.extra === EMPTY_OWNED_JSON || ownedImmutableJsonObjects.has(cell.extra)
+      ? cell.extra
+      : pickExtra(cell.extra, CELL_KEYS)
+  h = fnvFeedCanonicalValue(h, extraObj)
+  h = fnvFeedRaw(h, ',"metadata":')
+  h = fnvFeedCanonicalValue(h, cell.metadata)
+  h = fnvFeedRaw(h, ',"outputs":')
+  h = fnvFeedJsonString(h, outputsHash)
+  h = fnvFeedRaw(h, ',"source":')
+  if (canUseMetadataCache) {
+    cellPrefixHashCache.set(cell.metadata, {
+      extraRef: cell.extra,
+      cellType: cell.cellType,
+      executionCount: execCount,
+      outputsHash,
+      prefixHash: h
+    })
+  }
+  return h
+}
+
+function finalizeCellHashFromPrefix(prefixHash: number, source: string): string {
+  let bodyHash: number
+  if (
+    mruSourceText !== null &&
+    mruSourceCellPrefixHash === prefixHash &&
+    source.length >= mruSourceText.length &&
+    source.startsWith(mruSourceText)
+  ) {
+    bodyHash = fnvFeedJsonStringBody(mruSourceBodyHash, source, mruSourceText.length)
+    if (fnvBodyBailedOut) {
+      mruSourceText = null
+      return formatFnvHash(fnvFeedChar(fnvFeedRaw(prefixHash, JSON.stringify(source)), 125))
+    }
+  } else {
+    const openQuoteHash = Math.imul(prefixHash ^ 34, FNV_PRIME)
+    bodyHash = fnvFeedJsonStringBody(openQuoteHash, source, 0)
+    if (fnvBodyBailedOut) {
+      mruSourceText = null
+      return formatFnvHash(fnvFeedChar(fnvFeedRaw(prefixHash, JSON.stringify(source)), 125))
+    }
+  }
+  mruSourceCellPrefixHash = prefixHash
+  mruSourceText = source
+  mruSourceBodyHash = bodyHash
+  const closedQuote = Math.imul(bodyHash ^ 34, FNV_PRIME)
+  return formatFnvHash(Math.imul(closedQuote ^ 125, FNV_PRIME))
+}
+
+function createOwnedCell(input: {
+  id: string
+  cellType: NotebookCellType
+  source: string
+  metadata: JsonObject
+  executionCount: number | null
+  outputs: NotebookOutput[]
+  extra: JsonObject
+}): NotebookCell {
+  const prefixHash = computeCellPrefixHash(input)
+  const cell: NotebookCell = {
+    ...input,
+    contentHash: finalizeCellHashFromPrefix(prefixHash, input.source)
+  }
+  rememberOwnedCellPrefix(cell, prefixHash)
+  return cell
 }
 
 function createCell(input: NotebookCellInput, index: number, seen: Set<string>): NotebookCell {
-  const cell: Omit<NotebookCell, 'contentHash'> = {
+  return createOwnedCell({
     id: normalizeCellId(input.id, index, seen),
     cellType: input.cellType,
     source: input.source ?? '',
@@ -306,33 +760,28 @@ function createCell(input: NotebookCellInput, index: number, seen: Set<string>):
           ? input.outputs.map(cloneNotebookOutput)
           : []
         : [],
-    extra: pickExtra(cloneJsonObject(input.extra), CELL_KEYS)
-  }
-  return { ...cell, contentHash: cellContentHash(cell) }
+    extra: pickClonedExtra(input.extra, CELL_KEYS)
+  })
 }
 
 function normalizeCell(input: JsonValue, index: number, seen: Set<string>): NotebookCell {
   const raw: RawNotebookCell = isJsonObject(input) ? input : {}
   const cellType = normalizeCellType(raw.cell_type)
-  return createCell(
-    {
-      id: stringValue(raw.id),
-      cellType,
-      source: normalizeSource(raw.source),
-      metadata: isJsonObject(raw.metadata) ? raw.metadata : {},
-      executionCount: cellType === 'code' ? nullableNumberValue(raw.execution_count) : null,
-      outputs:
-        cellType === 'code' && Array.isArray(raw.outputs) ? raw.outputs.map(normalizeOutput) : [],
-      extra: pickExtra(raw, CELL_KEYS)
-    },
-    index,
-    seen
-  )
+  return createOwnedCell({
+    id: normalizeCellId(raw.id, index, seen),
+    cellType,
+    source: normalizeSource(raw.source),
+    metadata: isJsonObject(raw.metadata) ? cloneJsonObject(raw.metadata) : markOwnedJsonObject({}),
+    executionCount: cellType === 'code' ? nullableNumberValue(raw.execution_count) : null,
+    outputs:
+      cellType === 'code' && Array.isArray(raw.outputs) ? raw.outputs.map(normalizeOutput) : [],
+    extra: pickClonedExtra(raw, CELL_KEYS)
+  })
 }
 
 function serializeCell(cell: NotebookCell): JsonObject {
   const raw: JsonObject = {
-    ...cloneJsonObject(cell.extra),
+    ...cloneJsonObject(cell.extra === EMPTY_OWNED_JSON ? undefined : cell.extra),
     id: cell.id,
     cell_type: cell.cellType,
     metadata: cloneJsonObject(cell.metadata),
@@ -348,7 +797,7 @@ function serializeCell(cell: NotebookCell): JsonObject {
 function ensureCellsContentHashes(cells: NotebookCell[]): NotebookCell[] {
   let copied: NotebookCell[] | null = null
   for (let index = 0; index < cells.length; index += 1) {
-    const cell = cells[index]
+    const cell = cells[index]!
     if (typeof cell.contentHash === 'string' && cell.contentHash.length > 0) {
       if (copied) copied.push(cell)
       continue
@@ -359,25 +808,163 @@ function ensureCellsContentHashes(cells: NotebookCell[]): NotebookCell[] {
   return copied ?? cells
 }
 
-function computeNotebookRevision(document: Omit<NotebookDocument, 'revision'>): string {
-  return hashNotebookValue({
-    ...pickExtra(document.extra, NOTEBOOK_KEYS),
-    nbformat: document.nbformat,
-    nbformat_minor: document.nbformatMinor,
-    metadata: document.metadata,
-    cells: document.cells.map((cell) => `${cell.id}:${cell.contentHash}`)
-  })
+function findCellIndexById(cells: readonly NotebookCell[], cellId: string): number {
+  if (cells.length >= 32) {
+    const meta = getOrCreateCellsArrayMeta(cells)
+    if (!meta.idMap) {
+      const map = new Map<string, number>()
+      for (let i = 0; i < cells.length; i += 1) {
+        map.set(cells[i]!.id, i)
+      }
+      meta.idMap = map
+    }
+    return meta.idMap.get(cellId) ?? -1
+  }
+  for (let i = 0; i < cells.length; i += 1) {
+    if (cells[i]!.id === cellId) return i
+  }
+  return -1
 }
 
-function withRevision(input: Omit<NotebookDocument, 'revision'>): NotebookDocument {
-  const cells = ensureCellsContentHashes(input.cells)
+function getNotebookRevisionSuffix(
+  document: Omit<NotebookDocument, 'revision'>
+): Uint16Array | null {
+  if (
+    document.metadata === mruMetadataRef &&
+    mruMetadataSuffixCodes !== null &&
+    mruMetadataNbformat === document.nbformat &&
+    mruMetadataNbformatMinor === document.nbformatMinor
+  ) {
+    return mruMetadataSuffixCodes
+  }
+  if (!ownedImmutableJsonObjects.has(document.metadata)) return null
+  const cached = notebookRevisionSuffixCache.get(document.metadata)
+  if (
+    cached &&
+    cached.nbformat === document.nbformat &&
+    cached.nbformatMinor === document.nbformatMinor
+  ) {
+    mruMetadataRef = document.metadata
+    mruMetadataNbformat = document.nbformat
+    mruMetadataNbformatMinor = document.nbformatMinor
+    mruMetadataSuffixCodes = cached.suffixCodes
+    return cached.suffixCodes
+  }
+  const suffix = `],"metadata":${canonicalOwnedObjectText(document.metadata)},"nbformat":${JSON.stringify(document.nbformat) ?? 'null'},"nbformat_minor":${JSON.stringify(document.nbformatMinor) ?? 'null'}}`
+  const suffixCodes = encodeStringCodes(suffix)
+  notebookRevisionSuffixCache.set(document.metadata, {
+    nbformat: document.nbformat,
+    nbformatMinor: document.nbformatMinor,
+    suffixCodes
+  })
+  mruMetadataRef = document.metadata
+  mruMetadataNbformat = document.nbformat
+  mruMetadataNbformatMinor = document.nbformatMinor
+  mruMetadataSuffixCodes = suffixCodes
+  return suffixCodes
+}
+
+const FNV_CELLS_HEADER = fnvFeedRaw(FNV_OFFSET_BASIS, '{"cells":[')
+
+function computeNotebookRevision(
+  document: Omit<NotebookDocument, 'revision'>,
+  prevMeta?: CellsArrayMeta,
+  minChangedIndex = 0,
+  targetCellsMeta?: CellsArrayMeta
+): string {
+  const hasExtra =
+    document.extra !== EMPTY_OWNED_JSON &&
+    (ownedImmutableJsonObjects.has(document.extra)
+      ? Object.keys(document.extra).length > 0
+      : hasExtraKeysOutside(document.extra, NOTEBOOK_KEYS))
+  if (hasExtra) {
+    return hashNotebookValue({
+      ...pickExtra(document.extra, NOTEBOOK_KEYS),
+      nbformat: document.nbformat,
+      nbformat_minor: document.nbformatMinor,
+      metadata: document.metadata,
+      cells: document.cells.map((cell) => `${cell.id}:${cell.contentHash}`)
+    })
+  }
+
+  const cells = document.cells
+  const len = cells.length
+  const prevPrefix = prevMeta?.prefixHashes
+  const prevValid = prevPrefix ? (prevMeta.prefixValidCount ?? prevPrefix.length) : 0
+  const reusableCount =
+    prevPrefix && minChangedIndex > 0 ? Math.min(prevValid, len, minChangedIndex) : 0
+
+  const canSharePrefixBuffer =
+    targetCellsMeta !== undefined &&
+    prevPrefix !== undefined &&
+    prevPrefix.length === len &&
+    minChangedIndex - reusableCount < REVISION_BLOCK_STRIDE
+
+  let h = reusableCount > 0 ? prevPrefix![reusableCount - 1]! : FNV_CELLS_HEADER
+  if (canSharePrefixBuffer) {
+    targetCellsMeta.prefixHashes = prevPrefix
+    targetCellsMeta.prefixValidCount = reusableCount
+    for (let i = reusableCount; i < len; i += 1) {
+      if (i > 0) h = fnvFeedChar(h, 44) // ','
+      const cell = cells[i]!
+      h = fnvFeedCellIdHashPair(h, cell.id, cell.contentHash)
+    }
+  } else {
+    const prefixHashes = len > 0 ? new Int32Array(len) : undefined
+    if (prefixHashes && reusableCount > 0) {
+      prefixHashes.set(prevPrefix!.subarray(0, reusableCount), 0)
+    }
+    for (let i = reusableCount; i < len; i += 1) {
+      if (i > 0) h = fnvFeedChar(h, 44) // ','
+      const cell = cells[i]!
+      h = fnvFeedCellIdHashPair(h, cell.id, cell.contentHash)
+      if (prefixHashes) prefixHashes[i] = h
+    }
+    if (prefixHashes) {
+      const meta = targetCellsMeta ?? getOrCreateCellsArrayMeta(cells)
+      meta.prefixHashes = prefixHashes
+      meta.prefixValidCount = len
+    }
+  }
+
+  const cachedSuffix = getNotebookRevisionSuffix(document)
+  if (cachedSuffix !== null) {
+    return formatFnvHash(fnvFeedCodes(h, cachedSuffix))
+  }
+
+  h = fnvFeedRaw(h, '],"metadata":')
+  h = fnvFeedCanonicalValue(h, document.metadata)
+  h = fnvFeedRaw(h, ',"nbformat":')
+  h = fnvFeedCanonicalValue(h, document.nbformat)
+  h = fnvFeedRaw(h, ',"nbformat_minor":')
+  h = fnvFeedCanonicalValue(h, document.nbformatMinor)
+  h = fnvFeedChar(h, 125) // '}'
+  return formatFnvHash(h)
+}
+
+function withRevision(
+  input: Omit<NotebookDocument, 'revision'>,
+  prevCells?: readonly NotebookCell[],
+  minChangedIndex = 0,
+  trustedCellHashes = false,
+  prevMetaOverride?: CellsArrayMeta,
+  targetCellsMeta?: CellsArrayMeta
+): NotebookDocument {
+  const cells = trustedCellHashes ? input.cells : ensureCellsContentHashes(input.cells)
   const document = cells === input.cells ? input : { ...input, cells }
-  return { ...document, revision: computeNotebookRevision(document) }
+  const prevMeta =
+    cells === input.cells
+      ? (prevMetaOverride ?? (prevCells ? getCellsArrayMeta(prevCells) : undefined))
+      : undefined
+  return {
+    ...document,
+    revision: computeNotebookRevision(document, prevMeta, minChangedIndex, targetCellsMeta)
+  }
 }
 
 function serializeNotebookBody(document: Omit<NotebookDocument, 'revision'>): JsonObject {
   return {
-    ...cloneJsonObject(document.extra),
+    ...cloneJsonObject(document.extra === EMPTY_OWNED_JSON ? undefined : document.extra),
     nbformat: document.nbformat,
     nbformat_minor: document.nbformatMinor,
     metadata: cloneJsonObject(document.metadata),
@@ -394,13 +981,20 @@ export function parseNotebook(input: unknown): NotebookDocument {
     throw new Error('Notebook cells must be an array')
   }
   const seen = new Set<string>()
-  return withRevision({
-    nbformat: numberValue(input.nbformat) ?? 4,
-    nbformatMinor: numberValue(input.nbformat_minor) ?? 5,
-    metadata: isJsonObject(input.metadata) ? cloneJsonObject(input.metadata) : {},
-    cells: cellsRaw.map((cell, index) => normalizeCell(cell, index, seen)),
-    extra: pickExtra(input, NOTEBOOK_KEYS)
-  })
+  return withRevision(
+    {
+      nbformat: numberValue(input.nbformat) ?? 4,
+      nbformatMinor: numberValue(input.nbformat_minor) ?? 5,
+      metadata: isJsonObject(input.metadata)
+        ? cloneJsonObject(input.metadata)
+        : markOwnedJsonObject({}),
+      cells: cellsRaw.map((cell, index) => normalizeCell(cell, index, seen)),
+      extra: pickClonedExtra(input, NOTEBOOK_KEYS)
+    },
+    undefined,
+    0,
+    true
+  )
 }
 
 export function serializeNotebook(document: NotebookDocument): JsonObject {
@@ -411,7 +1005,11 @@ export function updateNotebookMetadata(
   document: NotebookDocument,
   metadata: JsonObject
 ): NotebookDocument {
-  return withRevision({ ...document, metadata: cloneJsonObject(metadata) })
+  return withRevision(
+    { ...document, metadata: cloneJsonObject(metadata) },
+    document.cells,
+    document.cells.length
+  )
 }
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -565,13 +1163,13 @@ export function notebookMetadataWithEnvironmentProvenance(
         interpreterVersion: environment.interpreterVersion,
         phiVersion: environment.phiVersion
       }
-  return {
+  return markOwnedJsonObject({
     ...cloned,
     phi: {
       ...phiMetadata,
       environment: serialized
     }
-  }
+  })
 }
 
 export function createNotebookCell(
@@ -588,15 +1186,10 @@ export function insertNotebookCell(
 ): NotebookDocument {
   const nextCells = [...document.cells]
   const boundedIndex = Math.max(0, Math.min(index, nextCells.length))
-  nextCells.splice(
-    boundedIndex,
-    0,
-    createNotebookCell(
-      input,
-      nextCells.map((cell) => cell.id)
-    )
-  )
-  return withRevision({ ...document, cells: nextCells })
+  const seen = new Set<string>()
+  for (let i = 0; i < nextCells.length; i += 1) seen.add(nextCells[i]!.id)
+  nextCells.splice(boundedIndex, 0, createCell(input, 0, seen))
+  return withRevision({ ...document, cells: nextCells }, document.cells, boundedIndex)
 }
 
 export function updateNotebookCell(
@@ -606,41 +1199,100 @@ export function updateNotebookCell(
     Pick<NotebookCell, 'source' | 'metadata' | 'cellType' | 'executionCount' | 'outputs'>
   >
 ): NotebookDocument {
-  let changed = false
-  const cells = document.cells.map((cell) => {
-    if (cell.id !== cellId) return cell
-    changed = true
-    const cellType = patch.cellType ?? cell.cellType
-    const outputs =
-      cellType === 'code'
-        ? patch.outputs !== undefined
-          ? patch.outputs.map(cloneNotebookOutput)
-          : cell.cellType === 'code'
-            ? cell.outputs
-            : []
-        : cell.outputs.length === 0
-          ? cell.outputs
-          : []
-    const nextCell: Omit<NotebookCell, 'contentHash'> = {
-      id: cell.id,
-      cellType,
-      source: patch.source ?? cell.source,
-      metadata: patch.metadata ? cloneJsonObject(patch.metadata) : cell.metadata,
-      executionCount:
-        cellType === 'code'
-          ? 'executionCount' in patch
-            ? (patch.executionCount ?? null)
-            : cell.executionCount
-          : null,
-      outputs,
-      extra: cell.extra
-    }
-    return { ...nextCell, contentHash: cellContentHash(nextCell) }
-  })
-  if (!changed) {
+  const prevCellsMeta = getCellsArrayMeta(document.cells)
+  const targetIndex =
+    prevCellsMeta?.idMap !== undefined
+      ? (prevCellsMeta.idMap.get(cellId) ?? -1)
+      : findCellIndexById(document.cells, cellId)
+  if (targetIndex < 0) {
     throw new Error(`Notebook cell not found: ${cellId}`)
   }
-  return withRevision({ ...document, cells })
+  const cell = document.cells[targetIndex]!
+
+  const isSourceOnlyPatch =
+    (patch.cellType === undefined || patch.cellType === cell.cellType) &&
+    patch.metadata === undefined &&
+    patch.outputs === undefined &&
+    (!('executionCount' in patch) || (patch.executionCount ?? null) === cell.executionCount)
+
+  if (isSourceOnlyPatch) {
+    const nextSource = patch.source ?? cell.source
+    const cachedCellPrefix = getOwnedCellPrefix(cell) ?? computeCellPrefixHash(cell)
+    if (mruOwnedCellRef !== cell) {
+      spillMruOwnedCellIfNeeded()
+    }
+    const nextCell: NotebookCell = {
+      id: cell.id,
+      cellType: cell.cellType,
+      source: nextSource,
+      metadata: cell.metadata,
+      executionCount: cell.executionCount,
+      outputs: cell.outputs,
+      extra: cell.extra,
+      contentHash: finalizeCellHashFromPrefix(cachedCellPrefix, nextSource)
+    }
+    setTransientMruOwnedCellPrefix(nextCell, cachedCellPrefix)
+
+    const activePrevMeta = prevCellsMeta ?? getCellsArrayMeta(document.cells)
+    if (mruCellsRef !== document.cells) {
+      spillMruCellsIfNeeded()
+    }
+    const nextCells = document.cells.slice()
+    nextCells[targetIndex] = nextCell
+    const nextMeta: CellsArrayMeta = { idMap: activePrevMeta?.idMap }
+    setTransientMruCellsMeta(nextCells, nextMeta)
+    return withRevision(
+      { ...document, cells: nextCells },
+      document.cells,
+      targetIndex,
+      true,
+      activePrevMeta,
+      nextMeta
+    )
+  }
+
+  const cellType = patch.cellType ?? cell.cellType
+  const outputs =
+    cellType === 'code'
+      ? patch.outputs !== undefined
+        ? patch.outputs.length > 0
+          ? patch.outputs.map(cloneNotebookOutput)
+          : []
+        : cell.cellType === 'code'
+          ? cell.outputs
+          : []
+      : cell.outputs.length === 0
+        ? cell.outputs
+        : []
+  const nextCell = createOwnedCell({
+    id: cell.id,
+    cellType,
+    source: patch.source ?? cell.source,
+    metadata: patch.metadata ? cloneJsonObject(patch.metadata) : cell.metadata,
+    executionCount:
+      cellType === 'code'
+        ? 'executionCount' in patch
+          ? (patch.executionCount ?? null)
+          : cell.executionCount
+        : null,
+    outputs,
+    extra: cell.extra
+  })
+  const nextCells = document.cells.slice()
+  nextCells[targetIndex] = nextCell
+  const activePrevMeta = prevCellsMeta ?? getCellsArrayMeta(document.cells)
+  const nextMeta: CellsArrayMeta = { idMap: activePrevMeta?.idMap }
+  mruCellsRef = nextCells
+  mruCellsMeta = nextMeta
+  cellsArrayMetaCache.set(nextCells, nextMeta)
+  return withRevision(
+    { ...document, cells: nextCells },
+    document.cells,
+    targetIndex,
+    true,
+    activePrevMeta,
+    nextMeta
+  )
 }
 
 export function moveNotebookCell(
@@ -648,30 +1300,34 @@ export function moveNotebookCell(
   cellId: string,
   targetIndex: number
 ): NotebookDocument {
-  const fromIndex = document.cells.findIndex((cell) => cell.id === cellId)
+  const fromIndex = findCellIndexById(document.cells, cellId)
   if (fromIndex < 0) {
     throw new Error(`Notebook cell not found: ${cellId}`)
   }
   const cells = [...document.cells]
   const [cell] = cells.splice(fromIndex, 1)
   const boundedIndex = Math.max(0, Math.min(targetIndex, cells.length))
-  cells.splice(boundedIndex, 0, cell)
-  return withRevision({ ...document, cells })
+  cells.splice(boundedIndex, 0, cell!)
+  return withRevision({ ...document, cells }, document.cells, Math.min(fromIndex, boundedIndex))
 }
 
 export function deleteNotebookCell(document: NotebookDocument, cellId: string): NotebookDocument {
-  const cells = document.cells.filter((cell) => cell.id !== cellId)
-  if (cells.length === document.cells.length) {
+  const targetIndex = findCellIndexById(document.cells, cellId)
+  if (targetIndex < 0) {
     throw new Error(`Notebook cell not found: ${cellId}`)
   }
-  return withRevision({ ...document, cells })
+  const cells = document.cells.slice()
+  cells.splice(targetIndex, 1)
+  return withRevision({ ...document, cells }, document.cells, targetIndex)
 }
 
 export function clearNotebookCellOutput(
   document: NotebookDocument,
   cellId: string
 ): NotebookDocument {
-  const metadata = cloneJsonObject(document.cells.find((cell) => cell.id === cellId)?.metadata)
+  const targetIndex = findCellIndexById(document.cells, cellId)
+  const targetCell = targetIndex >= 0 ? document.cells[targetIndex] : undefined
+  const metadata = cloneJsonObject(targetCell?.metadata)
   if (isJsonObject(metadata.phi)) {
     delete metadata.phi.executionStartedAt
     delete metadata.phi.executionCompletedAt
@@ -682,14 +1338,9 @@ export function clearNotebookCellOutput(
 }
 
 export function cellContentHash(cell: Omit<NotebookCell, 'contentHash'>): string {
-  return hashNotebookValue({
-    cell_type: cell.cellType,
-    source: cell.source,
-    metadata: cell.metadata,
-    execution_count: cell.cellType === 'code' ? cell.executionCount : null,
-    outputs: cell.cellType === 'code' ? outputsContentHash(cell.outputs) : 'nb-00000000',
-    extra: pickExtra(cell.extra, CELL_KEYS)
-  })
+  const cachedPrefix = getOwnedCellPrefix(cell as NotebookCell)
+  const prefixHash = cachedPrefix !== undefined ? cachedPrefix : computeCellPrefixHash(cell)
+  return finalizeCellHashFromPrefix(prefixHash, cell.source)
 }
 
 function stableStringify(value: unknown): string {
@@ -708,11 +1359,5 @@ function stableStringify(value: unknown): string {
 }
 
 function hashNotebookValue(value: unknown): string {
-  const text = stableStringify(value)
-  let hash = 0x811c9dc5
-  for (let index = 0; index < text.length; index += 1) {
-    hash ^= text.charCodeAt(index)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return `nb-${(hash >>> 0).toString(16).padStart(8, '0')}`
+  return formatFnvHash(fnvFeedCanonicalValue(FNV_OFFSET_BASIS, value))
 }

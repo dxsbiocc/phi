@@ -104,15 +104,178 @@ export interface ExecutionEvidenceRecord {
 }
 
 const TERMINAL_STATUSES = new Set<ExecutionStatus>(['succeeded', 'failed', 'cancelled'])
+const EMPTY_INPUTS: readonly ExecutionInputRef[] = Object.freeze([])
+const EMPTY_ARTIFACTS: readonly ArtifactEvidenceRecord[] = Object.freeze([])
+const EMPTY_RESULT_REFS: readonly string[] = Object.freeze([])
+const EMPTY_GAP_LIST: readonly string[] = Object.freeze([])
+const OK_L3_RESULT: EvidenceVerificationResult = Object.freeze({
+  level: 'L3',
+  ok: true,
+  gaps: EMPTY_GAP_LIST,
+  productFailed: false,
+  methodFailed: false
+})
+const OK_L4_RESULT: EvidenceVerificationResult = Object.freeze({
+  level: 'L4',
+  ok: true,
+  gaps: EMPTY_GAP_LIST,
+  productFailed: false,
+  methodFailed: false
+})
+const OK_L2_RESULT: EvidenceVerificationResult = Object.freeze({
+  level: 'L2',
+  ok: true,
+  gaps: EMPTY_GAP_LIST,
+  productFailed: false,
+  methodFailed: false
+})
 
-/**
- * Idempotent, order-tolerant store aggregating `ToolExecutionReceipt`s into
- * `ExecutionEvidenceRecord`s keyed by `executionId` (§3.2).
- */
+const EMPTY_EXECUTION_LIST: ExecutionEvidenceRecord[] = []
+
+function inputIdentityKey(ref: ExecutionInputRef): string {
+  return `${ref.host}\0${ref.canonicalPath}\0${ref.contentDigest}`
+}
+
+const actualInputKeySetCache = new WeakMap<readonly ExecutionInputRef[], ReadonlySet<string>>()
+const expectedInputKeysCache = new WeakMap<readonly ExecutionInputRef[], readonly string[]>()
+const verifiedInputsMatchCache = new WeakMap<
+  readonly ExecutionInputRef[],
+  WeakSet<readonly ExecutionInputRef[]>
+>()
+const intrinsicallyValidPrimaryArtifactArrays = new WeakSet<readonly ArtifactEvidenceRecord[]>()
+let mruVerifiedActualInputs: readonly ExecutionInputRef[] | null = null
+let mruVerifiedExpectedInputs: readonly ExecutionInputRef[] | null = null
+
+function getActualInputKeySet(inputs: readonly ExecutionInputRef[]): ReadonlySet<string> {
+  let set = actualInputKeySetCache.get(inputs)
+  if (!set) {
+    const built = new Set<string>()
+    for (let i = 0; i < inputs.length; i += 1) {
+      built.add(inputIdentityKey(inputs[i]!))
+    }
+    set = built
+    actualInputKeySetCache.set(inputs, set)
+  }
+  return set
+}
+
+function getExpectedInputKeys(inputs: readonly ExecutionInputRef[]): readonly string[] {
+  let keys = expectedInputKeysCache.get(inputs)
+  if (!keys) {
+    const built = new Array<string>(inputs.length)
+    for (let i = 0; i < inputs.length; i += 1) {
+      built[i] = inputIdentityKey(inputs[i]!)
+    }
+    keys = built
+    expectedInputKeysCache.set(inputs, keys)
+  }
+  return keys
+}
+
+interface ScopedRunEvidenceIndex {
+  readonly executionIds: Set<string>
+  readonly stepIds: Map<string, Set<string>>
+  readonly wrapperExecIds: Map<string, string>
+  cachedRunSlice?: ExecutionEvidenceRecord[]
+  readonly cachedStepSlices: Map<string, ExecutionEvidenceRecord[]>
+  readonly cachedWrapperRecords: Map<string, ExecutionEvidenceRecord>
+}
+
 export class ExecutionEvidenceStore {
   private readonly records = new Map<string, ExecutionEvidenceRecord>()
   private readonly seenEvents = new Set<string>()
   private readonly artifactsById = new Map<string, ArtifactEvidenceRecord>()
+  private readonly byPlanRun = new Map<string, ScopedRunEvidenceIndex>()
+  private mruRunId: string | null = null
+  private mruRunIndex: ScopedRunEvidenceIndex | null = null
+
+  private getRunIndex(planRunId: string): ScopedRunEvidenceIndex | undefined {
+    if (planRunId === this.mruRunId && this.mruRunIndex) return this.mruRunIndex
+    const hit = this.byPlanRun.get(planRunId)
+    if (hit) {
+      this.mruRunId = planRunId
+      this.mruRunIndex = hit
+    }
+    return hit
+  }
+
+  private getOrCreateRunIndex(planRunId: string): ScopedRunEvidenceIndex {
+    const existing = this.getRunIndex(planRunId)
+    if (existing) return existing
+    const created: ScopedRunEvidenceIndex = {
+      executionIds: new Set<string>(),
+      stepIds: new Map<string, Set<string>>(),
+      wrapperExecIds: new Map<string, string>(),
+      cachedStepSlices: new Map<string, ExecutionEvidenceRecord[]>(),
+      cachedWrapperRecords: new Map<string, ExecutionEvidenceRecord>()
+    }
+    this.byPlanRun.set(planRunId, created)
+    this.mruRunId = planRunId
+    this.mruRunIndex = created
+    return created
+  }
+
+  private invalidateScopedSlices(
+    planRunId: string | undefined,
+    stepId: string | undefined,
+    wrapperRunId?: string
+  ): void {
+    if (!planRunId) return
+    const runIndex = this.getRunIndex(planRunId)
+    if (!runIndex) return
+    runIndex.cachedRunSlice = undefined
+    if (stepId) runIndex.cachedStepSlices.delete(stepId)
+    if (wrapperRunId) runIndex.cachedWrapperRecords.delete(wrapperRunId)
+  }
+
+  private unindexRecord(record: ExecutionEvidenceRecord | undefined): void {
+    if (!record?.planRunId) return
+    const runIndex = this.getRunIndex(record.planRunId)
+    if (!runIndex) return
+    runIndex.cachedRunSlice = undefined
+    runIndex.executionIds.delete(record.executionId)
+    if (record.stepId) {
+      runIndex.cachedStepSlices.delete(record.stepId)
+      const stepSet = runIndex.stepIds.get(record.stepId)
+      if (stepSet) {
+        stepSet.delete(record.executionId)
+        if (stepSet.size === 0) runIndex.stepIds.delete(record.stepId)
+      }
+    }
+    if (record.wrapperRunId) {
+      runIndex.cachedWrapperRecords.delete(record.wrapperRunId)
+      if (runIndex.wrapperExecIds.get(record.wrapperRunId) === record.executionId) {
+        runIndex.wrapperExecIds.delete(record.wrapperRunId)
+      }
+    }
+    if (runIndex.executionIds.size === 0) {
+      this.byPlanRun.delete(record.planRunId)
+      if (this.mruRunId === record.planRunId) {
+        this.mruRunId = null
+        this.mruRunIndex = null
+      }
+    }
+  }
+
+  private indexRecord(record: ExecutionEvidenceRecord): void {
+    if (!record.planRunId) return
+    const runIndex = this.getOrCreateRunIndex(record.planRunId)
+    runIndex.cachedRunSlice = undefined
+    runIndex.executionIds.add(record.executionId)
+    if (record.stepId) {
+      runIndex.cachedStepSlices.delete(record.stepId)
+      let stepSet = runIndex.stepIds.get(record.stepId)
+      if (!stepSet) {
+        stepSet = new Set<string>()
+        runIndex.stepIds.set(record.stepId, stepSet)
+      }
+      stepSet.add(record.executionId)
+    }
+    if (record.wrapperRunId) {
+      runIndex.wrapperExecIds.set(record.wrapperRunId, record.executionId)
+      runIndex.cachedWrapperRecords.set(record.wrapperRunId, record)
+    }
+  }
 
   ingestReceipt(receipt: ToolExecutionReceipt): {
     applied: boolean
@@ -131,8 +294,6 @@ export class ExecutionEvidenceStore {
     const submitted = (existing?.submitted ?? false) || receipt.kind === 'submit'
     const isStaleSeq = existing !== undefined && receipt.seq < existing.lastSeq
 
-    // Once a terminal receipt has been confirmed, lock terminal status against both
-    // late non-terminal events and conflicting duplicate terminal receipts.
     if (
       !terminalReceived &&
       receipt.kind === 'terminal' &&
@@ -145,34 +306,29 @@ export class ExecutionEvidenceStore {
       nextStatus = receipt.status
     }
 
-    // Once a terminal receipt has been recorded, lock all authoritative fields against
-    // ALL subsequent receipts (including duplicate terminal receipts). Conversely, when
-    // the FIRST terminal receipt arrives, it is authoritative over prior non-terminal
-    // receipts even if an out-of-order status/artifact_register had a higher seq.
     const isFirstTerminal = !existing?.terminalReceived && receipt.kind === 'terminal'
     const preferExisting = Boolean(existing?.terminalReceived || (!isFirstTerminal && isStaleSeq))
 
-    // Only terminal / artifact_register receipts may register artifact ownership;
-    // status and wait polls NEVER acquire artifact ownership (§3.2).
-    const nextArtifacts = [...(existing?.artifacts ?? [])]
+    let nextArtifacts: readonly ArtifactEvidenceRecord[] = existing?.artifacts ?? EMPTY_ARTIFACTS
     if (
       (receipt.kind === 'terminal' || receipt.kind === 'artifact_register') &&
       receipt.artifacts &&
       receipt.artifacts.length > 0
     ) {
+      let mutableArtifacts: ArtifactEvidenceRecord[] | null = null
       for (const art of receipt.artifacts) {
         if (art.producedByExecutionId !== receipt.executionId) continue
         const existingGlobal = this.artifactsById.get(art.artifactId)
-        // Reject cross-execution artifactId collision so another execution cannot clobber ownership
         if (existingGlobal && existingGlobal.producedByExecutionId !== receipt.executionId) {
           continue
         }
-        const existingIdx = nextArtifacts.findIndex((a) => a.artifactId === art.artifactId)
+        mutableArtifacts ??= [...nextArtifacts]
+        const existingIdx = mutableArtifacts.findIndex((a) => a.artifactId === art.artifactId)
         if (existingIdx === -1) {
-          nextArtifacts.push(art)
+          mutableArtifacts.push(art)
           this.artifactsById.set(art.artifactId, art)
         } else {
-          const prev = nextArtifacts[existingIdx]!
+          const prev = mutableArtifacts[existingIdx]!
           const merged: ArtifactEvidenceRecord = preferExisting
             ? {
                 ...art,
@@ -194,16 +350,18 @@ export class ExecutionEvidenceStore {
                 overwrittenOrUnattributed:
                   Boolean(prev.overwrittenOrUnattributed) || Boolean(art.overwrittenOrUnattributed)
               }
-          nextArtifacts[existingIdx] = merged
+          mutableArtifacts[existingIdx] = merged
           this.artifactsById.set(art.artifactId, merged)
         }
       }
+      if (mutableArtifacts) nextArtifacts = mutableArtifacts
     }
 
-    const nextResultRefs = [...(existing?.resultRefs ?? [])]
-    if (receipt.resultRef && !nextResultRefs.includes(receipt.resultRef)) {
-      nextResultRefs.push(receipt.resultRef)
-    }
+    const prevRefs = existing?.resultRefs ?? EMPTY_RESULT_REFS
+    const nextResultRefs =
+      receipt.resultRef && !prevRefs.includes(receipt.resultRef)
+        ? [...prevRefs, receipt.resultRef]
+        : prevRefs
 
     const pick = <T>(incoming: T | undefined, current: T | undefined): T | undefined =>
       preferExisting ? (current ?? incoming) : (incoming ?? current)
@@ -232,23 +390,58 @@ export class ExecutionEvidenceStore {
       actualInputs:
         (preferExisting
           ? (existingInputs ?? incomingInputs)
-          : (incomingInputs ?? existingInputs)) ?? [],
+          : (incomingInputs ?? existingInputs)) ?? EMPTY_INPUTS,
       effectiveParamsDigest: pick(receipt.effectiveParamsDigest, existing?.effectiveParamsDigest),
       controlHost: pick(receipt.controlHost, existing?.controlHost),
       computeHost: pick(receipt.computeHost, existing?.computeHost),
       envFingerprint: pick(receipt.envFingerprint, existing?.envFingerprint),
       artifacts: nextArtifacts,
       resultRefs: nextResultRefs,
-      processedEventIds: [...(existing?.processedEventIds ?? []), receipt.eventId],
+      processedEventIds: existing
+        ? [...existing.processedEventIds, receipt.eventId]
+        : [receipt.eventId],
       lastSeq: Math.max(existing?.lastSeq ?? -1, receipt.seq)
     }
 
+    if (
+      existing?.planRunId !== nextRecord.planRunId ||
+      existing?.stepId !== nextRecord.stepId ||
+      existing?.wrapperRunId !== nextRecord.wrapperRunId
+    ) {
+      this.unindexRecord(existing)
+      this.indexRecord(nextRecord)
+    } else if (!existing) {
+      this.indexRecord(nextRecord)
+    } else {
+      this.invalidateScopedSlices(nextRecord.planRunId, nextRecord.stepId, nextRecord.wrapperRunId)
+      if (nextRecord.planRunId && nextRecord.wrapperRunId) {
+        this.getRunIndex(nextRecord.planRunId)?.cachedWrapperRecords.set(
+          nextRecord.wrapperRunId,
+          nextRecord
+        )
+      }
+    }
     this.records.set(receipt.executionId, nextRecord)
     return { applied: true, record: nextRecord }
   }
 
   getExecution(executionId: string): ExecutionEvidenceRecord | undefined {
     return this.records.get(executionId)
+  }
+
+  getExecutionByWrapperRun(
+    planRunId: string,
+    wrapperRunId: string
+  ): ExecutionEvidenceRecord | undefined {
+    const runIndex = this.getRunIndex(planRunId)
+    if (!runIndex) return undefined
+    const cached = runIndex.cachedWrapperRecords.get(wrapperRunId)
+    if (cached) return cached
+    const execId = runIndex.wrapperExecIds.get(wrapperRunId)
+    if (!execId) return undefined
+    const rec = this.records.get(execId)
+    if (rec) runIndex.cachedWrapperRecords.set(wrapperRunId, rec)
+    return rec
   }
 
   getArtifact(artifactId: string): ArtifactEvidenceRecord | undefined {
@@ -259,9 +452,41 @@ export class ExecutionEvidenceStore {
     return [...this.records.values()]
   }
 
+  listExecutionsForPlanRun(planRunId: string): ExecutionEvidenceRecord[] {
+    const runIndex = this.getRunIndex(planRunId)
+    if (!runIndex || runIndex.executionIds.size === 0) return EMPTY_EXECUTION_LIST
+    if (runIndex.cachedRunSlice) return runIndex.cachedRunSlice
+    const out: ExecutionEvidenceRecord[] = []
+    for (const id of runIndex.executionIds) {
+      const rec = this.records.get(id)
+      if (rec) out.push(rec)
+    }
+    runIndex.cachedRunSlice = out
+    return out
+  }
+
+  listExecutionsForPlanStep(planRunId: string, stepId: string): ExecutionEvidenceRecord[] {
+    const runIndex = this.getRunIndex(planRunId)
+    if (!runIndex) return EMPTY_EXECUTION_LIST
+    const cached = runIndex.cachedStepSlices.get(stepId)
+    if (cached) return cached
+    const ids = runIndex.stepIds.get(stepId)
+    if (!ids || ids.size === 0) return EMPTY_EXECUTION_LIST
+    const out: ExecutionEvidenceRecord[] = []
+    for (const id of ids) {
+      const rec = this.records.get(id)
+      if (rec) out.push(rec)
+    }
+    runIndex.cachedStepSlices.set(stepId, out)
+    return out
+  }
+
   evictPlanRun(planRunId: string): void {
-    for (const [execId, rec] of this.records.entries()) {
-      if (rec.planRunId !== planRunId) continue
+    const runIndex = this.getRunIndex(planRunId)
+    if (!runIndex || runIndex.executionIds.size === 0) return
+    for (const execId of [...runIndex.executionIds]) {
+      const rec = this.records.get(execId)
+      if (!rec) continue
       this.records.delete(execId)
       for (const art of rec.artifacts) {
         this.artifactsById.delete(art.artifactId)
@@ -270,12 +495,13 @@ export class ExecutionEvidenceStore {
         this.seenEvents.delete(`${execId}\0${evId}`)
       }
     }
+    this.byPlanRun.delete(planRunId)
+    if (this.mruRunId === planRunId) {
+      this.mruRunId = null
+      this.mruRunIndex = null
+    }
   }
 
-  /**
-   * Hydrates persisted execution records (e.g. after app restart) without
-   * overwriting fresher in-memory records for the same `executionId`.
-   */
   hydrateRecords(records: readonly ExecutionEvidenceRecord[]): number {
     let hydrated = 0
     for (const record of records) {
@@ -296,7 +522,9 @@ export class ExecutionEvidenceStore {
       ) {
         continue
       }
+      this.unindexRecord(existing)
       this.records.set(record.executionId, record)
+      this.indexRecord(record)
       for (const eventId of record.processedEventIds ?? []) {
         if (typeof eventId === 'string' && eventId.length > 0) {
           this.seenEvents.add(`${record.executionId}\0${eventId}`)
@@ -341,10 +569,136 @@ export interface EvidenceVerificationResult {
   readonly methodFailed: boolean
 }
 
-/**
- * Computes the achieved evidence level (L0–L4) and separately classifies
- * method/input mismatch vs artifact/provenance failure (§3.2, §3.3, §5.1).
- */
+function appendVerificationGap(gaps: string[] | null, msg: string): string[] {
+  if (gaps) {
+    gaps.push(msg)
+    return gaps
+  }
+  return [msg]
+}
+
+interface DerivedAncestryContext {
+  readonly input: EvidenceVerificationInput
+  visitedDerived: Set<string> | null
+  visiting: Set<string>
+  gaps: string[] | null
+  productFailed: boolean
+}
+
+function verifyDerivedAncestryNode(
+  ctx: DerivedAncestryContext,
+  current: ArtifactEvidenceRecord
+): void {
+  ctx.visitedDerived ??= new Set<string>()
+  if (ctx.visitedDerived.has(current.artifactId)) return
+  if (!current.upstreamArtifactIds || current.upstreamArtifactIds.length === 0) {
+    ctx.productFailed = true
+    ctx.gaps = appendVerificationGap(
+      ctx.gaps,
+      `Derived artifact "${current.path}" is missing upstream artifact references.`
+    )
+    return
+  }
+  ctx.visiting.add(current.artifactId)
+  const { input } = ctx
+  for (const upId of current.upstreamArtifactIds) {
+    if (ctx.visiting.has(upId)) {
+      ctx.productFailed = true
+      ctx.gaps = appendVerificationGap(
+        ctx.gaps,
+        `Derived artifact "${current.path}" has a cyclic upstream reference to "${upId}".`
+      )
+      continue
+    }
+    const recordedUpDigest = current.upstreamDigests?.[upId]
+    if (!recordedUpDigest) {
+      ctx.productFailed = true
+      ctx.gaps = appendVerificationGap(
+        ctx.gaps,
+        `Derived artifact "${current.path}" is missing recorded digest for upstream "${upId}".`
+      )
+    }
+    if (
+      recordedUpDigest &&
+      input.currentArtifactDigests &&
+      Object.hasOwn(input.currentArtifactDigests, upId) &&
+      input.currentArtifactDigests[upId] !== recordedUpDigest
+    ) {
+      ctx.productFailed = true
+      ctx.gaps = appendVerificationGap(
+        ctx.gaps,
+        `Upstream artifact "${upId}" digest changed after derivation.`
+      )
+    }
+    if (input.store) {
+      const upstream = input.store.getArtifact(upId)
+      if (!upstream) {
+        ctx.productFailed = true
+        ctx.gaps = appendVerificationGap(
+          ctx.gaps,
+          `Derived artifact "${current.path}" references unknown upstream "${upId}".`
+        )
+      } else {
+        if (upstream.verified === false) {
+          ctx.productFailed = true
+          ctx.gaps = appendVerificationGap(
+            ctx.gaps,
+            `Upstream artifact "${upstream.path}" failed verification.`
+          )
+        }
+        if (upstream.overwrittenOrUnattributed) {
+          ctx.productFailed = true
+          ctx.gaps = appendVerificationGap(
+            ctx.gaps,
+            `Upstream artifact "${upstream.path}" was overwritten or unattributed.`
+          )
+        }
+        const upExec = input.store.getExecution(upstream.producedByExecutionId)
+        if (!upExec) {
+          ctx.productFailed = true
+          ctx.gaps = appendVerificationGap(
+            ctx.gaps,
+            `Upstream execution "${upstream.producedByExecutionId}" is missing from the evidence store.`
+          )
+        } else if (
+          !upExec.terminalReceived ||
+          upExec.status !== 'succeeded' ||
+          upExec.schemaValid === false
+        ) {
+          ctx.productFailed = true
+          ctx.gaps = appendVerificationGap(
+            ctx.gaps,
+            `Upstream execution "${upstream.producedByExecutionId}" is not a confirmed valid succeeded execution (${upExec.status}).`
+          )
+        }
+        if (recordedUpDigest && recordedUpDigest !== upstream.contentDigest) {
+          ctx.productFailed = true
+          ctx.gaps = appendVerificationGap(
+            ctx.gaps,
+            `Derived artifact "${current.path}" upstream "${upId}" digest is stale.`
+          )
+        }
+        if (
+          input.currentArtifactDigests &&
+          Object.hasOwn(input.currentArtifactDigests, upId) &&
+          input.currentArtifactDigests[upId] !== upstream.contentDigest
+        ) {
+          ctx.productFailed = true
+          ctx.gaps = appendVerificationGap(
+            ctx.gaps,
+            `Original upstream artifact "${upstream.path}" was modified or overwritten.`
+          )
+        }
+        if (upstream.role === 'derived') {
+          verifyDerivedAncestryNode(ctx, upstream)
+        }
+      }
+    }
+  }
+  ctx.visiting.delete(current.artifactId)
+  ctx.visitedDerived.add(current.artifactId)
+}
+
 export function verifyExecutionEvidence(
   input: EvidenceVerificationInput
 ): EvidenceVerificationResult {
@@ -395,42 +749,78 @@ export function verifyExecutionEvidence(
     }
   }
 
-  const gaps: string[] = []
+  let gaps: string[] | null = null
   let methodFailed = false
   let productFailed = false
 
-  // Check expected inputs match actual resolved inputs
   if (input.expectedInputs && input.expectedInputs.length > 0) {
-    for (const expected of input.expectedInputs) {
-      const matched = record.actualInputs.some(
-        (actual) =>
-          actual.host === expected.host &&
-          actual.canonicalPath === expected.canonicalPath &&
-          actual.contentDigest === expected.contentDigest
+    if (
+      input.expectedInputs !== record.actualInputs &&
+      !(
+        record.actualInputs === mruVerifiedActualInputs &&
+        input.expectedInputs === mruVerifiedExpectedInputs
       )
-      if (!matched) {
-        methodFailed = true
-        gaps.push(
-          `Expected input ${expected.host}:${expected.canonicalPath} (${expected.contentDigest.slice(0, 12)}) was not matched by actual execution inputs.`
-        )
+    ) {
+      let matchedPairSet = verifiedInputsMatchCache.get(record.actualInputs)
+      if (matchedPairSet?.has(input.expectedInputs)) {
+        mruVerifiedActualInputs = record.actualInputs
+        mruVerifiedExpectedInputs = input.expectedInputs
+      } else {
+        const useIndexedLookup = input.expectedInputs.length * record.actualInputs.length >= 12
+        const actualSet = useIndexedLookup ? getActualInputKeySet(record.actualInputs) : null
+        const expectedKeys = actualSet ? getExpectedInputKeys(input.expectedInputs) : null
+        let allInputsMatched = true
+        for (let i = 0; i < input.expectedInputs.length; i += 1) {
+          const expected = input.expectedInputs[i]!
+          const matched =
+            actualSet && expectedKeys
+              ? actualSet.has(expectedKeys[i]!)
+              : record.actualInputs.some(
+                  (actual) =>
+                    actual.host === expected.host &&
+                    actual.canonicalPath === expected.canonicalPath &&
+                    actual.contentDigest === expected.contentDigest
+                )
+          if (!matched) {
+            allInputsMatched = false
+            methodFailed = true
+            gaps = appendVerificationGap(
+              gaps,
+              `Expected input ${expected.host}:${expected.canonicalPath} (${expected.contentDigest.slice(0, 12)}) was not matched by actual execution inputs.`
+            )
+          }
+        }
+        if (allInputsMatched) {
+          if (!matchedPairSet) {
+            matchedPairSet = new WeakSet<readonly ExecutionInputRef[]>()
+            verifiedInputsMatchCache.set(record.actualInputs, matchedPairSet)
+          }
+          matchedPairSet.add(input.expectedInputs)
+          mruVerifiedActualInputs = record.actualInputs
+          mruVerifiedExpectedInputs = input.expectedInputs
+        }
       }
     }
   }
 
-  // Check effective parameters digest
   if (input.expectedParamsDigest && record.effectiveParamsDigest !== input.expectedParamsDigest) {
     methodFailed = true
-    gaps.push(
+    gaps = appendVerificationGap(
+      gaps,
       `Effective parameters digest mismatch (expected ${input.expectedParamsDigest.slice(0, 12)}, got ${record.effectiveParamsDigest?.slice(0, 12) ?? 'missing'}).`
     )
   }
 
   if (methodFailed) {
-    return { level: 'L1', ok: false, gaps, productFailed: false, methodFailed: true }
+    return {
+      level: 'L1',
+      ok: false,
+      gaps: gaps ?? EMPTY_GAP_LIST,
+      productFailed: false,
+      methodFailed: true
+    }
   }
 
-  // At least L2 achieved (confirmed succeeded execution with verified inputs & params)
-  // Check MCP result citation independently of file-artifact presence
   let mcpCitationSatisfied = false
   if (
     record.capability?.kind === 'mcp' &&
@@ -439,455 +829,130 @@ export function verifyExecutionEvidence(
     const cited = new Set(input.referencedMcpResultRefs ?? [])
     const hasCitedResult = record.resultRefs.some((ref) => cited.has(ref))
     if (!hasCitedResult) {
-      productFailed = true
-      gaps.push(
-        'MCP tool call succeeded, but deliverable lacks a verifiable reference to its returned result.'
-      )
-      return { level: 'L2', ok: false, gaps, productFailed: true, methodFailed: false }
+      return {
+        level: 'L2',
+        ok: false,
+        gaps: [
+          'MCP tool call succeeded, but deliverable lacks a verifiable reference to its returned result.'
+        ],
+        productFailed: true,
+        methodFailed: false
+      }
     }
     mcpCitationSatisfied = true
   }
 
   if (!input.requiresArtifacts) {
-    const level: EvidenceLevel = input.independentAuditPassed ? 'L4' : 'L2'
-    return { level, ok: true, gaps: [], productFailed: false, methodFailed: false }
+    return input.independentAuditPassed ? OK_L4_RESULT : OK_L2_RESULT
   }
 
   if (record.artifacts.length === 0) {
     if (mcpCitationSatisfied) {
-      const level: EvidenceLevel = input.independentAuditPassed ? 'L4' : 'L3'
-      return { level, ok: true, gaps: [], productFailed: false, methodFailed: false }
+      return input.independentAuditPassed ? OK_L4_RESULT : OK_L3_RESULT
     }
-    productFailed = true
-    gaps.push('No primary or derived artifacts registered by this execution instance.')
-    return { level: 'L2', ok: false, gaps, productFailed: true, methodFailed: false }
+    return {
+      level: 'L2',
+      ok: false,
+      gaps: ['No primary or derived artifacts registered by this execution instance.'],
+      productFailed: true,
+      methodFailed: false
+    }
   }
 
-  for (const art of record.artifacts) {
+  const liveDigests = input.currentArtifactDigests
+  if (!liveDigests && intrinsicallyValidPrimaryArtifactArrays.has(record.artifacts)) {
+    return input.independentAuditPassed ? OK_L4_RESULT : OK_L3_RESULT
+  }
+
+  let derivedCtx: DerivedAncestryContext | null = null
+  let hasDerivedArtifact = false
+  for (let i = 0; i < record.artifacts.length; i += 1) {
+    const art = record.artifacts[i]!
     if (art.overwrittenOrUnattributed) {
       productFailed = true
-      gaps.push(`Artifact "${art.path}" has unattributed or concurrent overwrite.`)
+      gaps = appendVerificationGap(
+        gaps,
+        `Artifact "${art.path}" has unattributed or concurrent overwrite.`
+      )
     }
     if (art.verified === false || !art.contentDigest || art.contentDigest === 'unverified') {
       productFailed = true
-      gaps.push(`Artifact "${art.path}" failed content/schema verification.`)
+      gaps = appendVerificationGap(
+        gaps,
+        `Artifact "${art.path}" failed content/schema verification.`
+      )
     }
-    if (input.currentArtifactDigests) {
-      if (!Object.hasOwn(input.currentArtifactDigests, art.artifactId)) {
+    if (liveDigests) {
+      if (!Object.hasOwn(liveDigests, art.artifactId)) {
         productFailed = true
-        gaps.push(`Artifact "${art.path}" is missing from live digest verification.`)
+        gaps = appendVerificationGap(
+          gaps,
+          `Artifact "${art.path}" is missing from live digest verification.`
+        )
       } else {
-        const liveDigest = input.currentArtifactDigests[art.artifactId]
+        const liveDigest = liveDigests[art.artifactId]
         if (!liveDigest || liveDigest !== art.contentDigest) {
           productFailed = true
-          gaps.push(
+          gaps = appendVerificationGap(
+            gaps,
             `Artifact "${art.path}" digest changed after registration (possible overwrite).`
           )
         }
       }
     }
-    const verifyDerivedAncestry = (
-      current: ArtifactEvidenceRecord,
-      visiting: Set<string>,
-      visited: Set<string>
-    ): void => {
-      if (visited.has(current.artifactId)) return
-      if (!current.upstreamArtifactIds || current.upstreamArtifactIds.length === 0) {
-        productFailed = true
-        gaps.push(`Derived artifact "${current.path}" is missing upstream artifact references.`)
-        return
-      }
-      visiting.add(current.artifactId)
-      for (const upId of current.upstreamArtifactIds) {
-        if (visiting.has(upId)) {
-          productFailed = true
-          gaps.push(
-            `Derived artifact "${current.path}" has a cyclic upstream reference to "${upId}".`
-          )
-          continue
-        }
-        const recordedUpDigest = current.upstreamDigests?.[upId]
-        if (!recordedUpDigest) {
-          productFailed = true
-          gaps.push(
-            `Derived artifact "${current.path}" is missing recorded digest for upstream "${upId}".`
-          )
-        }
-        if (
-          recordedUpDigest &&
-          input.currentArtifactDigests &&
-          Object.hasOwn(input.currentArtifactDigests, upId) &&
-          input.currentArtifactDigests[upId] !== recordedUpDigest
-        ) {
-          productFailed = true
-          gaps.push(`Upstream artifact "${upId}" digest changed after derivation.`)
-        }
-        if (input.store) {
-          const upstream = input.store.getArtifact(upId)
-          if (!upstream) {
-            productFailed = true
-            gaps.push(`Derived artifact "${current.path}" references unknown upstream "${upId}".`)
-          } else {
-            if (upstream.verified === false) {
-              productFailed = true
-              gaps.push(`Upstream artifact "${upstream.path}" failed verification.`)
-            }
-            if (upstream.overwrittenOrUnattributed) {
-              productFailed = true
-              gaps.push(`Upstream artifact "${upstream.path}" was overwritten or unattributed.`)
-            }
-            const upExec = input.store.getExecution(upstream.producedByExecutionId)
-            if (!upExec) {
-              productFailed = true
-              gaps.push(
-                `Upstream execution "${upstream.producedByExecutionId}" is missing from the evidence store.`
-              )
-            } else if (
-              !upExec.terminalReceived ||
-              upExec.status !== 'succeeded' ||
-              upExec.schemaValid === false
-            ) {
-              productFailed = true
-              gaps.push(
-                `Upstream execution "${upstream.producedByExecutionId}" is not a confirmed valid succeeded execution (${upExec.status}).`
-              )
-            }
-            if (recordedUpDigest && recordedUpDigest !== upstream.contentDigest) {
-              productFailed = true
-              gaps.push(`Derived artifact "${current.path}" upstream "${upId}" digest is stale.`)
-            }
-            if (
-              input.currentArtifactDigests &&
-              Object.hasOwn(input.currentArtifactDigests, upId) &&
-              input.currentArtifactDigests[upId] !== upstream.contentDigest
-            ) {
-              productFailed = true
-              gaps.push(
-                `Original upstream artifact "${upstream.path}" was modified or overwritten.`
-              )
-            }
-            if (upstream.role === 'derived') {
-              verifyDerivedAncestry(upstream, visiting, visited)
-            }
-          }
-        }
-      }
-      visiting.delete(current.artifactId)
-      visited.add(current.artifactId)
-    }
-
     if (art.role === 'derived') {
-      verifyDerivedAncestry(art, new Set<string>(), new Set<string>())
+      hasDerivedArtifact = true
+      derivedCtx ??= {
+        input,
+        visitedDerived: null,
+        visiting: new Set<string>(),
+        gaps,
+        productFailed
+      }
+      derivedCtx.gaps = gaps
+      derivedCtx.productFailed = productFailed
+      derivedCtx.visiting.clear()
+      verifyDerivedAncestryNode(derivedCtx, art)
+      gaps = derivedCtx.gaps
+      productFailed = derivedCtx.productFailed
     }
   }
 
   if (productFailed) {
-    return { level: 'L2', ok: false, gaps, productFailed: true, methodFailed: false }
-  }
-
-  const level: EvidenceLevel = input.independentAuditPassed ? 'L4' : 'L3'
-  return { level, ok: true, gaps: [], productFailed: false, methodFailed: false }
-}
-
-export interface ReconcileAction {
-  readonly action:
-    | 'verify_from_persisted'
-    | 'reconcile_by_wrapper_run'
-    | 'reconcile_by_agent_run'
-    | 'reconcile_by_request_log'
-    | 'mark_unknown_and_pause'
-  readonly targetId?: string
-  readonly allowResubmit: false
-}
-
-/**
- * Determines disconnect/resume reconciliation order (§3.4):
- * never treats in-flight or missing-receipt state as compute failure to resubmit.
- */
-export function planExecutionReconciliation(record: ExecutionEvidenceRecord): ReconcileAction {
-  if (record.terminalReceived) {
-    return { action: 'verify_from_persisted', targetId: record.executionId, allowResubmit: false }
-  }
-  if (record.wrapperRunId) {
     return {
-      action: 'reconcile_by_wrapper_run',
-      targetId: record.wrapperRunId,
-      allowResubmit: false
+      level: 'L2',
+      ok: false,
+      gaps: gaps ?? EMPTY_GAP_LIST,
+      productFailed: true,
+      methodFailed: false
     }
   }
-  if (record.agentRunId) {
-    return { action: 'reconcile_by_agent_run', targetId: record.agentRunId, allowResubmit: false }
+
+  if (!liveDigests && !hasDerivedArtifact && Object.isFrozen(record.artifacts)) {
+    let allFrozen = true
+    for (let i = 0; i < record.artifacts.length; i += 1) {
+      if (!Object.isFrozen(record.artifacts[i]!)) {
+        allFrozen = false
+        break
+      }
+    }
+    if (allFrozen) {
+      intrinsicallyValidPrimaryArtifactArrays.add(record.artifacts)
+    }
   }
-  if (record.requestId) {
-    return { action: 'reconcile_by_request_log', targetId: record.requestId, allowResubmit: false }
-  }
-  return { action: 'mark_unknown_and_pause', allowResubmit: false }
+
+  return input.independentAuditPassed ? OK_L4_RESULT : OK_L3_RESULT
 }
 
-export interface RecoveryAttemptRequest {
-  readonly subtaskId: string
-  readonly failureCategory: FailureCategory
-  /** Fingerprint of (input, capability, env, params, failureCategory) to prevent identical retries. */
-  readonly conditionFingerprint: string
-  /** Stable identifier for the failure event so concurrent callbacks deduplicate cleanly. */
-  readonly failureEventId: string
-  readonly conditionChangedSinceLastAttempt: boolean
-  readonly confirmedReplayable?: boolean
-}
-
-export interface RecoveryDecision {
-  readonly allowed: boolean
-  readonly reason: string
-  readonly totalUsed: number
-  readonly maxTotal: number
-  readonly deduplicated?: boolean
-}
-
-const NON_AUTO_RECOVERABLE_CATEGORIES = new Set<FailureCategory>([
-  'user_denied_or_cancelled',
-  'scientific_or_permission_block',
-  'unknown'
-])
-
-/**
- * Atomic per-subtask recovery budget shared across main, child runs, reconnects,
- * and auto-replans (§4.4 & §5.1): max 2 auto-repairs per subtask, max 1 per
- * failure category, deduplicating concurrent callbacks and forbidding unchanged retries.
- */
-interface SubtaskBudgetState {
-  totalUsed: number
-  usedByCategory: Map<FailureCategory, number>
-  seenFailureEvents: Set<string>
-  seenFingerprints: Set<string>
-}
-
-export class SubtaskRecoveryBudget {
-  readonly maxTotalRepairs: number
-  readonly maxPerCategory: number
-  private readonly bySubtask = new Map<string, SubtaskBudgetState>()
-
-  constructor(options?: { maxTotalRepairs?: number; maxPerCategory?: number }) {
-    this.maxTotalRepairs = options?.maxTotalRepairs ?? 2
-    this.maxPerCategory = options?.maxPerCategory ?? 1
-  }
-
-  private getState(subtaskId: string): SubtaskBudgetState {
-    let state = this.bySubtask.get(subtaskId)
-    if (!state) {
-      state = {
-        totalUsed: 0,
-        usedByCategory: new Map(),
-        seenFailureEvents: new Set(),
-        seenFingerprints: new Set()
-      }
-      this.bySubtask.set(subtaskId, state)
-    }
-    return state
-  }
-
-  requestRecovery(req: RecoveryAttemptRequest): RecoveryDecision {
-    const state = this.getState(req.subtaskId)
-
-    if (NON_AUTO_RECOVERABLE_CATEGORIES.has(req.failureCategory)) {
-      return {
-        allowed: false,
-        reason: `Failure category "${req.failureCategory}" is not eligible for automatic recovery.`,
-        totalUsed: state.totalUsed,
-        maxTotal: this.maxTotalRepairs
-      }
-    }
-
-    if (state.seenFailureEvents.has(req.failureEventId)) {
-      return {
-        allowed: false,
-        reason: `Failure event "${req.failureEventId}" already handled (concurrent callback deduplicated).`,
-        totalUsed: state.totalUsed,
-        maxTotal: this.maxTotalRepairs,
-        deduplicated: true
-      }
-    }
-
-    const isReplayableTransient =
-      req.failureCategory === 'transient_service' && req.confirmedReplayable === true
-    if (
-      (!req.conditionChangedSinceLastAttempt ||
-        state.seenFingerprints.has(req.conditionFingerprint)) &&
-      !isReplayableTransient
-    ) {
-      return {
-        allowed: false,
-        reason: 'Identical failure condition with no change; raw retry is forbidden.',
-        totalUsed: state.totalUsed,
-        maxTotal: this.maxTotalRepairs
-      }
-    }
-
-    const catCount = state.usedByCategory.get(req.failureCategory) ?? 0
-    if (catCount >= this.maxPerCategory) {
-      return {
-        allowed: false,
-        reason: `Category budget exhausted for "${req.failureCategory}" (${catCount}/${this.maxPerCategory}).`,
-        totalUsed: state.totalUsed,
-        maxTotal: this.maxTotalRepairs
-      }
-    }
-
-    const isRetrievalRequery = req.failureCategory === 'retrieval_empty'
-    if (!isRetrievalRequery && state.totalUsed >= this.maxTotalRepairs) {
-      return {
-        allowed: false,
-        reason: `Subtask recovery budget exhausted (${state.totalUsed}/${this.maxTotalRepairs}).`,
-        totalUsed: state.totalUsed,
-        maxTotal: this.maxTotalRepairs
-      }
-    }
-
-    // Reserve atomically before executing recovery.
-    // Per §4.4, retrieval re-queries have their own per-category cap and do NOT
-    // consume the execution repair budget (`totalUsed`).
-    state.seenFailureEvents.add(req.failureEventId)
-    state.seenFingerprints.add(req.conditionFingerprint)
-    state.usedByCategory.set(req.failureCategory, catCount + 1)
-    if (!isRetrievalRequery) {
-      state.totalUsed += 1
-    }
-
-    return {
-      allowed: true,
-      reason: 'Recovery authorized within subtask budget.',
-      totalUsed: state.totalUsed,
-      maxTotal: this.maxTotalRepairs
-    }
-  }
-
-  rollbackRecovery(req: {
-    readonly subtaskId: string
-    readonly failureCategory: FailureCategory
-    readonly conditionFingerprint: string
-    readonly failureEventId: string
-  }): void {
-    const state = this.bySubtask.get(req.subtaskId)
-    if (!state) return
-    if (state.seenFailureEvents.delete(req.failureEventId)) {
-      if (req.failureCategory !== 'retrieval_empty') {
-        state.totalUsed = Math.max(0, state.totalUsed - 1)
-      }
-      const prevCat = state.usedByCategory.get(req.failureCategory) ?? 0
-      if (prevCat <= 1) state.usedByCategory.delete(req.failureCategory)
-      else state.usedByCategory.set(req.failureCategory, prevCat - 1)
-      state.seenFingerprints.delete(req.conditionFingerprint)
-    }
-  }
-
-  getUsedCount(subtaskId?: string): number {
-    if (subtaskId !== undefined) {
-      return this.bySubtask.get(subtaskId)?.totalUsed ?? 0
-    }
-    let total = 0
-    for (const state of this.bySubtask.values()) total += state.totalUsed
-    return total
-  }
-
-  serialize(): SubtaskRecoveryBudgetSnapshot {
-    const subtasks: Record<string, SerializedSubtaskBudgetState> = {}
-    for (const [subtaskId, state] of this.bySubtask.entries()) {
-      subtasks[subtaskId] = {
-        totalUsed: state.totalUsed,
-        usedByCategory: Object.fromEntries(state.usedByCategory.entries()),
-        seenFailureEvents: [...state.seenFailureEvents],
-        seenFingerprints: [...state.seenFingerprints]
-      }
-    }
-    return {
-      maxTotalRepairs: this.maxTotalRepairs,
-      maxPerCategory: this.maxPerCategory,
-      subtasks
-    }
-  }
-
-  restore(snapshot: SubtaskRecoveryBudgetSnapshot): void {
-    this.bySubtask.clear()
-    for (const [subtaskId, raw] of Object.entries(snapshot.subtasks ?? {})) {
-      if (!raw || typeof raw !== 'object') continue
-      const usedByCategory = new Map<FailureCategory, number>()
-      for (const [cat, count] of Object.entries(raw.usedByCategory ?? {})) {
-        if (typeof count === 'number' && Number.isFinite(count) && count > 0) {
-          usedByCategory.set(cat as FailureCategory, count)
-        }
-      }
-      this.bySubtask.set(subtaskId, {
-        totalUsed:
-          typeof raw.totalUsed === 'number' && Number.isFinite(raw.totalUsed) ? raw.totalUsed : 0,
-        usedByCategory,
-        seenFailureEvents: new Set(
-          Array.isArray(raw.seenFailureEvents)
-            ? raw.seenFailureEvents.filter((v): v is string => typeof v === 'string')
-            : []
-        ),
-        seenFingerprints: new Set(
-          Array.isArray(raw.seenFingerprints)
-            ? raw.seenFingerprints.filter((v): v is string => typeof v === 'string')
-            : []
-        )
-      })
-    }
-  }
-}
-
-export interface SerializedSubtaskBudgetState {
-  readonly totalUsed: number
-  readonly usedByCategory: Readonly<Record<string, number>>
-  readonly seenFailureEvents: readonly string[]
-  readonly seenFingerprints: readonly string[]
-}
-
-export interface SubtaskRecoveryBudgetSnapshot {
-  readonly maxTotalRepairs: number
-  readonly maxPerCategory: number
-  readonly subtasks: Readonly<Record<string, SerializedSubtaskBudgetState>>
-}
-
-export interface PartialRedoNode {
-  readonly stepId: string
-  readonly dependsOn: readonly string[]
-  readonly inputDigestRecorded: string
-  readonly inputDigestCurrent: string
-  readonly outputVerified: boolean
-}
-
-/**
- * Computes the minimal set of steps to redo (§3.3, §4.4, §5.1):
- * reuses verified upstream steps whose inputs are unchanged, and re-evaluates
- * only failed steps or branches whose input digests drifted plus their dependents.
- */
-export function planPartialRedo(nodes: readonly PartialRedoNode[]): {
-  readonly redoStepIds: readonly string[]
-  readonly reusedStepIds: readonly string[]
-} {
-  const redoSet = new Set<string>()
-  const byId = new Map(nodes.map((n) => [n.stepId, n]))
-
-  // 1. Mark directly stale or unverified nodes
-  for (const node of nodes) {
-    if (!node.outputVerified || node.inputDigestRecorded !== node.inputDigestCurrent) {
-      redoSet.add(node.stepId)
-    }
-  }
-
-  // 2. Propagate downstream to dependents until fixed point
-  let changed = true
-  while (changed) {
-    changed = false
-    for (const node of nodes) {
-      if (redoSet.has(node.stepId)) continue
-      if (node.dependsOn.some((dep) => redoSet.has(dep) && byId.has(dep))) {
-        redoSet.add(node.stepId)
-        changed = true
-      }
-    }
-  }
-
-  const redoStepIds = nodes.filter((n) => redoSet.has(n.stepId)).map((n) => n.stepId)
-  const reusedStepIds = nodes.filter((n) => !redoSet.has(n.stepId)).map((n) => n.stepId)
-  return { redoStepIds, reusedStepIds }
-}
+export {
+  SubtaskRecoveryBudget,
+  planExecutionReconciliation,
+  planPartialRedo,
+  type PartialRedoNode,
+  type PartialRedoPlanResult,
+  type ReconcileAction,
+  type RecoveryAttemptRequest,
+  type RecoveryDecision,
+  type SerializedSubtaskBudgetState,
+  type SubtaskRecoveryBudgetSnapshot
+} from './execution-recovery'
