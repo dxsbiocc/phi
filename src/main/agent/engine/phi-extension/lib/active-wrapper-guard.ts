@@ -285,11 +285,18 @@ function getOutDirReferenceRegex(outDir: string): RegExp {
   return cached
 }
 
+function normalizeOutDirLookupText(text: string): string {
+  return (text.includes('\\') ? text.replace(/\\/g, '/') : text).toLowerCase()
+}
+
+function normalizedTextReferencesOutDir(normalizedText: string, outDir: string): boolean {
+  if (!normalizedText || !outDir || !normalizedText.includes(outDir)) return false
+  return getOutDirReferenceRegex(outDir).test(normalizedText)
+}
+
 export function textReferencesOutDir(text: string, outDir: string): boolean {
   if (!text || !outDir) return false
-  const normalizedText = (text.includes('\\') ? text.replace(/\\/g, '/') : text).toLowerCase()
-  if (!normalizedText.includes(outDir)) return false
-  return getOutDirReferenceRegex(outDir).test(normalizedText)
+  return normalizedTextReferencesOutDir(normalizeOutDirLookupText(text), outDir)
 }
 
 export function pathWritesIntoOutDir(candidate: string, outDir: string): boolean {
@@ -308,22 +315,58 @@ export function pathWritesIntoOutDir(candidate: string, outDir: string): boolean
 }
 
 function stripQuotedText(command: string): string {
+  if (!command.includes("'") && !command.includes('"')) return command
   return command.replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, '""')
 }
 
+const MAX_WRITE_CAPABLE_CACHE = 256
+let hotWriteCapableCache = new Map<string, boolean>()
+let warmWriteCapableCache = new Map<string, boolean>()
+
 export function isWriteCapableBashCommand(command: string): boolean {
+  const cacheable = command.length <= 4096
+  if (cacheable) {
+    const hot = hotWriteCapableCache.get(command)
+    if (hot !== undefined) return hot
+    const warm = warmWriteCapableCache.get(command)
+    if (warm !== undefined) {
+      if (hotWriteCapableCache.size >= MAX_WRITE_CAPABLE_CACHE) {
+        warmWriteCapableCache = hotWriteCapableCache
+        hotWriteCapableCache = new Map()
+      }
+      hotWriteCapableCache.set(command, warm)
+      return warm
+    }
+  }
+
   const trimmed = command.trim()
-  if (!trimmed) return false
-  const unquoted = stripQuotedText(trimmed)
-  if (BASH_REDIRECTION_WRITE_RE.test(unquoted)) return true
-  const segments = unquoted
-    .split(/(?:&&|\|\||;|\||\r?\n)/)
-    .map((segment) => segment.trim())
-    .filter(Boolean)
-  if (segments.length === 0) return false
-  return segments.some(
-    (segment) => MUTATING_FIND_SEGMENT_RE.test(segment) || !READ_ONLY_BASH_SEGMENT_RE.test(segment)
-  )
+  let result = false
+  if (trimmed) {
+    const unquoted = stripQuotedText(trimmed)
+    if (BASH_REDIRECTION_WRITE_RE.test(unquoted)) {
+      result = true
+    } else {
+      const segments = unquoted
+        .split(/(?:&&|\|\||;|\||\r?\n)/)
+        .map((segment) => segment.trim())
+        .filter(Boolean)
+      result =
+        segments.length > 0 &&
+        segments.some(
+          (segment) =>
+            MUTATING_FIND_SEGMENT_RE.test(segment) || !READ_ONLY_BASH_SEGMENT_RE.test(segment)
+        )
+    }
+  }
+
+  if (cacheable) {
+    if (hotWriteCapableCache.size >= MAX_WRITE_CAPABLE_CACHE) {
+      warmWriteCapableCache = hotWriteCapableCache
+      hotWriteCapableCache = new Map()
+    }
+    hotWriteCapableCache.set(command, result)
+  }
+  return result
 }
 
 const WRITE_PATH_KEYS = ['path', 'file_path', 'filePath', 'rename', 'move', 'target'] as const
@@ -457,35 +500,78 @@ export function extractExplicitOutDirs(task: string): string[] {
   return [...outDirs]
 }
 
-const MAX_TARGET_CACHE_ENTRIES = 64
-const targetCache = new Map<string, ActiveWrapperTargets>()
-
-function quickHash(text: string): number {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < text.length; i += 1) hash = Math.imul(hash ^ text.charCodeAt(i), 0x01000193)
-  return hash >>> 0
+interface CompiledActiveRunTargets {
+  readonly id: string
+  readonly agentName: string
+  readonly task: string
+  readonly outDirs: readonly string[]
+  readonly toolTerms: readonly string[]
+  bashVerdictHot: Map<string, { readonly runId: string; readonly reason: string } | null>
+  bashVerdictWarm: Map<string, { readonly runId: string; readonly reason: string } | null>
 }
 
-function cachedActiveWrapperTargets(run: ActiveWrapperRunInfo): ActiveWrapperTargets {
+const MAX_TARGET_CACHE_ENTRIES = 64
+const MAX_BASH_VERDICT_PER_RUN = 128
+const MAX_STRING_CACHE_TASK_LENGTH = 16_384
+const RUN_WEAK_CACHE = new WeakMap<ActiveWrapperRunInfo, CompiledActiveRunTargets>()
+let hotTargetCache = new Map<string, CompiledActiveRunTargets>()
+let warmTargetCache = new Map<string, CompiledActiveRunTargets>()
+
+function cachedActiveWrapperTargets(run: ActiveWrapperRunInfo): CompiledActiveRunTargets {
   const task = typeof run.task === 'string' ? run.task : ''
-  const key = `${run.id}\0${task.length}\0${quickHash(task)}`
-  const cached = targetCache.get(key)
-  if (cached) {
-    targetCache.delete(key)
-    targetCache.set(key, cached)
-    return cached
+  const agentName = run.agentName ?? 'Wrapper'
+  const weakHit = RUN_WEAK_CACHE.get(run)
+  if (
+    weakHit &&
+    weakHit.id === run.id &&
+    weakHit.agentName === agentName &&
+    weakHit.task === task
+  ) {
+    return weakHit
   }
+
+  const cacheable = task.length <= MAX_STRING_CACHE_TASK_LENGTH
+  const key = cacheable ? `${run.id}\0${agentName}\0${task}` : ''
+  if (cacheable) {
+    const hot = hotTargetCache.get(key)
+    if (hot !== undefined) {
+      RUN_WEAK_CACHE.set(run, hot)
+      return hot
+    }
+    const warm = warmTargetCache.get(key)
+    if (warm !== undefined) {
+      if (hotTargetCache.size >= MAX_TARGET_CACHE_ENTRIES) {
+        warmTargetCache = hotTargetCache
+        hotTargetCache = new Map()
+      }
+      hotTargetCache.set(key, warm)
+      RUN_WEAK_CACHE.set(run, warm)
+      return warm
+    }
+  }
+
   const outDirSet = new Set<string>()
   const toolTermSet = new Set<string>()
   collectExplicitClauseOutDirs(task.replace(URL_MASK_RE, ' '), outDirSet)
   for (const dir of extractConcreteFileListOutDirs(task)) outDirSet.add(dir)
   collectTaskToolTerms(task, toolTermSet)
-  const computed: ActiveWrapperTargets = { outDirs: [...outDirSet], toolTerms: [...toolTermSet] }
-  if (targetCache.size >= MAX_TARGET_CACHE_ENTRIES) {
-    const oldest = targetCache.keys().next().value
-    if (oldest !== undefined) targetCache.delete(oldest)
+  const computed: CompiledActiveRunTargets = {
+    id: run.id,
+    agentName,
+    task,
+    outDirs: [...outDirSet],
+    toolTerms: [...toolTermSet],
+    bashVerdictHot: new Map(),
+    bashVerdictWarm: new Map()
   }
-  targetCache.set(key, computed)
+  RUN_WEAK_CACHE.set(run, computed)
+  if (cacheable) {
+    if (hotTargetCache.size >= MAX_TARGET_CACHE_ENTRIES) {
+      warmTargetCache = hotTargetCache
+      hotTargetCache = new Map()
+    }
+    hotTargetCache.set(key, computed)
+  }
   return computed
 }
 
@@ -496,7 +582,7 @@ function cachedActiveWrapperTargets(run: ActiveWrapperRunInfo): ActiveWrapperTar
  */
 export function extractActiveWrapperTargets(run: ActiveWrapperRunInfo): ActiveWrapperTargets {
   const cached = cachedActiveWrapperTargets(run)
-  return { outDirs: [...cached.outDirs], toolTerms: [...cached.toolTerms] }
+  return { outDirs: cached.outDirs.slice(), toolTerms: cached.toolTerms.slice() }
 }
 
 export interface ParsedOverlapCall {
@@ -509,6 +595,8 @@ export interface ParsedOverlapCall {
   bashWrites: boolean
   evalWrites: boolean
   normalizedCallTerms: Set<string>
+  normalizedBashLookupText?: string
+  normalizedEvalLookupText?: string
 }
 
 export const WRITE_FILE_TOOLS = new Set([
@@ -521,7 +609,8 @@ export const WRITE_FILE_TOOLS = new Set([
 
 function normalizeCallTerms(rawTerms: readonly string[]): Set<string> {
   const normalized = new Set<string>()
-  for (const term of rawTerms) {
+  for (let i = 0; i < rawTerms.length; i += 1) {
+    const term = rawTerms[i]!
     normalized.add(term)
     const alias = normalizeToolFamilyAlias(term)
     if (alias) normalized.add(alias)
@@ -529,30 +618,72 @@ function normalizeCallTerms(rawTerms: readonly string[]): Set<string> {
   return normalized
 }
 
+const MAX_PARSED_BASH_CALL_CACHE = 256
+let hotParsedBashCallCache = new Map<string, ParsedOverlapCall>()
+let warmParsedBashCallCache = new Map<string, ParsedOverlapCall>()
+
+function getCachedBashOverlapCall(bashCommand: string): ParsedOverlapCall {
+  const cacheable = bashCommand.length <= 4096
+  if (cacheable) {
+    const hot = hotParsedBashCallCache.get(bashCommand)
+    if (hot !== undefined) return hot
+    const warm = warmParsedBashCallCache.get(bashCommand)
+    if (warm !== undefined) {
+      if (hotParsedBashCallCache.size >= MAX_PARSED_BASH_CALL_CACHE) {
+        warmParsedBashCallCache = hotParsedBashCallCache
+        hotParsedBashCallCache = new Map()
+      }
+      hotParsedBashCallCache.set(bashCommand, warm)
+      return warm
+    }
+  }
+  const extractedTerms = extractBashCommandTerms(bashCommand)
+  const bashWrites = isWriteCapableBashCommand(bashCommand)
+  const parsed: ParsedOverlapCall = {
+    toolName: 'bash',
+    isWriteFileTool: false,
+    isBashOrEnv: true,
+    writePaths: [],
+    bashCommand,
+    evalCode: '',
+    bashWrites,
+    evalWrites: false,
+    normalizedCallTerms: normalizeCallTerms(extractedTerms),
+    ...(bashWrites ? { normalizedBashLookupText: normalizeOutDirLookupText(bashCommand) } : {})
+  }
+  if (cacheable) {
+    if (hotParsedBashCallCache.size >= MAX_PARSED_BASH_CALL_CACHE) {
+      warmParsedBashCallCache = hotParsedBashCallCache
+      hotParsedBashCallCache = new Map()
+    }
+    hotParsedBashCallCache.set(bashCommand, parsed)
+  }
+  return parsed
+}
+
 export function parseOverlapCall(toolName: string, args: unknown): ParsedOverlapCall | undefined {
+  if (toolName === 'bash') {
+    return getCachedBashOverlapCall(stringField(args, 'command'))
+  }
   const isWriteFileTool = WRITE_FILE_TOOLS.has(toolName)
-  const isBash = toolName === 'bash'
   const isEval = toolName === 'eval'
   const isEnvRequest = toolName === 'env_request'
-  if (!isWriteFileTool && !isBash && !isEval && !isEnvRequest) return undefined
+  if (!isWriteFileTool && !isEval && !isEnvRequest) return undefined
 
-  const bashCommand = isBash ? stringField(args, 'command') : ''
   const evalCode = isEval ? stringField(args, 'code') || stringField(args, 'source') : ''
-  const extractedTerms = isBash
-    ? extractBashCommandTerms(bashCommand)
-    : isEnvRequest
-      ? extractEnvRequestPackageNames(args)
-      : []
+  const extractedTerms = isEnvRequest ? extractEnvRequestPackageNames(args) : []
+  const evalWrites = isEval && evalCode.trim().length > 0 && EVAL_WRITE_OP_RE.test(evalCode)
   return {
     toolName,
     isWriteFileTool,
-    isBashOrEnv: isBash || isEnvRequest,
+    isBashOrEnv: isEnvRequest,
     writePaths: isWriteFileTool ? extractWriteToolTargetPaths(toolName, args) : [],
-    bashCommand,
+    bashCommand: '',
     evalCode,
-    bashWrites: isBash && isWriteCapableBashCommand(bashCommand),
-    evalWrites: isEval && evalCode.trim().length > 0 && EVAL_WRITE_OP_RE.test(evalCode),
-    normalizedCallTerms: normalizeCallTerms(extractedTerms)
+    bashWrites: false,
+    evalWrites,
+    normalizedCallTerms: normalizeCallTerms(extractedTerms),
+    ...(evalWrites ? { normalizedEvalLookupText: normalizeOutDirLookupText(evalCode) } : {})
   }
 }
 
@@ -560,6 +691,15 @@ export function findOutDirOverlap(
   call: ParsedOverlapCall,
   outDirs: Iterable<string>
 ): string | undefined {
+  const normBash =
+    call.bashWrites && call.bashCommand
+      ? (call.normalizedBashLookupText ?? normalizeOutDirLookupText(call.bashCommand))
+      : ''
+  const normEval =
+    call.evalWrites && call.evalCode
+      ? (call.normalizedEvalLookupText ?? normalizeOutDirLookupText(call.evalCode))
+      : ''
+
   for (const outDir of outDirs) {
     const fileCollision =
       call.isWriteFileTool &&
@@ -567,8 +707,8 @@ export function findOutDirOverlap(
         (candidate) =>
           pathWritesIntoOutDir(candidate, outDir) || pathWritesIntoOutDir(outDir, candidate)
       )
-    const bashCollision = call.bashWrites && textReferencesOutDir(call.bashCommand, outDir)
-    const evalCollision = call.evalWrites && textReferencesOutDir(call.evalCode, outDir)
+    const bashCollision = call.bashWrites && normalizedTextReferencesOutDir(normBash, outDir)
+    const evalCollision = call.evalWrites && normalizedTextReferencesOutDir(normEval, outDir)
     if (fileCollision || bashCollision || evalCollision) return outDir
   }
   return undefined
@@ -580,59 +720,127 @@ export function findOutDirOverlap(
  * running the same Wrapper tool family in parallel, while preserving full parallelism for
  * read-only inspections and unrelated subtasks.
  */
+function evaluateRunCallOverlap(
+  run: ActiveWrapperRunInfo,
+  targets: CompiledActiveRunTargets,
+  call: ParsedOverlapCall
+): { readonly runId: string; readonly reason: string } | null {
+  const wrapperRun = isWrapperRun(run)
+  const outDir = targets.outDirs.length > 0 ? findOutDirOverlap(call, targets.outDirs) : undefined
+  if (outDir) {
+    if (wrapperRun) {
+      return {
+        runId: run.id,
+        reason:
+          `Phi paused \`${call.toolName}\` because active Wrapper run \`${run.id}\` already owns output target \`${outDir}\`. ` +
+          'Do not run the same subtask or concurrently write to the same directory in parallel with an active Wrapper run: ' +
+          `either work on a genuinely independent subtask with different outputs, coordinate via \`agent_steer(id="${run.id}", ...)\`, ` +
+          `end your turn to wait for \`${run.id}\` to finish, or call \`agent_stop(id="${run.id}")\` first if switching to a custom script or lighter approach.`
+      }
+    }
+    const agentLabel = run.agentName?.trim() || 'subagent'
+    return {
+      runId: run.id,
+      reason:
+        `Phi paused \`${call.toolName}\` because active background ${agentLabel} subagent \`${run.id}\` already owns writable target \`${outDir}\`. ` +
+        'Only one agent should mutate a directory at a time: do not concurrently write, download, edit, or delete files there. ' +
+        `Either coordinate with \`${run.id}\` via \`agent_steer(id="${run.id}", ...)\`, work on an unrelated directory, ` +
+        `end your turn to wait for \`${run.id}\` to finish, or call \`agent_stop(id="${run.id}")\` first before taking over.`
+    }
+  }
+
+  if (
+    wrapperRun &&
+    call.isBashOrEnv &&
+    call.normalizedCallTerms.size > 0 &&
+    targets.toolTerms.length > 0
+  ) {
+    let matchedTerm: string | undefined
+    for (let t = 0; t < targets.toolTerms.length; t += 1) {
+      const term = targets.toolTerms[t]!
+      if (call.normalizedCallTerms.has(term)) {
+        matchedTerm = term
+        break
+      }
+    }
+    if (matchedTerm) {
+      return {
+        runId: run.id,
+        reason:
+          `Phi paused \`${call.toolName}\` because active Wrapper run \`${run.id}\` already owns the \`${matchedTerm}\` subtask. ` +
+          'Do not run the same tool family/subtask in parallel with an active Wrapper run: either work on a genuinely independent subtask, ' +
+          `coordinate via \`agent_steer(id="${run.id}", ...)\`, end your turn to wait for \`${run.id}\` to finish, ` +
+          `or call \`agent_stop(id="${run.id}")\` first if switching to a custom script or lighter approach.`
+      }
+    }
+  }
+
+  return null
+}
+
 export function activeWrapperOverlapBlockReason(
   input: ActiveWrapperOverlapInput
 ): { runId: string; reason: string } | undefined {
-  const activeRuns = input.activeWrapperRuns.filter((run) => !input.alreadyWarnedRunIds.has(run.id))
-  if (activeRuns.length === 0) return undefined
+  const runs = input.activeWrapperRuns
+  if (runs.length === 0) return undefined
+
+  let hasUnwarned = false
+  for (let i = 0; i < runs.length; i += 1) {
+    if (!input.alreadyWarnedRunIds.has(runs[i]!.id)) {
+      hasUnwarned = true
+      break
+    }
+  }
+  if (!hasUnwarned) return undefined
+
+  if (input.toolName === 'bash') {
+    const bashCommand = stringField(input.args, 'command')
+    const cacheable = bashCommand.length <= 4096
+    let call: ParsedOverlapCall | undefined
+    for (let i = 0; i < runs.length; i += 1) {
+      const run = runs[i]!
+      if (input.alreadyWarnedRunIds.has(run.id)) continue
+      const targets = cachedActiveWrapperTargets(run)
+      if (cacheable) {
+        const hot = targets.bashVerdictHot.get(bashCommand)
+        if (hot !== undefined) {
+          if (hot !== null) return { runId: hot.runId, reason: hot.reason }
+          continue
+        }
+        const warm = targets.bashVerdictWarm.get(bashCommand)
+        if (warm !== undefined) {
+          if (targets.bashVerdictHot.size >= MAX_BASH_VERDICT_PER_RUN) {
+            targets.bashVerdictWarm = targets.bashVerdictHot
+            targets.bashVerdictHot = new Map()
+          }
+          targets.bashVerdictHot.set(bashCommand, warm)
+          if (warm !== null) return { runId: warm.runId, reason: warm.reason }
+          continue
+        }
+      }
+      call ??= getCachedBashOverlapCall(bashCommand)
+      const verdict = evaluateRunCallOverlap(run, targets, call)
+      if (cacheable) {
+        if (targets.bashVerdictHot.size >= MAX_BASH_VERDICT_PER_RUN) {
+          targets.bashVerdictWarm = targets.bashVerdictHot
+          targets.bashVerdictHot = new Map()
+        }
+        targets.bashVerdictHot.set(bashCommand, verdict)
+      }
+      if (verdict !== null) return { runId: verdict.runId, reason: verdict.reason }
+    }
+    return undefined
+  }
 
   const call = parseOverlapCall(input.toolName, input.args)
   if (!call) return undefined
 
-  for (const run of activeRuns) {
+  for (let i = 0; i < runs.length; i += 1) {
+    const run = runs[i]!
+    if (input.alreadyWarnedRunIds.has(run.id)) continue
     const targets = cachedActiveWrapperTargets(run)
-    const wrapperRun = isWrapperRun(run)
-    const outDir = findOutDirOverlap(call, targets.outDirs)
-    if (outDir) {
-      if (wrapperRun) {
-        return {
-          runId: run.id,
-          reason:
-            `Phi paused \`${call.toolName}\` because active Wrapper run \`${run.id}\` already owns output target \`${outDir}\`. ` +
-            'Do not run the same subtask or concurrently write to the same directory in parallel with an active Wrapper run: ' +
-            `either work on a genuinely independent subtask with different outputs, coordinate via \`agent_steer(id="${run.id}", ...)\`, ` +
-            `end your turn to wait for \`${run.id}\` to finish, or call \`agent_stop(id="${run.id}")\` first if switching to a custom script or lighter approach.`
-        }
-      }
-      const agentLabel = run.agentName?.trim() || 'subagent'
-      return {
-        runId: run.id,
-        reason:
-          `Phi paused \`${call.toolName}\` because active background ${agentLabel} subagent \`${run.id}\` already owns writable target \`${outDir}\`. ` +
-          'Only one agent should mutate a directory at a time: do not concurrently write, download, edit, or delete files there. ' +
-          `Either coordinate with \`${run.id}\` via \`agent_steer(id="${run.id}", ...)\`, work on an unrelated directory, ` +
-          `end your turn to wait for \`${run.id}\` to finish, or call \`agent_stop(id="${run.id}")\` first before taking over.`
-      }
-    }
-
-    if (
-      wrapperRun &&
-      call.isBashOrEnv &&
-      call.normalizedCallTerms.size > 0 &&
-      targets.toolTerms.length > 0
-    ) {
-      const matchedTerm = targets.toolTerms.find((term) => call.normalizedCallTerms.has(term))
-      if (matchedTerm) {
-        return {
-          runId: run.id,
-          reason:
-            `Phi paused \`${call.toolName}\` because active Wrapper run \`${run.id}\` already owns the \`${matchedTerm}\` subtask. ` +
-            'Do not run the same tool family/subtask in parallel with an active Wrapper run: either work on a genuinely independent subtask, ' +
-            `coordinate via \`agent_steer(id="${run.id}", ...)\`, end your turn to wait for \`${run.id}\` to finish, ` +
-            `or call \`agent_stop(id="${run.id}")\` first if switching to a custom script or lighter approach.`
-        }
-      }
-    }
+    const verdict = evaluateRunCallOverlap(run, targets, call)
+    if (verdict !== null) return { runId: verdict.runId, reason: verdict.reason }
   }
 
   return undefined

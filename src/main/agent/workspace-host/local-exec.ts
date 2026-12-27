@@ -1,7 +1,8 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { realpath } from 'node:fs/promises'
-import { isAbsolute, relative, resolve, sep } from 'node:path'
+import { resolve } from 'node:path'
 
+import { isPathInsideRoot as isInside } from '../../../shared/pathContainment'
 import {
   WorkspaceHostError,
   type BackgroundProcessHandle,
@@ -17,11 +18,6 @@ type ExecutionHost = WorkspaceHost['exec']
 interface OutputCapture {
   push: (stream: 'stdout' | 'stderr', chunk: Buffer) => void
   result: () => Pick<CommandResult, 'stdout' | 'stderr' | 'truncated'>
-}
-
-function isInside(root: string, path: string): boolean {
-  const part = relative(root, path)
-  return part === '' || (part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part))
 }
 
 function captureOutput(maxBytes: number): OutputCapture {

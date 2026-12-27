@@ -1,10 +1,11 @@
 import { realpathSync, statSync } from 'node:fs'
-import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { extname, isAbsolute, join, resolve } from 'node:path'
 
 import { runInEnvironment, type PhiPlatform, type RunResult } from '../envs'
 import { applyOverrides } from '../envs/project-environments'
 import type { ValidatedSkill } from './skill'
 import { describeEnvironment, readyEnvironment, resolveSkillEnvironment } from './environment-refs'
+import { isPathInsideRoot as isInside } from '../../../shared/pathContainment'
 
 /** Matches remote skill execution (`RemoteSkillService`) and `script-tools.ts` (10 min). */
 export const DEFAULT_SKILL_RUN_TIMEOUT_MS = 10 * 60_000
@@ -145,11 +146,6 @@ function resolveProjectCwd(projectDir: string, cwd: string | undefined): string 
     throw new Error(`cwd is not a directory: '${requested}'`)
   }
   return real
-}
-
-function isInside(root: string, target: string): boolean {
-  const rel = relative(root, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }
 
 function toSkillRunResult(run: RunResult, warnings: string[]): SkillRunResult {

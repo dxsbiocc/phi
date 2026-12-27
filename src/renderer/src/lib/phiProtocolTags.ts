@@ -141,9 +141,9 @@ export function isInsideInlineCodeSpan(text: string, offset: number): boolean {
   let i = 0
   let openTickLen = 0
   while (i < target) {
-    if (text[lineStart + i] === '`') {
+    if (text.charCodeAt(lineStart + i) === 96) {
       let run = 0
-      while (i + run < target && text[lineStart + i + run] === '`') run++
+      while (i + run < target && text.charCodeAt(lineStart + i + run) === 96) run++
       if (openTickLen === 0) openTickLen = run
       else if (run === openTickLen) openTickLen = 0
       i += run
@@ -155,9 +155,9 @@ export function isInsideInlineCodeSpan(text: string, offset: number): boolean {
   // CommonMark: a backtick run only opens an inline code span if a matching closing run exists.
   let j = offset
   while (j < lineEnd) {
-    if (text[j] === '`') {
+    if (text.charCodeAt(j) === 96) {
       let run = 0
-      while (j + run < lineEnd && text[j + run] === '`') run++
+      while (j + run < lineEnd && text.charCodeAt(j + run) === 96) run++
       if (run === openTickLen) return true
       j += run
       continue
@@ -336,6 +336,66 @@ function nextAsciiCaseInsensitivePhiOpenCandidate(text: string, fromIndex: numbe
 
 const STICKY_OPEN_TAG_RE = /<(phi_[a-z][a-z0-9_]*)(\s+[^<>]*?)?(\/?)>/iy
 
+const MAX_SETTLED_PROTOCOL_CACHE = 128
+const MAX_CACHEABLE_PROTOCOL_TEXT_LENGTH = 131_072
+let hotSettledProtocolCache = new Map<string, readonly PhiProtocolSegment[]>()
+let warmSettledProtocolCache = new Map<string, readonly PhiProtocolSegment[]>()
+
+function cloneProtocolSegments(segments: readonly PhiProtocolSegment[]): PhiProtocolSegment[] {
+  const out = new Array<PhiProtocolSegment>(segments.length)
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!
+    out[i] =
+      seg.kind === 'text'
+        ? { kind: 'text', text: seg.text }
+        : {
+            kind: 'protocol',
+            tag: seg.tag,
+            attributes: seg.attributes,
+            body: seg.body
+          }
+  }
+  return out
+}
+
+function lookupSettledProtocolCache(text: string): PhiProtocolSegment[] | undefined {
+  if (text.length > MAX_CACHEABLE_PROTOCOL_TEXT_LENGTH) return undefined
+  const hot = hotSettledProtocolCache.get(text)
+  if (hot !== undefined) return cloneProtocolSegments(hot)
+  const warm = warmSettledProtocolCache.get(text)
+  if (warm !== undefined) {
+    if (hotSettledProtocolCache.size >= MAX_SETTLED_PROTOCOL_CACHE) {
+      warmSettledProtocolCache = hotSettledProtocolCache
+      hotSettledProtocolCache = new Map()
+    }
+    hotSettledProtocolCache.set(text, warm)
+    return cloneProtocolSegments(warm)
+  }
+  return undefined
+}
+
+function storeSettledProtocolCache(text: string, segments: readonly PhiProtocolSegment[]): void {
+  if (text.length > MAX_CACHEABLE_PROTOCOL_TEXT_LENGTH) return
+  if (hotSettledProtocolCache.size >= MAX_SETTLED_PROTOCOL_CACHE) {
+    warmSettledProtocolCache = hotSettledProtocolCache
+    hotSettledProtocolCache = new Map()
+  }
+  const snapshot = new Array<PhiProtocolSegment>(segments.length)
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!
+    snapshot[i] =
+      seg.kind === 'text'
+        ? { kind: 'text', text: seg.text }
+        : {
+            kind: 'protocol',
+            tag: seg.tag,
+            attributes: Object.freeze({ ...seg.attributes }),
+            body: seg.body
+          }
+  }
+  hotSettledProtocolCache.set(text, snapshot)
+}
+
 /**
  * Splits text into visible `text` segments and inspectable `protocol` segments,
  * stripping purely internal hidden `<phi_*>` directives.
@@ -346,8 +406,14 @@ export function splitPhiProtocolSegments(
 ): PhiProtocolSegment[] {
   if (!text) return []
   const settled = options?.settled !== false
+  if (settled) {
+    const cached = lookupSettledProtocolCache(text)
+    if (cached !== undefined) return cached
+  }
   if (!hasAsciiCaseInsensitivePhiPrefix(text)) {
-    return [{ kind: 'text', text }]
+    const plain: PhiProtocolSegment[] = [{ kind: 'text', text }]
+    if (settled) storeSettledProtocolCache(text, plain)
+    return plain
   }
 
   let fences: CharRange[] | null = null
@@ -374,7 +440,7 @@ export function splitPhiProtocolSegments(
     }
     const openStart = candidateIdx
 
-    const tag = match[1].toLowerCase()
+    const tag = match[1]!.toLowerCase()
     if (PASSTHROUGH_TAGS.has(tag) || isInsideInlineCodeSpan(text, openStart)) {
       searchFrom = openStart + match[0].length
       continue
@@ -383,7 +449,14 @@ export function splitPhiProtocolSegments(
     const openEnd = openStart + match[0].length
     const selfClosing = match[3] === '/'
     const lineStart = text.lastIndexOf('\n', openStart - 1) + 1
-    const isLineLeading = text.slice(lineStart, openStart).trim() === ''
+    let isLineLeading = true
+    for (let k = lineStart; k < openStart; k += 1) {
+      const c = text.charCodeAt(k)
+      if (c !== 32 && c !== 9 && c !== 13) {
+        isLineLeading = false
+        break
+      }
+    }
 
     const close = selfClosing
       ? { closeStart: openEnd, closeEnd: openEnd }
@@ -416,7 +489,9 @@ export function splitPhiProtocolSegments(
     }
 
     lastWasInlineHidden =
-      hidden && !isLineLeading && !text.slice(openStart, close.closeEnd).includes('\n')
+      hidden && !isLineLeading && text.indexOf('\n', openStart) === -1
+        ? true
+        : hidden && !isLineLeading && !text.slice(openStart, close.closeEnd).includes('\n')
     cursor = close.closeEnd
     searchFrom = cursor
   }
@@ -431,11 +506,14 @@ export function splitPhiProtocolSegments(
   }
 
   if (!foundAny) {
-    return [{ kind: 'text', text }]
+    const passthrough: PhiProtocolSegment[] = [{ kind: 'text', text }]
+    if (settled) storeSettledProtocolCache(text, passthrough)
+    return passthrough
   }
 
   const remaining = text.slice(cursor, endOffset)
   appendTextSegment(segments, remaining, lastWasInlineHidden && !remaining.includes('\n'))
+  if (settled) storeSettledProtocolCache(text, segments)
   return segments
 }
 
@@ -517,6 +595,11 @@ export interface StreamingProtocolCacheState {
  * Incrementally resolves `<phi_*>` protocol segments during live streaming in O(delta)
  * when completed prefix lines contain no open protocol tags or code fences, falling back
  * to full `splitPhiProtocolSegments` whenever a protocol tag or code fence is active.
+ *
+ * Uses exact `content.startsWith(previous.source)` prefix verification (native V8 C++
+ * `memcmp`, which also flattens `ConsString` ropes) so mid-stream reconciliation or
+ * replacement updates that mutate content before `verifiedSafeOffset` can never leak
+ * hidden `<phi_*>` directives via 3-character sampling collisions.
  */
 export function resolveStreamingProtocolSegments(
   content: string,
@@ -543,10 +626,7 @@ export function resolveStreamingProtocolSegments(
     previous !== undefined &&
     previous.verifiedSafeOffset > 0 &&
     content.length >= prevLen &&
-    content.charCodeAt(0) === previous.source.charCodeAt(0) &&
-    content.charCodeAt(previous.verifiedSafeOffset - 1) ===
-      previous.source.charCodeAt(previous.verifiedSafeOffset - 1) &&
-    content.charCodeAt(prevLen - 1) === previous.source.charCodeAt(prevLen - 1)
+    content.startsWith(previous.source)
 
   if (canFastResume) {
     const scanStart = Math.max(0, previous.verifiedSafeOffset - 4)
@@ -592,11 +672,13 @@ export function resolveStreamingProtocolSegments(
  */
 export function stripPhiProtocolBlocks(text: string): string {
   const segments = splitPhiProtocolSegments(text, { settled: true })
-  return segments
-    .filter((segment): segment is { kind: 'text'; text: string } => segment.kind === 'text')
-    .map((segment) => segment.text)
-    .join('\n\n')
-    .trim()
+  let out = ''
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!
+    if (seg.kind !== 'text') continue
+    out = out ? `${out}\n\n${seg.text}` : seg.text
+  }
+  return out.trim()
 }
 
 function classifyCapabilitiesHeading(heading: string): CapabilitySectionKind {
@@ -608,18 +690,21 @@ function classifyCapabilitiesHeading(heading: string): CapabilitySectionKind {
   return 'other'
 }
 
+const MCP_CAPABILITY_RE = /^([^\s[]+?)\s+\[(native|activate|unavailable)\](?::\s*(.+))?$/i
+
 function parseCapabilityBullet(
   line: string,
   sectionKind: CapabilitySectionKind
 ): ParsedCapabilityItem {
-  const raw = line.replace(/^-\s+/, '').trim()
-  if (sectionKind === 'mcp') {
-    const mcpMatch = /^([^\s[]+?)\s+\[(native|activate|unavailable)\](?::\s*(.+))?$/i.exec(raw)
+  const raw = line.slice(2).trim()
+  if (sectionKind === 'mcp' && raw.includes('[')) {
+    const mcpMatch = MCP_CAPABILITY_RE.exec(raw)
     if (mcpMatch) {
+      const detail = mcpMatch[3]?.trim()
       return {
-        name: mcpMatch[1],
-        status: mcpMatch[2].toLowerCase() as CapabilityStatusBadge,
-        ...(mcpMatch[3]?.trim() ? { detail: mcpMatch[3].trim() } : {})
+        name: mcpMatch[1]!,
+        status: mcpMatch[2]!.toLowerCase() as CapabilityStatusBadge,
+        ...(detail ? { detail } : {})
       }
     }
   }
@@ -633,32 +718,71 @@ function parseCapabilityBullet(
   return { name: raw }
 }
 
+const MAX_CAPABILITIES_CACHE = 64
+let hotCapabilitiesCache = new Map<string, readonly ParsedCapabilitySection[]>()
+let warmCapabilitiesCache = new Map<string, readonly ParsedCapabilitySection[]>()
+
+function shallowCloneCapabilitySections(
+  sections: readonly ParsedCapabilitySection[]
+): ParsedCapabilitySection[] {
+  const out = new Array<ParsedCapabilitySection>(sections.length)
+  for (let i = 0; i < sections.length; i += 1) {
+    const sec = sections[i]!
+    out[i] = {
+      kind: sec.kind,
+      heading: sec.heading,
+      items: sec.items.slice(),
+      notes: sec.notes.slice()
+    }
+  }
+  return out
+}
+
 /**
  * Parses the body of `<phi_capabilities>` into structured sections for rich component rendering.
  */
 export function parseCapabilitiesBlock(body: string): ParsedCapabilitySection[] {
+  if (!body) return []
+  if (body.length <= 65_536) {
+    const hot = hotCapabilitiesCache.get(body)
+    if (hot !== undefined) return shallowCloneCapabilitySections(hot)
+    const warm = warmCapabilitiesCache.get(body)
+    if (warm !== undefined) {
+      if (hotCapabilitiesCache.size >= MAX_CAPABILITIES_CACHE) {
+        warmCapabilitiesCache = hotCapabilitiesCache
+        hotCapabilitiesCache = new Map()
+      }
+      hotCapabilitiesCache.set(body, warm)
+      return shallowCloneCapabilitySections(warm)
+    }
+  }
+
   const trimmed = body.trim()
   if (!trimmed) return []
 
   const blocks = trimmed.split(/\r?\n\s*\r?\n/)
   const sections: ParsedCapabilitySection[] = []
+  let hasAnyItems = false
 
-  for (const block of blocks) {
-    const lines = block
-      .split(/\r?\n/)
-      .map((line) => line.trim())
-      .filter(Boolean)
+  for (let b = 0; b < blocks.length; b += 1) {
+    const rawLines = blocks[b]!.split(/\r?\n/)
+    const lines: string[] = []
+    for (let l = 0; l < rawLines.length; l += 1) {
+      const t = rawLines[l]!.trim()
+      if (t) lines.push(t)
+    }
     if (lines.length === 0) continue
 
-    const first = lines[0]
+    const first = lines[0]!
     const hasHeading = !first.startsWith('- ')
     const heading = hasHeading ? first : ''
     const kind = hasHeading ? classifyCapabilitiesHeading(heading) : 'other'
-    const itemLines = hasHeading ? lines.slice(1) : lines
+    const startIdx = hasHeading ? 1 : 0
     const items: ParsedCapabilityItem[] = []
     const notes: string[] = []
 
-    for (const line of itemLines) {
+    for (let i = startIdx; i < lines.length; i += 1) {
+      const line = lines[i]!
       if (line.startsWith('- ')) {
         items.push(parseCapabilityBullet(line, kind))
       } else {
@@ -666,8 +790,17 @@ export function parseCapabilitiesBlock(body: string): ParsedCapabilitySection[] 
       }
     }
 
+    if (items.length > 0) hasAnyItems = true
     sections.push({ kind, heading, items, notes })
   }
 
-  return sections.some((section) => section.items.length > 0) ? sections : []
+  const result = hasAnyItems ? sections : []
+  if (body.length <= 65_536) {
+    if (hotCapabilitiesCache.size >= MAX_CAPABILITIES_CACHE) {
+      warmCapabilitiesCache = hotCapabilitiesCache
+      hotCapabilitiesCache = new Map()
+    }
+    hotCapabilitiesCache.set(body, shallowCloneCapabilitySections(result))
+  }
+  return result
 }

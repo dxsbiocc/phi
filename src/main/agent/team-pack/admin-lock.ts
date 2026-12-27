@@ -14,6 +14,8 @@ import { join } from 'node:path'
 
 import { teamPackError } from './errors'
 import { assertManagedDirectory } from './files'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
+import { isRecord } from '../../../shared/guards'
 
 export const ADMIN_PUBLISH_LOCK_FILE = '.phi-team-publish.lock'
 
@@ -237,12 +239,4 @@ function boundedDuration(
 
 function delay(milliseconds: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, milliseconds))
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }

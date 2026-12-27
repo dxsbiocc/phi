@@ -16,6 +16,7 @@ import {
 import { isAbsolute, join, relative, sep, win32 } from 'node:path'
 
 import { parseTarGz, type TarEntry } from '../../packages/archive'
+import { systemErrorCode as errorCode } from '../../../../shared/errorCodes'
 
 export const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024
 export const MAX_EXPANDED_ARCHIVE_BYTES = 512 * 1024 * 1024
@@ -422,8 +423,4 @@ export function readTarEntries(
     }
   }
   return entries
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error && typeof error === 'object' && 'code' in error ? String(error.code) : undefined
 }

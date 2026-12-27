@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { constants } from 'node:fs'
 import { lstat, open, realpath } from 'node:fs/promises'
-import { isAbsolute, relative, sep } from 'node:path'
+import { isAbsolute } from 'node:path'
 
 import type { SessionAdoptParams } from '../../shared/kernel-protocol/history'
+import { isPathInsideRoot as inside } from '../../shared/pathContainment'
 
 const MAX_HEADER_BYTES = 64 * 1024
 const READ_BUFFER_BYTES = 256 * 1024
@@ -69,11 +70,6 @@ function parseHeader(prefix: string): OmpJournalHeader {
     return header
   }
   throw new Error('source is not an OMP journal with a valid session header')
-}
-
-function inside(root: string, candidate: string): boolean {
-  const child = relative(root, candidate)
-  return child === '' || (!child.startsWith(`..${sep}`) && child !== '..' && !isAbsolute(child))
 }
 
 async function assertAllowedSource(path: string, allowedRoots: readonly string[]): Promise<string> {

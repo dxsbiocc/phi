@@ -8,6 +8,8 @@ export const READ_ONLY_OUTSIDE_PROJECT_TOOLS: ReadonlySet<string> = new Set([
   'ast_grep'
 ])
 
+const READ_ONLY_TOOL_LIST = ['read', 'glob', 'grep', 'find', 'ast_grep'] as const
+
 export function isReadOnlyOutsideProjectTool(toolName: string): boolean {
   return READ_ONLY_OUTSIDE_PROJECT_TOOLS.has(toolName)
 }
@@ -49,6 +51,7 @@ export function isWindowsStylePath(value: string): boolean {
 
 export function stripReadSuffix(rawPath: string): { path: string; hadReadSuffix: boolean } {
   const trimmed = rawPath.trim()
+  if (!trimmed.includes(':')) return { path: trimmed, hadReadSuffix: false }
   const match = READ_SUFFIX_RE.exec(trimmed)
   if (!match) return { path: trimmed, hadReadSuffix: false }
   const stripped = trimmed.slice(0, match.index)
@@ -58,7 +61,46 @@ export function stripReadSuffix(rawPath: string): { path: string; hadReadSuffix:
   return { path: stripped, hadReadSuffix: true }
 }
 
+/**
+ * Fast ASCII check for an already-canonical, metacharacter-free POSIX absolute path
+ * (e.g. `/Users/demo/datasets/cohort1/counts.tsv`). Avoids `.split('/')`, `.filter()`,
+ * `stack.join('/')`, and regex execution on the 95%+ common path.
+ */
+function isFastCanonicalPosixStaticPath(value: string): boolean {
+  const len = value.length
+  if (len <= 1 || value.charCodeAt(0) !== 47 /* / */) return false
+  if (value.charCodeAt(len - 1) === 47) return false
+  let prev = 47
+  for (let i = 1; i < len; i += 1) {
+    const code = value.charCodeAt(i)
+    if (
+      code === 0 ||
+      code === 42 /* * */ ||
+      code === 63 /* ? */ ||
+      code === 91 /* [ */ ||
+      code === 123 /* { */ ||
+      code === 40 /* ( */
+    ) {
+      return false
+    }
+    if (code === 47) {
+      if (prev === 47) return false // '//'
+    } else if (code === 46 /* . */ && prev === 47) {
+      const next = i + 1 < len ? value.charCodeAt(i + 1) : 47
+      if (next === 47) return false // '/.' or '/./'
+      if (next === 46) {
+        const afterNext = i + 2 < len ? value.charCodeAt(i + 2) : 47
+        if (afterNext === 47) return false // '/..' or '/../'
+      }
+    }
+    prev = code
+  }
+  return true
+}
+
 function normalizePosixAbsolute(value: string): string {
+  if (value === '/') return '/'
+  if (isFastCanonicalPosixStaticPath(value)) return value
   const rawSegments = value.split('/')
   const stack: string[] = []
   for (const segment of rawSegments) {
@@ -89,7 +131,7 @@ export function stripTrailingSeparatorsPosix(value: string): string {
 }
 
 export function stripTrailingSeparatorsWin32(value: string): string {
-  const unified = value.replace(/\//g, '\\')
+  const unified = value.includes('/') ? value.replace(/\//g, '\\') : value
   const match = /^([A-Za-z]:)(?:\\(.*))?$/.exec(unified)
   if (!match) return unified.replace(/\\+$/, '')
   const drive = `${match[1][0].toUpperCase()}:`
@@ -107,7 +149,7 @@ export function stripTrailingSeparatorsWin32(value: string): string {
 }
 
 export function expandHomePrefix(targetPath: string, homeDir: string): string {
-  if (!homeDir) return targetPath
+  if (!homeDir || targetPath.charCodeAt(0) !== 126 /* ~ */) return targetPath
   if (targetPath === '~') return homeDir
   if (targetPath.startsWith('~/') || targetPath.startsWith('~\\')) {
     const rest = targetPath.slice(2)
@@ -153,7 +195,8 @@ function hasUnsafeBraceSegment(segment: string): boolean {
 function hasUnsafeBracketSegment(segment: string): boolean {
   if (segment.startsWith('.') || segment.endsWith('.')) return true
   let bracketDepth = 0
-  for (const ch of segment) {
+  for (let i = 0; i < segment.length; i += 1) {
+    const ch = segment[i]
     if (ch === '[') bracketDepth += 1
     else if (ch === ']') bracketDepth -= 1
     if (bracketDepth < 0) return true
@@ -176,6 +219,9 @@ function hasUnsafeBraceOrBracketTraversal(segment: string, style: OutsidePathSty
 }
 
 function resolvePosixStaticPath(absolute: string): ResolvedOutsideStaticPath {
+  if (isFastCanonicalPosixStaticPath(absolute)) {
+    return { style: 'posix', normalized: absolute, globTruncated: false }
+  }
   const segments = absolute.split('/').filter((segment) => segment.length > 0)
   const globIndex = segments.findIndex((segment) => GLOB_METACHAR_RE.test(segment))
   if (globIndex >= 0) {
@@ -403,26 +449,217 @@ export function isPathCoveredByOutsideDirectoryGrant(
   return targetLower === grantLower || targetLower.startsWith(`${grantLower}\\`)
 }
 
+interface ToolDirectoryBuckets {
+  readonly posixDirs: Set<string>
+  readonly win32Dirs: Set<string>
+}
+
+interface GrantSnapshotEntry {
+  readonly ref: unknown
+  readonly toolName: unknown
+  readonly directory: unknown
+  readonly readOnly: unknown
+}
+
+interface CompiledOutsideGrantSet {
+  readonly frozen: boolean
+  readonly snapshot: readonly GrantSnapshotEntry[]
+  readonly byTool: ReadonlyMap<string, ToolDirectoryBuckets>
+  hotResults: Map<string, boolean>
+  warmResults: Map<string, boolean>
+}
+
+const MAX_HOME_SCOPES_PER_GRANTS = 8
+const MAX_CACHED_RESULTS_PER_SCOPE = 256
+const MAX_CACHEABLE_PATH_LENGTH = 512
+
+const COMPILED_GRANT_CACHE = new WeakMap<
+  readonly OutsideProjectGrant[],
+  Map<string, CompiledOutsideGrantSet>
+>()
+
+function matchesGrantSnapshot(
+  grants: readonly OutsideProjectGrant[],
+  compiled: CompiledOutsideGrantSet
+): boolean {
+  if (compiled.frozen) return true
+  const snap = compiled.snapshot
+  if (grants.length !== snap.length) return false
+  for (let i = 0; i < snap.length; i += 1) {
+    const g = grants[i] as unknown
+    const s = snap[i]!
+    if (g === s.ref) {
+      if (g && typeof g === 'object') {
+        const rec = g as Record<string, unknown>
+        if (
+          rec.toolName !== s.toolName ||
+          rec.directory !== s.directory ||
+          rec.readOnly !== s.readOnly
+        ) {
+          return false
+        }
+      }
+      continue
+    }
+    return false
+  }
+  return true
+}
+
+function compileOutsideGrantSet(
+  grants: readonly OutsideProjectGrant[],
+  homeDir: string
+): CompiledOutsideGrantSet {
+  const byTool = new Map<string, ToolDirectoryBuckets>()
+  for (const tool of READ_ONLY_TOOL_LIST) {
+    byTool.set(tool, { posixDirs: new Set<string>(), win32Dirs: new Set<string>() })
+  }
+
+  const snapshot: GrantSnapshotEntry[] = new Array(grants.length)
+  for (let i = 0; i < grants.length; i += 1) {
+    const raw = grants[i] as unknown
+    if (raw && typeof raw === 'object') {
+      const rec = raw as Record<string, unknown>
+      snapshot[i] = {
+        ref: raw,
+        toolName: rec.toolName,
+        directory: rec.directory,
+        readOnly: rec.readOnly
+      }
+    } else {
+      snapshot[i] = { ref: raw, toolName: undefined, directory: undefined, readOnly: undefined }
+    }
+
+    if (!isValidOutsideProjectGrant(raw)) continue
+    if (raw.toolName !== '*' && !READ_ONLY_OUTSIDE_PROJECT_TOOLS.has(raw.toolName)) continue
+    const normalized = normalizeGrantedDirectory(raw.directory, homeDir)
+    if (!normalized) continue
+
+    const dirValue =
+      normalized.style === 'win32' ? normalized.normalized.toLowerCase() : normalized.normalized
+    if (raw.toolName === '*') {
+      for (const tool of READ_ONLY_TOOL_LIST) {
+        const bucket = byTool.get(tool)!
+        if (normalized.style === 'posix') bucket.posixDirs.add(dirValue)
+        else bucket.win32Dirs.add(dirValue)
+      }
+    } else {
+      const bucket = byTool.get(raw.toolName)!
+      if (normalized.style === 'posix') bucket.posixDirs.add(dirValue)
+      else bucket.win32Dirs.add(dirValue)
+    }
+  }
+
+  return {
+    frozen: Object.isFrozen(grants) && snapshot.every((s) => !s.ref || Object.isFrozen(s.ref)),
+    snapshot,
+    byTool,
+    hotResults: new Map(),
+    warmResults: new Map()
+  }
+}
+
+function getCompiledOutsideGrantSet(
+  grants: readonly OutsideProjectGrant[],
+  homeDir: string
+): CompiledOutsideGrantSet {
+  let byHome = COMPILED_GRANT_CACHE.get(grants)
+  if (!byHome) {
+    byHome = new Map()
+    COMPILED_GRANT_CACHE.set(grants, byHome)
+  }
+  const existing = byHome.get(homeDir)
+  if (existing && matchesGrantSnapshot(grants, existing)) {
+    return existing
+  }
+  if (byHome.size >= MAX_HOME_SCOPES_PER_GRANTS) {
+    byHome.clear()
+  }
+  const compiled = compileOutsideGrantSet(grants, homeDir)
+  byHome.set(homeDir, compiled)
+  return compiled
+}
+
+function matchesAncestorInPosixSet(normalizedPath: string, dirs: ReadonlySet<string>): boolean {
+  if (dirs.size === 0) return false
+  if (dirs.has(normalizedPath)) return true
+  let slashIdx = normalizedPath.indexOf('/', 1)
+  while (slashIdx !== -1) {
+    if (dirs.has(normalizedPath.slice(0, slashIdx))) return true
+    slashIdx = normalizedPath.indexOf('/', slashIdx + 1)
+  }
+  return false
+}
+
+function matchesAncestorInWin32Set(normalizedPath: string, dirs: ReadonlySet<string>): boolean {
+  if (dirs.size === 0) return false
+  const lower = normalizedPath.toLowerCase()
+  if (dirs.has(lower)) return true
+  let slashIdx = lower.indexOf('\\', 3)
+  while (slashIdx !== -1) {
+    if (dirs.has(lower.slice(0, slashIdx))) return true
+    slashIdx = lower.indexOf('\\', slashIdx + 1)
+  }
+  return false
+}
+
 export function matchesOutsideProjectGrants(
   grants: readonly OutsideProjectGrant[] | undefined,
   toolName: string,
   outsidePath: string,
   options: OutsideProjectGrantMatchOptions = {}
 ): boolean {
-  if (!Array.isArray(grants) || grants.length === 0 || !isReadOnlyOutsideProjectTool(toolName)) {
+  if (
+    !Array.isArray(grants) ||
+    grants.length === 0 ||
+    typeof outsidePath !== 'string' ||
+    !isReadOnlyOutsideProjectTool(toolName)
+  ) {
     return false
   }
-  for (const grant of grants) {
-    if (!isValidOutsideProjectGrant(grant)) continue
-    if (grant.toolName !== '*' && grant.toolName !== toolName) continue
-    if (
-      isPathCoveredByOutsideDirectoryGrant(outsidePath, grant.directory, {
-        ...options,
-        toolName
-      })
-    ) {
-      return true
+
+  const homeDir = options.homeDir ?? ''
+  const cwd = options.cwd ?? ''
+  const compiled = getCompiledOutsideGrantSet(grants, homeDir)
+  const bucket = compiled.byTool.get(toolName)
+  if (!bucket || (bucket.posixDirs.size === 0 && bucket.win32Dirs.size === 0)) {
+    return false
+  }
+
+  const cacheable = outsidePath.length <= MAX_CACHEABLE_PATH_LENGTH && cwd.length <= 512
+  const cacheKey = cacheable ? `${toolName}\0${cwd}\0${outsidePath}` : ''
+  if (cacheable) {
+    const hot = compiled.hotResults.get(cacheKey)
+    if (hot !== undefined) return hot
+    const warm = compiled.warmResults.get(cacheKey)
+    if (warm !== undefined) {
+      if (compiled.hotResults.size >= MAX_CACHED_RESULTS_PER_SCOPE) {
+        compiled.warmResults = compiled.hotResults
+        compiled.hotResults = new Map()
+      }
+      compiled.hotResults.set(cacheKey, warm)
+      return warm
     }
   }
-  return false
+
+  const cleaned = toolName === 'read' ? stripReadSuffix(outsidePath).path : outsidePath.trim()
+  let matched = false
+  if (cleaned) {
+    const resolved = resolveStaticOutsidePath(cleaned, options.cwd, homeDir)
+    if (resolved) {
+      matched =
+        resolved.style === 'posix'
+          ? matchesAncestorInPosixSet(resolved.normalized, bucket.posixDirs)
+          : matchesAncestorInWin32Set(resolved.normalized, bucket.win32Dirs)
+    }
+  }
+
+  if (cacheable) {
+    if (compiled.hotResults.size >= MAX_CACHED_RESULTS_PER_SCOPE) {
+      compiled.warmResults = compiled.hotResults
+      compiled.hotResults = new Map()
+    }
+    compiled.hotResults.set(cacheKey, matched)
+  }
+  return matched
 }

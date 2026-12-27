@@ -261,10 +261,61 @@ const OPERATOR_STICKY_RE =
 const JSON_PROPERTY_STICKY_RE = /"(?:[^"\\]|\\.)*"\s*:/y
 const JSON_WORD_STICKY_RE = /[A-Za-z]+/y
 
+/**
+ * 128-entry ASCII bitmask table eliminating futile sticky-RegExp `.exec()` invocations
+ * on punctuation (`(`, `)`, `[`, `]`, `{`, `}`, `,`, `;`, `.`) and operators.
+ */
+const FLAG_WORD_START = 1 // [A-Za-z_$]
+const FLAG_OPERATOR_START = 2 // [+\-*/%=&|!<>~^$@?:]
+const FLAG_SCRIPT_PUNCT = 4 // ()[]{}. , ;
+
+const ASCII_CLASS_TABLE = (() => {
+  const table = new Uint8Array(128)
+  for (let c = 65; c <= 90; c += 1) table[c] |= FLAG_WORD_START
+  for (let c = 97; c <= 122; c += 1) table[c] |= FLAG_WORD_START
+  table[95] |= FLAG_WORD_START // _
+  table[36] |= FLAG_WORD_START | FLAG_OPERATOR_START // $
+  for (const ch of '+-*/%=&|!<>~^@?:') {
+    table[ch.charCodeAt(0)] |= FLAG_OPERATOR_START
+  }
+  for (const ch of '()[]{}.,;') {
+    table[ch.charCodeAt(0)] |= FLAG_SCRIPT_PUNCT
+  }
+  return table
+})()
+
+interface LanguageCacheBucket {
+  hot: Map<string, SyntaxToken[]>
+  warm: Map<string, SyntaxToken[]>
+}
+
 const MAX_CACHEABLE_LINE_LENGTH = 512
-const MAX_LINE_CACHE_ENTRIES = 2048
-const LINE_TOKEN_CACHE = new Map<string, SyntaxToken[]>()
+const MAX_HOT_LINES_PER_LANG = 1024
 const EMPTY_LINE_TOKENS: SyntaxToken[] = [{ kind: 'plain', value: ' ' }]
+
+function createBucket(): LanguageCacheBucket {
+  return { hot: new Map(), warm: new Map() }
+}
+
+/**
+ * Per-language two-generation token cache:
+ * - Zero `${language}\0${line}` composite key string allocations on lookup.
+ * - Zero `Map.delete` + `Map.set` hash-table churn on hot hits.
+ */
+const LINE_CACHE_BY_LANGUAGE: Record<SyntaxLanguage, LanguageCacheBucket> = {
+  css: createBucket(),
+  javascript: createBucket(),
+  json: createBucket(),
+  markdown: createBucket(),
+  python: createBucket(),
+  r: createBucket(),
+  rust: createBucket(),
+  shell: createBucket(),
+  toml: createBucket(),
+  typescript: createBucket(),
+  yaml: createBucket(),
+  plain: createBucket()
+}
 
 function matchSticky(pattern: RegExp, line: string, index: number): string | null {
   pattern.lastIndex = index
@@ -290,20 +341,6 @@ function hasCallParenAhead(line: string, from: number): boolean {
   return false
 }
 
-function isScriptPunctuation(code: number): boolean {
-  return (
-    code === 40 || // (
-    code === 41 || // )
-    code === 91 || // [
-    code === 93 || // ]
-    code === 123 || // {
-    code === 125 || // }
-    code === 46 || // .
-    code === 44 || // ,
-    code === 59 // ;
-  )
-}
-
 function isJsonPunctuation(code: number): boolean {
   return (
     code === 123 || // {
@@ -325,14 +362,15 @@ function pushToken(tokens: SyntaxToken[], kind: SyntaxTokenKind, value: string):
   tokens.push({ kind, value })
 }
 
-function readQuotedString(line: string, start: number, quote: string): number {
+function readQuotedString(line: string, start: number, quoteCode: number): number {
   let index = start + 1
   while (index < line.length) {
-    if (line.charCodeAt(index) === 92) {
+    const c = line.charCodeAt(index)
+    if (c === 92 /* \ */) {
       index += 2
       continue
     }
-    if (line[index] === quote) return index + 1
+    if (c === quoteCode) return index + 1
     index += 1
   }
   return line.length
@@ -413,22 +451,23 @@ function isScriptMemberToken(line: string, index: number, language: SyntaxLangua
 
 function tokenizeScriptLine(line: string, language: SyntaxLanguage): SyntaxToken[] {
   const tokens: SyntaxToken[] = []
+  const len = line.length
   let index = 0
   const wordPattern = scriptWordPattern(language)
+  const isR = language === 'r'
   const supportsBlockComment =
     language === 'typescript' ||
     language === 'javascript' ||
     language === 'rust' ||
     language === 'css'
 
-  while (index < line.length) {
+  while (index < len) {
     const code = line.charCodeAt(index)
-    const char = line[index]!
 
     // Batch contiguous horizontal whitespace in one slice without regex calls
     if (code === 32 || code === 9) {
       let end = index + 1
-      while (end < line.length) {
+      while (end < len) {
         const next = line.charCodeAt(end)
         if (next !== 32 && next !== 9) break
         end += 1
@@ -438,21 +477,21 @@ function tokenizeScriptLine(line: string, language: SyntaxLanguage): SyntaxToken
       continue
     }
 
-    if (startsLineComment(line, index, language)) {
+    if ((code === 47 || code === 35) && startsLineComment(line, index, language)) {
       pushToken(tokens, 'comment', line.slice(index))
       break
     }
 
     if (supportsBlockComment && code === 47 && line.charCodeAt(index + 1) === 42) {
       const end = line.indexOf('*/', index + 2)
-      const nextIndex = end === -1 ? line.length : end + 2
+      const nextIndex = end === -1 ? len : end + 2
       pushToken(tokens, 'comment', line.slice(index, nextIndex))
       index = nextIndex
       continue
     }
 
     if (code === 34 || code === 39 || code === 96) {
-      const nextIndex = readQuotedString(line, index, char)
+      const nextIndex = readQuotedString(line, index, code)
       pushToken(tokens, 'string', line.slice(index, nextIndex))
       index = nextIndex
       continue
@@ -467,37 +506,43 @@ function tokenizeScriptLine(line: string, language: SyntaxLanguage): SyntaxToken
       }
     }
 
-    const word = matchSticky(wordPattern, line, index)
-    if (word) {
-      const afterWord = index + word.length
-      const kind = keywordKind(word, language)
-      if (kind) {
-        pushToken(tokens, kind, word)
-      } else if (isScriptMemberToken(line, index, language)) {
-        pushToken(tokens, hasCallParenAhead(line, afterWord) ? 'function' : 'property', word)
-      } else if (hasCallParenAhead(line, afterWord)) {
-        pushToken(tokens, 'function', word)
-      } else {
-        pushToken(tokens, 'plain', word)
+    const flags = code < 128 ? ASCII_CLASS_TABLE[code]! : 0
+
+    if ((flags & FLAG_WORD_START) !== 0 || (isR && code === 46) /* . */) {
+      const word = matchSticky(wordPattern, line, index)
+      if (word) {
+        const afterWord = index + word.length
+        const kind = keywordKind(word, language)
+        if (kind) {
+          pushToken(tokens, kind, word)
+        } else if (isScriptMemberToken(line, index, language)) {
+          pushToken(tokens, hasCallParenAhead(line, afterWord) ? 'function' : 'property', word)
+        } else if (hasCallParenAhead(line, afterWord)) {
+          pushToken(tokens, 'function', word)
+        } else {
+          pushToken(tokens, 'plain', word)
+        }
+        index = afterWord
+        continue
       }
-      index = afterWord
-      continue
     }
 
-    const operatorValue = matchSticky(OPERATOR_STICKY_RE, line, index)
-    if (operatorValue) {
-      pushToken(tokens, 'operator', operatorValue)
-      index += operatorValue.length
-      continue
+    if ((flags & FLAG_OPERATOR_START) !== 0) {
+      const operatorValue = matchSticky(OPERATOR_STICKY_RE, line, index)
+      if (operatorValue) {
+        pushToken(tokens, 'operator', operatorValue)
+        index += operatorValue.length
+        continue
+      }
     }
 
-    if (isScriptPunctuation(code)) {
-      pushToken(tokens, 'punctuation', char)
+    if ((flags & FLAG_SCRIPT_PUNCT) !== 0) {
+      pushToken(tokens, 'punctuation', line[index]!)
       index += 1
       continue
     }
 
-    pushToken(tokens, 'plain', char)
+    pushToken(tokens, 'plain', line[index]!)
     index += 1
   }
 
@@ -506,15 +551,15 @@ function tokenizeScriptLine(line: string, language: SyntaxLanguage): SyntaxToken
 
 function tokenizeJsonLine(line: string): SyntaxToken[] {
   const tokens: SyntaxToken[] = []
+  const len = line.length
   let index = 0
 
-  while (index < line.length) {
+  while (index < len) {
     const code = line.charCodeAt(index)
-    const char = line[index]!
 
     if (code === 32 || code === 9) {
       let end = index + 1
-      while (end < line.length) {
+      while (end < len) {
         const next = line.charCodeAt(end)
         if (next !== 32 && next !== 9) break
         end += 1
@@ -534,7 +579,7 @@ function tokenizeJsonLine(line: string): SyntaxToken[] {
         continue
       }
 
-      const nextIndex = readQuotedString(line, index, char)
+      const nextIndex = readQuotedString(line, index, code)
       pushToken(tokens, 'string', line.slice(index, nextIndex))
       index = nextIndex
       continue
@@ -559,9 +604,9 @@ function tokenizeJsonLine(line: string): SyntaxToken[] {
     }
 
     if (isJsonPunctuation(code)) {
-      pushToken(tokens, 'punctuation', char)
+      pushToken(tokens, 'punctuation', line[index]!)
     } else {
-      pushToken(tokens, 'plain', char)
+      pushToken(tokens, 'plain', line[index]!)
     }
     index += 1
   }
@@ -573,7 +618,8 @@ function tokenizeKeyValueLine(line: string, language: SyntaxLanguage): SyntaxTok
   const commentIndex = line.indexOf('#')
   const source = commentIndex >= 0 ? line.slice(0, commentIndex) : line
   const comment = commentIndex >= 0 ? line.slice(commentIndex) : ''
-  const separatorMatch = source.match(/^(\s*[^:=#]+?)(\s*[:=]\s*)(.*)$/)
+  const hasSep = source.includes(':') || source.includes('=')
+  const separatorMatch = hasSep ? source.match(/^(\s*[^:=#]+?)(\s*[:=]\s*)(.*)$/) : null
 
   if (!separatorMatch) {
     const tokens = tokenizeScriptLine(source, language)
@@ -601,74 +647,108 @@ function tokenizeKeyValueLine(line: string, language: SyntaxLanguage): SyntaxTok
 }
 
 function tokenizeCssLine(line: string): SyntaxToken[] {
-  if (/^\s*\/\*/.test(line)) return [{ kind: 'comment', value: line }]
-
-  const propertyMatch = line.match(/^(\s*[-\w]+\s*)(:)(.*?)(;?\s*)$/)
-  if (propertyMatch) {
-    const [, property, separator, value, suffix] = propertyMatch
-    return [
-      { kind: 'property', value: property! },
-      { kind: 'operator', value: separator! },
-      ...tokenizeScriptLine(value!, 'css'),
-      { kind: 'punctuation', value: suffix! }
-    ]
+  let firstNonWs = 0
+  while (
+    firstNonWs < line.length &&
+    (line.charCodeAt(firstNonWs) === 32 || line.charCodeAt(firstNonWs) === 9)
+  ) {
+    firstNonWs += 1
+  }
+  if (line.charCodeAt(firstNonWs) === 47 && line.charCodeAt(firstNonWs + 1) === 42) {
+    return [{ kind: 'comment', value: line }]
   }
 
-  const selectorMatch = line.match(/^(\s*[^{}]+)([{}])(\s*)$/)
-  if (selectorMatch) {
-    return [
-      { kind: 'function', value: selectorMatch[1]! },
-      { kind: 'punctuation', value: selectorMatch[2]! },
-      { kind: 'plain', value: selectorMatch[3]! }
-    ]
+  if (line.includes(':')) {
+    const propertyMatch = line.match(/^(\s*[-\w]+\s*)(:)(.*?)(;?\s*)$/)
+    if (propertyMatch) {
+      const [, property, separator, value, suffix] = propertyMatch
+      return [
+        { kind: 'property', value: property! },
+        { kind: 'operator', value: separator! },
+        ...tokenizeScriptLine(value!, 'css'),
+        { kind: 'punctuation', value: suffix! }
+      ]
+    }
+  }
+
+  if (line.includes('{') || line.includes('}')) {
+    const selectorMatch = line.match(/^(\s*[^{}]+)([{}])(\s*)$/)
+    if (selectorMatch) {
+      return [
+        { kind: 'function', value: selectorMatch[1]! },
+        { kind: 'punctuation', value: selectorMatch[2]! },
+        { kind: 'plain', value: selectorMatch[3]! }
+      ]
+    }
   }
 
   return tokenizeScriptLine(line, 'css')
 }
 
 function tokenizeMarkdownLine(line: string): SyntaxToken[] {
-  const headingMatch = line.match(/^(\s{0,3}#{1,6})(\s+.*)$/)
-  if (headingMatch) {
-    return [
-      { kind: 'keyword', value: headingMatch[1]! },
-      { kind: 'plain', value: headingMatch[2]! }
-    ]
+  let p = 0
+  while (p < line.length && line.charCodeAt(p) === 32) p += 1
+  const leadCode = p < line.length ? line.charCodeAt(p) : 0
+
+  if (p <= 3 && leadCode === 35 /* # */) {
+    const headingMatch = line.match(/^(\s{0,3}#{1,6})(\s+.*)$/)
+    if (headingMatch) {
+      return [
+        { kind: 'keyword', value: headingMatch[1]! },
+        { kind: 'plain', value: headingMatch[2]! }
+      ]
+    }
   }
 
-  const listMatch = line.match(/^(\s*)([-*+]|\d+\.)(\s+.*)$/)
-  if (listMatch) {
-    return [
-      { kind: 'plain', value: listMatch[1]! },
-      { kind: 'operator', value: listMatch[2]! },
-      { kind: 'plain', value: listMatch[3]! }
-    ]
+  if (
+    leadCode === 45 /* - */ ||
+    leadCode === 42 /* * */ ||
+    leadCode === 43 /* + */ ||
+    (leadCode >= 48 && leadCode <= 57)
+  ) {
+    const listMatch = line.match(/^(\s*)([-*+]|\d+\.)(\s+.*)$/)
+    if (listMatch) {
+      return [
+        { kind: 'plain', value: listMatch[1]! },
+        { kind: 'operator', value: listMatch[2]! },
+        { kind: 'plain', value: listMatch[3]! }
+      ]
+    }
   }
 
-  const fenceMatch = line.match(/^(\s*`{3,}|~~~)(.*)$/)
-  if (fenceMatch) {
-    return [
-      { kind: 'operator', value: fenceMatch[1]! },
-      { kind: 'type', value: fenceMatch[2]! }
-    ]
+  if (leadCode === 96 /* ` */ || (p === 0 && leadCode === 126) /* ~ */) {
+    const fenceMatch = line.match(/^(\s*`{3,}|~~~)(.*)$/)
+    if (fenceMatch) {
+      return [
+        { kind: 'operator', value: fenceMatch[1]! },
+        { kind: 'type', value: fenceMatch[2]! }
+      ]
+    }
   }
 
-  const linkMatch = line.match(/^(.*?)(!?)(\[[^\]]+\])(\([^)]+\))(.*)$/)
-  if (linkMatch) {
-    return [
-      { kind: 'plain', value: linkMatch[1]! },
-      { kind: 'operator', value: linkMatch[2]! },
-      { kind: 'property', value: linkMatch[3]! },
-      { kind: 'string', value: linkMatch[4]! },
-      { kind: 'plain', value: linkMatch[5]! }
-    ]
+  if (line.includes('[') && line.includes('](')) {
+    const linkMatch = line.match(/^(.*?)(!?)(\[[^\]]+\])(\([^)]+\))(.*)$/)
+    if (linkMatch) {
+      return [
+        { kind: 'plain', value: linkMatch[1]! },
+        { kind: 'operator', value: linkMatch[2]! },
+        { kind: 'property', value: linkMatch[3]! },
+        { kind: 'string', value: linkMatch[4]! },
+        { kind: 'plain', value: linkMatch[5]! }
+      ]
+    }
   }
 
   return [{ kind: 'plain', value: line }]
 }
 
 export function languageForPath(path: string): SyntaxLanguage {
-  const name = path.split(/[\\/]/).pop()?.toLowerCase() ?? path.toLowerCase()
-  const extension = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1) : ''
+  const slash = path.lastIndexOf('/')
+  const backslash = path.lastIndexOf('\\')
+  const cut = slash > backslash ? slash : backslash
+  const name = (cut >= 0 ? path.slice(cut + 1) : path).toLowerCase()
+  const dotIdx = name.lastIndexOf('.')
+  const extension = dotIdx >= 0 ? name.slice(dotIdx + 1) : ''
 
   if (extension === 'ts' || extension === 'tsx') return 'typescript'
   if (extension === 'js' || extension === 'jsx' || extension === 'mjs' || extension === 'cjs') {
@@ -715,21 +795,95 @@ export function highlightLine(line: string, language: SyntaxLanguage): SyntaxTok
     return tokenizeLineUncached(line, language)
   }
 
-  const cacheKey = `${language}\0${line}`
-  const cached = LINE_TOKEN_CACHE.get(cacheKey)
-  if (cached) {
-    LINE_TOKEN_CACHE.delete(cacheKey)
-    LINE_TOKEN_CACHE.set(cacheKey, cached)
-    return cached
+  const bucket = LINE_CACHE_BY_LANGUAGE[language]
+  const hot = bucket.hot.get(line)
+  if (hot !== undefined) return hot
+
+  const warm = bucket.warm.get(line)
+  if (warm !== undefined) {
+    if (bucket.hot.size >= MAX_HOT_LINES_PER_LANG) {
+      bucket.warm = bucket.hot
+      bucket.hot = new Map()
+    }
+    bucket.hot.set(line, warm)
+    return warm
   }
 
   const tokens = tokenizeLineUncached(line, language)
-  if (LINE_TOKEN_CACHE.size >= MAX_LINE_CACHE_ENTRIES) {
-    const oldestKey = LINE_TOKEN_CACHE.keys().next().value
-    if (oldestKey !== undefined) {
-      LINE_TOKEN_CACHE.delete(oldestKey)
-    }
+  if (bucket.hot.size >= MAX_HOT_LINES_PER_LANG) {
+    bucket.warm = bucket.hot
+    bucket.hot = new Map()
   }
-  LINE_TOKEN_CACHE.set(cacheKey, tokens)
+  bucket.hot.set(line, tokens)
   return tokens
+}
+
+interface BlockCacheBucket {
+  hot: Map<string, readonly SyntaxToken[][]>
+  warm: Map<string, readonly SyntaxToken[][]>
+}
+
+const MAX_CACHEABLE_BLOCK_LENGTH = 65_536
+const MAX_HOT_BLOCKS_PER_LANG = 32
+
+function createBlockBucket(): BlockCacheBucket {
+  return { hot: new Map(), warm: new Map() }
+}
+
+const BLOCK_CACHE_BY_LANGUAGE: Record<SyntaxLanguage, BlockCacheBucket> = {
+  css: createBlockBucket(),
+  javascript: createBlockBucket(),
+  json: createBlockBucket(),
+  markdown: createBlockBucket(),
+  python: createBlockBucket(),
+  r: createBlockBucket(),
+  rust: createBlockBucket(),
+  shell: createBlockBucket(),
+  toml: createBlockBucket(),
+  typescript: createBlockBucket(),
+  yaml: createBlockBucket(),
+  plain: createBlockBucket()
+}
+
+/**
+ * Highlights an entire multi-line code block or diff hunk in one cached lookup,
+ * eliminating per-render `code.split('\n')` + $L$ map lookups across re-renders.
+ */
+export function highlightCodeBlock(
+  code: string,
+  language: SyntaxLanguage
+): readonly SyntaxToken[][] {
+  if (!code) return [EMPTY_LINE_TOKENS]
+  if (code.length <= MAX_CACHEABLE_BLOCK_LENGTH) {
+    const bucket = BLOCK_CACHE_BY_LANGUAGE[language]
+    const hot = bucket.hot.get(code)
+    if (hot !== undefined) return hot
+    const warm = bucket.warm.get(code)
+    if (warm !== undefined) {
+      if (bucket.hot.size >= MAX_HOT_BLOCKS_PER_LANG) {
+        bucket.warm = bucket.hot
+        bucket.hot = new Map()
+      }
+      bucket.hot.set(code, warm)
+      return warm
+    }
+    const lines = code.split('\n')
+    const result = new Array<SyntaxToken[]>(lines.length)
+    for (let i = 0; i < lines.length; i += 1) {
+      result[i] = highlightLine(lines[i]!, language)
+    }
+    if (bucket.hot.size >= MAX_HOT_BLOCKS_PER_LANG) {
+      bucket.warm = bucket.hot
+      bucket.hot = new Map()
+    }
+    bucket.hot.set(code, result)
+    return result
+  }
+
+  const lines = code.split('\n')
+  const result = new Array<SyntaxToken[]>(lines.length)
+  for (let i = 0; i < lines.length; i += 1) {
+    result[i] = highlightLine(lines[i]!, language)
+  }
+  return result
 }

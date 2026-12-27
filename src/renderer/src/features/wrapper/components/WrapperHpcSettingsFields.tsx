@@ -1,7 +1,7 @@
-import { useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Box, MenuItem, Stack, TextField, Typography } from '@mui/material'
 import { useUiLanguage } from '../../../lib/i18n'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
-import { Box, MenuItem, Stack, TextField, Typography } from '@mui/material'
 
 import {
   CONDA_MIRROR_PRESETS,
@@ -21,29 +21,43 @@ interface Props {
   recommendedControllerReason?: string
 }
 
-function HpcControllerFields({
-  value,
-  onChange,
+const MONO_INPUT_SX = {
+  '& input, & textarea': { fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }
+} as const
+
+const QUEUE_SIZE_SX = { minWidth: 150 } as const
+
+type MirrorFieldKey = 'dockerRegistryMirror' | 'quayRegistryMirror' | 'condaMirrorBaseUrl'
+type ClusterTextFieldKey = 'queue' | 'account' | 'clusterOptions' | 'queueSize'
+
+const HpcControllerFields = memo(function HpcControllerFields({
+  scheduler,
+  controller,
+  controllerOptions,
   recommendedController,
   recommendedControllerReason,
-  monoInput
+  onControllerChange,
+  onControllerOptionsChange
 }: {
-  value: HpcDraft
-  onChange: (next: HpcDraft) => void
+  scheduler: HpcDraft['scheduler']
+  controller: HpcDraft['controller']
+  controllerOptions: string
   recommendedController?: 'login' | 'batch'
   recommendedControllerReason?: string
-  monoInput: Record<string, unknown>
+  onControllerChange: (next: HpcDraft['controller']) => void
+  onControllerOptionsChange: (next: string) => void
 }): React.JSX.Element | null {
-  const slurm = value.scheduler === 'slurm'
-  const isCluster = value.scheduler !== 'local'
+  useUiLanguage()
+  const slurm = scheduler === 'slurm'
+  const isCluster = scheduler !== 'local'
   if (!isCluster) return null
   const batchControllerValue: HpcDraft['controller'] = slurm ? 'sbatch' : 'batch'
-  const normalizedController: HpcDraft['controller'] = isBatchController(value.controller)
+  const normalizedController: HpcDraft['controller'] = isBatchController(controller)
     ? batchControllerValue
     : 'login'
   const batchLabel = slurm
     ? remoteSetupCopy.submitAsSlurmJob
-    : remoteSetupCopy.submitAsClusterBatchJob(value.scheduler.toUpperCase())
+    : remoteSetupCopy.submitAsClusterBatchJob(scheduler.toUpperCase())
   const controllerHelp =
     recommendedControllerReason ??
     (normalizedController === 'login'
@@ -59,9 +73,7 @@ function HpcControllerFields({
         fullWidth
         label={remoteSetupCopy.nextflowControllerLocation}
         value={normalizedController}
-        onChange={(event) =>
-          onChange({ ...value, controller: event.target.value as HpcDraft['controller'] })
-        }
+        onChange={(event) => onControllerChange(event.target.value as HpcDraft['controller'])}
         helperText={controllerHelp}
       >
         <MenuItem value="login">
@@ -73,32 +85,37 @@ function HpcControllerFields({
           {recommendedController === 'batch' ? remoteSetupCopy.recommendedSuffix : ''}
         </MenuItem>
       </TextField>
-      {isBatchController(value.controller) && (
+      {isBatchController(controller) && (
         <TextField
           size="small"
           fullWidth
           label={
             slurm ? remoteSetupCopy.controllerSbatchOptions : remoteSetupCopy.controllerBatchOptions
           }
-          value={value.controllerOptions}
-          onChange={(event) => onChange({ ...value, controllerOptions: event.target.value })}
+          value={controllerOptions}
+          onChange={(event) => onControllerOptionsChange(event.target.value)}
           placeholder={slurm ? '--time=7-00:00:00 --mem=8G' : '-l walltime=48:00:00'}
-          sx={monoInput}
+          sx={MONO_INPUT_SX}
         />
       )}
     </>
   )
-}
+})
 
-function HpcSchedulerRuntimeRow({
-  value,
-  onChange
+const HpcSchedulerRuntimeRow = memo(function HpcSchedulerRuntimeRow({
+  scheduler,
+  runtime,
+  onSchedulerChange,
+  onRuntimeChange
 }: {
-  value: HpcDraft
-  onChange: (next: HpcDraft) => void
+  scheduler: HpcDraft['scheduler']
+  runtime: HpcDraft['runtime']
+  onSchedulerChange: (next: HpcDraft['scheduler']) => void
+  onRuntimeChange: (next: HpcDraft['runtime']) => void
 }): React.JSX.Element {
-  const slurm = value.scheduler === 'slurm'
-  const isCluster = value.scheduler !== 'local'
+  useUiLanguage()
+  const slurm = scheduler === 'slurm'
+  const isCluster = scheduler !== 'local'
   const tasksHelp = slurm
     ? remoteSetupCopy.slurmTasksHelp
     : isCluster
@@ -111,19 +128,8 @@ function HpcSchedulerRuntimeRow({
         size="small"
         fullWidth
         label={remoteSetupCopy.scheduler}
-        value={value.scheduler}
-        onChange={(event) => {
-          const nextScheduler = event.target.value as HpcDraft['scheduler']
-          const nextController: HpcDraft['controller'] =
-            nextScheduler === 'local'
-              ? 'login'
-              : isBatchController(value.controller)
-                ? nextScheduler === 'slurm'
-                  ? 'sbatch'
-                  : 'batch'
-                : value.controller
-          onChange({ ...value, scheduler: nextScheduler, controller: nextController })
-        }}
+        value={scheduler}
+        onChange={(event) => onSchedulerChange(event.target.value as HpcDraft['scheduler'])}
         helperText={tasksHelp}
       >
         <MenuItem value="slurm">{remoteSetupCopy.slurmCluster}</MenuItem>
@@ -138,10 +144,8 @@ function HpcSchedulerRuntimeRow({
         size="small"
         fullWidth
         label={remoteSetupCopy.softwareEnvironment}
-        value={value.runtime}
-        onChange={(event) =>
-          onChange({ ...value, runtime: event.target.value as HpcDraft['runtime'] })
-        }
+        value={runtime}
+        onChange={(event) => onRuntimeChange(event.target.value as HpcDraft['runtime'])}
       >
         <MenuItem value="singularity">Singularity / Apptainer</MenuItem>
         <MenuItem value="conda">Conda</MenuItem>
@@ -149,19 +153,26 @@ function HpcSchedulerRuntimeRow({
       </TextField>
     </Stack>
   )
-}
+})
 
-function HpcClusterQueueFields({
-  value,
-  onChange,
-  monoInput
+const HpcClusterQueueFields = memo(function HpcClusterQueueFields({
+  scheduler,
+  queue,
+  account,
+  clusterOptions,
+  queueSize,
+  onFieldChange
 }: {
-  value: HpcDraft
-  onChange: (next: HpcDraft) => void
-  monoInput: Record<string, unknown>
+  scheduler: HpcDraft['scheduler']
+  queue: string
+  account: string
+  clusterOptions: string
+  queueSize: string
+  onFieldChange: (field: ClusterTextFieldKey, next: string) => void
 }): React.JSX.Element | null {
-  if (value.scheduler === 'local') return null
-  const slurm = value.scheduler === 'slurm'
+  useUiLanguage()
+  if (scheduler === 'local') return null
+  const slurm = scheduler === 'slurm'
   return (
     <>
       <Stack direction="row" spacing={1.5}>
@@ -169,16 +180,16 @@ function HpcClusterQueueFields({
           size="small"
           fullWidth
           label={remoteSetupCopy.queuePartition}
-          value={value.queue}
-          onChange={(event) => onChange({ ...value, queue: event.target.value })}
+          value={queue}
+          onChange={(event) => onFieldChange('queue', event.target.value)}
           placeholder={remoteSetupCopy.defaultQueueHelp}
         />
         <TextField
           size="small"
           fullWidth
           label={remoteSetupCopy.account}
-          value={value.account}
-          onChange={(event) => onChange({ ...value, account: event.target.value })}
+          value={account}
+          onChange={(event) => onFieldChange('account', event.target.value)}
         />
       </Stack>
       <Stack direction="row" spacing={1.5}>
@@ -186,46 +197,45 @@ function HpcClusterQueueFields({
           size="small"
           fullWidth
           label={slurm ? remoteSetupCopy.extraSbatchOptions : remoteSetupCopy.extraClusterOptions}
-          value={value.clusterOptions}
-          onChange={(event) => onChange({ ...value, clusterOptions: event.target.value })}
+          value={clusterOptions}
+          onChange={(event) => onFieldChange('clusterOptions', event.target.value)}
           placeholder="--qos=normal"
-          sx={monoInput}
+          sx={MONO_INPUT_SX}
         />
         <TextField
           size="small"
           label={remoteSetupCopy.maxQueuedJobs}
-          value={value.queueSize}
-          onChange={(event) => onChange({ ...value, queueSize: event.target.value })}
+          value={queueSize}
+          onChange={(event) => onFieldChange('queueSize', event.target.value)}
           placeholder={remoteSetupCopy.unlimited}
-          sx={{ minWidth: 150 }}
+          sx={QUEUE_SIZE_SX}
         />
       </Stack>
     </>
   )
-}
+})
 
 const REMOTE_MIRROR_CUSTOM = '__custom__'
 
-function RemoteMirrorOverrideField({
+const RemoteMirrorOverrideField = memo(function RemoteMirrorOverrideField({
+  field,
   label,
   value,
   presets,
   placeholder,
-  monoInput,
-  onChange
+  onFieldChange
 }: {
+  field: MirrorFieldKey
   label: string
   value: string
   presets: readonly WrapperMirrorPreset[]
   placeholder: string
-  monoInput: Record<string, unknown>
-  onChange: (next: string) => void
+  onFieldChange: (field: MirrorFieldKey, next: string) => void
 }): React.JSX.Element {
+  useUiLanguage()
+  const presetValues = useMemo(() => new Set(presets.map((p) => p.value)), [presets])
   const trimmed = value.trim()
-  const isKnown =
-    !trimmed ||
-    trimmed === WRAPPER_MIRROR_DIRECT ||
-    presets.some((preset) => preset.value === trimmed)
+  const isKnown = !trimmed || trimmed === WRAPPER_MIRROR_DIRECT || presetValues.has(trimmed)
   const [customForValue, setCustomForValue] = useState<string | null>(null)
   const isCustom = !isKnown || customForValue === trimmed
   return (
@@ -243,7 +253,7 @@ function RemoteMirrorOverrideField({
             return
           }
           setCustomForValue(null)
-          onChange(next)
+          onFieldChange(field, next)
         }}
       >
         <MenuItem value="">{remoteSetupCopy.mirrorInheritGlobal}</MenuItem>
@@ -260,17 +270,17 @@ function RemoteMirrorOverrideField({
           size="small"
           fullWidth
           value={value}
-          onChange={(event) => onChange(event.target.value)}
+          onChange={(event) => onFieldChange(field, event.target.value)}
           placeholder={placeholder}
-          sx={monoInput}
+          sx={MONO_INPUT_SX}
         />
       )}
     </Stack>
   )
-}
+})
 
 /** Site-specific scheduler, controller and runtime settings for one project binding. */
-export function WrapperHpcSettingsFields({
+export const WrapperHpcSettingsFields = memo(function WrapperHpcSettingsFields({
   value,
   onChange,
   advancedOnly = false,
@@ -278,9 +288,52 @@ export function WrapperHpcSettingsFields({
   recommendedControllerReason
 }: Props): React.JSX.Element {
   useUiLanguage()
-  const monoInput = {
-    '& input, & textarea': { fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }
-  }
+  const latestRef = useRef({ value, onChange })
+  useEffect(() => {
+    latestRef.current = { value, onChange }
+  }, [value, onChange])
+
+  const handleControllerChange = useCallback((controller: HpcDraft['controller']): void => {
+    const { value: current, onChange: emit } = latestRef.current
+    emit({ ...current, controller })
+  }, [])
+
+  const handleControllerOptionsChange = useCallback((controllerOptions: string): void => {
+    const { value: current, onChange: emit } = latestRef.current
+    emit({ ...current, controllerOptions })
+  }, [])
+
+  const handleSchedulerChange = useCallback((nextScheduler: HpcDraft['scheduler']): void => {
+    const { value: current, onChange: emit } = latestRef.current
+    const nextController: HpcDraft['controller'] =
+      nextScheduler === 'local'
+        ? 'login'
+        : isBatchController(current.controller)
+          ? nextScheduler === 'slurm'
+            ? 'sbatch'
+            : 'batch'
+          : current.controller
+    emit({ ...current, scheduler: nextScheduler, controller: nextController })
+  }, [])
+
+  const handleRuntimeChange = useCallback((runtime: HpcDraft['runtime']): void => {
+    const { value: current, onChange: emit } = latestRef.current
+    emit({ ...current, runtime })
+  }, [])
+
+  const handleClusterFieldChange = useCallback(
+    (field: ClusterTextFieldKey, nextValue: string): void => {
+      const { value: current, onChange: emit } = latestRef.current
+      emit({ ...current, [field]: nextValue })
+    },
+    []
+  )
+
+  const handleMirrorFieldChange = useCallback((field: MirrorFieldKey, nextValue: string): void => {
+    const { value: current, onChange: emit } = latestRef.current
+    emit({ ...current, [field]: nextValue })
+  }, [])
+
   return (
     <Stack spacing={2}>
       {!advancedOnly && (
@@ -292,14 +345,30 @@ export function WrapperHpcSettingsFields({
         </Box>
       )}
       <HpcControllerFields
-        value={value}
-        onChange={onChange}
+        scheduler={value.scheduler}
+        controller={value.controller}
+        controllerOptions={value.controllerOptions}
         recommendedController={recommendedController}
         recommendedControllerReason={recommendedControllerReason}
-        monoInput={monoInput}
+        onControllerChange={handleControllerChange}
+        onControllerOptionsChange={handleControllerOptionsChange}
       />
-      {!advancedOnly && <HpcSchedulerRuntimeRow value={value} onChange={onChange} />}
-      <HpcClusterQueueFields value={value} onChange={onChange} monoInput={monoInput} />
+      {!advancedOnly && (
+        <HpcSchedulerRuntimeRow
+          scheduler={value.scheduler}
+          runtime={value.runtime}
+          onSchedulerChange={handleSchedulerChange}
+          onRuntimeChange={handleRuntimeChange}
+        />
+      )}
+      <HpcClusterQueueFields
+        scheduler={value.scheduler}
+        queue={value.queue}
+        account={value.account}
+        clusterOptions={value.clusterOptions}
+        queueSize={value.queueSize}
+        onFieldChange={handleClusterFieldChange}
+      />
       {value.runtime === 'singularity' && (
         <TextField
           size="small"
@@ -308,7 +377,7 @@ export function WrapperHpcSettingsFields({
           value={value.singularityCacheDir}
           onChange={(event) => onChange({ ...value, singularityCacheDir: event.target.value })}
           placeholder="/shared/lab/singularity"
-          sx={monoInput}
+          sx={MONO_INPUT_SX}
         />
       )}
       <TextField
@@ -318,7 +387,7 @@ export function WrapperHpcSettingsFields({
         value={value.nextflowBin}
         onChange={(event) => onChange({ ...value, nextflowBin: event.target.value })}
         placeholder={remoteSetupCopy.nextflowPathHelp}
-        sx={monoInput}
+        sx={MONO_INPUT_SX}
       />
       <TextField
         size="small"
@@ -330,7 +399,7 @@ export function WrapperHpcSettingsFields({
         onChange={(event) => onChange({ ...value, setupText: event.target.value })}
         placeholder={'module load java\nmodule load nextflow'}
         helperText={remoteSetupCopy.setupCommandsHelp}
-        sx={monoInput}
+        sx={MONO_INPUT_SX}
       />
       <TextField
         size="small"
@@ -342,7 +411,7 @@ export function WrapperHpcSettingsFields({
         onChange={(event) => onChange({ ...value, nextflowConfig: event.target.value })}
         placeholder={"process.conda = '/shared/envs/rnaseq'"}
         helperText={remoteSetupCopy.nextflowConfigurationHelp}
-        sx={monoInput}
+        sx={MONO_INPUT_SX}
       />
       <Stack spacing={1.25}>
         <Box>
@@ -352,30 +421,30 @@ export function WrapperHpcSettingsFields({
           </Typography>
         </Box>
         <RemoteMirrorOverrideField
+          field="dockerRegistryMirror"
           label={remoteSetupCopy.dockerHubMirror}
           value={value.dockerRegistryMirror}
           presets={DOCKER_REGISTRY_MIRROR_PRESETS}
           placeholder="docker.m.daocloud.io"
-          monoInput={monoInput}
-          onChange={(dockerRegistryMirror) => onChange({ ...value, dockerRegistryMirror })}
+          onFieldChange={handleMirrorFieldChange}
         />
         <RemoteMirrorOverrideField
+          field="quayRegistryMirror"
           label={remoteSetupCopy.quayMirror}
           value={value.quayRegistryMirror}
           presets={QUAY_REGISTRY_MIRROR_PRESETS}
           placeholder="quay.m.daocloud.io"
-          monoInput={monoInput}
-          onChange={(quayRegistryMirror) => onChange({ ...value, quayRegistryMirror })}
+          onFieldChange={handleMirrorFieldChange}
         />
         <RemoteMirrorOverrideField
+          field="condaMirrorBaseUrl"
           label={remoteSetupCopy.condaMirror}
           value={value.condaMirrorBaseUrl}
           presets={CONDA_MIRROR_PRESETS}
           placeholder="https://mirrors.tuna.tsinghua.edu.cn/anaconda/cloud"
-          monoInput={monoInput}
-          onChange={(condaMirrorBaseUrl) => onChange({ ...value, condaMirrorBaseUrl })}
+          onFieldChange={handleMirrorFieldChange}
         />
       </Stack>
     </Stack>
   )
-}
+})

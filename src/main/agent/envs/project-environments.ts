@@ -23,7 +23,7 @@ import {
 } from './contract'
 
 import { isRecord } from '../../../shared/guards'
-import { errorMessage } from '../../../shared/errorCodes'
+import { errorMessage, systemErrorCode as errorCode } from '../../../shared/errorCodes'
 export type ExternalBindingEcosystem = 'python' | 'r'
 
 export interface ExternalEnvironmentBinding {
@@ -445,9 +445,4 @@ function isPhiPlatform(value: string): value is PhiPlatform {
     if (platform === value) return true
   }
   return false
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
 }

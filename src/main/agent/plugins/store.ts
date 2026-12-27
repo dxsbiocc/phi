@@ -15,6 +15,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import { getPhiAgentDir } from '../runtime-paths'
 import type { PhiPluginManifest } from './phi-package'
 import { PACKAGE_ICON_FILENAMES } from '../packages/icon-assets'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 export type PluginSource = 'bundled' | 'local'
 
@@ -36,10 +37,6 @@ const REGISTRY_VERSION = 1
 
 function emptyRegistry(): PluginRegistry {
   return { version: REGISTRY_VERSION, plugins: {} }
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
 }
 
 function isRegistryEntry(value: unknown): value is PluginRegistryEntry {

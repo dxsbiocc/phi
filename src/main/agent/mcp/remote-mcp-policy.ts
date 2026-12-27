@@ -1,10 +1,11 @@
-import { isAbsolute, relative, resolve } from 'node:path'
+import { isAbsolute, resolve } from 'node:path'
 import {
   REMOTE_MCP_PROJECT_DEPENDENCY_REASON,
   remoteMcpInputUsesLocalProject
 } from '../engine/phi-extension'
 
 import { isRecord } from '../../../shared/guards'
+import { isPathInsideRoot as isInside } from '../../../shared/pathContainment'
 export {
   REMOTE_MCP_PROJECT_DEPENDENCY_REASON,
   REMOTE_MCP_UNVERIFIED_REASON,
@@ -56,11 +57,6 @@ export type RemoteMcpServerDecision =
   { allowed: true; entry: Record<string, unknown> } | { allowed: false; reason: string }
 
 type McpToolLike = { name?: unknown; mcpServerName?: unknown }
-
-function isInside(root: string, candidate: string): boolean {
-  const rel = relative(resolve(root), resolve(candidate))
-  return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel))
-}
 
 function hasProjectDependency(entry: Record<string, unknown>, context: RemoteMcpContext): boolean {
   if (remoteMcpInputUsesLocalProject(entry, context)) return true

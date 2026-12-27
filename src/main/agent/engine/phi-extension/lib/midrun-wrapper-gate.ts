@@ -93,14 +93,42 @@ const NEXTFLOW_TREE_KIND_SINGULAR: Record<string, string> = {
   workflows: 'workflow'
 }
 
+function lastPathBasename(raw: string): string {
+  const slash = raw.lastIndexOf('/')
+  const backslash = raw.lastIndexOf('\\')
+  const cut = slash > backslash ? slash : backslash
+  return cut >= 0 ? raw.slice(cut + 1) : raw
+}
+
 function normalizeCommandBasename(raw: string): string {
-  const base = raw.split(/[\\/]/).pop() ?? ''
-  return base.toLowerCase().replace(TOOL_SCRIPT_SUFFIX_RE, '')
+  const base = lastPathBasename(raw).toLowerCase()
+  return base.includes('.') ? base.replace(TOOL_SCRIPT_SUFFIX_RE, '') : base
 }
 
 function hasBasenameExpansion(unquoted: string): boolean {
-  const base = unquoted.split(/[\\/]/).pop() ?? ''
+  if (!unquoted.includes('$') && !unquoted.includes('`')) return false
+  const base = lastPathBasename(unquoted)
   return base.includes('$') || base.includes('`')
+}
+
+function isAsciiWhitespaceCode(code: number): boolean {
+  return code === 32 || code === 9 || (code >= 10 && code <= 13)
+}
+
+function isShellWhitespaceAt(text: string, idx: number): boolean {
+  const code = text.charCodeAt(idx)
+  return code <= 127 ? isAsciiWhitespaceCode(code) : /\s/.test(text[idx]!)
+}
+
+function isHeredocIdentCode(code: number): boolean {
+  return (
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    (code >= 48 && code <= 57) ||
+    code === 95 /* _ */ ||
+    code === 46 /* . */ ||
+    code === 45 /* - */
+  )
 }
 
 function parseHeredocTag(
@@ -108,15 +136,18 @@ function parseHeredocTag(
   hashPos: number
 ): { delimiter: string; allowTabs: boolean } | undefined {
   let pos = hashPos + 2
-  const allowTabs = line[pos] === '-'
+  const allowTabs = line.charCodeAt(pos) === 45 /* - */
   if (allowTabs) pos += 1
-  while (pos < line.length && (line[pos] === ' ' || line[pos] === '\t')) pos += 1
-  const quote = line[pos] === "'" || line[pos] === '"' ? line[pos] : ''
-  if (quote) pos += 1
+  while (pos < line.length && (line.charCodeAt(pos) === 32 || line.charCodeAt(pos) === 9)) {
+    pos += 1
+  }
+  const qCode = line.charCodeAt(pos)
+  const quote = qCode === 39 || qCode === 34 ? qCode : 0
+  if (quote !== 0) pos += 1
   const start = pos
   while (pos < line.length) {
-    const cur = line[pos]
-    const atEnd = quote ? cur === quote : !/[A-Za-z0-9_.-]/.test(cur)
+    const cur = line.charCodeAt(pos)
+    const atEnd = quote !== 0 ? cur === quote : !isHeredocIdentCode(cur)
     if (atEnd) break
     pos += 1
   }
@@ -124,34 +155,27 @@ function parseHeredocTag(
   return delimiter ? { delimiter, allowTabs } : undefined
 }
 
-function nextShellQuoteState(
-  line: string,
-  index: number,
-  quote: "'" | '"' | null
-): { quote: "'" | '"' | null; nextIndex: number; consumed: boolean } {
-  const ch = line[index]
-  if (quote !== "'" && ch === '\\') {
-    return { quote, nextIndex: index + 1, consumed: true }
-  }
-  if (ch === "'" && quote !== '"') {
-    return { quote: quote === "'" ? null : "'", nextIndex: index, consumed: true }
-  }
-  if (ch === '"' && quote !== "'") {
-    return { quote: quote === '"' ? null : '"', nextIndex: index, consumed: true }
-  }
-  return { quote, nextIndex: index, consumed: false }
-}
-
 function findHeredocStart(line: string): { delimiter: string; allowTabs: boolean } | undefined {
-  let quote: "'" | '"' | null = null
+  if (!line.includes('<<')) return undefined
+  let quote = 0 // 0 = none, 39 = ', 34 = "
   for (let i = 0; i < line.length; i += 1) {
-    const state = nextShellQuoteState(line, i, quote)
-    quote = state.quote
-    i = state.nextIndex
-    if (state.consumed || quote !== null) continue
-    if (line[i] === '#') break
-    if (line[i] !== '<' || line[i + 1] !== '<') continue
-    if (line[i + 2] === '<') {
+    const code = line.charCodeAt(i)
+    if (quote !== 39 && code === 92 /* \ */) {
+      i += 1
+      continue
+    }
+    if (code === 39 && quote !== 34) {
+      quote = quote === 39 ? 0 : 39
+      continue
+    }
+    if (code === 34 && quote !== 39) {
+      quote = quote === 34 ? 0 : 34
+      continue
+    }
+    if (quote !== 0) continue
+    if (code === 35 /* # */) break
+    if (code !== 60 /* < */ || line.charCodeAt(i + 1) !== 60) continue
+    if (line.charCodeAt(i + 2) === 60) {
       i += 2
       continue
     }
@@ -162,10 +186,12 @@ function findHeredocStart(line: string): { delimiter: string; allowTabs: boolean
 }
 
 function stripHeredocs(command: string): string {
+  if (!command.includes('<<')) return command
   const lines = command.split(/\r?\n/)
   const kept: string[] = []
   let active: { delimiter: string; allowTabs: boolean } | undefined
-  for (const line of lines) {
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i]!
     if (active) {
       const candidate = active.allowTabs ? line.replace(/^\t+/, '') : line
       if (candidate === active.delimiter) active = undefined
@@ -177,53 +203,69 @@ function stripHeredocs(command: string): string {
   return kept.join('\n')
 }
 
-function segmentDelimiterAdvance(script: string, index: number): number {
-  const ch = script[index]
-  if (ch === '\n' || ch === ';') return 1
-  if (ch === '|') return script[index + 1] === '|' ? 2 : 1
-  if (ch === '&' && script[index + 1] === '&') return 2
+function segmentDelimiterAdvanceCode(script: string, index: number, code: number): number {
+  if (code === 10 /* \n */ || code === 59 /* ; */) return 1
+  if (code === 124 /* | */) return script.charCodeAt(index + 1) === 124 ? 2 : 1
+  if (code === 38 /* & */ && script.charCodeAt(index + 1) === 38) return 2
   return 0
 }
 
+/**
+ * Zero-concat slice scanner for shell command segments.
+ * Because inline `#` comments always run to `\n` (which terminates the segment),
+ * every segment is a contiguous slice `[segStart, segEnd)` of `script`.
+ */
 function splitCommandSegments(script: string): string[] {
   const segments: string[] = []
-  let current = ''
-  let quote: "'" | '"' | null = null
+  const len = script.length
+  let segStart = 0
+  let quote = 0 // 0 = none, 39 = ', 34 = "
   let inComment = false
 
-  const flush = (): void => {
-    const trimmed = current.trim()
-    if (trimmed) segments.push(trimmed)
-    current = ''
+  const flushSlice = (endExclusive: number): void => {
+    let s = segStart
+    let e = endExclusive
+    while (s < e && isShellWhitespaceAt(script, s)) s += 1
+    while (e > s && isShellWhitespaceAt(script, e - 1)) e -= 1
+    if (e > s) segments.push(script.slice(s, e))
   }
 
-  for (let i = 0; i < script.length; i += 1) {
-    const ch = script[i]
+  for (let i = 0; i < len; i += 1) {
+    const code = script.charCodeAt(i)
     if (inComment) {
-      if (ch === '\n') {
+      if (code === 10 /* \n */) {
         inComment = false
-        flush()
+        segStart = i + 1
       }
       continue
     }
-    if (quote === null) {
-      if (ch === '#' && (current.length === 0 || /\s/.test(current[current.length - 1]))) {
+    if (quote === 0) {
+      if (code === 35 /* # */ && (i === segStart || isShellWhitespaceAt(script, i - 1))) {
+        flushSlice(i)
         inComment = true
         continue
       }
-      const delim = segmentDelimiterAdvance(script, i)
+      const delim = segmentDelimiterAdvanceCode(script, i, code)
       if (delim > 0) {
-        flush()
+        flushSlice(i)
         i += delim - 1
+        segStart = i + 1
         continue
       }
     }
-    const state = nextShellQuoteState(script, i, quote)
-    quote = state.quote
-    current += state.nextIndex > i ? script.slice(i, state.nextIndex + 1) : ch
-    i = state.nextIndex
+    if (quote !== 39 && code === 92 /* \ */) {
+      i += 1
+      continue
+    }
+    if (code === 39 && quote !== 34) {
+      quote = quote === 39 ? 0 : 39
+    } else if (code === 34 && quote !== 39) {
+      quote = quote === 34 ? 0 : 34
+    }
   }
-  flush()
+  if (!inComment && segStart < len) {
+    flushSlice(len)
+  }
   return segments
 }
 
@@ -233,68 +275,108 @@ interface ParsedBashToken {
   hasExpansion: boolean
 }
 
+/**
+ * Fast slice-first bash segment tokenizer.
+ * Uses direct `segment.slice(tokStart, i)` with zero per-character string concatenation
+ * whenever a token has no quotes or backslash escapes (95%+ of shell tokens).
+ */
 function tokenizeCommandSegment(segment: string): ParsedBashToken[] {
   const tokens: ParsedBashToken[] = []
-  let raw = ''
-  let unquoted = ''
-  let inSingle = false
-  let inDouble = false
-  let escaped = false
-  let hasToken = false
+  const len = segment.length
+  let i = 0
 
-  const pushToken = (): void => {
-    if (!hasToken) return
+  while (i < len) {
+    while (i < len && isShellWhitespaceAt(segment, i)) i += 1
+    if (i >= len) break
+
+    const tokStart = i
+    let fastEnd = i
+    let complex = false
+    while (fastEnd < len) {
+      const code = segment.charCodeAt(fastEnd)
+      if (code <= 127 ? isAsciiWhitespaceCode(code) : /\s/.test(segment[fastEnd]!)) {
+        break
+      }
+      if (code === 92 /* \ */ || code === 39 /* ' */ || code === 34 /* " */) {
+        complex = true
+        break
+      }
+      fastEnd += 1
+    }
+
+    if (!complex) {
+      const slice = segment.slice(tokStart, fastEnd)
+      const hasExpansion =
+        (slice.includes('$') || slice.includes('`')) &&
+        (hasBasenameExpansion(slice) || slice.includes('$(') || slice.includes('`'))
+      tokens.push({ raw: slice, unquoted: slice, hasExpansion })
+      i = fastEnd
+      continue
+    }
+
+    let unquoted = segment.slice(tokStart, fastEnd)
+    let inSingle = false
+    let inDouble = false
+    let escaped = false
+    let j = fastEnd
+    while (j < len) {
+      const code = segment.charCodeAt(j)
+      if (escaped) {
+        unquoted += segment[j]!
+        escaped = false
+        j += 1
+        continue
+      }
+      if (!inSingle && code === 92 /* \ */) {
+        escaped = true
+        j += 1
+        continue
+      }
+      if (!inDouble && code === 39 /* ' */) {
+        inSingle = !inSingle
+        j += 1
+        continue
+      }
+      if (!inSingle && code === 34 /* " */) {
+        inDouble = !inDouble
+        j += 1
+        continue
+      }
+      if (!inSingle && !inDouble && isShellWhitespaceAt(segment, j)) {
+        break
+      }
+      unquoted += segment[j]!
+      j += 1
+    }
+    const raw = segment.slice(tokStart, j)
     const hasExpansion =
-      hasBasenameExpansion(unquoted) || unquoted.includes('$(') || unquoted.includes('`')
+      (unquoted.includes('$') || unquoted.includes('`')) &&
+      (hasBasenameExpansion(unquoted) || unquoted.includes('$(') || unquoted.includes('`'))
     tokens.push({ raw, unquoted, hasExpansion })
-    raw = ''
-    unquoted = ''
-    hasToken = false
+    i = j
   }
 
-  for (let i = 0; i < segment.length; i += 1) {
-    const ch = segment[i]
-    if (escaped) {
-      raw += ch
-      unquoted += ch
-      hasToken = true
-      escaped = false
-      continue
-    }
-    if (!inSingle && ch === '\\') {
-      raw += ch
-      hasToken = true
-      escaped = true
-      continue
-    }
-    if (!inDouble && ch === "'") {
-      inSingle = !inSingle
-      raw += ch
-      hasToken = true
-      continue
-    }
-    if (!inSingle && ch === '"') {
-      inDouble = !inDouble
-      raw += ch
-      hasToken = true
-      continue
-    }
-    if (!inSingle && !inDouble && /\s/.test(ch)) {
-      pushToken()
-      continue
-    }
-    raw += ch
-    unquoted += ch
-    hasToken = true
-  }
-  pushToken()
   return tokens
 }
 
+function isAllAsciiDigits(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i)
+    if (c < 48 || c > 57) return false
+  }
+  return value.length > 0
+}
+
 function isUsableExecutableTerm(name: string): boolean {
-  if (!name || name.startsWith('-') || /^\d+$/.test(name)) return false
+  if (!name || name.charCodeAt(0) === 45 /* - */ || isAllAsciiDigits(name)) return false
   if (COMMON_SHELL_UTILITIES.has(name)) return false
-  if (PYTHON_OR_PIP_BIN_RE.test(name)) return false
+  if (
+    name.charCodeAt(0) === 112 /* p */ &&
+    (name.startsWith('python') || name.startsWith('pip')) &&
+    PYTHON_OR_PIP_BIN_RE.test(name)
+  ) {
+    return false
+  }
   return true
 }
 
@@ -325,7 +407,7 @@ function collectInspectTargets(
   pushTerm: (rawToken: string) => void
 ): void {
   for (let i = startIdx; i < tokens.length; i += 1) {
-    const arg = tokens[i]
+    const arg = tokens[i]!
     if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
       if (STANDALONE_REDIRECTION_RE.test(arg.raw)) i += 1
       continue
@@ -343,7 +425,7 @@ function advancePastWrapper(
 ): number {
   let idx = startIdx + 1
   while (idx < tokens.length) {
-    const next = tokens[idx]
+    const next = tokens[idx]!
     if (next.unquoted === '--') {
       idx += 1
       break
@@ -352,7 +434,7 @@ function advancePastWrapper(
       idx += WRAPPER_VALUE_FLAGS.has(next.unquoted) ? 2 : 1
       continue
     }
-    if (wrapper === 'env' && ENV_ASSIGNMENT_RE.test(next.raw)) {
+    if (wrapper === 'env' && next.raw.includes('=') && ENV_ASSIGNMENT_RE.test(next.raw)) {
       idx += 1
       continue
     }
@@ -361,7 +443,7 @@ function advancePastWrapper(
   if (
     wrapper === 'timeout' &&
     idx < tokens.length &&
-    /^\d+(?:\.\d+)?[smhd]?$/.test(tokens[idx].unquoted)
+    /^\d+(?:\.\d+)?[smhd]?$/.test(tokens[idx]!.unquoted)
   ) {
     idx += 1
   }
@@ -374,7 +456,7 @@ function findInlineShellScript(
 ): string | undefined {
   let sawC = false
   for (let i = startIdx + 1; i < tokens.length; i += 1) {
-    const arg = tokens[i].unquoted
+    const arg = tokens[i]!.unquoted
     if (arg === '--') return sawC ? tokens[i + 1]?.unquoted : undefined
     if (arg === '-o' || arg === '+o') {
       i += 1
@@ -396,21 +478,26 @@ function advancePastCommandBuiltin(
 ): { nextIdx: number; inspectMode: boolean } {
   let idx = startIdx + 1
   let inspectMode = false
-  while (idx < tokens.length && tokens[idx].unquoted.startsWith('-')) {
-    const flag = tokens[idx].unquoted
+  while (idx < tokens.length && tokens[idx]!.unquoted.startsWith('-')) {
+    const flag = tokens[idx]!.unquoted
     if (flag.includes('v') || flag.includes('V')) inspectMode = true
     idx += 1
   }
   return { nextIdx: idx, inspectMode }
 }
 
+function looksLikeRedirectionStart(raw: string): boolean {
+  const c0 = raw.charCodeAt(0)
+  return c0 === 62 /* > */ || c0 === 60 /* < */ || c0 === 38 /* & */ || (c0 >= 48 && c0 <= 57)
+}
+
 function skipPrefixTokens(tokens: readonly ParsedBashToken[], startIdx: number): number {
   let idx = startIdx
   while (idx < tokens.length) {
-    const tok = tokens[idx]
-    if (REDIRECTION_PREFIX_RE.test(tok.raw)) {
+    const tok = tokens[idx]!
+    if (looksLikeRedirectionStart(tok.raw) && REDIRECTION_PREFIX_RE.test(tok.raw)) {
       idx += STANDALONE_REDIRECTION_RE.test(tok.raw) ? 2 : 1
-    } else if (ENV_ASSIGNMENT_RE.test(tok.raw)) {
+    } else if (tok.raw.includes('=') && ENV_ASSIGNMENT_RE.test(tok.raw)) {
       idx += 1
     } else if (SHELL_FLOW_PREFIXES.has(normalizeCommandBasename(tok.unquoted))) {
       idx += 1
@@ -427,8 +514,8 @@ function findNextflowRunTarget(
 ): ParsedBashToken | undefined {
   let idx = startIdx + 1
   while (idx < tokens.length) {
-    const arg = tokens[idx]
-    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+    const arg = tokens[idx]!
+    if (looksLikeRedirectionStart(arg.raw) && REDIRECTION_PREFIX_RE.test(arg.raw)) {
       idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
       continue
     }
@@ -438,11 +525,11 @@ function findNextflowRunTarget(
     }
     break
   }
-  if (idx >= tokens.length || tokens[idx].unquoted !== 'run') return undefined
+  if (idx >= tokens.length || tokens[idx]!.unquoted !== 'run') return undefined
   idx += 1
   while (idx < tokens.length) {
-    const arg = tokens[idx]
-    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+    const arg = tokens[idx]!
+    if (looksLikeRedirectionStart(arg.raw) && REDIRECTION_PREFIX_RE.test(arg.raw)) {
       idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
       continue
     }
@@ -488,9 +575,9 @@ function tryExtractWrapperTreeTerms(
 ): boolean {
   const treeMatch = NEXTFLOW_WRAPPER_TREE_RE.exec(componentBase)
   if (treeMatch) {
-    const treeKind = treeMatch[1].toLowerCase()
-    const provider = treeMatch[2].toLowerCase()
-    const rest = treeMatch[3].replace(/\.nf$/i, '').toLowerCase()
+    const treeKind = treeMatch[1]!.toLowerCase()
+    const provider = treeMatch[2]!.toLowerCase()
+    const rest = treeMatch[3]!.replace(/\.nf$/i, '').toLowerCase()
     const slug = !rest.includes('$') && !rest.includes('`') ? slugifyNextflowComponent(rest) : ''
     const singular = NEXTFLOW_TREE_KIND_SINGULAR[treeKind]
     if (!slug || !singular) return false
@@ -503,7 +590,7 @@ function tryExtractWrapperTreeTerms(
   }
   const flatTreeMatch = NEXTFLOW_FLAT_TREE_RE.exec(componentBase)
   if (!flatTreeMatch) return false
-  const slug = slugifyNextflowComponent(flatTreeMatch[2].replace(/\.nf$/i, ''))
+  const slug = slugifyNextflowComponent(flatTreeMatch[2]!.replace(/\.nf$/i, ''))
   if (!slug) return false
   pushExactTerm(slug)
   return true
@@ -518,8 +605,8 @@ function tryExtractHubTargetTerms(
   if (endedWithNf || /^[/~.]/.test(normalizedTarget)) return false
   const hubMatch = NEXTFLOW_HUB_TARGET_RE.exec(componentBase)
   if (!hubMatch) return false
-  const provider = hubMatch[1].toLowerCase()
-  const slug = slugifyNextflowComponent(hubMatch[2])
+  const provider = hubMatch[1]!.toLowerCase()
+  const slug = slugifyNextflowComponent(hubMatch[2]!)
   if (!slug) return false
   pushExactTerm(`${provider}/workflows/${slug}`)
   pushExactTerm(`workflow-${provider}-${slug}`)
@@ -541,9 +628,7 @@ function extractNextflowRunTargetTerms(
 
   const resolved = resolveNextflowTargetPath(normalizedTarget, currentDir).replace(/\/+$/, '')
   const endedWithNf = /\.nf$/i.test(resolved)
-  const fileStem = endedWithNf
-    ? (resolved.split('/').pop() ?? '').replace(/\.nf$/i, '').toLowerCase()
-    : ''
+  const fileStem = endedWithNf ? lastPathBasename(resolved).replace(/\.nf$/i, '').toLowerCase() : ''
   const componentBase = resolved
     .replace(/\/wrapper\/main\.nf$/i, '')
     .replace(/\/main\.nf$/i, '')
@@ -558,7 +643,7 @@ function extractNextflowRunTargetTerms(
     return
   }
 
-  const fallback = slugifyNextflowComponent((componentBase.split('/').pop() ?? '').toLowerCase())
+  const fallback = slugifyNextflowComponent(lastPathBasename(componentBase).toLowerCase())
   if (fallback && !NEXTFLOW_GENERIC_DIR_NAMES.has(fallback)) {
     pushExactTerm(fallback)
   }
@@ -571,7 +656,7 @@ function updateCurrentDirFromCd(
 ): void {
   const dir = findCdTarget(tokens, startIdx)
   if (!dir) return
-  const cleaned = dir.replace(/\\/g, '/')
+  const cleaned = dir.includes('\\') ? dir.replace(/\\/g, '/') : dir
   state.currentDir =
     cleaned.startsWith('/') || cleaned.startsWith('~') || !state.currentDir
       ? cleaned
@@ -594,8 +679,8 @@ function handleNextflowSegment(
 
 function findCdTarget(tokens: readonly ParsedBashToken[], startIdx: number): string | undefined {
   for (let i = startIdx + 1; i < tokens.length; i += 1) {
-    const arg = tokens[i]
-    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+    const arg = tokens[i]!
+    if (looksLikeRedirectionStart(arg.raw) && REDIRECTION_PREFIX_RE.test(arg.raw)) {
       if (STANDALONE_REDIRECTION_RE.test(arg.raw)) i += 1
       continue
     }
@@ -609,6 +694,7 @@ function findCdTarget(tokens: readonly ParsedBashToken[], startIdx: number): str
 const CONTAINER_RUN_BINS = new Set(['docker', 'podman'])
 const APPTAINER_BINS = new Set(['apptainer', 'singularity'])
 const CONDA_RUN_BINS = new Set(['micromamba', 'conda', 'mamba'])
+const EMPTY_FLAG_SET: ReadonlySet<string> = new Set()
 
 const CONTAINER_GLOBAL_VALUE_FLAGS = new Set(['-H', '--host', '--context', '--config'])
 const CONTAINER_RUN_VALUE_FLAGS = new Set(
@@ -630,8 +716,8 @@ function skipFlagsUntilPositional(
 ): number {
   let idx = startIdx
   while (idx < tokens.length) {
-    const arg = tokens[idx]
-    if (REDIRECTION_PREFIX_RE.test(arg.raw)) {
+    const arg = tokens[idx]!
+    if (looksLikeRedirectionStart(arg.raw) && REDIRECTION_PREFIX_RE.test(arg.raw)) {
       idx += STANDALONE_REDIRECTION_RE.test(arg.raw) ? 2 : 1
       continue
     }
@@ -659,7 +745,7 @@ function advancePastContainerOrEnvRunner(
     ? CONTAINER_GLOBAL_VALUE_FLAGS
     : isConda
       ? CONDA_RUN_VALUE_FLAGS
-      : new Set<string>()
+      : EMPTY_FLAG_SET
   const subIdx = skipFlagsUntilPositional(tokens, startIdx + 1, globalFlags)
   const sub = tokens[subIdx]?.unquoted
   if (isConda ? sub !== 'run' : sub !== 'run' && sub !== 'exec') return undefined
@@ -686,7 +772,7 @@ function extractSegmentCommandTerms(
   while (idx < tokens.length) {
     idx = skipPrefixTokens(tokens, idx)
     if (idx >= tokens.length) return
-    const tok = tokens[idx]
+    const tok = tokens[idx]!
     const lower = normalizeCommandBasename(tok.unquoted)
     if (SHELL_SKIP_SEGMENTS.has(lower)) return
     if (COMMAND_WRAPPER_TOOLS.has(lower)) {
@@ -741,9 +827,10 @@ function extractBashTermsRecursive(
   depth: number,
   state: { currentDir: string } = { currentDir: '' }
 ): void {
-  for (const segment of splitCommandSegments(stripHeredocs(command))) {
+  const segments = splitCommandSegments(stripHeredocs(command))
+  for (let i = 0; i < segments.length; i += 1) {
     extractSegmentCommandTerms(
-      tokenizeCommandSegment(segment),
+      tokenizeCommandSegment(segments[i]!),
       pushTerm,
       pushExactTerm,
       depth,
@@ -752,13 +839,44 @@ function extractBashTermsRecursive(
   }
 }
 
+const MAX_CACHEABLE_BASH_COMMAND_LENGTH = 4096
+const MAX_BASH_TERM_CACHE_ENTRIES = 256
+let hotBashTermsCache = new Map<string, readonly string[]>()
+let warmBashTermsCache = new Map<string, readonly string[]>()
+
 /**
  * Extract normalized candidate bioinformatics command/tool basenames from a `bash` command string.
  * Strips heredocs, skips shell builtins/utilities and dynamic basenames, inspects nested `sh -c`,
  * inspects `which`/`command -v`/`type` targets, and extracts wrapper identities from `nextflow run`.
  */
 export function extractBashCommandTerms(command: string): string[] {
-  if (typeof command !== 'string' || !command.trim()) return []
+  if (typeof command !== 'string' || !command) return []
+  const cacheable = command.length <= MAX_CACHEABLE_BASH_COMMAND_LENGTH
+  if (cacheable) {
+    const hot = hotBashTermsCache.get(command)
+    if (hot !== undefined) return hot.slice()
+    const warm = warmBashTermsCache.get(command)
+    if (warm !== undefined) {
+      if (hotBashTermsCache.size >= MAX_BASH_TERM_CACHE_ENTRIES) {
+        warmBashTermsCache = hotBashTermsCache
+        hotBashTermsCache = new Map()
+      }
+      hotBashTermsCache.set(command, warm)
+      return warm.slice()
+    }
+  }
+
+  if (!command.trim()) {
+    if (cacheable) {
+      if (hotBashTermsCache.size >= MAX_BASH_TERM_CACHE_ENTRIES) {
+        warmBashTermsCache = hotBashTermsCache
+        hotBashTermsCache = new Map()
+      }
+      hotBashTermsCache.set(command, [])
+    }
+    return []
+  }
+
   const seen = new Set<string>()
   const terms: string[] = []
 
@@ -774,5 +892,13 @@ export function extractBashCommandTerms(command: string): string[] {
   }
 
   extractBashTermsRecursive(command, pushTerm, pushExactTerm, 0)
+
+  if (cacheable) {
+    if (hotBashTermsCache.size >= MAX_BASH_TERM_CACHE_ENTRIES) {
+      warmBashTermsCache = hotBashTermsCache
+      hotBashTermsCache = new Map()
+    }
+    hotBashTermsCache.set(command, terms.slice())
+  }
   return terms
 }

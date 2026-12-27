@@ -70,7 +70,7 @@ import {
 import { envMetadataSchema } from './schemas'
 import { createSourcePackageInstaller } from './source-packages'
 
-import { errorMessage } from '../../../shared/errorCodes'
+import { errorMessage, systemErrorCode as errorCode } from '../../../shared/errorCodes'
 const ajv = new Ajv({ allErrors: true, strict: false })
 const validateEnvMetadata = ajv.compile(envMetadataSchema)
 
@@ -135,11 +135,6 @@ interface PreparedEnvironment {
   platform: PhiPlatform
   lockDigest: string
   ready?: EnsureEnvironmentResult
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
 }
 
 function shortError(error: unknown): string {

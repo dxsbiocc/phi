@@ -41,7 +41,7 @@ import {
 } from '../envs/applications'
 import type { ApplicationInstallationProvider } from '../envs/applications/types'
 
-import { errorMessage } from '../../../shared/errorCodes'
+import { errorMessage, systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 const LOCAL_ENVIRONMENT = './environment.yml'
 const FALLBACK_ENVIRONMENT = 'phi:python@1'
@@ -634,9 +634,4 @@ function readText(file: string, label: string): string {
     const message = errorMessage(error)
     throw new Error(`cannot read ${label} ${file}: ${message}`)
   }
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
 }

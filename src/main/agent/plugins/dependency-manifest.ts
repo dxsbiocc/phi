@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { basename, relative, resolve, sep } from 'node:path'
+import { basename, resolve } from 'node:path'
 
 import { parse as parseYaml } from 'yaml'
 
@@ -9,6 +9,7 @@ import type {
 } from '../../../shared/phiPluginDetailTypes'
 import { isRecord } from '../../../shared/guards'
 import { parseEnvironmentRef } from '../envs'
+import { relativeStrictSubpath as inside } from '../../../shared/pathContainment'
 
 const ROOT_MANIFESTS = [
   'environment.yml',
@@ -47,15 +48,6 @@ interface ParsedManifest {
 
 function bounded(value: string, limit = 4_096): string {
   return value.replace(/\0/g, '').slice(0, limit)
-}
-
-function normalized(path: string): string {
-  return path.split(sep).join('/')
-}
-
-function inside(root: string, path: string): string | undefined {
-  const rel = relative(resolve(root), resolve(path))
-  return rel && rel !== '..' && !rel.startsWith(`..${sep}`) ? normalized(rel) : undefined
 }
 
 function displayPath(path: string, pluginDir: string, environmentsDir: string): string {

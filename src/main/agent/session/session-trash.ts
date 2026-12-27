@@ -4,16 +4,11 @@ import { readdir, rm } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 
 import { getPhiAgentDir } from '../runtime-paths'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 const TRASH_DIR_NAME = '.trash'
 const pendingTrashRemovals = new Set<Promise<void>>()
 const activeTrashPaths = new Set<string>()
-
-function errorCode(error: unknown): string | undefined {
-  return typeof error === 'object' && error !== null && 'code' in error
-    ? String((error as { code?: unknown }).code)
-    : undefined
-}
 
 function safeLabel(label: string): string {
   const sanitized = label.replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 64)

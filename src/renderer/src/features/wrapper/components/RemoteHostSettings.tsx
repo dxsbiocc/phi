@@ -1,9 +1,9 @@
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Box, Stack, Typography } from '@mui/material'
 import { useUiLanguage } from '../../../lib/i18n'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { clearRemoteReadyHostsCache } from '../../../lib/remoteEnvironmentCache'
 import { localizeRemoteSetupMessage, remoteSetupCopy } from '../lib/remoteSetupCopy'
-import { Box, Stack, Typography } from '@mui/material'
-import { useCallback, useEffect, useState } from 'react'
 
 import type { OpenSshHost, RemoteHostProfile } from '../../../types'
 import type { SnackbarSeverity } from '../../../components/AppSnackbarCard'
@@ -33,12 +33,15 @@ const EMPTY_HOST_DRAFT: RemoteHostDraft = {
   authMode: 'passwordless'
 }
 
+const ROOT_STACK_SX = { flex: 1, minHeight: 0 } as const
+const HEADER_BOX_SX = { flexShrink: 0 } as const
+
 export interface RemoteHostSettingsSectionProps {
   onNotify?: (severity: SnackbarSeverity, message: string) => void
 }
 
 /** SSH servers are global; project execution targets are chosen in the Wrapper flow. */
-export function RemoteHostSettingsSection({
+export const RemoteHostSettingsSection = memo(function RemoteHostSettingsSection({
   onNotify
 }: RemoteHostSettingsSectionProps = {}): React.JSX.Element {
   useUiLanguage()
@@ -56,6 +59,14 @@ export function RemoteHostSettingsSection({
   const [bootstrapResult, setBootstrapResult] = useState<SshBootstrapFinalResult | null>(null)
   const { hostDoctorStates, savedAvailability } = useRemoteHostProbeSnapshot()
 
+  const openSshHostByAlias = useMemo(() => {
+    const map = new Map<string, OpenSshHost>()
+    for (const item of openSshHosts) {
+      map.set(item.alias, item)
+    }
+    return map
+  }, [openSshHosts])
+
   const notify = useCallback(
     (severity: SnackbarSeverity, message: string): void => {
       if (onNotify) {
@@ -66,6 +77,25 @@ export function RemoteHostSettingsSection({
     },
     [onNotify]
   )
+
+  const stateRef = useRef({
+    hosts,
+    openSshHosts,
+    openSshHostByAlias,
+    hostDraft,
+    hostBusy,
+    notify
+  })
+  useEffect(() => {
+    stateRef.current = {
+      hosts,
+      openSshHosts,
+      openSshHostByAlias,
+      hostDraft,
+      hostBusy,
+      notify
+    }
+  }, [hostBusy, hostDraft, hosts, notify, openSshHostByAlias, openSshHosts])
 
   useEffect(() => {
     let cancelled = false
@@ -112,7 +142,7 @@ export function RemoteHostSettingsSection({
     }
   }, [notify])
 
-  async function reloadOpenSshHosts(clearChecks = true): Promise<void> {
+  const reloadOpenSshHosts = useCallback(async (clearChecks = true): Promise<void> => {
     setConfigLoading(true)
     try {
       const [profiles, discovered, resourceHosts] = await Promise.allSettled([
@@ -122,8 +152,9 @@ export function RemoteHostSettingsSection({
           ? window.api.sharedResourcesListHosts()
           : Promise.resolve([])
       ])
-      const nextHosts = profiles.status === 'fulfilled' ? profiles.value : hosts
-      const nextDiscovered = discovered.status === 'fulfilled' ? discovered.value : openSshHosts
+      const { hosts: fallbackHosts, openSshHosts: fallbackOpenSsh, notify: emit } = stateRef.current
+      const nextHosts = profiles.status === 'fulfilled' ? profiles.value : fallbackHosts
+      const nextDiscovered = discovered.status === 'fulfilled' ? discovered.value : fallbackOpenSsh
       if (profiles.status === 'fulfilled') setHosts(nextHosts)
       if (discovered.status === 'fulfilled') setOpenSshHosts(nextDiscovered)
       if (resourceHosts.status === 'fulfilled') {
@@ -139,7 +170,7 @@ export function RemoteHostSettingsSection({
           : discovered.status === 'rejected'
             ? discovered.reason
             : null
-      if (failure) notify('warning', formatUserFacingError(failure))
+      if (failure) emit('warning', formatUserFacingError(failure))
       if (clearChecks) {
         remoteHostProbeStore.probeAllHosts(nextHosts, nextDiscovered)
       } else {
@@ -148,36 +179,37 @@ export function RemoteHostSettingsSection({
     } finally {
       setConfigLoading(false)
     }
-  }
+  }, [])
 
-  async function saveHost(): Promise<void> {
+  const saveHost = useCallback(async (): Promise<void> => {
+    const { hostDraft: draft, notify: emit } = stateRef.current
     setHostBusy(true)
     try {
-      const rawPort = hostDraft.port.trim()
+      const rawPort = draft.port.trim()
       if (rawPort && !/^\d+$/.test(rawPort)) throw new Error(remoteSetupCopy.sshPortError)
       const connectionFields = {
-        ...(hostDraft.user.trim() ? { user: hostDraft.user.trim() } : {}),
+        ...(draft.user.trim() ? { user: draft.user.trim() } : {}),
         ...(rawPort ? { port: Number(rawPort) } : {}),
-        ...(hostDraft.identityFile.trim() ? { identityFile: hostDraft.identityFile.trim() } : {})
+        ...(draft.identityFile.trim() ? { identityFile: draft.identityFile.trim() } : {})
       }
-      if (hostDraft.source === 'ssh-config') {
+      if (draft.source === 'ssh-config') {
         await window.api.saveOpenSshHost({
-          ...(hostDraft.id ? { originalAlias: hostDraft.hostAlias } : {}),
-          alias: hostDraft.hostAlias,
-          hostname: hostDraft.hostname,
+          ...(draft.id ? { originalAlias: draft.hostAlias } : {}),
+          alias: draft.hostAlias,
+          hostname: draft.hostname,
           ...connectionFields
         })
-        if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
+        if (draft.id) remoteHostProbeStore.invalidateHost(draft.id)
         clearRemoteReadyHostsCache()
         await reloadOpenSshHosts(false)
       } else {
         const profile = await window.api.saveRemoteHost({
-          id: hostDraft.id,
-          label: hostDraft.label,
-          hostAlias: hostDraft.hostAlias,
+          id: draft.id,
+          label: draft.label,
+          hostAlias: draft.hostAlias,
           ...connectionFields
         })
-        if (hostDraft.id) remoteHostProbeStore.invalidateHost(hostDraft.id)
+        if (draft.id) remoteHostProbeStore.invalidateHost(draft.id)
         clearRemoteReadyHostsCache()
         setHosts((previous) => [...previous.filter((item) => item.id !== profile.id), profile])
         remoteHostProbeStore.ensureSilentProbe([profile], [])
@@ -185,13 +217,13 @@ export function RemoteHostSettingsSection({
       setHostDraft(EMPTY_HOST_DRAFT)
       setHostDialogOpen(false)
     } catch (error) {
-      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
+      emit('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
     } finally {
       setHostBusy(false)
     }
-  }
+  }, [reloadOpenSshHosts])
 
-  async function removeHost(id: string): Promise<void> {
+  const removeHost = useCallback(async (id: string): Promise<void> => {
     setHostBusy(true)
     try {
       await window.api.deleteRemoteHost(id)
@@ -199,73 +231,82 @@ export function RemoteHostSettingsSection({
       remoteHostProbeStore.invalidateHost(id)
       clearRemoteReadyHostsCache()
     } catch (error) {
-      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
+      stateRef.current.notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
     } finally {
       setHostBusy(false)
     }
-  }
+  }, [])
 
-  async function saveEnvironment(
-    host: RemoteHostProfile,
-    input: RemoteEnvironmentSettingInput,
-    resourceConfig?: HostResourceStoreConfig
-  ): Promise<void> {
-    setHostBusy(true)
-    let savedProfile: RemoteHostProfile | null = null
-    try {
-      savedProfile = await window.api.saveRemoteEnvironment(host.id, input)
-      if (resourceConfig && typeof window.api.sharedResourcesSaveConfig === 'function') {
-        const savedResourceConfig = await window.api.sharedResourcesSaveConfig(
-          host.id,
-          resourceConfig
-        )
-        setResourceConfigs((previous) => ({ ...previous, [host.id]: savedResourceConfig }))
-      }
-      setHosts((previous) => [
-        ...previous.filter((item) => item.id !== savedProfile!.id),
-        savedProfile!
-      ])
-      setEnvironmentResetKey((version) => version + 1)
-      remoteHostProbeStore.invalidateHost(host.id)
-      remoteHostProbeStore.ensureSilentProbe([savedProfile!], [])
-      notify('success', remoteSetupCopy.environmentSettingsSaved)
-    } catch (error) {
-      if (savedProfile) {
+  const saveEnvironment = useCallback(
+    async (
+      host: RemoteHostProfile,
+      input: RemoteEnvironmentSettingInput,
+      resourceConfig?: HostResourceStoreConfig
+    ): Promise<void> => {
+      setHostBusy(true)
+      let savedProfile: RemoteHostProfile | null = null
+      try {
+        savedProfile = await window.api.saveRemoteEnvironment(host.id, input)
+        if (resourceConfig && typeof window.api.sharedResourcesSaveConfig === 'function') {
+          const savedResourceConfig = await window.api.sharedResourcesSaveConfig(
+            host.id,
+            resourceConfig
+          )
+          setResourceConfigs((previous) => ({ ...previous, [host.id]: savedResourceConfig }))
+        }
+        setHosts((previous) => [
+          ...previous.filter((item) => item.id !== savedProfile!.id),
+          savedProfile!
+        ])
+        setEnvironmentResetKey((version) => version + 1)
         remoteHostProbeStore.invalidateHost(host.id)
-        remoteHostProbeStore.ensureSilentProbe([savedProfile], [])
+        remoteHostProbeStore.ensureSilentProbe([savedProfile!], [])
+        stateRef.current.notify('success', remoteSetupCopy.environmentSettingsSaved)
+      } catch (error) {
+        if (savedProfile) {
+          remoteHostProbeStore.invalidateHost(host.id)
+          remoteHostProbeStore.ensureSilentProbe([savedProfile], [])
+        }
+        stateRef.current.notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
+      } finally {
+        setHostBusy(false)
       }
-      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
-    } finally {
-      setHostBusy(false)
-    }
-  }
+    },
+    []
+  )
 
-  async function discoverTools(
-    host: RemoteHostProfile
-  ): Promise<RemoteToolDiscoveryResult | undefined> {
-    if (typeof window.api.discoverRemoteTools !== 'function') return undefined
-    try {
-      const result = await window.api.discoverRemoteTools(host.id)
-      setHosts((previous) => [
-        ...previous.filter((item) => item.id !== result.profile.id),
-        result.profile
-      ])
-      const addedCount = Object.keys(result.added).length
-      notify(
-        'success',
-        addedCount > 0
-          ? remoteSetupCopy.toolsDetectedAdded(addedCount)
-          : remoteSetupCopy.toolsDetectedNone
-      )
-      return result
-    } catch (error) {
-      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
-      return undefined
-    }
-  }
+  const discoverTools = useCallback(
+    async (host: RemoteHostProfile): Promise<RemoteToolDiscoveryResult | undefined> => {
+      if (typeof window.api.discoverRemoteTools !== 'function') return undefined
+      try {
+        const result = await window.api.discoverRemoteTools(host.id)
+        setHosts((previous) => [
+          ...previous.filter((item) => item.id !== result.profile.id),
+          result.profile
+        ])
+        const addedCount = Object.keys(result.added).length
+        stateRef.current.notify(
+          'success',
+          addedCount > 0
+            ? remoteSetupCopy.toolsDetectedAdded(addedCount)
+            : remoteSetupCopy.toolsDetectedNone
+        )
+        return result
+      } catch (error) {
+        stateRef.current.notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
+        return undefined
+      }
+    },
+    []
+  )
 
-  function openEditHost(host: RemoteHostProfile): void {
-    const configured = openSshHosts.find((item) => item.alias === host.hostAlias)
+  const handleOpenAdd = useCallback((): void => {
+    setHostDraft(EMPTY_HOST_DRAFT)
+    setHostDialogOpen(true)
+  }, [])
+
+  const openEditHost = useCallback((host: RemoteHostProfile): void => {
+    const configured = stateRef.current.openSshHostByAlias.get(host.hostAlias)
     setHostDraft({
       id: host.id,
       label: host.label,
@@ -278,31 +319,67 @@ export function RemoteHostSettingsSection({
       authMode: 'existing-key'
     })
     setHostDialogOpen(true)
-  }
+  }, [])
 
-  function openPasswordBootstrap(): void {
+  const handleCloseDialog = useCallback((): void => {
+    if (stateRef.current.hostBusy) return
+    setHostDialogOpen(false)
+  }, [])
+
+  const openPasswordBootstrap = useCallback((): void => {
+    const { hostDraft: draft, notify: emit } = stateRef.current
     try {
-      const rawPort = hostDraft.port.trim()
+      const rawPort = draft.port.trim()
       if (rawPort && !/^\d+$/.test(rawPort)) throw new Error(remoteSetupCopy.sshPortError)
       const port = rawPort ? Number(rawPort) : 22
       if (!Number.isInteger(port) || port < 1 || port > 65_535) {
         throw new Error(remoteSetupCopy.sshPortError)
       }
-      const alias = hostDraft.hostAlias.trim()
-      const hostname = hostDraft.hostname.trim()
-      const user = hostDraft.user.trim()
+      const alias = draft.hostAlias.trim()
+      const hostname = draft.hostname.trim()
+      const user = draft.user.trim()
       if (!alias || !hostname || !user) throw new Error(remoteSetupCopy.sshDetailsRequired)
       setBootstrapResult(null)
       setBootstrapTarget({ alias, hostname, user, port })
       setHostDialogOpen(false)
     } catch (error) {
-      notify('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
+      emit('error', localizeRemoteSetupMessage(formatUserFacingError(error)))
     }
-  }
+  }, [])
+
+  const handleReloadConfig = useCallback((): void => {
+    void reloadOpenSshHosts()
+  }, [reloadOpenSshHosts])
+
+  const handleSaveHost = useCallback((): void => {
+    void saveHost()
+  }, [saveHost])
+
+  const handleDeleteHost = useCallback(
+    (id: string): void => {
+      void removeHost(id)
+    },
+    [removeHost]
+  )
+
+  const handleProbeHost = useCallback((host: RemoteHostProfile): void => {
+    void remoteHostProbeStore.probeHost(host)
+  }, [])
+
+  const handleEnvironmentSave = useCallback(
+    (
+      host: RemoteHostProfile,
+      input: RemoteEnvironmentSettingInput,
+      resourceConfig?: HostResourceStoreConfig
+    ): void => {
+      void saveEnvironment(host, input, resourceConfig)
+    },
+    [saveEnvironment]
+  )
 
   return (
-    <Stack spacing={3} sx={{ flex: 1, minHeight: 0 }}>
-      <Box sx={{ flexShrink: 0 }}>
+    <Stack spacing={3} sx={ROOT_STACK_SX}>
+      <Box sx={HEADER_BOX_SX}>
         <Typography variant="h5">{remoteSetupCopy.remote}</Typography>
       </Box>
       <RemoteHostProfilesPanel
@@ -318,24 +395,16 @@ export function RemoteHostSettingsSection({
         savedAvailability={savedAvailability}
         resourceConfigs={resourceConfigs}
         onDraftChange={setHostDraft}
-        onOpenAdd={() => {
-          setHostDraft(EMPTY_HOST_DRAFT)
-          setHostDialogOpen(true)
-        }}
+        onOpenAdd={handleOpenAdd}
         onOpenEdit={openEditHost}
-        onCloseDialog={() => {
-          if (hostBusy) return
-          setHostDialogOpen(false)
-        }}
-        onReloadConfig={() => void reloadOpenSshHosts()}
-        onSave={() => void saveHost()}
+        onCloseDialog={handleCloseDialog}
+        onReloadConfig={handleReloadConfig}
+        onSave={handleSaveHost}
         onPasswordBootstrap={openPasswordBootstrap}
-        onDelete={(id) => void removeHost(id)}
-        onTest={(host) => void remoteHostProbeStore.probeHost(host)}
-        onEnvironmentSave={(host, input, resourceConfig) =>
-          void saveEnvironment(host, input, resourceConfig)
-        }
-        onDiscoverTools={(host) => discoverTools(host)}
+        onDelete={handleDeleteHost}
+        onTest={handleProbeHost}
+        onEnvironmentSave={handleEnvironmentSave}
+        onDiscoverTools={discoverTools}
         environmentResetKey={environmentResetKey}
       />
       {bootstrapTarget && (
@@ -357,6 +426,6 @@ export function RemoteHostSettingsSection({
       )}
     </Stack>
   )
-}
+})
 
 export default RemoteHostSettingsSection

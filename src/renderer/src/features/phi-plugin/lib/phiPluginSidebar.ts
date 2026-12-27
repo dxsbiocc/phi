@@ -5,6 +5,7 @@ import {
   type BigramPostingCorpus
 } from '../../../lib/fastSubstringFilter'
 import { resourceSourceSearchTerms } from '../../../lib/resourceUi'
+import { sameElementRefs } from '../../../../../shared/guards'
 import {
   phiPluginDistributionLabel,
   phiPluginSourceCategoryOrder,
@@ -42,14 +43,6 @@ interface CachedPluginCorpus {
 }
 
 const PLUGIN_CORPUS_CACHE = new WeakMap<readonly PhiPluginDisplayItem[], CachedPluginCorpus>()
-
-function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
-  if (left.length !== right.length) return false
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false
-  }
-  return true
-}
 
 function getPluginCorpus(
   plugins: readonly PhiPluginDisplayItem[]

@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { isAbsolute, relative, resolve, win32 } from 'node:path'
 
 import { isRecord } from '../../../shared/guards'
-import { errorMessage } from '../../../shared/errorCodes'
+import { errorMessage, systemErrorCode as errorCode } from '../../../shared/errorCodes'
 import { isLegacyPackageRegistry } from '../../../shared/packageSourceIds'
 import type {
   InstalledTeamResourceSource,
@@ -138,6 +138,4 @@ export function legacySourceTrust(registry: string): RegistryTrustTier {
   return isLegacyPackageRegistry(registry) ? 'builtin' : 'imported'
 }
 
-export function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
-}
+export { errorCode }

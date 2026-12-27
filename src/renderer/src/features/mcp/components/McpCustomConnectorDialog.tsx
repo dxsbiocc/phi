@@ -1,7 +1,4 @@
-import { useUiLanguage } from '../../../lib/i18n'
-import { resourceUi } from '../../../lib/resourceUi'
-import { connectorCopy } from '../lib/connectorCopy'
-import { useEffect, useId, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useState } from 'react'
 import {
   Alert,
   Box,
@@ -19,8 +16,12 @@ import type {
   LocalMcpConnectorRequest,
   RemoteMcpConnectorOptions
 } from '../../../../../shared/mcpConnectorCatalog'
-import { formatUserFacingError } from '../../../lib/userFacingError'
 import { PhiIcons } from '../../../icons'
+import { useUiLanguage } from '../../../lib/i18n'
+import { resourceUi } from '../../../lib/resourceUi'
+import { formatUserFacingError } from '../../../lib/userFacingError'
+import { connectorCopy } from '../lib/connectorCopy'
+import { resolveCustomConnectorTab, type ConnectorTab } from '../lib/customConnectorTabs'
 import {
   buildLocalConnectorRequest,
   draftToFormState,
@@ -29,9 +30,16 @@ import {
   type LocalConnectorDraft,
   type LocalConnectorInitialDraft
 } from '../lib/localConnectorDraft'
-import { resolveCustomConnectorTab, type ConnectorTab } from '../lib/customConnectorTabs'
 import { McpLocalConnectConfirmDialog } from './McpLocalConnectConfirmDialog'
 import { McpLocalConnectorForm, type LocalMcpRuntimeOption } from './McpLocalConnectorForm'
+
+const TABS_SX = { px: 3 } as const
+const NAME_FIELD_SX = { mt: 1, mb: 2 } as const
+const ALERT_SX = { mt: 2 } as const
+const ICON_OPEN_SX = { display: 'flex', transform: 'rotate(180deg)' } as const
+const ICON_CLOSED_SX = { display: 'flex' } as const
+const ADVANCED_OPEN_BTN_SX = { mt: 2, mb: 1, color: 'text.primary' } as const
+const ADVANCED_CLOSED_BTN_SX = { mt: 2, mb: 0, color: 'text.primary' } as const
 
 export interface McpCustomConnectorDialogProps {
   open: boolean
@@ -45,7 +53,98 @@ export interface McpCustomConnectorDialogProps {
   onSubmitLocal?: (request: LocalMcpConnectorRequest) => void | Promise<void>
 }
 
-export function McpCustomConnectorDialog({
+const McpRemoteConnectorForm = memo(function McpRemoteConnectorForm({
+  busy,
+  name,
+  url,
+  advancedOpen,
+  authenticationId,
+  clientId,
+  clientSecret,
+  missingClientId,
+  onNameChange,
+  onUrlChange,
+  onToggleAdvanced,
+  onClientIdChange,
+  onClientSecretChange
+}: {
+  busy: boolean
+  name: string
+  url: string
+  advancedOpen: boolean
+  authenticationId: string
+  clientId: string
+  clientSecret: string
+  missingClientId: boolean
+  onNameChange: (value: string) => void
+  onUrlChange: (value: string) => void
+  onToggleAdvanced: () => void
+  onClientIdChange: (value: string) => void
+  onClientSecretChange: (value: string) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <>
+      <TextField
+        autoFocus
+        disabled={busy}
+        fullWidth
+        label={resourceUi.name}
+        value={name}
+        onChange={(event) => onNameChange(event.target.value)}
+        helperText={connectorCopy.remoteNameHint}
+        sx={NAME_FIELD_SX}
+      />
+      <TextField
+        fullWidth
+        disabled={busy}
+        label={connectorCopy.serverUrl}
+        value={url}
+        onChange={(event) => onUrlChange(event.target.value)}
+        placeholder="https://example.com/mcp"
+      />
+      <Button
+        type="button"
+        disabled={busy}
+        aria-expanded={advancedOpen}
+        aria-controls={authenticationId}
+        onClick={onToggleAdvanced}
+        startIcon={
+          <Box sx={advancedOpen ? ICON_OPEN_SX : ICON_CLOSED_SX}>
+            <PhiIcons.action.expand size={16} />
+          </Box>
+        }
+        sx={advancedOpen ? ADVANCED_OPEN_BTN_SX : ADVANCED_CLOSED_BTN_SX}
+      >
+        {connectorCopy.advancedSettings}
+      </Button>
+      <Collapse in={advancedOpen} id={authenticationId}>
+        <TextField
+          fullWidth
+          disabled={busy}
+          label={connectorCopy.optionalClientId}
+          value={clientId}
+          onChange={(event) => onClientIdChange(event.target.value)}
+          autoComplete="off"
+          error={missingClientId}
+          helperText={missingClientId ? connectorCopy.clientIdRequired : undefined}
+          sx={NAME_FIELD_SX}
+        />
+        <TextField
+          fullWidth
+          disabled={busy}
+          label={connectorCopy.optionalClientSecret}
+          type="password"
+          value={clientSecret}
+          onChange={(event) => onClientSecretChange(event.target.value)}
+          autoComplete="new-password"
+        />
+      </Collapse>
+    </>
+  )
+})
+
+export const McpCustomConnectorDialog = memo(function McpCustomConnectorDialog({
   open,
   busy,
   authorizing = false,
@@ -106,6 +205,7 @@ export function McpCustomConnectorDialog({
       active = false
     }
   }, [initialDraft, localAvailable, open])
+
   function submitRemote(): void {
     if (!remoteCanSubmit || busy) return
     const oauth = {
@@ -114,6 +214,7 @@ export function McpCustomConnectorDialog({
     }
     onSubmit(name.trim(), url.trim(), Object.keys(oauth).length ? { oauth } : undefined)
   }
+
   function submitLocal(): void {
     if (busy || !onSubmitLocal) return
     setLocalError(null)
@@ -124,6 +225,7 @@ export function McpCustomConnectorDialog({
       setLocalError(formatUserFacingError(cause))
     }
   }
+
   async function confirmLocal(): Promise<void> {
     if (!localConfirmRequest || localSubmitting || !onSubmitLocal) return
     setLocalSubmitting(true)
@@ -139,11 +241,15 @@ export function McpCustomConnectorDialog({
     if (!localSubmitting) setLocalConfirmRequest(null)
   }
 
-  function updateLocalDraft(next: LocalConnectorDraft): void {
+  const updateLocalDraft = useCallback((next: LocalConnectorDraft): void => {
     setLocalDraft(next)
     setLocalConfirmRequest(null)
     setLocalError(null)
-  }
+  }, [])
+
+  const toggleAdvanced = useCallback((): void => {
+    setAdvancedOpen((value) => !value)
+  }, [])
 
   const resolvedTab = resolveCustomConnectorTab(tab, localAvailable)
   const localTab = resolvedTab === 'local'
@@ -173,7 +279,7 @@ export function McpCustomConnectorDialog({
             setLocalError(null)
           }}
           aria-label={connectorCopy.connectorType}
-          sx={{ px: 3 }}
+          sx={TABS_SX}
         >
           <Tab value="remote" label={connectorCopy.remoteHttps} disabled={busy} />
           {localAvailable ? (
@@ -200,68 +306,24 @@ export function McpCustomConnectorDialog({
               }
             />
           ) : (
-            <>
-              <TextField
-                autoFocus
-                disabled={busy}
-                fullWidth
-                label={resourceUi.name}
-                value={name}
-                onChange={(event) => setName(event.target.value)}
-                helperText={connectorCopy.remoteNameHint}
-                sx={{ mt: 1, mb: 2 }}
-              />
-              <TextField
-                fullWidth
-                disabled={busy}
-                label={connectorCopy.serverUrl}
-                value={url}
-                onChange={(event) => setUrl(event.target.value)}
-                placeholder="https://example.com/mcp"
-              />
-              <Button
-                type="button"
-                disabled={busy}
-                aria-expanded={advancedOpen}
-                aria-controls={authenticationId}
-                onClick={() => setAdvancedOpen((value) => !value)}
-                startIcon={
-                  <Box
-                    sx={{ display: 'flex', transform: advancedOpen ? 'rotate(180deg)' : undefined }}
-                  >
-                    <PhiIcons.action.expand size={16} />
-                  </Box>
-                }
-                sx={{ mt: 2, mb: advancedOpen ? 1 : 0, color: 'text.primary' }}
-              >
-                {connectorCopy.advancedSettings}
-              </Button>
-              <Collapse in={advancedOpen} id={authenticationId}>
-                <TextField
-                  fullWidth
-                  disabled={busy}
-                  label={connectorCopy.optionalClientId}
-                  value={clientId}
-                  onChange={(event) => setClientId(event.target.value)}
-                  autoComplete="off"
-                  error={missingClientId}
-                  helperText={missingClientId ? connectorCopy.clientIdRequired : undefined}
-                  sx={{ mt: 1, mb: 2 }}
-                />
-                <TextField
-                  fullWidth
-                  disabled={busy}
-                  label={connectorCopy.optionalClientSecret}
-                  type="password"
-                  value={clientSecret}
-                  onChange={(event) => setClientSecret(event.target.value)}
-                  autoComplete="new-password"
-                />
-              </Collapse>
-            </>
+            <McpRemoteConnectorForm
+              busy={busy}
+              name={name}
+              url={url}
+              advancedOpen={advancedOpen}
+              authenticationId={authenticationId}
+              clientId={clientId}
+              clientSecret={clientSecret}
+              missingClientId={missingClientId}
+              onNameChange={setName}
+              onUrlChange={setUrl}
+              onToggleAdvanced={toggleAdvanced}
+              onClientIdChange={setClientId}
+              onClientSecretChange={setClientSecret}
+            />
           )}
           {currentError ? (
-            <Alert severity="error" sx={{ mt: 2 }}>
+            <Alert severity="error" sx={ALERT_SX}>
               {currentError}
             </Alert>
           ) : null}
@@ -302,4 +364,4 @@ export function McpCustomConnectorDialog({
       ) : null}
     </Dialog>
   )
-}
+})

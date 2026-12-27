@@ -6,17 +6,13 @@ import type {
   EnvironmentBuildProgress
 } from '../../../shared/environmentBuildTypes'
 import { parseExplicitLock, parseLockDownloadBytes } from './contract'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 export type BuildEstimate = EnvironmentBuildEstimate
 
 interface ParsedPackageEntry {
   filename: string
   extractDir: string
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
 }
 
 /** Archive file name from an explicit-lock URL (`…/name.conda#md5`). */

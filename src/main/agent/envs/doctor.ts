@@ -33,7 +33,7 @@ import {
   type WslRuntime
 } from './wsl'
 
-import { errorMessage } from '../../../shared/errorCodes'
+import { errorMessage, systemErrorCode as errorCode } from '../../../shared/errorCodes'
 const execFileAsync = promisify(execFile)
 const RUNTIME_PROBE_TIMEOUT_MS = 10_000
 const ajv = new Ajv({ allErrors: true, strict: false })
@@ -80,11 +80,6 @@ interface PackageIdentity {
   name: string
   version: string
   build: string
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
 }
 
 function validationErrors(): string {

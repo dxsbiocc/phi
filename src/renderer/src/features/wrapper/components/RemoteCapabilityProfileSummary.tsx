@@ -1,13 +1,17 @@
-import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
-import { remoteSetupCopy } from '../lib/remoteSetupCopy'
+import { memo, useMemo } from 'react'
 import { Chip, Stack, Typography } from '@mui/material'
 import { GoCpu } from 'react-icons/go'
+import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
+import { remoteSetupCopy } from '../lib/remoteSetupCopy'
 
 import type {
   RemoteHostCapability,
   RemoteHostCapabilityProfile
 } from '../../../../../shared/remoteDoctorTypes'
 import type { RemoteRuntimeRootCapabilityProfile } from '../../../../../shared/remoteRuntimeRootTypes'
+
+const HEADER_ROW_SX = { alignItems: 'center', flexWrap: 'wrap' } as const
+const CPU_ICON = <GoCpu size={17} aria-hidden="true" />
 
 const toolLabels = () =>
   [
@@ -103,12 +107,8 @@ const RUNTIME_WARNING_LABELS = {
 } as const
 
 function platformLabel(profile: RemoteHostCapabilityProfile): string {
-  const os =
-    profile.platform.os.toLowerCase() === 'linux'
-      ? 'Linux'
-      : profile.platform.os.toLowerCase() === 'darwin'
-        ? 'macOS'
-        : profile.platform.os
+  const osLower = profile.platform.os.toLowerCase()
+  const os = osLower === 'linux' ? 'Linux' : osLower === 'darwin' ? 'macOS' : profile.platform.os
   const libc = profile.platform.libc
   const libcLabel = libc ? ` · ${libc.name}${libc.version ? ` ${libc.version}` : ''}` : ''
   return `${os} · ${profile.platform.arch}${libcLabel}`
@@ -147,36 +147,38 @@ function environmentSummary(profile: RemoteHostCapabilityProfile): {
   detail: string | null
   warnings: string[]
 } {
-  const prerequisiteWarnings = profile.prerequisites
-    ? PREREQUISITE_LABELS.map(([key, label]) =>
-        unavailableTool(label, profile.prerequisites?.[key] ?? { state: 'unavailable' })
-      ).filter((warning): warning is string => Boolean(warning))
-    : []
-  const storageWarnings = profile.storage
-    ? [
-        unavailableTool(remoteSetupCopy.homeWritable, profile.storage.homeWritable),
-        unavailableTool(remoteSetupCopy.executionDirectory, profile.storage.homeExecutable),
-        unavailableTool(
-          remoteSetupCopy.availableSpace,
-          profile.storage.availableSpace ??
-            (profile.storage.availableSpaceKiB === null
-              ? {
-                  state: 'unavailable',
-                  get reason() {
-                    return remoteSetupCopy.unknownAvailableSpace
-                  }
-                }
-              : { state: 'available' })
-        ),
-        unavailableTool(remoteSetupCopy.sharedFilesystem, profile.storage.sharedFileSystem)
-      ].filter((warning): warning is string => Boolean(warning))
-    : []
+  const warnings: string[] = []
   const probeStatus = probeWarning(profile.probe)
+  if (probeStatus) warnings.push(probeStatus)
+
+  if (profile.prerequisites) {
+    for (const [key, label] of PREREQUISITE_LABELS) {
+      const warning = unavailableTool(label, profile.prerequisites[key] ?? { state: 'unavailable' })
+      if (warning) warnings.push(warning)
+    }
+  }
+  if (profile.storage) {
+    const storageItems: Array<string | null> = [
+      unavailableTool(remoteSetupCopy.homeWritable, profile.storage.homeWritable),
+      unavailableTool(remoteSetupCopy.executionDirectory, profile.storage.homeExecutable),
+      unavailableTool(
+        remoteSetupCopy.availableSpace,
+        profile.storage.availableSpace ??
+          (profile.storage.availableSpaceKiB === null
+            ? { state: 'unavailable', reason: remoteSetupCopy.unknownAvailableSpace }
+            : { state: 'available' })
+      ),
+      unavailableTool(remoteSetupCopy.sharedFilesystem, profile.storage.sharedFileSystem)
+    ]
+    for (const item of storageItems) {
+      if (item) warnings.push(item)
+    }
+  }
   return {
     detail: profile.storage
       ? remoteSetupCopy.availableSpaceValue(formatSpace(profile.storage.availableSpaceKiB))
       : null,
-    warnings: [...(probeStatus ? [probeStatus] : []), ...prerequisiteWarnings, ...storageWarnings]
+    warnings
   }
 }
 
@@ -184,18 +186,16 @@ function toolSummaries(profile: RemoteHostCapabilityProfile): {
   available: string[]
   unavailable: string[]
 } {
-  return toolLabels().reduce<{ available: string[]; unavailable: string[] }>(
-    (summary, [key, label]) => {
-      const capability = profile.toolchain[key]
-      const available = availableTool(label, capability)
-      const unavailable = unavailableTool(label, capability)
-      return {
-        available: available ? [...summary.available, available] : summary.available,
-        unavailable: unavailable ? [...summary.unavailable, unavailable] : summary.unavailable
-      }
-    },
-    { available: [], unavailable: [] }
-  )
+  const available: string[] = []
+  const unavailable: string[] = []
+  for (const [key, label] of toolLabels()) {
+    const capability = profile.toolchain[key]
+    const avail = availableTool(label, capability)
+    if (avail) available.push(avail)
+    const unavail = unavailableTool(label, capability)
+    if (unavail) unavailable.push(unavail)
+  }
+  return { available, unavailable }
 }
 
 function helperSummary(profile: RemoteHostCapabilityProfile): string | null {
@@ -230,21 +230,26 @@ function runtimeRootStatus(profile: RemoteRuntimeRootCapabilityProfile): string 
   return remoteSetupCopy.checked
 }
 
-function RuntimeRootSummary({
+const RuntimeRootSummary = memo(function RuntimeRootSummary({
   profile
 }: {
   profile?: RemoteRuntimeRootCapabilityProfile
 }): React.JSX.Element {
-  useUiLanguage()
+  const language = useUiLanguage()
+  const checks = useMemo(() => {
+    void language
+    if (!profile) return ''
+    return Object.entries(profile.checks)
+      .map(
+        ([key, state]) =>
+          `${RUNTIME_CHECK_LABELS[key as keyof typeof RUNTIME_CHECK_LABELS]} ${RUNTIME_STATE_LABELS[state]}`
+      )
+      .join(', ')
+  }, [language, profile])
+
   if (!profile) {
     return <Typography variant="caption">{remoteSetupCopy.runtimeRootUnchecked}</Typography>
   }
-  const checks = Object.entries(profile.checks)
-    .map(
-      ([key, state]) =>
-        `${RUNTIME_CHECK_LABELS[key as keyof typeof RUNTIME_CHECK_LABELS]} ${RUNTIME_STATE_LABELS[state]}`
-    )
-    .join(', ')
   return (
     <Stack spacing={0.25}>
       <Typography variant="caption">
@@ -263,24 +268,43 @@ function RuntimeRootSummary({
       )}
     </Stack>
   )
-}
+})
 
-export function RemoteCapabilityProfileSummary({
+export const RemoteCapabilityProfileSummary = memo(function RemoteCapabilityProfileSummary({
   profile
 }: {
   profile: RemoteHostCapabilityProfile
 }): React.JSX.Element {
-  useUiLanguage()
-  const tools = toolSummaries(profile)
-  const helper = helperSummary(profile)
-  const environment = environmentSummary(profile)
-  const probedAt = new Date(profile.probedAt)
+  const language = useUiLanguage()
+  const derived = useMemo(() => {
+    void language
+    const tools = toolSummaries(profile)
+    const helper = helperSummary(profile)
+    const environment = environmentSummary(profile)
+    const probedAt = new Date(profile.probedAt)
+    const formattedProbedAt = Number.isNaN(probedAt.getTime())
+      ? profile.probedAt
+      : probedAt.toLocaleString(getUiLocale())
+    const queuesLabel =
+      profile.cluster?.queues && profile.cluster.queues.length > 0
+        ? profile.cluster.queues.map((q) => (q.isDefault ? `${q.name}*` : q.name)).join(', ')
+        : null
+    return {
+      platform: platformLabel(profile),
+      tools,
+      helper,
+      environment,
+      formattedProbedAt,
+      queuesLabel
+    }
+  }, [language, profile])
+
   return (
     <Stack spacing={0.75}>
-      <Stack direction="row" spacing={1} sx={{ alignItems: 'center', flexWrap: 'wrap' }}>
-        <GoCpu size={17} aria-hidden="true" />
+      <Stack direction="row" spacing={1} sx={HEADER_ROW_SX}>
+        {CPU_ICON}
         <Typography variant="subtitle2">{remoteSetupCopy.capabilityProfile}</Typography>
-        <Chip size="small" variant="outlined" label={platformLabel(profile)} />
+        <Chip size="small" variant="outlined" label={derived.platform} />
         {profile.cluster?.environmentRole && profile.cluster.environmentRole !== 'unknown' && (
           <Chip
             size="small"
@@ -293,10 +317,10 @@ export function RemoteCapabilityProfileSummary({
           />
         )}
       </Stack>
-      {profile.cluster?.queues && profile.cluster.queues.length > 0 && (
+      {derived.queuesLabel && (
         <Typography variant="caption" color="text.secondary">
           {remoteSetupCopy.queuesPrefix}
-          {profile.cluster.queues.map((q) => (q.isDefault ? `${q.name}*` : q.name)).join(', ')}
+          {derived.queuesLabel}
         </Typography>
       )}
       {profile.cluster?.recommendedController && (
@@ -310,36 +334,34 @@ export function RemoteCapabilityProfileSummary({
       )}
       <Typography variant="caption" color="text.secondary">
         {remoteSetupCopy.availableToolsPrefix}
-        {tools.available.join(', ') || remoteSetupCopy.noneFound}
+        {derived.tools.available.join(', ') || remoteSetupCopy.noneFound}
       </Typography>
-      {tools.unavailable.length > 0 && (
+      {derived.tools.unavailable.length > 0 && (
         <Typography variant="caption" color="warning.main">
-          {tools.unavailable.join('; ')}
+          {derived.tools.unavailable.join('; ')}
         </Typography>
       )}
-      {environment.detail && (
+      {derived.environment.detail && (
         <Typography variant="caption" color="text.secondary">
-          {environment.detail}
+          {derived.environment.detail}
         </Typography>
       )}
-      {environment.warnings.length > 0 && (
+      {derived.environment.warnings.length > 0 && (
         <Typography variant="caption" color="warning.main">
           {remoteSetupCopy.environmentLimitationsPrefix}
-          {environment.warnings.join('; ')}
+          {derived.environment.warnings.join('; ')}
         </Typography>
       )}
       <RuntimeRootSummary profile={profile.runtimeRoot} />
-      {helper && (
+      {derived.helper && (
         <Typography variant="caption" color="text.secondary">
-          {helper}
+          {derived.helper}
         </Typography>
       )}
       <Typography variant="caption" color="text.secondary">
         {remoteSetupCopy.profileUpdatedPrefix}
-        {Number.isNaN(probedAt.getTime())
-          ? profile.probedAt
-          : probedAt.toLocaleString(getUiLocale())}
+        {derived.formattedProbedAt}
       </Typography>
     </Stack>
   )
-}
+})

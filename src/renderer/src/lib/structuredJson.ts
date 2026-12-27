@@ -59,10 +59,10 @@ function scanLineSpans(text: string): LineSpan[] {
   const lines: LineSpan[] = []
   let start = 0
   for (let i = 0; i < text.length; i++) {
-    const ch = text[i]
-    if (ch !== '\n' && ch !== '\r') continue
+    const code = text.charCodeAt(i)
+    if (code !== 10 && code !== 13) continue
     const end = i
-    if (ch === '\r' && text[i + 1] === '\n') i++
+    if (code === 13 && text.charCodeAt(i + 1) === 10) i++
     lines.push({ start, end, lineEnd: i + 1 })
     start = i + 1
   }
@@ -112,11 +112,11 @@ function isFenceClose(trimmed: string, fenceChar: '`' | '~', minLength: number):
 function hasFenceIndent(text: string, line: LineSpan): boolean {
   let spaces = 0
   for (let i = line.start; i < line.end; i++) {
-    const ch = text[i]
-    if (ch === ' ') {
+    const code = text.charCodeAt(i)
+    if (code === 32) {
       spaces++
       if (spaces > 3) return false
-    } else if (ch === '\t') {
+    } else if (code === 9) {
       return false
     } else {
       return true
@@ -133,8 +133,8 @@ function findFenceClose(
   minLength: number
 ): number {
   for (let j = startLineIdx + 1; j < lines.length; j++) {
-    if (!hasFenceIndent(text, lines[j])) continue
-    const closeTrimmed = text.slice(lines[j].start, lines[j].end).trim()
+    if (!hasFenceIndent(text, lines[j]!)) continue
+    const closeTrimmed = text.slice(lines[j]!.start, lines[j]!.end).trim()
     if (isFenceClose(closeTrimmed, fenceChar, minLength)) return j
   }
   return -1
@@ -143,89 +143,85 @@ function findFenceClose(
 function advanceJsonString(text: string, startPos: number): number {
   let escaped = false
   for (let pos = startPos + 1; pos < text.length; pos++) {
-    const ch = text[pos]
+    const code = text.charCodeAt(pos)
     if (escaped) {
       escaped = false
-    } else if (ch === '\\') {
+    } else if (code === 92 /* \ */) {
       escaped = true
-    } else if (ch === '"') {
+    } else if (code === 34 /* " */) {
       return pos
-    } else if (ch === '\n' || ch === '\r') {
+    } else if (code === 10 || code === 13) {
       return -1
     }
   }
   return -1
 }
 
-function isJsonWhitespace(ch: string): boolean {
-  return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'
-}
-
 function isValidJsonContainerStart(text: string, openOffset: number): boolean {
-  const open = text[openOffset]
+  const open = text.charCodeAt(openOffset)
   let pos = openOffset + 1
-  while (pos < text.length && isJsonWhitespace(text[pos])) pos++
+  while (pos < text.length && isWhitespaceCharCode(text.charCodeAt(pos))) pos++
   if (pos >= text.length) return false
-  const next = text[pos]
-  if (open === '{') return next === '"' || next === '}'
+  const next = text.charCodeAt(pos)
+  if (open === 123 /* { */) return next === 34 /* " */ || next === 125 /* } */
   return (
-    next === '"' ||
-    next === '{' ||
-    next === '[' ||
-    next === ']' ||
-    next === '-' ||
-    next === 't' ||
-    next === 'f' ||
-    next === 'n' ||
-    (next >= '0' && next <= '9')
+    next === 34 ||
+    next === 123 ||
+    next === 91 ||
+    next === 93 ||
+    next === 45 ||
+    next === 116 ||
+    next === 102 ||
+    next === 110 ||
+    (next >= 48 && next <= 57)
   )
 }
 
 function matchJsonKeywordEnd(text: string, pos: number): number {
-  const ch = text[pos]
-  if (ch === 't' && text.startsWith('true', pos)) return pos + 3
-  if (ch === 'f' && text.startsWith('false', pos)) return pos + 4
-  if (ch === 'n' && text.startsWith('null', pos)) return pos + 3
+  const code = text.charCodeAt(pos)
+  if (code === 116 && text.startsWith('true', pos)) return pos + 3
+  if (code === 102 && text.startsWith('false', pos)) return pos + 4
+  if (code === 110 && text.startsWith('null', pos)) return pos + 3
   return -1
 }
 
-function isJsonNumberOrPunct(ch: string): boolean {
+function isJsonNumberOrPunctCode(code: number): boolean {
   return (
-    ch === ':' ||
-    ch === ',' ||
-    ch === '-' ||
-    ch === '+' ||
-    ch === '.' ||
-    ch === 'e' ||
-    ch === 'E' ||
-    (ch >= '0' && ch <= '9') ||
-    isJsonWhitespace(ch)
+    code === 58 /* : */ ||
+    code === 44 /* , */ ||
+    code === 45 /* - */ ||
+    code === 43 /* + */ ||
+    code === 46 /* . */ ||
+    code === 101 /* e */ ||
+    code === 69 /* E */ ||
+    (code >= 48 && code <= 57) ||
+    isWhitespaceCharCode(code)
   )
 }
 
 function advanceJsonValueChar(
   text: string,
   pos: number,
-  stack: Array<'}' | ']'>
+  stack: Array<125 | 93>
 ): { nextPos: number; done: boolean } | null {
-  const ch = text[pos]
-  if (ch === '"') {
+  const code = text.charCodeAt(pos)
+  if (code === 34 /* " */) {
     const end = advanceJsonString(text, pos)
     return end === -1 ? null : { nextPos: end, done: false }
   }
-  if (ch === '{' || ch === '[') {
-    stack.push(ch === '{' ? '}' : ']')
+  if (code === 123 /* { */ || code === 91 /* [ */) {
+    stack.push(code === 123 ? 125 : 93)
     return { nextPos: pos, done: false }
   }
-  if (ch === '}' || ch === ']') {
-    if (stack.pop() !== ch) return null
+  if (code === 125 /* } */ || code === 93 /* ] */) {
+    if (stack.pop() !== code) return null
     return { nextPos: pos, done: stack.length === 0 }
   }
-  if (ch === 't' || ch === 'f' || ch === 'n') {
+  if (code === 116 || code === 102 || code === 110) {
     const end = matchJsonKeywordEnd(text, pos)
     return end === -1 ? null : { nextPos: end, done: false }
   }
-  return isJsonNumberOrPunct(ch) ? { nextPos: pos, done: false } : null
+  return isJsonNumberOrPunctCode(code) ? { nextPos: pos, done: false } : null
 }
 
 function findBalancedJsonEnd(
@@ -235,11 +231,11 @@ function findBalancedJsonEnd(
   openOffset: number
 ): { closeOffset: number; closeLineIdx: number } | null {
   if (!isValidJsonContainerStart(text, openOffset)) return null
-  const stack: Array<'}' | ']'> = []
+  const stack: Array<125 | 93> = []
   let closeLineIdx = startLineIdx
 
   for (let pos = openOffset; pos < text.length; pos++) {
-    while (closeLineIdx < lines.length && pos >= lines[closeLineIdx].lineEnd) {
+    while (closeLineIdx < lines.length && pos >= lines[closeLineIdx]!.lineEnd) {
       closeLineIdx++
     }
     const step = advanceJsonValueChar(text, pos, stack)
@@ -256,7 +252,7 @@ function tryScanFencedBlock(
   lineIdx: number,
   trimmedStart: string
 ): { nextLineIdx: number; jsonSegment: StructuredContentSegment | null } | null {
-  if (!hasFenceIndent(text, lines[lineIdx])) return null
+  if (!hasFenceIndent(text, lines[lineIdx]!)) return null
   const fence = parseFenceOpen(trimmedStart)
   if (!fence) return null
 
@@ -267,8 +263,8 @@ function tryScanFencedBlock(
   if (fence.lang !== 'json') {
     return { nextLineIdx: closeIdx + 1, jsonSegment: null }
   }
-  const bodyStart = lines[lineIdx + 1]?.start ?? lines[lineIdx].lineEnd
-  const body = text.slice(bodyStart, lines[closeIdx].start)
+  const bodyStart = lines[lineIdx + 1]?.start ?? lines[lineIdx]!.lineEnd
+  const body = text.slice(bodyStart, lines[closeIdx]!.start)
   const parsed = parseStructuredJson(body)
   if (!parsed || !isNonTrivialJsonContainer(parsed)) {
     return { nextLineIdx: closeIdx + 1, jsonSegment: null }
@@ -287,11 +283,11 @@ function tryScanUnfencedJsonBlock(
 ): { nextLineIdx: number; jsonSegment: StructuredContentSegment } | null {
   if (!trimmedStart.startsWith('{') && !trimmedStart.startsWith('[')) return null
 
-  const openOffset = lines[lineIdx].end - trimmedStart.length
+  const openOffset = lines[lineIdx]!.end - trimmedStart.length
   const balanced = findBalancedJsonEnd(text, lines, lineIdx, openOffset)
   if (!balanced) return null
 
-  const trailing = text.slice(balanced.closeOffset + 1, lines[balanced.closeLineIdx].end)
+  const trailing = text.slice(balanced.closeOffset + 1, lines[balanced.closeLineIdx]!.end)
   if (trailing.trim() !== '') return null
 
   const candidate = text.slice(openOffset, balanced.closeOffset + 1)
@@ -304,6 +300,14 @@ function tryScanUnfencedJsonBlock(
   }
 }
 
+function isBlankLineSpan(text: string, span: LineSpan): boolean {
+  for (let i = span.start; i < span.end; i += 1) {
+    const c = text.charCodeAt(i)
+    if (c !== 32 && c !== 9) return false
+  }
+  return true
+}
+
 function flushMarkdownSlice(
   text: string,
   lines: LineSpan[],
@@ -313,14 +317,14 @@ function flushMarkdownSlice(
 ): void {
   let first = startLine
   let last = endLineExclusive - 1
-  while (first <= last && text.slice(lines[first].start, lines[first].end).trim() === '') {
+  while (first <= last && isBlankLineSpan(text, lines[first]!)) {
     first++
   }
-  while (last >= first && text.slice(lines[last].start, lines[last].end).trim() === '') {
+  while (last >= first && isBlankLineSpan(text, lines[last]!)) {
     last--
   }
   if (first > last) return
-  const slice = text.slice(lines[first].start, lines[last].end)
+  const slice = text.slice(lines[first]!.start, lines[last]!.end)
   const prev = segments[segments.length - 1]
   if (prev && prev.kind === 'markdown') {
     prev.text = `${prev.text}\n\n${slice}`
@@ -348,7 +352,7 @@ function unwrapOptionalJsonFence(body: string): string {
   if (!trimmed.startsWith('```') && !trimmed.startsWith('~~~')) return trimmed
   const match =
     /^(?:`{3,}|~{3,})[ \t]*(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n(?:`{3,}|~{3,})[ \t]*$/i.exec(trimmed)
-  return match ? match[1].trim() : trimmed
+  return match ? match[1]!.trim() : trimmed
 }
 
 function hasCaseInsensitiveAsciiInRange(
@@ -377,17 +381,35 @@ function hasCaseInsensitiveAsciiInRange(
   return -1
 }
 
-function hasAnyStructuredJsonCandidateFrom(text: string, fromOffset: number): boolean {
-  if (
-    text.indexOf('<', fromOffset) !== -1 &&
-    hasCaseInsensitiveAsciiInRange(text, fromOffset, text.length, PHI_AGENT_RESULT_OPEN) !== -1
-  ) {
-    return true
+/**
+ * Zero-allocation check for whether `text` contains a ```json or ~~~json fence
+ * starting at or after `fromOffset`, avoiding `scanLineSpans` allocations on
+ * responses containing only ```ts / ```python / ```bash code blocks.
+ */
+function hasJsonFenceMarkerFrom(text: string, fromOffset: number, marker: '```' | '~~~'): boolean {
+  const fenceCode = marker.charCodeAt(0)
+  const len = text.length
+  let idx = text.indexOf(marker, fromOffset)
+  while (idx !== -1) {
+    let p = idx + 3
+    while (p < len && text.charCodeAt(p) === fenceCode) p += 1
+    while (p < len && (text.charCodeAt(p) === 32 || text.charCodeAt(p) === 9)) p += 1
+    if (
+      p + 4 <= len &&
+      (text.charCodeAt(p) | 32) === 106 /* j */ &&
+      (text.charCodeAt(p + 1) | 32) === 115 /* s */ &&
+      (text.charCodeAt(p + 2) | 32) === 111 /* o */ &&
+      (text.charCodeAt(p + 3) | 32) === 110 /* n */
+    ) {
+      const after = p + 4 < len ? text.charCodeAt(p + 4) : 10
+      if (after === 10 || after === 13 || after === 32 || after === 9) return true
+    }
+    idx = text.indexOf(marker, p)
   }
-  const fenceScanStart = Math.max(0, fromOffset - 4)
-  if (text.includes('```', fenceScanStart) || text.includes('~~~', fenceScanStart)) {
-    return true
-  }
+  return false
+}
+
+function hasLineLeadingBraceOrBracketFrom(text: string, fromOffset: number): boolean {
   const hasCr = text.indexOf('\r', fromOffset) !== -1
   let lineStart = fromOffset
   const len = text.length
@@ -415,8 +437,31 @@ function hasAnyStructuredJsonCandidateFrom(text: string, fromOffset: number): bo
   return false
 }
 
-function hasAnyStructuredJsonCandidate(text: string): boolean {
-  return hasAnyStructuredJsonCandidateFrom(text, 0)
+function hasAnyStreamingFenceOrJsonCandidateFrom(text: string, fromOffset: number): boolean {
+  if (
+    text.indexOf('<', fromOffset) !== -1 &&
+    hasCaseInsensitiveAsciiInRange(text, fromOffset, text.length, PHI_AGENT_RESULT_OPEN) !== -1
+  ) {
+    return true
+  }
+  const fenceScanStart = Math.max(0, fromOffset - 4)
+  if (text.includes('```', fenceScanStart) || text.includes('~~~', fenceScanStart)) {
+    return true
+  }
+  return hasLineLeadingBraceOrBracketFrom(text, fromOffset)
+}
+
+function hasActualStructuredJsonCandidate(text: string): boolean {
+  if (
+    text.includes('<') &&
+    hasCaseInsensitiveAsciiInRange(text, 0, text.length, PHI_AGENT_RESULT_OPEN) !== -1
+  ) {
+    return true
+  }
+  if (hasJsonFenceMarkerFrom(text, 0, '```') || hasJsonFenceMarkerFrom(text, 0, '~~~')) {
+    return true
+  }
+  return hasLineLeadingBraceOrBracketFrom(text, 0)
 }
 
 export interface StreamingStructuredJsonCacheState {
@@ -429,6 +474,10 @@ export interface StreamingStructuredJsonCacheState {
  * Incrementally resolves structured JSON / `<phi_agent_result>` segments in O(delta)
  * during live streaming when completed prefix lines contain pure Markdown prose,
  * falling back to full `splitStructuredJsonSegments` whenever any JSON / fence / tag candidate appears.
+ *
+ * Uses exact `text.startsWith(previous.source)` prefix verification so mid-stream
+ * reconciliation or replacement updates that alter content before `verifiedSafeOffset`
+ * can never bypass `<phi_agent_result>` or JSON extraction via 3-char sampling collisions.
  */
 export function resolveStreamingStructuredJsonSegments(
   text: string,
@@ -454,10 +503,7 @@ export function resolveStreamingStructuredJsonSegments(
     previous !== undefined &&
     previous.verifiedSafeOffset > 0 &&
     text.length >= prevLen &&
-    text.charCodeAt(0) === previous.source.charCodeAt(0) &&
-    text.charCodeAt(previous.verifiedSafeOffset - 1) ===
-      previous.source.charCodeAt(previous.verifiedSafeOffset - 1) &&
-    text.charCodeAt(prevLen - 1) === previous.source.charCodeAt(prevLen - 1)
+    text.startsWith(previous.source)
 
   if (canFastResume) {
     let firstNonWs = 0
@@ -468,7 +514,7 @@ export function resolveStreamingStructuredJsonSegments(
     if (
       lead !== 123 &&
       lead !== 91 &&
-      !hasAnyStructuredJsonCandidateFrom(text, previous.verifiedSafeOffset)
+      !hasAnyStreamingFenceOrJsonCandidateFrom(text, previous.verifiedSafeOffset)
     ) {
       const lastNl = text.lastIndexOf('\n')
       const nextSafe =
@@ -485,9 +531,9 @@ export function resolveStreamingStructuredJsonSegments(
   let verifiedSafeOffset = 0
   if (
     segments.length === 1 &&
-    segments[0].kind === 'markdown' &&
-    segments[0].text === text &&
-    !hasAnyStructuredJsonCandidateFrom(text, 0)
+    segments[0]!.kind === 'markdown' &&
+    segments[0]!.text === text &&
+    !hasAnyStreamingFenceOrJsonCandidateFrom(text, 0)
   ) {
     const lastNl = text.lastIndexOf('\n')
     if (lastNl > 0) {
@@ -521,7 +567,7 @@ function tryScanPhiAgentResultBlock(
   lineIdx: number,
   settled: boolean
 ): { nextLineIdx: number; segments: StructuredContentSegment[] } | null {
-  const span = lines[lineIdx]
+  const span = lines[lineIdx]!
   if (hasCaseInsensitiveAsciiInRange(text, span.start, span.end, PHI_AGENT_RESULT_OPEN) === -1) {
     return null
   }
@@ -560,7 +606,7 @@ function tryScanPhiAgentResultBlock(
   const closeOffset = closeAbs
   const closeEnd = closeOffset + PHI_AGENT_RESULT_CLOSE.length
   let closeLineIdx = lineIdx
-  while (closeLineIdx < lines.length && closeEnd > lines[closeLineIdx].lineEnd) {
+  while (closeLineIdx < lines.length && closeEnd > lines[closeLineIdx]!.lineEnd) {
     closeLineIdx++
   }
 
@@ -588,6 +634,47 @@ function tryScanPhiAgentResultBlock(
   }
 }
 
+const MAX_SETTLED_JSON_SEGMENT_CACHE = 128
+const MAX_CACHEABLE_JSON_TEXT_LENGTH = 131_072
+let hotSettledJsonCache = new Map<string, readonly StructuredContentSegment[]>()
+let warmSettledJsonCache = new Map<string, readonly StructuredContentSegment[]>()
+
+function cloneStructuredSegments(
+  segments: readonly StructuredContentSegment[]
+): StructuredContentSegment[] {
+  const out = new Array<StructuredContentSegment>(segments.length)
+  for (let i = 0; i < segments.length; i += 1) {
+    const seg = segments[i]!
+    out[i] = seg.kind === 'markdown' ? { kind: 'markdown', text: seg.text } : { ...seg }
+  }
+  return out
+}
+
+function lookupSettledJsonCache(text: string): StructuredContentSegment[] | undefined {
+  if (text.length > MAX_CACHEABLE_JSON_TEXT_LENGTH) return undefined
+  const hot = hotSettledJsonCache.get(text)
+  if (hot !== undefined) return cloneStructuredSegments(hot)
+  const warm = warmSettledJsonCache.get(text)
+  if (warm !== undefined) {
+    if (hotSettledJsonCache.size >= MAX_SETTLED_JSON_SEGMENT_CACHE) {
+      warmSettledJsonCache = hotSettledJsonCache
+      hotSettledJsonCache = new Map()
+    }
+    hotSettledJsonCache.set(text, warm)
+    return cloneStructuredSegments(warm)
+  }
+  return undefined
+}
+
+function storeSettledJsonCache(text: string, segments: readonly StructuredContentSegment[]): void {
+  if (text.length > MAX_CACHEABLE_JSON_TEXT_LENGTH) return
+  if (hotSettledJsonCache.size >= MAX_SETTLED_JSON_SEGMENT_CACHE) {
+    warmSettledJsonCache = hotSettledJsonCache
+    hotSettledJsonCache = new Map()
+  }
+  hotSettledJsonCache.set(text, cloneStructuredSegments(segments))
+}
+
 /**
  * Splits mixed markdown/JSON content into ordered markdown and structured JSON segments
  * using a single-pass line scanner over `<phi_agent_result>` envelopes, fenced `json` blocks,
@@ -598,17 +685,25 @@ export function splitStructuredJsonSegments(
   options?: { readonly settled?: boolean }
 ): StructuredContentSegment[] {
   if (!text) return []
+  const settled = options?.settled === true
+  if (settled) {
+    const cached = lookupSettledJsonCache(text)
+    if (cached !== undefined) return cached
+  }
 
   const whole = parseStructuredJson(text)
   if (whole) {
-    return [{ kind: 'json', value: whole, raw: text.trim() }]
+    const single: StructuredContentSegment[] = [{ kind: 'json', value: whole, raw: text.trim() }]
+    if (settled) storeSettledJsonCache(text, single)
+    return single
   }
 
-  if (!hasAnyStructuredJsonCandidate(text)) {
-    return [{ kind: 'markdown', text }]
+  if (!hasActualStructuredJsonCandidate(text)) {
+    const passthrough: StructuredContentSegment[] = [{ kind: 'markdown', text }]
+    if (settled) storeSettledJsonCache(text, passthrough)
+    return passthrough
   }
 
-  const settled = options?.settled === true
   const lines = scanLineSpans(text)
   const segments: StructuredContentSegment[] = []
   let mdStartLine = 0
@@ -616,7 +711,7 @@ export function splitStructuredJsonSegments(
 
   let i = 0
   while (i < lines.length) {
-    const span = lines[i]
+    const span = lines[i]!
     const agentResult = tryScanPhiAgentResultBlock(text, lines, i, settled)
     if (agentResult) {
       flushMarkdownSlice(text, lines, mdStartLine, i, segments)
@@ -667,10 +762,13 @@ export function splitStructuredJsonSegments(
   }
 
   if (!foundStructured) {
-    return [{ kind: 'markdown', text }]
+    const passthrough: StructuredContentSegment[] = [{ kind: 'markdown', text }]
+    if (settled) storeSettledJsonCache(text, passthrough)
+    return passthrough
   }
 
   flushMarkdownSlice(text, lines, mdStartLine, lines.length, segments)
+  if (settled) storeSettledJsonCache(text, segments)
   return segments
 }
 

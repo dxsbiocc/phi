@@ -10,6 +10,7 @@ import {
 import { getUiLanguage } from '../../../lib/i18n'
 import { resourceCategorySearchTerms } from '../../../lib/resourceUi'
 import { parseWrapperCompositionId, wrapperTierCategory } from './wrapperView'
+import { sameElementRefs } from '../../../../../shared/guards'
 
 /** Installed and chosen packages make up the sidebar; the catalog stays in Discover. */
 export function selectedWrappers(
@@ -28,14 +29,6 @@ const WRAPPER_CORPUS_CACHE = new WeakMap<
   readonly WrapperCompositionManifest[],
   CachedWrapperCorpus
 >()
-
-function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
-  if (left.length !== right.length) return false
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false
-  }
-  return true
-}
 
 function buildWrapperHaystack(entry: WrapperCompositionManifest): string {
   const { provider, tier, name } = parseWrapperCompositionId(entry.id)

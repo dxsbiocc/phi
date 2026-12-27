@@ -1,11 +1,13 @@
-import { useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Button, Paper, Stack, Typography } from '@mui/material'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
+import type { InstalledPackageView } from '../../../../../shared/packageManagerTypes'
 import type {
   TeamAdminMember,
   TeamAdminModelInput,
   TeamAdminRelease,
   TeamPackageSelection,
+  TeamPendingSubmissionPackageView,
   TeamResourceSharing
 } from '../../../../../shared/teamPackTypes'
 
@@ -25,6 +27,10 @@ import { ReleaseHistorySection, WithdrawReleaseDialog } from './ReleaseHistorySe
 import { TeamPublishSection } from './TeamPublishSection'
 
 const emptyModel = (): TeamAdminModelInput => ({ providerId: '', label: '', apiKey: '' })
+const DETAIL_CARD_SX = { p: 2, borderRadius: 1 } as const
+const FINGERPRINT_SX = { overflowWrap: 'anywhere' } as const
+
+type PublishablePackage = InstalledPackageView | TeamPendingSubmissionPackageView
 
 type AdminNotice =
   | 'memberAdded'
@@ -37,7 +43,7 @@ type AdminNotice =
   | 'submissionDeleted'
 
 // eslint-disable-next-line max-lines-per-function -- one coordinator preserves dialog drafts across live language changes
-export function AdminTeamsPanel(): React.JSX.Element {
+export const AdminTeamsPanel = memo(function AdminTeamsPanel(): React.JSX.Element {
   useUiLanguage()
   const controller = useTeamPackAdmin()
   const [createOpen, setCreateOpen] = useState(false)
@@ -57,55 +63,156 @@ export function AdminTeamsPanel(): React.JSX.Element {
   const [withdrawRelease, setWithdrawRelease] = useState<TeamAdminRelease | null>(null)
   const [notice, setNotice] = useState<AdminNotice | null>(null)
 
-  const publishPackages = [
-    ...controller.packages,
-    ...(controller.detail?.pendingSubmissionPackages ?? [])
-  ]
-  const availablePackageKeys = new Set(publishPackages.map(packageSelectionKey))
-  const pendingPackageKeys = (controller.detail?.pendingSubmissionPackages ?? []).map(
-    packageSelectionKey
+  const pendingSubmissionPackages = controller.detail?.pendingSubmissionPackages
+  const publishPackages = useMemo<PublishablePackage[]>(
+    () => [...controller.packages, ...(pendingSubmissionPackages ?? [])],
+    [controller.packages, pendingSubmissionPackages]
   )
-  const effectiveSelectedPackages = [
-    ...new Set([
-      ...selectedPackages.filter((key) => availablePackageKeys.has(key)),
-      ...pendingPackageKeys.filter((key) => !deselectedPendingPackages.includes(key))
-    ])
-  ]
 
-  function openModels(member: TeamAdminMember): void {
-    const existing =
-      controller.detail?.modelGrants.find((entry) => entry.memberId === member.memberId)?.models ??
-      []
-    setModelsMember(member)
-    setModels(
-      existing.length ? existing.map((model) => ({ ...model, apiKey: '' })) : [emptyModel()]
-    )
-  }
+  const effectiveSelectedPackages = useMemo(() => {
+    const availablePackageKeys = new Set(publishPackages.map(packageSelectionKey))
+    const deselectedSet = new Set(deselectedPendingPackages)
+    const merged = new Set<string>()
+    for (const key of selectedPackages) {
+      if (availablePackageKeys.has(key)) merged.add(key)
+    }
+    if (pendingSubmissionPackages) {
+      for (const pkg of pendingSubmissionPackages) {
+        const key = packageSelectionKey(pkg)
+        if (!deselectedSet.has(key)) merged.add(key)
+      }
+    }
+    return [...merged]
+  }, [deselectedPendingPackages, pendingSubmissionPackages, publishPackages, selectedPackages])
 
-  function selections(): TeamPackageSelection[] {
-    const selected = new Set(effectiveSelectedPackages)
-    return publishPackages
-      .filter((entry) => {
-        if (!selected.has(packageSelectionKey(entry))) return false
-        const source = 'teamSource' in entry ? entry.teamSource : undefined
-        return (
-          source === undefined ||
-          source.teamId === controller.detail?.teamId ||
-          source.sharing === 'forwardable'
-        )
+  const effectiveSelectedSet = useMemo(
+    () => new Set(effectiveSelectedPackages),
+    [effectiveSelectedPackages]
+  )
+
+  const modelGrantsByMemberId = useMemo(() => {
+    const grants = controller.detail?.modelGrants ?? []
+    const map = new Map<string, (typeof grants)[number]['models']>()
+    for (const grant of grants) {
+      map.set(grant.memberId, grant.models)
+    }
+    return map
+  }, [controller.detail?.modelGrants])
+
+  const publishStateRef = useRef({
+    controller,
+    publishPackages,
+    effectiveSelectedSet,
+    selectedPackages,
+    sharingByPackage,
+    announcement
+  })
+  useEffect(() => {
+    publishStateRef.current = {
+      controller,
+      publishPackages,
+      effectiveSelectedSet,
+      selectedPackages,
+      sharingByPackage,
+      announcement
+    }
+  }, [
+    announcement,
+    controller,
+    effectiveSelectedSet,
+    publishPackages,
+    selectedPackages,
+    sharingByPackage
+  ])
+
+  const openModels = useCallback(
+    (member: TeamAdminMember): void => {
+      const existing = modelGrantsByMemberId.get(member.memberId) ?? []
+      setModelsMember(member)
+      setModels(
+        existing.length ? existing.map((model) => ({ ...model, apiKey: '' })) : [emptyModel()]
+      )
+    },
+    [modelGrantsByMemberId]
+  )
+
+  const handleTogglePackage = useCallback((entry: PublishablePackage): void => {
+    const key = packageSelectionKey(entry)
+    const { effectiveSelectedSet: activeSet, selectedPackages: currentSelected } =
+      publishStateRef.current
+    if ('submissionId' in entry) {
+      const currentlySelected = activeSet.has(key)
+      setDeselectedPendingPackages((current) =>
+        currentlySelected
+          ? [...current.filter((value) => value !== key), key]
+          : current.filter((value) => value !== key)
+      )
+    } else if (currentSelected.includes(key)) {
+      setSelectedPackages((current) => current.filter((value) => value !== key))
+      setSharingByPackage((sharing) => {
+        const next = { ...sharing }
+        delete next[key]
+        return next
       })
-      .map((entry) => {
-        const pendingSubmissionId = 'submissionId' in entry ? entry.submissionId : undefined
-        return {
-          type: entry.type,
-          id: entry.id,
-          sharing: sharingByPackage[packageSelectionKey(entry)] ?? 'team-only',
-          ...(pendingSubmissionId ? { pendingSubmissionId } : {})
-        }
-      })
-  }
+    } else {
+      setSelectedPackages((current) => [...current, key])
+      setSharingByPackage((sharing) => ({ ...sharing, [key]: 'team-only' }))
+    }
+  }, [])
 
-  function resetTeamScopedState(): void {
+  const handleSharingChange = useCallback(
+    (entry: PublishablePackage, sharing: TeamResourceSharing): void => {
+      setSharingByPackage((current) => ({
+        ...current,
+        [packageSelectionKey(entry)]: sharing
+      }))
+    },
+    []
+  )
+
+  const handlePublish = useCallback((): void => {
+    const {
+      controller: ctrl,
+      publishPackages: pkgs,
+      effectiveSelectedSet: selected,
+      sharingByPackage: sharingMap,
+      announcement: rawAnnouncement
+    } = publishStateRef.current
+    const currentTeamId = ctrl.detail?.teamId
+    const selections: TeamPackageSelection[] = []
+    for (const entry of pkgs) {
+      const key = packageSelectionKey(entry)
+      if (!selected.has(key)) continue
+      const source = 'teamSource' in entry ? entry.teamSource : undefined
+      if (
+        source !== undefined &&
+        source.teamId !== currentTeamId &&
+        source.sharing !== 'forwardable'
+      ) {
+        continue
+      }
+      const pendingSubmissionId = 'submissionId' in entry ? entry.submissionId : undefined
+      selections.push({
+        type: entry.type,
+        id: entry.id,
+        sharing: sharingMap[key] ?? 'team-only',
+        ...(pendingSubmissionId ? { pendingSubmissionId } : {})
+      })
+    }
+    const text = rawAnnouncement.trim().length > 0 ? rawAnnouncement : undefined
+    void ctrl.publish(selections, text).then((published) => {
+      if (published) setAnnouncement('')
+    })
+  }, [])
+
+  const handleAnnounceOnly = useCallback((): void => {
+    const { controller: ctrl, announcement: rawAnnouncement } = publishStateRef.current
+    void ctrl.announceOnly(rawAnnouncement).then((published) => {
+      if (published) setAnnouncement('')
+    })
+  }, [])
+
+  const resetTeamScopedState = useCallback((): void => {
     setAddMemberOpen(false)
     setMemberName('')
     setMemberRecipient('')
@@ -118,11 +225,13 @@ export function AdminTeamsPanel(): React.JSX.Element {
     setAnnouncement('')
     setWithdrawRelease(null)
     setNotice(null)
-  }
+  }, [])
+
+  const clearNotice = useCallback((): void => setNotice(null), [])
 
   const error = teamErrorText(controller.errorCode)
   useAppSnackbarMessage(error && !backupKind ? error : null, 'error', controller.clearError)
-  useAppSnackbarMessage(notice ? teamCopy[notice] : null, 'success', () => setNotice(null))
+  useAppSnackbarMessage(notice ? teamCopy[notice] : null, 'success', clearNotice)
 
   return (
     <Stack spacing={2}>
@@ -139,10 +248,10 @@ export function AdminTeamsPanel(): React.JSX.Element {
       />
       {controller.detail ? (
         <>
-          <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+          <Paper variant="outlined" sx={DETAIL_CARD_SX}>
             <Stack spacing={1}>
               <Typography variant="h5">{controller.detail.name}</Typography>
-              <Typography component="code" variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+              <Typography component="code" variant="body2" sx={FINGERPRINT_SX}>
                 {controller.detail.publicKeyFingerprint}
               </Typography>
               <Button
@@ -193,44 +302,11 @@ export function AdminTeamsPanel(): React.JSX.Element {
             announcement={announcement}
             busy={controller.busy === 'publish'}
             published={controller.published}
-            onToggle={(entry) => {
-              const key = packageSelectionKey(entry)
-              if ('submissionId' in entry) {
-                setDeselectedPendingPackages((current) =>
-                  effectiveSelectedPackages.includes(key)
-                    ? [...current.filter((value) => value !== key), key]
-                    : current.filter((value) => value !== key)
-                )
-              } else if (selectedPackages.includes(key)) {
-                setSelectedPackages((current) => current.filter((value) => value !== key))
-                setSharingByPackage((sharing) => {
-                  const next = { ...sharing }
-                  delete next[key]
-                  return next
-                })
-              } else {
-                setSelectedPackages((current) => [...current, key])
-                setSharingByPackage((sharing) => ({ ...sharing, [key]: 'team-only' }))
-              }
-            }}
-            onSharingChange={(entry, sharing) =>
-              setSharingByPackage((current) => ({
-                ...current,
-                [packageSelectionKey(entry)]: sharing
-              }))
-            }
+            onToggle={handleTogglePackage}
+            onSharingChange={handleSharingChange}
             onAnnouncementChange={setAnnouncement}
-            onPublish={() => {
-              const text = announcement.trim().length > 0 ? announcement : undefined
-              void controller.publish(selections(), text).then((published) => {
-                if (published) setAnnouncement('')
-              })
-            }}
-            onAnnounceOnly={() => {
-              void controller.announceOnly(announcement).then((published) => {
-                if (published) setAnnouncement('')
-              })
-            }}
+            onPublish={handlePublish}
+            onAnnounceOnly={handleAnnounceOnly}
           />
           <ReleaseHistorySection
             releases={controller.detail.releases}
@@ -359,4 +435,4 @@ export function AdminTeamsPanel(): React.JSX.Element {
       />
     </Stack>
   )
-}
+})

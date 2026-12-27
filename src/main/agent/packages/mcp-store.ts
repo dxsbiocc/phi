@@ -7,6 +7,7 @@ import semver from 'semver'
 import { getPhiAgentDir } from '../runtime-paths'
 
 import { isRecord } from '../../../shared/guards'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 export interface InstalledMcpState {
   version: string
   installedAt: string
@@ -94,8 +95,4 @@ function isMcpPackagesRegistry(value: unknown): value is McpPackagesRegistry {
       typeof entry.installedAt === 'string' &&
       Number.isFinite(Date.parse(entry.installedAt))
   )
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
 }

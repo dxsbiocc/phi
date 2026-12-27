@@ -6,7 +6,7 @@ import { getPhiAgentDir } from '../runtime-paths'
 import { invalidateCapabilityIndex } from './capability-index-store'
 
 import { hasExactKeys, isRecord } from '../../../shared/guards'
-import { errorMessage } from '../../../shared/errorCodes'
+import { errorMessage, systemErrorCode as errorCode } from '../../../shared/errorCodes'
 export interface GithubSourceRecord {
   id: string
   repo: string
@@ -224,8 +224,4 @@ function invalidState(file: string, error: unknown): GithubSourcesState {
 
 function assertMutable(state: GithubSourcesState): void {
   if (state.error) throw new Error(`${state.error}；请先修复或移走该文件`)
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
 }

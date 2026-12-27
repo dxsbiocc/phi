@@ -1,6 +1,4 @@
-import { environmentUi } from '../lib/environmentUi'
-import { useUiLanguage } from '../../../lib/i18n'
-import { useState, type ReactNode } from 'react'
+import { memo, useCallback, useState, type ReactNode } from 'react'
 import Chip from '@mui/material/Chip'
 import CircularProgress from '@mui/material/CircularProgress'
 import IconButton from '@mui/material/IconButton'
@@ -10,6 +8,8 @@ import Switch from '@mui/material/Switch'
 import TextField from '@mui/material/TextField'
 import Typography from '@mui/material/Typography'
 import { TbRoute } from 'react-icons/tb'
+import { environmentUi } from '../lib/environmentUi'
+import { useUiLanguage } from '../../../lib/i18n'
 
 import type { EnvironmentHostTool, EnvironmentToolId } from '../../../../../shared/environmentTypes'
 import { PhiIcons } from '../../../icons'
@@ -19,6 +19,11 @@ import { hostToolDisplayVersion, hostToolPresentation } from '../lib/hostEnviron
 import { HostEnvironmentItem } from './HostEnvironmentItem'
 
 const BrowseIcon = PhiIcons.entity.folder
+const NEXTFLOW_ICON = <TbRoute aria-hidden size={23} />
+const JUPYTER_ICON = <PhiIcons.nav.runtime size={22} />
+const MONO_INPUT_SX = { fontFamily: 'var(--font-mono)', fontSize: 13 } as const
+const KERNEL_CHIPS_SX = { flexWrap: 'wrap', rowGap: 0.75 } as const
+
 const ansiEscape = new RegExp(`${String.fromCharCode(27)}\\[[0-?]*[ -/]*[@-~]`, 'gu')
 
 async function pickEnvironmentBinary(): Promise<string | null> {
@@ -49,7 +54,7 @@ type HostToolChoiceCardProps = {
   onSavePath: (toolId: EnvironmentToolId, path: string | null) => Promise<void>
 }
 
-function HostToolChoiceCard({
+const HostToolChoiceCard = memo(function HostToolChoiceCard({
   tool,
   title,
   icon,
@@ -67,18 +72,21 @@ function HostToolChoiceCard({
   const status = hostToolPresentation(tool)
   const working = busy || saving || picking
 
-  const save = async (path: string | null): Promise<void> => {
-    setSaving(true)
-    try {
-      await onSavePath(tool.id, path)
-    } catch (cause) {
-      showAppSnackbar(readableToolError(cause), 'error')
-    } finally {
-      setSaving(false)
-    }
-  }
+  const save = useCallback(
+    async (path: string | null): Promise<void> => {
+      setSaving(true)
+      try {
+        await onSavePath(tool.id, path)
+      } catch (cause) {
+        showAppSnackbar(readableToolError(cause), 'error')
+      } finally {
+        setSaving(false)
+      }
+    },
+    [onSavePath, tool.id]
+  )
 
-  const pickBinary = async (): Promise<void> => {
+  const pickBinary = useCallback(async (): Promise<void> => {
     setPicking(true)
     try {
       const path = await pickEnvironmentBinary()
@@ -88,7 +96,7 @@ function HostToolChoiceCard({
     } finally {
       setPicking(false)
     }
-  }
+  }, [])
 
   return (
     <HostEnvironmentItem
@@ -124,7 +132,7 @@ function HostToolChoiceCard({
             }
             slotProps={{
               input: {
-                sx: { fontFamily: 'var(--font-mono)', fontSize: 13 },
+                sx: MONO_INPUT_SX,
                 endAdornment: (
                   <InputAdornment position="end">
                     <IconButton
@@ -154,9 +162,9 @@ function HostToolChoiceCard({
       }
     />
   )
-}
+})
 
-function NextflowHostToolCard({
+const NextflowHostToolCard = memo(function NextflowHostToolCard({
   tool,
   busy,
   onSavePath
@@ -172,7 +180,7 @@ function NextflowHostToolCard({
     <HostToolChoiceCard
       tool={tool}
       title="Nextflow"
-      icon={<TbRoute aria-hidden size={23} />}
+      icon={NEXTFLOW_ICON}
       pathLabel={environmentUi.localNextflowPath}
       placeholder="/absolute/path/to/nextflow"
       summary={summary}
@@ -180,9 +188,9 @@ function NextflowHostToolCard({
       onSavePath={onSavePath}
     />
   )
-}
+})
 
-function JupyterHostToolCard({
+const JupyterHostToolCard = memo(function JupyterHostToolCard({
   tool,
   busy,
   onSavePath
@@ -211,7 +219,7 @@ function JupyterHostToolCard({
     <HostToolChoiceCard
       tool={tool}
       title="Jupyter"
-      icon={<PhiIcons.nav.runtime size={22} />}
+      icon={JUPYTER_ICON}
       pathLabel={environmentUi.localJupyterPath}
       placeholder="/absolute/path/to/jupyter"
       summary={summary}
@@ -226,7 +234,7 @@ function JupyterHostToolCard({
           {environmentUi.noLocalKernelsFound}
         </Typography>
       ) : (
-        <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap', rowGap: 0.75 }}>
+        <Stack direction="row" spacing={0.75} useFlexGap sx={KERNEL_CHIPS_SX}>
           {kernels.map((kernel) => (
             <Chip
               key={kernel.id}
@@ -239,9 +247,9 @@ function JupyterHostToolCard({
       )}
     </HostToolChoiceCard>
   )
-}
+})
 
-export function HostToolsList({
+export const HostToolsList = memo(function HostToolsList({
   tools,
   busy,
   onSavePath
@@ -279,4 +287,4 @@ export function HostToolsList({
       )}
     </Stack>
   )
-}
+})

@@ -14,6 +14,7 @@ import { basename, dirname, isAbsolute, join, posix, relative, sep } from 'node:
 
 import type { ArchiveFile, TarEntry } from '../packages/archive'
 import { teamPackError } from './errors'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 export function collectArchiveFiles(root: string, prefix: string): ArchiveFile[] {
   const output: ArchiveFile[] = []
@@ -141,8 +142,4 @@ function collect(directory: string, prefix: string, output: ArchiveFile[]): void
     }
     output.push({ path: archivePath, data: readFileSync(source), mode: stat.mode & 0o666 })
   }
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
 }

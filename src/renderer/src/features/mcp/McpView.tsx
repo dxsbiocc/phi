@@ -35,6 +35,7 @@ import { DiscoverButton } from '../../components/DiscoverButton'
 import { CatalogSidebar } from '../../components/CatalogSidebar'
 import { AppResizeSeparator } from '../../components/app-shell/AppResizeSeparator'
 import { ResourceWorkspaceDetailPage } from '../../components/ResourceWorkspaceDetailPage'
+import { sameElementRefs } from '../../../../shared/guards'
 import {
   createTrustedDialogRequestCoordinator,
   type TrustedOverlayRequest
@@ -87,14 +88,6 @@ interface CachedMcpServerCorpus {
 }
 
 const MCP_SERVER_CORPUS_CACHE = new WeakMap<readonly McpServerSummary[], CachedMcpServerCorpus>()
-
-function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
-  if (left.length !== right.length) return false
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false
-  }
-  return true
-}
 
 function getMcpServerCorpus(
   servers: readonly McpServerSummary[],

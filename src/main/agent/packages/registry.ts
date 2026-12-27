@@ -18,6 +18,7 @@ import {
   isValidPackageChangelogDate
 } from '../../../shared/packageManagerTypes'
 import { MCP_CONNECTOR_OVERVIEW_MAX_LENGTH } from '../../../shared/mcpConnectorCatalog'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 export interface ReadRegistryOptions {
   builtin?: boolean
@@ -83,10 +84,6 @@ function readRegistryTrust(
     throw new Error(`注册表签名文件被拒绝: ${errorMessage(error)}`)
   }
   return verifyRegistryIndex(indexBytes, signature, trustedKeys)
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
 }
 
 export function parseRegistryEntry(value: unknown, index: number): RegistryPackageEntry {

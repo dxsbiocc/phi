@@ -12,7 +12,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, isAbsolute, join, relative } from 'node:path'
+import { dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 
 import { shellQuote } from '../../../../shared/textEscaping'
@@ -33,16 +33,12 @@ import {
 } from './bun-lock'
 import type { ApplicationInstallInput, ApplicationInstallationMetadata } from './types'
 import type { TarEntry } from '../../packages/archive'
+import { isPathInsideRoot as inside } from '../../../../shared/pathContainment'
 
 const execFileAsync = promisify(execFile)
 const BIN_NAME = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/
 const RESERVED_BINS = new Set(['bun', 'bunx', 'node', 'npm', 'npx', 'corepack'])
 const BLOCKED_PROXY = 'http://127.0.0.1:9'
-
-function inside(directory: string, target: string): boolean {
-  const path = relative(directory, target)
-  return path === '' || (path !== '..' && !path.startsWith('../') && !isAbsolute(path))
-}
 
 function present(path: string): ReturnType<typeof lstatSync> | undefined {
   try {

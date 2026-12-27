@@ -1,5 +1,5 @@
 import { realpathSync } from 'node:fs'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path'
 
 import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv'
 import Ajv2020 from 'ajv/dist/2020.js'
@@ -17,6 +17,7 @@ import {
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 import { emitScriptToolOutputSidecars } from '../scientific-context/producer'
+import { isPathInsideRoot as isInside } from '../../../shared/pathContainment'
 
 const DEFAULT_TIMEOUT_SECONDS = 600
 const STDERR_TAIL = 2000
@@ -400,9 +401,4 @@ function pathFormat(schema: unknown): 'input-path' | 'project-path' | undefined 
   if (schema.type !== 'string') return undefined
   if (schema.format === 'input-path' || schema.format === 'project-path') return schema.format
   return undefined
-}
-
-function isInside(root: string, target: string): boolean {
-  const rel = relative(root, target)
-  return rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel))
 }

@@ -1,6 +1,6 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { accessSync, constants, mkdirSync, realpathSync, rmSync, statSync } from 'node:fs'
-import { dirname, isAbsolute, join, posix, relative, resolve, win32 } from 'node:path'
+import { dirname, isAbsolute, join, posix, resolve, win32 } from 'node:path'
 import { StringDecoder } from 'node:string_decoder'
 
 import { type EnvMetadata } from './contract'
@@ -19,7 +19,8 @@ import {
   wslSpawnArgv
 } from './wsl'
 
-import { errorMessage } from '../../../shared/errorCodes'
+import { errorMessage, systemErrorCode as errorCode } from '../../../shared/errorCodes'
+import { isPathInsideRoot } from '../../../shared/pathContainment'
 export { loadEnvironment } from './load'
 
 export const EXECUTION_CONTRACT_VERSION = '1.0.0'
@@ -124,11 +125,6 @@ const DEFAULT_MAX_OUTPUT_BYTES = 1024 * 1024
 const KILL_GRACE_MS = 5000
 const UTF8_LOCALE = /utf-?8/i
 
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
-}
-
 function keptHostName(name: string): boolean {
   return name.startsWith('LC_') || KEPT_HOST_NAMES.has(name) || WINDOWS_KEPT_HOST_NAMES.has(name)
 }
@@ -160,8 +156,7 @@ function runtimeRoot(prefix: string): string {
 }
 
 function isInsideDirectory(entry: string, directory: string): boolean {
-  const relativePath = relative(directory, entry)
-  return relativePath === '' || (!relativePath.startsWith('..') && !isAbsolute(relativePath))
+  return isPathInsideRoot(directory, entry)
 }
 
 function realPathOrSelf(path: string): string {

@@ -10,6 +10,7 @@ import {
   type BigramPostingCorpus
 } from '../../../lib/fastSubstringFilter'
 import { compareWrapperIdentifier, wrapperGroupKey, wrapperPackageKey } from './wrapperFamily'
+import { sameElementRefs } from '../../../../../shared/guards'
 
 /** The wrappers a package supplies, matching how the catalog keys one choice per package. */
 export function wrapperPackageMembers(
@@ -37,14 +38,6 @@ interface CachedMemberCorpus {
 }
 
 const MEMBER_CORPUS_CACHE = new WeakMap<readonly WrapperCompositionManifest[], CachedMemberCorpus>()
-
-function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
-  if (left.length !== right.length) return false
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false
-  }
-  return true
-}
 
 function getMemberCorpus<T extends WrapperCompositionManifest>(
   members: readonly T[]

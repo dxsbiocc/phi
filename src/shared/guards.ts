@@ -1,9 +1,9 @@
 /**
  * Shared runtime type and shape guards.
  *
- * `isRecord` and `hasExactKeys` existed as dozens of near-identical local copies
- * under `src/` (with subtle duplicate-key and unsorted-array divergences) before
- * they were consolidated here. Keep this module dependency-free so the main
+ * `isRecord`, `hasExactKeys`, and `sameElementRefs` existed as dozens of near-identical
+ * local copies under `src/` (with subtle duplicate-key and unsorted-array divergences)
+ * before they were consolidated here. Keep this module dependency-free so the main
  * process, the kernel, the preload bridge, and the renderer can all import it.
  */
 
@@ -52,6 +52,19 @@ export function hasExactKeys(value: Record<string, unknown>, expected: readonly 
   if (!expectedSet) return false
   for (let i = 0; i < len; i += 1) {
     if (!expectedSet.has(actualKeys[i]!)) return false
+  }
+  return true
+}
+
+/**
+ * Fast shallow reference-equality check for two arrays (`left[i] === right[i]`).
+ * Short-circuits in O(1) when `left === right` or lengths differ.
+ */
+export function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
   }
   return true
 }

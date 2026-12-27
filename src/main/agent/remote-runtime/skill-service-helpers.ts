@@ -12,6 +12,7 @@ import type { RemoteSkillBundle } from './skill-bundle'
 import type { RemoteEnvironmentHandle, RemoteRuntimeWorkspace } from './types'
 
 import { errorMessage } from '../../../shared/errorCodes'
+import { isPosixPathInsideRoot as inside } from '../../../shared/pathContainment'
 const INTERPRETERS: Readonly<Record<string, string>> = {
   '.py': 'python',
   '.R': 'Rscript',
@@ -278,11 +279,6 @@ function truncated(result: CommandResult): { stdout: boolean; stderr: boolean } 
     stdout: result.stdoutTruncated ?? (result.truncated && result.stdout.length > 0),
     stderr: result.stderrTruncated ?? (result.truncated && result.stderr.length > 0)
   }
-}
-
-function inside(root: string, target: string): boolean {
-  const part = posix.relative(root, posix.normalize(target))
-  return part === '' || (part !== '..' && !part.startsWith('../') && !posix.isAbsolute(part))
 }
 
 function displayArg(value: string): string {

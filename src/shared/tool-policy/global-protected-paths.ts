@@ -1,3 +1,4 @@
+import { sameElementRefs } from '../guards'
 import { escapeRegExp } from '../textEscaping'
 import { stripReadSuffix } from './outside-project'
 import type { ToolPolicyCall } from './types'
@@ -24,12 +25,14 @@ export interface ScopedTargetPath {
 }
 
 function normalizePosixSlashes(value: string): string {
-  return value.replace(/\\/g, '/')
+  return value.includes('\\') ? value.replace(/\\/g, '/') : value
 }
 
 function expandHomePrefix(rawPath: string, homeDir?: string): string {
   const normalized = normalizePosixSlashes(rawPath.trim())
   if (!homeDir) return normalized
+  const first = normalized.charCodeAt(0)
+  if (first !== 126 /* ~ */ && first !== 36 /* $ */) return normalized
   const normalizedHome = normalizePosixSlashes(homeDir).replace(/\/+$/, '')
   if (!normalizedHome) return normalized
   if (normalized === '~' || normalized === '$HOME' || normalized === '${HOME}') {
@@ -41,6 +44,25 @@ function expandHomePrefix(rawPath: string, homeDir?: string): string {
     }
   }
   return normalized
+}
+
+function isFastCollapsedPosixPath(value: string): boolean {
+  const len = value.length
+  if (len <= 1 || value.charCodeAt(0) !== 47 /* / */) return false
+  if (value.charCodeAt(len - 1) === 47) return false
+  let prev = 47
+  for (let i = 1; i < len; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code === 47) {
+      if (prev === 47) return false
+    } else if (code === 46 && prev === 47) {
+      const next = i + 1 < len ? value.charCodeAt(i + 1) : 47
+      if (next === 47) return false
+      if (next === 46 && (i + 2 === len || value.charCodeAt(i + 2) === 47)) return false
+    }
+    prev = code
+  }
+  return true
 }
 
 function applyPosixSegment(stack: string[], part: string, hasPrefix: boolean): void {
@@ -55,6 +77,8 @@ function applyPosixSegment(stack: string[], part: string, hasPrefix: boolean): v
 }
 
 function collapsePosixDots(rawPath: string): string {
+  if (rawPath === '/') return '/'
+  if (isFastCollapsedPosixPath(rawPath)) return rawPath
   const driveMatch = /^([A-Za-z]:)(\/.*)?$/.exec(rawPath)
   const isAbs = rawPath.startsWith('/')
   const prefix = driveMatch ? driveMatch[1] : isAbs ? '/' : ''
@@ -76,15 +100,18 @@ function resolveCandidatePaths(
   options?: { readonly cwd?: string; readonly homeDir?: string }
 ): string[] {
   const expanded = expandHomePrefix(targetPath, options?.homeDir)
-  const candidates = new Set<string>([collapsePosixDots(expanded)])
+  const primary = collapsePosixDots(expanded)
   if (options?.cwd && !isAbsolutePosixOrWinPath(expanded) && !expanded.startsWith('~')) {
     const base = normalizePosixSlashes(expandHomePrefix(options.cwd, options?.homeDir)).replace(
       /\/+$/,
       ''
     )
-    if (base) candidates.add(collapsePosixDots(`${base}/${expanded}`))
+    if (base) {
+      const secondary = collapsePosixDots(`${base}/${expanded}`)
+      if (secondary !== primary) return [primary, secondary]
+    }
   }
-  return [...candidates]
+  return [primary]
 }
 
 function compilePathGlobRegExp(pattern: string, caseInsensitive = false): RegExp {
@@ -107,41 +134,182 @@ function compilePathGlobRegExp(pattern: string, caseInsensitive = false): RegExp
   return new RegExp(`${source}$`, caseInsensitive ? 'i' : '')
 }
 
-function matchesSingleProtectedPathRule(
-  candidate: string,
-  rawRule: string,
+type CompiledProtectedRule =
+  | {
+      readonly kind: 'glob'
+      readonly rawRule: string
+      readonly forceCi: boolean
+      readonly hasSlash: boolean
+      readonly csRegex: RegExp
+      readonly ciRegex: RegExp
+    }
+  | {
+      readonly kind: 'basename'
+      readonly rawRule: string
+      readonly forceCi: boolean
+      readonly exact: string
+      readonly lower: string
+    }
+  | {
+      readonly kind: 'prefix'
+      readonly rawRule: string
+      readonly forceCi: boolean
+      readonly collapsed: string
+      readonly collapsedSlash: string
+      readonly collapsedLower: string
+      readonly collapsedLowerSlash: string
+    }
+
+interface CompiledProtectedRuleSet {
+  readonly frozen: boolean
+  readonly snapshot: readonly string[]
+  readonly rules: readonly CompiledProtectedRule[]
+  hotResults: Map<string, string | null>
+  warmResults: Map<string, string | null>
+}
+
+const WIN_DRIVE_SLASH_RE = /^[A-Za-z]:\//
+const MAX_PROTECTED_HOME_SCOPES = 8
+const MAX_PROTECTED_RESULT_CACHE = 256
+
+const PROTECTED_RULE_SET_CACHE = new WeakMap<
+  readonly string[],
+  Map<string, CompiledProtectedRuleSet>
+>()
+
+function compileSingleProtectedRule(
+  rawInput: string,
   homeDir?: string
-): boolean {
-  const trimmedRule = rawRule.trim()
-  if (!trimmedRule) return false
-  const expandedRule = expandHomePrefix(trimmedRule, homeDir)
+): CompiledProtectedRule | undefined {
+  const rawRule = rawInput.trim()
+  if (!rawRule) return undefined
+  const expandedRule = expandHomePrefix(rawRule, homeDir)
   const normalizedRule = expandedRule.replace(/\/+$/, '') || expandedRule
-  const caseInsensitive = /^[A-Za-z]:\//.test(candidate) || /^[A-Za-z]:\//.test(normalizedRule)
+  const forceCi = WIN_DRIVE_SLASH_RE.test(normalizedRule)
 
   if (normalizedRule.includes('*') || normalizedRule.includes('?')) {
-    const regex = compilePathGlobRegExp(normalizedRule, caseInsensitive)
+    return {
+      kind: 'glob',
+      rawRule,
+      forceCi,
+      hasSlash: normalizedRule.includes('/'),
+      csRegex: compilePathGlobRegExp(normalizedRule, false),
+      ciRegex: compilePathGlobRegExp(normalizedRule, true)
+    }
+  }
+
+  if (!normalizedRule.includes('/') && !rawRule.startsWith('~')) {
+    return {
+      kind: 'basename',
+      rawRule,
+      forceCi,
+      exact: normalizedRule,
+      lower: normalizedRule.toLowerCase()
+    }
+  }
+
+  const collapsed = collapsePosixDots(normalizedRule)
+  const collapsedLower = collapsed.toLowerCase()
+  return {
+    kind: 'prefix',
+    rawRule,
+    forceCi,
+    collapsed,
+    collapsedSlash: collapsed === '/' ? '/' : `${collapsed}/`,
+    collapsedLower,
+    collapsedLowerSlash: collapsedLower === '/' ? '/' : `${collapsedLower}/`
+  }
+}
+
+function getCompiledProtectedRuleSet(
+  protectedPaths: readonly string[],
+  homeDir: string
+): CompiledProtectedRuleSet {
+  let byHome = PROTECTED_RULE_SET_CACHE.get(protectedPaths)
+  if (!byHome) {
+    byHome = new Map()
+    PROTECTED_RULE_SET_CACHE.set(protectedPaths, byHome)
+  }
+  const existing = byHome.get(homeDir)
+  if (existing && (existing.frozen || sameElementRefs(existing.snapshot, protectedPaths))) {
+    return existing
+  }
+  if (byHome.size >= MAX_PROTECTED_HOME_SCOPES) {
+    byHome.clear()
+  }
+  const rules: CompiledProtectedRule[] = []
+  for (let i = 0; i < protectedPaths.length; i += 1) {
+    const compiled = compileSingleProtectedRule(protectedPaths[i]!, homeDir || undefined)
+    if (compiled) rules.push(compiled)
+  }
+  const created: CompiledProtectedRuleSet = {
+    frozen: Object.isFrozen(protectedPaths),
+    snapshot: Object.isFrozen(protectedPaths) ? protectedPaths : protectedPaths.slice(),
+    rules,
+    hotResults: new Map(),
+    warmResults: new Map()
+  }
+  byHome.set(homeDir, created)
+  return created
+}
+
+function candidateHasSegmentMatchingRegex(candidate: string, regex: RegExp): boolean {
+  let start = 0
+  const len = candidate.length
+  while (start < len) {
+    const end = candidate.indexOf('/', start)
+    const segEnd = end === -1 ? len : end
+    if (segEnd > start && regex.test(candidate.slice(start, segEnd))) {
+      return true
+    }
+    if (end === -1) break
+    start = end + 1
+  }
+  return false
+}
+
+function candidateHasExactSegment(
+  candidate: string,
+  target: string,
+  caseInsensitive: boolean
+): boolean {
+  const source = caseInsensitive ? candidate.toLowerCase() : candidate
+  let start = 0
+  const len = source.length
+  const targetLen = target.length
+  while (start < len) {
+    const end = source.indexOf('/', start)
+    const segEnd = end === -1 ? len : end
+    if (segEnd - start === targetLen && source.startsWith(target, start)) {
+      return true
+    }
+    if (end === -1) break
+    start = end + 1
+  }
+  return false
+}
+
+function matchesCompiledProtectedRule(
+  candidate: string,
+  candidateIsWin: boolean,
+  rule: CompiledProtectedRule
+): boolean {
+  const ci = candidateIsWin || rule.forceCi
+  if (rule.kind === 'glob') {
+    const regex = ci ? rule.ciRegex : rule.csRegex
     if (regex.test(candidate)) return true
-    return !normalizedRule.includes('/')
-      ? candidate
-          .split('/')
-          .filter(Boolean)
-          .some((segment) => regex.test(segment))
-      : false
+    return !rule.hasSlash ? candidateHasSegmentMatchingRegex(candidate, regex) : false
   }
-
-  if (!normalizedRule.includes('/') && !trimmedRule.startsWith('~')) {
-    const ruleCmp = caseInsensitive ? normalizedRule.toLowerCase() : normalizedRule
-    return candidate
-      .split('/')
-      .filter(Boolean)
-      .some((segment) => (caseInsensitive ? segment.toLowerCase() : segment) === ruleCmp)
+  if (rule.kind === 'basename') {
+    return candidateHasExactSegment(candidate, ci ? rule.lower : rule.exact, ci)
   }
-
-  const collapsedRule = collapsePosixDots(normalizedRule)
-  const candCmp = caseInsensitive ? candidate.toLowerCase() : candidate
-  const ruleCmp = caseInsensitive ? collapsedRule.toLowerCase() : collapsedRule
-  if (ruleCmp === '/') return candCmp.startsWith('/')
-  return candCmp === ruleCmp || candCmp.startsWith(`${ruleCmp}/`)
+  if (ci) {
+    const candLower = candidate.toLowerCase()
+    if (rule.collapsedLower === '/') return candLower.startsWith('/')
+    return candLower === rule.collapsedLower || candLower.startsWith(rule.collapsedLowerSlash)
+  }
+  if (rule.collapsed === '/') return candidate.startsWith('/')
+  return candidate === rule.collapsed || candidate.startsWith(rule.collapsedSlash)
 }
 
 export function matchesGlobalProtectedPath(
@@ -149,16 +317,50 @@ export function matchesGlobalProtectedPath(
   protectedPaths: readonly string[],
   options?: { readonly cwd?: string; readonly homeDir?: string }
 ): string | undefined {
-  if (!targetPath.trim() || protectedPaths.length === 0) return undefined
-  const candidates = resolveCandidatePaths(targetPath, options)
-  for (const rawRule of protectedPaths) {
-    const rule = rawRule.trim()
-    if (!rule) continue
-    if (candidates.some((c) => matchesSingleProtectedPathRule(c, rule, options?.homeDir))) {
-      return rule
+  if (!targetPath || protectedPaths.length === 0 || !targetPath.trim()) return undefined
+  const homeDir = options?.homeDir ?? ''
+  const cwd = options?.cwd ?? ''
+  const compiled = getCompiledProtectedRuleSet(protectedPaths, homeDir)
+  if (compiled.rules.length === 0) return undefined
+
+  const cacheable = targetPath.length <= 512 && cwd.length <= 512
+  const cacheKey = cacheable ? `${cwd}\0${targetPath}` : ''
+  if (cacheable) {
+    const hot = compiled.hotResults.get(cacheKey)
+    if (hot !== undefined) return hot ?? undefined
+    const warm = compiled.warmResults.get(cacheKey)
+    if (warm !== undefined) {
+      if (compiled.hotResults.size >= MAX_PROTECTED_RESULT_CACHE) {
+        compiled.warmResults = compiled.hotResults
+        compiled.hotResults = new Map()
+      }
+      compiled.hotResults.set(cacheKey, warm)
+      return warm ?? undefined
     }
   }
-  return undefined
+
+  const candidates = resolveCandidatePaths(targetPath, options)
+  const candWinFlags = candidates.map((c) => WIN_DRIVE_SLASH_RE.test(c))
+  let matchedRule: string | null = null
+  for (let r = 0; r < compiled.rules.length; r += 1) {
+    const rule = compiled.rules[r]!
+    for (let c = 0; c < candidates.length; c += 1) {
+      if (matchesCompiledProtectedRule(candidates[c]!, candWinFlags[c]!, rule)) {
+        matchedRule = rule.rawRule
+        break
+      }
+    }
+    if (matchedRule !== null) break
+  }
+
+  if (cacheable) {
+    if (compiled.hotResults.size >= MAX_PROTECTED_RESULT_CACHE) {
+      compiled.warmResults = compiled.hotResults
+      compiled.hotResults = new Map()
+    }
+    compiled.hotResults.set(cacheKey, matchedRule)
+  }
+  return matchedRule ?? undefined
 }
 
 function tokenizeShellSegment(segment: string): string[] {

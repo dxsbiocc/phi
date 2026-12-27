@@ -9,6 +9,8 @@ import { isTeamPackError, teamPackError } from './errors'
 import { assertManagedDirectory, assertManagedFile, writeAtomic } from './files'
 import { validateAnnouncementText, validateTeamResourceMap } from './format'
 import { assertRelease, assertX25519Recipient } from './validation'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
+import { isRecord } from '../../../shared/guards'
 
 export const TEAM_ROSTER_FILE_NAME = 'roster.json'
 
@@ -349,14 +351,6 @@ function hasControlCharacter(value: string): boolean {
 
 function emptyRoster(): TeamRoster {
   return { version: 1, members: [], releases: [] }
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
 function invalid(message: string): never {

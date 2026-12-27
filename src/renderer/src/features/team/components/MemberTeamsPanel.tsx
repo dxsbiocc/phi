@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import { Button, Paper, Stack, Typography } from '@mui/material'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import type {
@@ -24,8 +24,11 @@ import { TeamSourceList } from './TeamSourceList'
 type MemberNotice =
   'sourceAdded' | 'sourceRemoved' | 'memberBackupImported' | 'memberBackupExported'
 
+const HEADER_ROW_SX = { justifyContent: 'space-between', alignItems: { sm: 'center' } } as const
+const PAPER_SX = { p: 2, borderRadius: 1 } as const
+
 // eslint-disable-next-line max-lines-per-function, complexity -- one coordinator preserves dialog drafts across live language changes
-export function MemberTeamsPanel({
+export const MemberTeamsPanel = memo(function MemberTeamsPanel({
   controller
 }: {
   controller: TeamPackMemberController
@@ -47,6 +50,10 @@ export function MemberTeamsPanel({
     null
   )
   const previewRequest = useRef(0)
+  const controllerRef = useRef(controller)
+  useEffect(() => {
+    controllerRef.current = controller
+  }, [controller])
 
   function sourceInput(): TeamSourceInput {
     return {
@@ -58,26 +65,51 @@ export function MemberTeamsPanel({
     }
   }
 
-  function closeAdd(): void {
+  const closeAdd = useCallback((): void => {
     previewRequest.current += 1
     setAddOpen(false)
     setPreview(null)
-    controller.clearError()
-  }
+    controllerRef.current.clearError()
+  }, [])
 
-  function invalidatePreview(): void {
+  const invalidatePreview = useCallback((): void => {
     previewRequest.current += 1
     setPreview(null)
-  }
+  }, [])
 
-  function closeSubmission(): void {
+  const closeSubmission = useCallback((): void => {
     setSubmissionTarget(null)
     setSubmissionCandidates([])
     setSubmissionSelected([])
     setSubmissionNote('')
     setSubmissionResult(null)
-    controller.clearError()
-  }
+    controllerRef.current.clearError()
+  }, [])
+
+  const handleCheckSource = useCallback((source: TeamSourceView): void => {
+    void controllerRef.current.checkSource(source.id)
+  }, [])
+
+  const handleOpenSubmission = useCallback((source: TeamSourceView): void => {
+    setSubmissionTarget(source)
+    setSubmissionCandidates([])
+    setSubmissionSelected([])
+    setSubmissionNote('')
+    setSubmissionResult(null)
+    void controllerRef.current.listSubmissionCandidates(source.id).then((candidates) => {
+      if (candidates) setSubmissionCandidates(candidates)
+    })
+  }, [])
+
+  const handleToggleCandidate = useCallback((candidate: TeamSubmissionCandidate): void => {
+    if (!candidate.canSubmit) return
+    const key = packageSelectionKey(candidate)
+    setSubmissionSelected((current) =>
+      current.includes(key) ? current.filter((entry) => entry !== key) : [...current, key]
+    )
+  }, [])
+
+  const clearNotice = useCallback((): void => setNotice(null), [])
 
   const error = teamErrorText(controller.errorCode)
   useAppSnackbarMessage(
@@ -85,15 +117,11 @@ export function MemberTeamsPanel({
     'error',
     controller.clearError
   )
-  useAppSnackbarMessage(notice ? teamCopy[notice] : null, 'success', () => setNotice(null))
+  useAppSnackbarMessage(notice ? teamCopy[notice] : null, 'success', clearNotice)
 
   return (
     <Stack spacing={2}>
-      <Stack
-        direction={{ xs: 'column', sm: 'row' }}
-        spacing={1}
-        sx={{ justifyContent: 'space-between', alignItems: { sm: 'center' } }}
-      >
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={HEADER_ROW_SX}>
         <div>
           <Typography variant="h5">{teamCopy.joinedTeams}</Typography>
           <Typography variant="body2" color="text.secondary">
@@ -113,7 +141,7 @@ export function MemberTeamsPanel({
         onExport={() => setBackupKind('member-export')}
         onImport={() => setBackupKind('member-import')}
       />
-      <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+      <Paper variant="outlined" sx={PAPER_SX}>
         {controller.sources.length === 0 ? (
           <Typography variant="body2" color="text.secondary">
             {controller.busy === 'load-member' ? teamCopy.loading : teamCopy.noTeamSources}
@@ -122,18 +150,9 @@ export function MemberTeamsPanel({
           <TeamSourceList
             sources={controller.sources}
             busySourceId={controller.busy}
-            onCheck={(source) => void controller.checkSource(source.id)}
+            onCheck={handleCheckSource}
             onRemove={setRemoveTarget}
-            onSubmit={(source) => {
-              setSubmissionTarget(source)
-              setSubmissionCandidates([])
-              setSubmissionSelected([])
-              setSubmissionNote('')
-              setSubmissionResult(null)
-              void controller.listSubmissionCandidates(source.id).then((candidates) => {
-                if (candidates) setSubmissionCandidates(candidates)
-              })
-            }}
+            onSubmit={handleOpenSubmission}
           />
         )}
       </Paper>
@@ -223,13 +242,7 @@ export function MemberTeamsPanel({
         )}
         errorCode={submissionTarget ? controller.errorCode : null}
         result={submissionResult}
-        onToggle={(candidate) => {
-          if (!candidate.canSubmit) return
-          const key = packageSelectionKey(candidate)
-          setSubmissionSelected((current) =>
-            current.includes(key) ? current.filter((entry) => entry !== key) : [...current, key]
-          )
-        }}
+        onToggle={handleToggleCandidate}
         onNoteChange={setSubmissionNote}
         onClose={closeSubmission}
         onSubmit={() => {
@@ -266,4 +279,4 @@ export function MemberTeamsPanel({
       />
     </Stack>
   )
-}
+})

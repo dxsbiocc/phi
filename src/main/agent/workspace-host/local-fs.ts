@@ -24,6 +24,8 @@ import {
   sep
 } from 'node:path'
 
+import { isPathInsideRoot as isInside } from '../../../shared/pathContainment'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 import {
   WORKSPACE_ATOMIC_WRITE_MAX_BYTES,
   WorkspaceHostError,
@@ -48,11 +50,6 @@ interface EntryType {
   isFile(): boolean
   isDirectory(): boolean
   isSymbolicLink(): boolean
-}
-
-function isInside(root: string, path: string): boolean {
-  const part = relative(root, path)
-  return part === '' || (part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part))
 }
 
 function sha256(content: WorkspaceContent): string {
@@ -127,10 +124,6 @@ async function walkDirectory(
     }
   }
   return matches
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
 }
 
 const CAS_LOCK_TIMEOUT_MS = 30_000

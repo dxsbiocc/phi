@@ -95,6 +95,16 @@ export function errorCodeOf(error: unknown): ErrorCode {
   return isErrorCode(code) ? code : 'UNKNOWN'
 }
 
+/**
+ * Extracts a raw Node/OS error `.code` string (e.g. `'ENOENT'`, `'EACCES'`, `'EEXIST'`)
+ * from an `Error` or cross-realm error-like object without fabricating `'undefined'`.
+ */
+export function systemErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  const code = (error as { code?: unknown }).code
+  return typeof code === 'string' || typeof code === 'number' ? String(code) : undefined
+}
+
 export function isRetryable(error: unknown): boolean {
   const explicit =
     typeof error === 'object' && error !== null

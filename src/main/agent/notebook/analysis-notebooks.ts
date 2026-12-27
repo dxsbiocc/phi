@@ -1,5 +1,6 @@
 import { existsSync, mkdirSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
+import { isPathInsideRoot as isInsideRoot } from '../../../shared/pathContainment'
 
 const DEFAULT_MAX_DEPTH = 8
 const DEFAULT_MAX_ENTRIES = 2_000
@@ -44,11 +45,6 @@ export interface NotebookDiscoveryOptions {
 
 function displayPath(path: string): string {
   return path.split(sep).join('/')
-}
-
-function isInsideRoot(root: string, candidate: string): boolean {
-  const relativePath = relative(root, candidate)
-  return relativePath === '' || (!relativePath.startsWith('..') && !relativePath.startsWith(sep))
 }
 
 function projectRoot(workingDirectory: string): string {

@@ -12,6 +12,7 @@ import { readRegistry } from './registry'
 import { invalidateCapabilityIndex } from './capability-index-store'
 import { OFFICIAL_REGISTRY_ID } from './official-registry'
 import { syncPreferredOfficialRegistry } from './official-website-registry'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 export const BUNDLED_REGISTRY_ID = 'builtin'
 
@@ -524,8 +525,4 @@ function invalidKnownRegistries(file: string, error: unknown): KnownRegistriesSt
 
 function assertMutableState(state: KnownRegistriesState): void {
   if (state.error) throw new Error(`${state.error}；请先修复或移走该文件`)
-}
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
 }

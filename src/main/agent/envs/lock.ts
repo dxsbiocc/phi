@@ -8,6 +8,7 @@ import {
   writeSync
 } from 'node:fs'
 import { join } from 'node:path'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 /**
  * Per-environment lock shared by build, repair, and garbage collection:
@@ -19,11 +20,6 @@ const LOCK_POLL_INTERVAL_MS = 500
 
 export interface EnvironmentLock {
   release(): void
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
 }
 
 function throwIfAborted(signal: AbortSignal | undefined): void {

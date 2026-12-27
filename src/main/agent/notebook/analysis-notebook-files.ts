@@ -9,6 +9,7 @@ import {
   writeFileSync
 } from 'node:fs'
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { isPathInsideRoot as isInsideRoot } from '../../../shared/pathContainment'
 import {
   parseNotebook,
   serializeNotebook,
@@ -40,11 +41,6 @@ export interface DeleteProjectNotebookResult {
 
 function displayPath(path: string): string {
   return path.split(sep).join('/')
-}
-
-function isInsideRoot(root: string, candidate: string): boolean {
-  const relativePath = relative(root, candidate)
-  return relativePath === '' || (!relativePath.startsWith('..') && !isAbsolute(relativePath))
 }
 
 function projectRoot(workingDirectory: string): string {

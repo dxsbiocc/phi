@@ -4,6 +4,7 @@ import { join } from 'node:path'
 
 import { type EnvKind, type EnvStatus } from './contract'
 import { PHI_PLATFORMS, type PhiPlatform } from './platform'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 export interface EnvironmentIndexEntry {
   name: string
@@ -45,11 +46,6 @@ function emptyIndex(): EnvironmentIndex {
 
 function indexPath(root: string): string {
   return join(root, 'state', 'environments.json')
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
 }
 
 function isEntry(value: unknown): value is EnvironmentIndexEntry {

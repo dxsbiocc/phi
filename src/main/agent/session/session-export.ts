@@ -12,20 +12,16 @@ import {
   stat,
   writeFile
 } from 'node:fs/promises'
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import type { SessionExportResult } from '../../../shared/sessionExportTypes'
 import { getPhiAgentDir } from '../runtime-paths'
 import { findPhiSessionById, getSessionDir } from './session-store'
 import { assertLocalRuntimeAccess } from './runtime-reference'
+import { isPathInsideRoot as inside } from '../../../shared/pathContainment'
 
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 const BLOB_REFERENCE = /blob:sha256:([0-9a-f]{64})/g
-
-function inside(root: string, path: string): boolean {
-  const part = relative(root, path)
-  return part === '' || (part !== '..' && !part.startsWith(`..${sep}`) && !isAbsolute(part))
-}
 
 async function copyRegularTree(
   source: string,

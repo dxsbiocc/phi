@@ -10,6 +10,7 @@ import type {
   PackageRegistryView
 } from '../../../../../shared/packageManagerTypes'
 import type { SkillSourceCategory, SkillSummary } from '../../../types'
+import { sameElementRefs } from '../../../../../shared/guards'
 
 export const skillSourceCategoryOrder: SkillSourceCategory[] = [
   'bundled',
@@ -71,14 +72,6 @@ interface CachedSkillCorpus {
 }
 
 const SKILL_CORPUS_CACHE = new WeakMap<readonly SkillSummary[], CachedSkillCorpus>()
-
-function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
-  if (left.length !== right.length) return false
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false
-  }
-  return true
-}
 
 export function filterSkillSummaries(
   skills: readonly SkillSummary[],

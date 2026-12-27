@@ -1,9 +1,6 @@
 import { lstat, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-
-function errorCode(error: unknown): string | undefined {
-  return error instanceof Error && 'code' in error ? String(error.code) : undefined
-}
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 /** Async traversal keeps prefix sizing out of the renderer-facing synchronous IPC path. */
 export async function directorySize(path: string): Promise<number> {

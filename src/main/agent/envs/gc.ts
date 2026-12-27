@@ -18,6 +18,7 @@ import {
 } from './index-store'
 import { ensureMambarc, ensureRuntimeLayout, runMicromamba } from './runtime'
 import { readWslRuntime } from './wsl'
+import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
 
 const MS_PER_DAY = 24 * 60 * 60 * 1000
 const TEMP_RETENTION_DAYS = 1
@@ -47,11 +48,6 @@ interface GarbageCollectionOptions {
    * orphaned environment IDs (e.g. from the environment panel's cleanup action).
    */
   includeAbsentIds?: ReadonlySet<string>
-}
-
-function errorCode(error: unknown): string | undefined {
-  if (error instanceof Error && 'code' in error) return String(error.code)
-  return undefined
 }
 
 function isRemovable(

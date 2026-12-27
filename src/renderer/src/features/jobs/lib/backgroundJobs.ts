@@ -18,6 +18,7 @@ import type { OlderKernelWaitJob } from '../../../../../shared/olderKernelWaitJo
 import type { ResourceUninstallJob } from '../../../../../shared/resourceUninstallJobTypes'
 import { canCancelBackgroundRun, resolveWrapperCancelTarget } from '../../wrapper/lib/wrapperView'
 import type { RetainedBackgroundJob } from './backgroundJobHistory'
+import { sameElementRefs } from '../../../../../shared/guards'
 
 export type LiveBackgroundJob =
   | { kind: 'agent'; key: string; active: boolean; timestamp: string; run: BackgroundAgentJob }
@@ -244,14 +245,6 @@ const EMPTY_PARTITION: PartitionedSourceSlice<never> = {
   snapshot: [],
   active: EMPTY_LIVE_JOBS,
   recent: EMPTY_LIVE_JOBS
-}
-
-function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
-  if (left.length !== right.length) return false
-  for (let i = 0; i < left.length; i += 1) {
-    if (left[i] !== right[i]) return false
-  }
-  return true
 }
 
 function createSourcePartitioner<T>(

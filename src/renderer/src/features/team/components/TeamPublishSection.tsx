@@ -1,3 +1,4 @@
+import { memo, useMemo } from 'react'
 import {
   Alert,
   Button,
@@ -26,6 +27,12 @@ import { packageSelectionKey } from '../lib/teamPackages'
 const MAX_ANNOUNCEMENT_LENGTH = 4000
 type PublishablePackage = InstalledPackageView | TeamPendingSubmissionPackageView
 
+const PAPER_SX = { p: 2, borderRadius: 1 } as const
+const FULL_WIDTH_SX = { width: '100%' } as const
+const FLEX_LABEL_SX = { flex: 1, m: 0 } as const
+const SHARING_SELECT_SX = { minWidth: 180 } as const
+const CODE_ANYWHERE_SX = { overflowWrap: 'anywhere' } as const
+
 interface TeamPublishSectionProps {
   storeDir: string | null
   teamId: string
@@ -43,18 +50,33 @@ interface TeamPublishSectionProps {
   onAnnounceOnly: () => void
 }
 
-function hasForbiddenAnnouncementControl(value: string): boolean {
-  return [...value].some((character) => {
-    const codePoint = character.codePointAt(0) ?? 0
-    return (
-      codePoint <= 0x09 ||
-      (codePoint >= 0x0b && codePoint <= 0x1f) ||
-      (codePoint >= 0x7f && codePoint <= 0x9f)
-    )
-  })
+/**
+ * Single-pass zero-allocation UTF-16 -> Unicode code-point inspector replacing
+ * `[...announcement].length` + `[...announcement].some(...)` double array spreads on every keystroke.
+ */
+function inspectAnnouncementCodePoints(value: string): {
+  codePointLength: number
+  hasForbiddenControl: boolean
+} {
+  let codePointLength = 0
+  let hasForbiddenControl = false
+  for (let i = 0; i < value.length;) {
+    const codePoint = value.codePointAt(i) ?? 0
+    codePointLength += 1
+    if (
+      !hasForbiddenControl &&
+      (codePoint <= 0x09 ||
+        (codePoint >= 0x0b && codePoint <= 0x1f) ||
+        (codePoint >= 0x7f && codePoint <= 0x9f))
+    ) {
+      hasForbiddenControl = true
+    }
+    i += codePoint > 0xffff ? 2 : 1
+  }
+  return { codePointLength, hasForbiddenControl }
 }
 
-function TeamPackageRow({
+const TeamPackageRow = memo(function TeamPackageRow({
   entry,
   teamId,
   selected,
@@ -66,9 +88,10 @@ function TeamPackageRow({
   teamId: string
   selected: boolean
   sharing: TeamResourceSharing
-  onToggle: () => void
-  onSharingChange: (sharing: TeamResourceSharing) => void
+  onToggle: (entry: PublishablePackage) => void
+  onSharingChange: (entry: PublishablePackage, sharing: TeamResourceSharing) => void
 }): React.JSX.Element {
+  useUiLanguage()
   const teamSource = 'teamSource' in entry ? entry.teamSource : undefined
   const pendingMember = 'memberName' in entry ? entry.memberName : undefined
   const sourceOrigin = teamSource?.originalSource ?? teamSource
@@ -76,7 +99,7 @@ function TeamPackageRow({
     teamSource !== undefined && teamSource.teamId !== teamId && teamSource.sharing === 'team-only'
   return (
     <ListItem disableGutters divider>
-      <Stack spacing={0.5} sx={{ width: '100%' }}>
+      <Stack spacing={0.5} sx={FULL_WIDTH_SX}>
         <Stack
           direction={{ xs: 'column', sm: 'row' }}
           spacing={1}
@@ -84,8 +107,8 @@ function TeamPackageRow({
         >
           <FormControlLabel
             disabled={restrictedBySource}
-            sx={{ flex: 1, m: 0 }}
-            control={<Checkbox checked={selected} onChange={onToggle} />}
+            sx={FLEX_LABEL_SX}
+            control={<Checkbox checked={selected} onChange={() => onToggle(entry)} />}
             label={
               <ListItemText primary={entry.title} secondary={`${entry.type} · ${entry.version}`} />
             }
@@ -96,8 +119,8 @@ function TeamPackageRow({
             label={teamCopy.sharing}
             value={sharing}
             disabled={!selected || restrictedBySource}
-            sx={{ minWidth: 180 }}
-            onChange={(event) => onSharingChange(event.target.value as TeamResourceSharing)}
+            sx={SHARING_SELECT_SX}
+            onChange={(event) => onSharingChange(entry, event.target.value as TeamResourceSharing)}
           >
             <MenuItem value="team-only">{teamCopy.teamOnly}</MenuItem>
             <MenuItem value="forwardable">{teamCopy.forwardable}</MenuItem>
@@ -121,9 +144,9 @@ function TeamPackageRow({
       </Stack>
     </ListItem>
   )
-}
+})
 
-function TeamPackageList({
+const TeamPackageList = memo(function TeamPackageList({
   packages,
   teamId,
   selected,
@@ -134,7 +157,8 @@ function TeamPackageList({
   TeamPublishSectionProps,
   'packages' | 'teamId' | 'selected' | 'sharingByKey' | 'onToggle' | 'onSharingChange'
 >): React.JSX.Element {
-  const selectedSet = new Set(selected)
+  useUiLanguage()
+  const selectedSet = useMemo(() => new Set(selected), [selected])
   if (packages.length === 0) {
     return (
       <Typography variant="body2" color="text.secondary">
@@ -153,16 +177,16 @@ function TeamPackageList({
             teamId={teamId}
             selected={selectedSet.has(key)}
             sharing={sharingByKey[key] ?? 'team-only'}
-            onToggle={() => onToggle(entry)}
-            onSharingChange={(sharing) => onSharingChange(entry, sharing)}
+            onToggle={onToggle}
+            onSharingChange={onSharingChange}
           />
         )
       })}
     </List>
   )
-}
+})
 
-function AnnouncementPublishControls({
+const AnnouncementPublishControls = memo(function AnnouncementPublishControls({
   latestRelease,
   selectedCount,
   announcement,
@@ -179,9 +203,10 @@ function AnnouncementPublishControls({
   | 'onPublish'
   | 'onAnnounceOnly'
 > & { selectedCount: number }): React.JSX.Element {
-  const announcementLength = [...announcement].length
+  useUiLanguage()
+  const { codePointLength: announcementLength, hasForbiddenControl: announcementHasControl } =
+    useMemo(() => inspectAnnouncementCodePoints(announcement), [announcement])
   const announcementHasContent = announcement.trim().length > 0
-  const announcementHasControl = hasForbiddenAnnouncementControl(announcement)
   const announcementTooLong = announcementLength > MAX_ANNOUNCEMENT_LENGTH
   const validAnnouncement =
     announcementHasContent && !announcementTooLong && !announcementHasControl
@@ -226,9 +251,9 @@ function AnnouncementPublishControls({
       ) : null}
     </>
   )
-}
+})
 
-export function TeamPublishSection({
+export const TeamPublishSection = memo(function TeamPublishSection({
   storeDir,
   teamId,
   latestRelease,
@@ -246,12 +271,12 @@ export function TeamPublishSection({
 }: TeamPublishSectionProps): React.JSX.Element {
   useUiLanguage()
   return (
-    <Paper variant="outlined" sx={{ p: 2, borderRadius: 1 }}>
+    <Paper variant="outlined" sx={PAPER_SX}>
       <Stack spacing={1.5}>
         <Typography variant="h6">{teamCopy.publish}</Typography>
         <Alert severity="info">
           <Typography variant="body2">{teamCopy.fixedPublishingFolderHint}</Typography>
-          <Typography component="code" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+          <Typography component="code" variant="caption" sx={CODE_ANYWHERE_SX}>
             {storeDir ?? teamCopy.choosePublishingFolderOnPublish}
           </Typography>
         </Alert>
@@ -279,7 +304,7 @@ export function TeamPublishSection({
               {teamCopy.publishedReleaseValue(published.release)}
             </Typography>
             <Typography variant="body2">{teamCopy.syncFolderHint}</Typography>
-            <Typography component="code" variant="caption" sx={{ overflowWrap: 'anywhere' }}>
+            <Typography component="code" variant="caption" sx={CODE_ANYWHERE_SX}>
               {published.storeDir}
             </Typography>
           </Alert>
@@ -287,4 +312,4 @@ export function TeamPublishSection({
       </Stack>
     </Paper>
   )
-}
+})
