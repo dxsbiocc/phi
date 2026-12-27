@@ -447,7 +447,7 @@ test('file opening applies the saved conversation layout preference', () => {
   )
   assert.match(
     routingSource,
-    /const onOpenNotebookWorkspaceFile = useCallback[\s\S]{0,260}applyFileOpenConversationLayout\(\)/
+    /const onOpenNotebookWorkspaceFile = useCallback[\s\S]{0,1200}applyFileOpenConversationLayout\(\)/
   )
 })
 

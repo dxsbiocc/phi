@@ -132,7 +132,7 @@ test('enter_plan_mode switches the current turn to plan review and records its r
   ])
   assert.equal(result.state?.execute, undefined)
   assert.deepEqual(result.selected, [{ execute: false, reason: '任务范围较大' }])
-  assert.match(JSON.stringify(result.result), /xd:\/\/propose/)
+  assert.match(JSON.stringify(result.result), /through propose/)
 })
 
 test('automatic plan execution activates propose_plan_steps in the next model call', async () => {

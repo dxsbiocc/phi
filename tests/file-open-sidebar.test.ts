@@ -3,6 +3,10 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
+import {
+  SessionNotebookMemory,
+  syncNotebookTabFileMetadata
+} from '../src/renderer/src/lib/app-shell/sessionNotebookMemory'
 import { sidebarStateForFileOpenConversationLayout } from '../src/renderer/src/features/chat/lib/fileOpenConversationLayout'
 import {
   previewFileInWorkspaceTab,
@@ -186,6 +190,8 @@ test('opening a notebook in tab layout keeps the selected sidebar folded', () =>
         getState: () => ({ activeCwd: '/project', activeProjectId: 'project-1' })
       },
       notebookWorkspaceTabId,
+      sessionNotebookMemoryRef: { current: new SessionNotebookMemory() },
+      syncNotebookTabFileMetadata,
       absoluteWorkspacePath,
       fileNameFromPath,
       filePreviewRequestRef: { current: 0 },
