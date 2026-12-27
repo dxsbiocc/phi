@@ -203,8 +203,12 @@ export {
 } from './phi-r-spec'
 export { solveExplicitLock, type SolveExplicitLockInput } from './solve'
 export {
+  DEFAULT_UV_PYTHON_VERSION,
+  buildSyntheticPyprojectToml,
+  computeUvLockDigest,
   ensureUvEnvironment,
   extractUnpinnedPyprojectDependencies,
+  extractUvLockedPackageNames,
   normalizePythonDistName,
   type EnsureUvResult
 } from './uv'

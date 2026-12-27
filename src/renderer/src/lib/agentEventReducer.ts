@@ -42,7 +42,10 @@ import {
   eventTimestampMs
 } from '../features/chat/lib/agentEventTiming'
 import { applyAgentExecutionUpdate } from '../features/chat/lib/agentExecutionEvents'
-import { recordTranscriptContentRevision } from '../features/chat/lib/agentEventContentRevision'
+import {
+  recordTranscriptContentRevision,
+  recordTranscriptTailRevision
+} from '../features/chat/lib/agentEventContentRevision'
 import {
   SegmentedChatTranscript,
   type ChatTranscriptSource
@@ -175,6 +178,22 @@ export function updateAgentEventMessages(
   }
 }
 
+function findLastUserIndex(messages: readonly ChatItem[]): number {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i].role === 'user') return i
+  }
+  return -1
+}
+
+function isSafeTailOnlyProjectionItem(item: ChatItem): boolean {
+  if (item.role === 'thinking' || item.role === 'agent_execution' || item.role === 'wrapper_plan') {
+    return true
+  }
+  if (item.role === 'tool') {
+    return !isTodoToolName(item.toolName)
+  }
+  return false
+}
 function findMessageIndexReverse(messages: readonly ChatItem[], id: string): number {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     if (messages[i].id === id) return i
@@ -187,6 +206,22 @@ function findMessageIndexReverse(messages: readonly ChatItem[], id: string): num
  * array is copied on its first edit. Historical items are never mutated.
  * Empty/ignored events reuse state.
  */
+function tryRecordActiveTurnTailRevision(
+  prevMessages: readonly ChatItem[],
+  nextMessages: readonly ChatItem[]
+): void {
+  if (nextMessages === prevMessages || nextMessages.length < prevMessages.length) return
+  const lastUserIndex = findLastUserIndex(prevMessages)
+  if (lastUserIndex < 0) return
+  for (let i = 0; i <= lastUserIndex; i += 1) {
+    if (prevMessages[i] !== nextMessages[i]) return
+  }
+  for (let i = lastUserIndex + 1; i < nextMessages.length; i += 1) {
+    if (!isSafeTailOnlyProjectionItem(nextMessages[i])) return
+  }
+  recordTranscriptTailRevision(prevMessages, nextMessages, lastUserIndex)
+}
+
 export function reduceAgentEventBatch(
   state: AgentEventReducerState,
   events: readonly AgentEventSummary[]
@@ -213,6 +248,8 @@ export function reduceAgentEventBatch(
   for (const event of events) next = reduceAgentEvent(next, event, editMessages, markContentChange)
   if (firstContentChange >= 0 && Number.isFinite(firstContentChange)) {
     recordTranscriptContentRevision(state.messages, next.messages, firstContentChange)
+  } else {
+    tryRecordActiveTurnTailRevision(state.messages, next.messages)
   }
   return next
 }
@@ -232,6 +269,19 @@ function reduceAgentEvent(
 ): AgentEventReducerState {
   const fastPath = reduceAssistantDeltaFastPath(state, event, editMessages, markContentChange)
   if (fastPath !== null) return fastPath
+  if (event.type === 'tool_execution_update' && typeof event.toolCallId === 'string') {
+    const toolIndex = findMessageIndexReverse(state.messages, event.toolCallId)
+    const currentTool = toolIndex >= 0 ? state.messages[toolIndex] : null
+    if (currentTool?.role === 'tool' && !isTodoToolName(currentTool.toolName)) {
+      const partial = extractToolText(event.partialResult)
+      const output = partial ? outputPreviewText({ output: partial }) : currentTool.output
+      if (output === currentTool.output) return state
+      const updated = editMessages()
+      updated[toolIndex] = { ...currentTool, output }
+      markContentChange(toolIndex)
+      return { ...state, messages: updated }
+    }
+  }
   // Any other event may change the public transcript structure. Do not make an
   // incremental rendering assertion even when the particular event is a no-op.
   markContentChange(-1)
@@ -380,7 +430,7 @@ function reduceAgentEvent(
 
   if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string') {
     const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
-    const existingIndex = next.findIndex((item) => item.id === event.toolCallId)
+    const existingIndex = findMessageIndexReverse(next, event.toolCallId)
     if (existingIndex >= 0 && next[existingIndex].role === 'agent_execution') {
       return finish()
     }
@@ -411,7 +461,7 @@ function reduceAgentEvent(
     (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') &&
     typeof event.toolCallId === 'string'
   ) {
-    const index = next.findIndex((item) => item.id === event.toolCallId)
+    const index = findMessageIndexReverse(next, event.toolCallId)
     const current = index >= 0 ? next[index] : null
     if (current && current.role === 'wrapper_plan') {
       if (event.type === 'tool_execution_end') {

@@ -50,7 +50,9 @@ function backgroundShellJob(
     typeof value.completedAt === 'number' && Number.isFinite(value.completedAt)
       ? new Date(value.completedAt).toISOString()
       : startedAtIso
-  const output = options.optionalStringField(value, 'output')?.slice(-BACKGROUND_SHELL_OUTPUT_TAIL_CHARS)
+  const output = options
+    .optionalStringField(value, 'output')
+    ?.slice(-BACKGROUND_SHELL_OUTPUT_TAIL_CHARS)
   const rawDescription = options
     .optionalStringField(value, 'description')
     ?.replace(/\s+/g, ' ')

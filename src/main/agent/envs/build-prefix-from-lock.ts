@@ -21,33 +21,38 @@ import { acquirePackageCacheLock } from './lock'
 import { runMicromamba, withWsl, type RunMicromambaOptions } from './runtime'
 import { toLinuxPath, wslRuntimeDirectory } from './wsl'
 
-function findCorruptedCachedPackageDirs(root: string, output: string): string[] {
+function findCorruptedCachedPackageTargets(root: string, output: string): string[] {
   const pkgsRoot = join(root, 'pkgs')
   const escapedRoot = pkgsRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const pattern = new RegExp(`${escapedRoot}[\\\\/]([A-Za-z0-9._+-]+)(?=[\\\\/])`, 'g')
-  const dirs = new Set<string>()
+  const pattern = new RegExp(
+    `${escapedRoot}[\\\\/]([A-Za-z0-9._+-]+?)(?:\\.conda|\\.tar\\.bz2|(?=[\\\\/]|['"\\s,:;)]|$))`,
+    'g'
+  )
+  const stems = new Set<string>()
   let match: RegExpExecArray | null
   while ((match = pattern.exec(output)) !== null) {
-    const pkgName = match[1]
-    if (!pkgName || pkgName === 'urls.txt' || pkgName === 'cache') continue
-    const candidate = join(pkgsRoot, pkgName)
-    if (existsSync(candidate)) dirs.add(candidate)
+    const pkgStem = match[1]?.replace(/\.(?:conda|tar\.bz2)$/u, '')
+    if (!pkgStem || pkgStem === 'urls.txt' || pkgStem === 'cache') continue
+    stems.add(pkgStem)
   }
-  return [...dirs]
+  const targets = new Set<string>()
+  for (const stem of stems) {
+    for (const suffix of ['', '.conda', '.tar.bz2']) {
+      const candidate = join(pkgsRoot, `${stem}${suffix}`)
+      if (existsSync(candidate)) targets.add(candidate)
+    }
+  }
+  return [...targets]
 }
 
-function purgeCorruptedCachedPackages(
-  root: string,
-  prefix: string,
-  output: string
-): number {
-  const corruptedDirs = findCorruptedCachedPackageDirs(root, output)
-  if (corruptedDirs.length === 0) return 0
-  for (const dir of corruptedDirs) {
-    rmSync(dir, { recursive: true, force: true })
+function purgeCorruptedCachedPackages(root: string, prefix: string, output: string): number {
+  const corruptedTargets = findCorruptedCachedPackageTargets(root, output)
+  if (corruptedTargets.length === 0) return 0
+  for (const target of corruptedTargets) {
+    rmSync(target, { recursive: true, force: true })
   }
   if (existsSync(prefix)) removeTree(prefix)
-  return corruptedDirs.length
+  return corruptedTargets.length
 }
 
 function logStamp(date = new Date()): string {

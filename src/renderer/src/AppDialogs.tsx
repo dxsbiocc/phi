@@ -30,6 +30,7 @@ import type {
   ThinkingLevel,
   ToolApprovalRequest
 } from './types'
+import { dismissAppSnackbarNotice, useAppSnackbarNotice } from './lib/appSnackbarStore'
 import { snackbarAutoHideDuration } from './lib/snackbarDuration'
 
 const SettingsDialog = lazy(() => import('./components/SettingsDialog'))
@@ -140,14 +141,68 @@ export type AppDialogsProps = {
   ) => Promise<void>
   onCreateRemoteProject: (input: RemoteProjectCreateInput) => Promise<void>
 
-  snackbarNotice: SnackbarNotice | null
+  snackbarNotice?: SnackbarNotice | null
   onShowSnackbar: (message: string, severity?: SnackbarSeverity) => void
-  onDismissSnackbar: () => void
+  onDismissSnackbar?: () => void
   isChatWorkspaceView: boolean
   isSidebarOpen: boolean
   activityBarWidth: number
   sidebarWidth: number
   macTitlebarHeight: number
+}
+
+function AppSnackbarHost({
+  snackbarNoticeProp,
+  onDismissSnackbar,
+  hasModalOverlay,
+  isChatWorkspaceView,
+  isSidebarOpen,
+  activityBarWidth,
+  sidebarWidth,
+  macTitlebarHeight
+}: {
+  snackbarNoticeProp?: SnackbarNotice | null
+  onDismissSnackbar?: () => void
+  hasModalOverlay: boolean
+  isChatWorkspaceView: boolean
+  isSidebarOpen: boolean
+  activityBarWidth: number
+  sidebarWidth: number
+  macTitlebarHeight: number
+}): React.JSX.Element {
+  const storeNotice = useAppSnackbarNotice()
+  const snackbarNotice = snackbarNoticeProp !== undefined ? snackbarNoticeProp : storeNotice
+  const handleDismiss = onDismissSnackbar ?? dismissAppSnackbarNotice
+  return (
+    <Snackbar
+      key={snackbarNotice?.id}
+      open={Boolean(snackbarNotice)}
+      autoHideDuration={snackbarAutoHideDuration(snackbarNotice)}
+      onClose={(_, reason) => {
+        if (reason === 'clickaway') return
+        handleDismiss()
+      }}
+      anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
+      sx={{
+        zIndex: (theme) => Math.max(theme.zIndex.snackbar, theme.zIndex.modal + 100),
+        top: hasModalOverlay ? 24 : isChatWorkspaceView ? `${macTitlebarHeight + 12}px` : 16,
+        left: hasModalOverlay
+          ? 0
+          : isChatWorkspaceView
+            ? `${activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)}px`
+            : 0,
+        right: 0,
+        transform: 'none',
+        justifyContent: 'center',
+        pointerEvents: 'none',
+        '& .PhiSnackbar-card': {
+          pointerEvents: 'auto'
+        }
+      }}
+    >
+      <AppSnackbarCard notice={snackbarNotice ?? emptySnackbarNotice} onClose={handleDismiss} />
+    </Snackbar>
+  )
 }
 
 export default function AppDialogs({
@@ -402,51 +457,22 @@ export default function AppDialogs({
         </Suspense>
       ) : null}
 
-      <Snackbar
-        key={snackbarNotice?.id}
-        open={Boolean(snackbarNotice)}
-        autoHideDuration={snackbarAutoHideDuration(snackbarNotice)}
-        onClose={(_, reason) => {
-          if (reason === 'clickaway') return
-          onDismissSnackbar()
-        }}
-        anchorOrigin={{ vertical: 'top', horizontal: 'center' }}
-        sx={{
-          zIndex: (theme) => Math.max(theme.zIndex.snackbar, theme.zIndex.modal + 100),
-          top:
-            isSettingsOpen ||
-            showEnvironmentSummary ||
-            showOnboarding ||
-            isProviderDialogOpen ||
-            isNewProjectDialogOpen
-              ? 24
-              : isChatWorkspaceView
-                ? `${macTitlebarHeight + 12}px`
-                : 16,
-          left:
-            isSettingsOpen ||
-            showEnvironmentSummary ||
-            showOnboarding ||
-            isProviderDialogOpen ||
-            isNewProjectDialogOpen
-              ? 0
-              : isChatWorkspaceView
-                ? `${activityBarWidth + (isSidebarOpen ? sidebarWidth + 1 : 0)}px`
-                : 0,
-          right: 0,
-          transform: 'none',
-          justifyContent: 'center',
-          pointerEvents: 'none',
-          '& .PhiSnackbar-card': {
-            pointerEvents: 'auto'
-          }
-        }}
-      >
-        <AppSnackbarCard
-          notice={snackbarNotice ?? emptySnackbarNotice}
-          onClose={onDismissSnackbar}
-        />
-      </Snackbar>
+      <AppSnackbarHost
+        snackbarNoticeProp={snackbarNotice}
+        onDismissSnackbar={onDismissSnackbar}
+        hasModalOverlay={Boolean(
+          isSettingsOpen ||
+          showEnvironmentSummary ||
+          showOnboarding ||
+          isProviderDialogOpen ||
+          isNewProjectDialogOpen
+        )}
+        isChatWorkspaceView={isChatWorkspaceView}
+        isSidebarOpen={isSidebarOpen}
+        activityBarWidth={activityBarWidth}
+        sidebarWidth={sidebarWidth}
+        macTitlebarHeight={macTitlebarHeight}
+      />
     </>
   )
 }

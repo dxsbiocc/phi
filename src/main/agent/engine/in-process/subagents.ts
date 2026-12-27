@@ -605,15 +605,18 @@ export async function createPhiAgentSession(
       () => subagentShimController?.sync() ?? { resolutions: [] }
     )
   }
+  const initiallyBound = Boolean(liveBinding)
   const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
     if (
-      !liveBinding ||
-      classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
-        classifyBindingEcosystem(next.ref, next.variables)
+      initiallyBound &&
+      (!liveBinding ||
+        classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
+          classifyBindingEcosystem(next.ref, next.variables))
     ) {
       liveBinding = next
       skillHost.environmentBinding = next
-      if (next.pluginId) skillHost.pluginId = next.pluginId
+      const effectiveNextPluginId = next.pluginId ?? owningPluginId
+      if (effectiveNextPluginId) skillHost.pluginId = effectiveNextPluginId
       else delete skillHost.pluginId
     }
     const ext = subagentShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined

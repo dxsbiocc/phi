@@ -755,7 +755,7 @@ export function stopTooltip(item: UnifiedBackgroundJob): string {
   if (item.kind === 'upload') return jobsCopy.cancelUpload
   if (item.kind === 'agent') return jobsCopy.stopThisAgent
   if (item.kind === 'shell') return jobsCopy.stopThisBackgroundCommand
-  if (item.kind === 'older-kernel-wait') return '取消后台等待'
+  if (item.kind === 'older-kernel-wait') return jobsCopy.cancelOlderKernelWait
   return jobsCopy.cancelThisWrapperRun
 }
 
@@ -914,8 +914,8 @@ const DETAIL_FIELDS_BY_KIND: Record<
     const { wait } = item as Extract<UnifiedBackgroundJob, { kind: 'older-kernel-wait' }>
     return [
       { label: jobsCopy.conversation, value: wait.sessionTitle || wait.sessionId },
-      { label: '旧内核 PID', value: String(wait.holderPid) },
-      { label: '轮询次数', value: String(wait.pollCount) },
+      { label: jobsCopy.olderKernelPid, value: String(wait.holderPid) },
+      { label: jobsCopy.pollAttempts, value: String(wait.pollCount) },
       { label: jobsCopy.started, value: timeLabel(wait.startedAt) },
       { label: jobsCopy.duration, value: elapsed(wait.startedAt, wait.finishedAt, nowMs) },
       wait.finishedAt ? { label: jobsCopy.finished, value: timeLabel(wait.finishedAt) } : undefined,

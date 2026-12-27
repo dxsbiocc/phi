@@ -133,7 +133,9 @@ export function PinnedAndRecentSessionRows({
           })
         ))}
       {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
-        <Divider sx={indent ? { ml: 3, mr: 1, my: 0.5, opacity: 0.6 } : { mx: 1, my: 0.5, opacity: 0.6 }} />
+        <Divider
+          sx={indent ? { ml: 3, mr: 1, my: 0.5, opacity: 0.6 } : { mx: 1, my: 0.5, opacity: 0.6 }}
+        />
       )}
       {unpinnedSessions.map((session) => {
         const rowActions = sessionRowActionsByPath.get(session.path)!

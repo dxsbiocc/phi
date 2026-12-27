@@ -67,7 +67,9 @@ export function summarizeBackgroundOutputLine(
     const cleaned = lines[i]!.replace(/\s+/g, ' ').trim()
     if (!cleaned) continue
     if (cleaned.length <= maxChars) return cleaned
-    return `${Array.from(cleaned).slice(0, Math.max(1, maxChars - 1)).join('')}…`
+    return `${Array.from(cleaned)
+      .slice(0, Math.max(1, maxChars - 1))
+      .join('')}…`
   }
   return undefined
 }

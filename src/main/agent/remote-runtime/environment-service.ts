@@ -55,6 +55,7 @@ import {
 import {
   ensureEnvironmentAliases,
   probeEnvironmentAlias,
+  probeEnvironmentAliasStatus,
   probeEnvironmentMarker
 } from './environment-transport'
 import type { RemoteWriteProbeFailure } from './write-diagnostics'
@@ -550,6 +551,38 @@ export class RemoteEnvironmentService {
     return handleFromRecord(workspace, alias)
   }
 
+  async resolveInWorkspaceWithStatus(
+    ref: string,
+    workspace: RemoteRuntimeWorkspace,
+    signal?: AbortSignal
+  ): Promise<
+    | { status: 'ready'; handle: RemoteEnvironmentHandle }
+    | { status: 'missing' }
+    | { status: 'broken' }
+  > {
+    const state = await probeEnvironmentAliasStatus(
+      workspace,
+      aliasPath(workspace.projectRoot, ref),
+      signal
+    )
+    if (state.status === 'missing') return { status: 'missing' }
+    if (state.status === 'broken') return { status: 'broken' }
+    const alias = parsedRecord(state.alias)
+    const marker = parsedRecord(state.marker)
+    if (
+      !alias ||
+      !marker ||
+      !safeId(alias.envId) ||
+      alias.ref !== ref ||
+      typeof alias.name !== 'string' ||
+      marker.envId !== alias.envId ||
+      !sameEnvironmentMetadata(marker, alias)
+    ) {
+      return { status: 'broken' }
+    }
+    return { status: 'ready', handle: handleFromRecord(workspace, alias) }
+  }
+
   async ensureSkillLocalInWorkspace(
     workspace: RemoteRuntimeWorkspace,
     input: {
@@ -575,6 +608,31 @@ export class RemoteEnvironmentService {
     )
   }
 
+  async ensureBaseInWorkspace(
+    workspace: RemoteRuntimeWorkspace,
+    input: {
+      runtimeSessionId: string
+      ref: string
+      pluginId?: string
+      reason: string
+    },
+    signal: AbortSignal
+  ): Promise<
+    | { status: 'ready'; handle: RemoteEnvironmentHandle }
+    | { status: 'aborted' | 'notReady'; message: string }
+  > {
+    return this.ensureInWorkspace(
+      workspace,
+      {
+        runtimeSessionId: input.runtimeSessionId,
+        ref: input.ref,
+        ...(input.pluginId ? { pluginId: input.pluginId } : {}),
+        reason: input.reason
+      },
+      signal
+    )
+  }
+
   async ensurePluginInWorkspace(
     workspace: RemoteRuntimeWorkspace,
     input: {
@@ -588,16 +646,7 @@ export class RemoteEnvironmentService {
     | { status: 'ready'; handle: RemoteEnvironmentHandle }
     | { status: 'aborted' | 'notReady'; message: string }
   > {
-    return this.ensureInWorkspace(
-      workspace,
-      {
-        runtimeSessionId: input.runtimeSessionId,
-        ref: input.ref,
-        pluginId: input.pluginId,
-        reason: input.reason
-      },
-      signal
-    )
+    return this.ensureBaseInWorkspace(workspace, input, signal)
   }
 
   /** Read an already-created environment without confirming, building or publishing anything. */

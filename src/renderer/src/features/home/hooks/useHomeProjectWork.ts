@@ -1,6 +1,10 @@
 import { useEffect, useMemo, useState } from 'react'
 
-import { loadProjectSessionsCached } from '../../../components/session-sidebar/projectSessionLoading'
+import {
+  loadProjectSessionsCached,
+  subscribeProjectSessionEviction
+} from '../../../components/session-sidebar/projectSessionLoading'
+import { registerProjectSessions } from '../../../lib/projectSessionRefresh'
 import { useSessionStore } from '../../../stores/sessionStore'
 import type { Project, SessionSummary } from '../../../types'
 import type { HomeRecentWorkItem } from '../lib/homeOverview'
@@ -18,10 +22,16 @@ export interface UseHomeProjectWorkResult {
   projectConversationsIncomplete: boolean
 }
 
+interface CachedProjectSessionsState {
+  readonly sessionsByProjectId: Readonly<Record<string, readonly SessionSummary[]>>
+  readonly failedProjectIds: Readonly<Record<string, true>>
+  readonly hydratedOnce: boolean
+}
+
 /**
  * Loads per-project sessions for HomeView through the shared `loadProjectSessionsCached`
- * cache keyed by each project's own refresh version, eliminating duplicate startup IPC
- * storms and 120-project re-fetches whenever a single project's session updates.
+ * cache keyed by each project's own refresh version, preserving stale-while-revalidate
+ * entries during single-project refreshes so HomeView never flashes empty.
  */
 export function useHomeProjectWork({
   projects,
@@ -41,38 +51,48 @@ export function useHomeProjectWork({
     [projectSessionRefreshKey, projects, storeGlobalRefreshKey, storeRefreshVersions]
   )
 
-  const [projectResult, setProjectResult] = useState<{
-    key: string
-    work: HomeRecentWorkItem[]
-    incomplete: boolean
-  } | null>(null)
-
-  const projectResultIsCurrent = projectResult?.key === projectScopeKey
-  const projectWork = projectResultIsCurrent ? projectResult.work : []
-  const projectConversationsLoading = projects.length > 0 && !projectResultIsCurrent
-  const projectConversationsIncomplete = projectResultIsCurrent ? projectResult.incomplete : false
+  const [cacheState, setCacheState] = useState<CachedProjectSessionsState>(() => ({
+    sessionsByProjectId: {},
+    failedProjectIds: {},
+    hydratedOnce: false
+  }))
 
   useEffect(() => {
+    if (projects.length === 0) return
     let active = true
     void Promise.allSettled(
-      projects.map(async (project): Promise<HomeRecentWorkItem[]> => {
+      projects.map(async (project): Promise<{ projectId: string; sessions: SessionSummary[] }> => {
         const perProjectRefreshKey =
-          projectSessionRefreshKey +
-          storeGlobalRefreshKey +
-          (storeRefreshVersions[project.id] ?? 0)
+          projectSessionRefreshKey + storeGlobalRefreshKey + (storeRefreshVersions[project.id] ?? 0)
         const projectSessions = await loadProjectSessionsCached(
           project.id,
           perProjectRefreshKey,
           () => onFetchProjectSessions(project)
         )
-        return projectSessions.map((session) => ({ session, project }))
+        registerProjectSessions(project.id, projectSessions)
+        return { projectId: project.id, sessions: projectSessions }
       })
     ).then((results) => {
       if (!active) return
-      setProjectResult({
-        key: projectScopeKey,
-        work: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : [])),
-        incomplete: results.some((result) => result.status === 'rejected')
+      setCacheState((previous) => {
+        const nextById: Record<string, readonly SessionSummary[]> = {}
+        const nextFailed: Record<string, true> = {}
+        projects.forEach((project, index) => {
+          const outcome = results[index]
+          if (outcome?.status === 'fulfilled') {
+            nextById[project.id] = outcome.value.sessions
+          } else {
+            nextFailed[project.id] = true
+            if (previous.sessionsByProjectId[project.id]) {
+              nextById[project.id] = previous.sessionsByProjectId[project.id]
+            }
+          }
+        })
+        return {
+          sessionsByProjectId: nextById,
+          failedProjectIds: nextFailed,
+          hydratedOnce: true
+        }
       })
     })
     return () => {
@@ -86,6 +106,46 @@ export function useHomeProjectWork({
     storeGlobalRefreshKey,
     storeRefreshVersions
   ])
+
+  useEffect(() => {
+    if (projects.length === 0) return undefined
+    const unsubscribes = projects.map((project) =>
+      subscribeProjectSessionEviction(project.id, (removedPath) => {
+        setCacheState((previous) => {
+          const existing = previous.sessionsByProjectId[project.id]
+          if (!existing) return previous
+          const filtered = existing.filter((session) => session.path !== removedPath)
+          if (filtered.length === existing.length) return previous
+          return {
+            ...previous,
+            sessionsByProjectId: {
+              ...previous.sessionsByProjectId,
+              [project.id]: filtered
+            }
+          }
+        })
+      })
+    )
+    return () => {
+      for (const unsubscribe of unsubscribes) unsubscribe()
+    }
+  }, [projects])
+
+  const projectWork = useMemo<HomeRecentWorkItem[]>(
+    () =>
+      projects.flatMap((project) =>
+        (cacheState.sessionsByProjectId[project.id] ?? []).map((session) => ({
+          session,
+          project
+        }))
+      ),
+    [cacheState.sessionsByProjectId, projects]
+  )
+  const projectConversationsLoading = projects.length > 0 && !cacheState.hydratedOnce
+  const projectConversationsIncomplete = useMemo(
+    () => projects.some((project) => Boolean(cacheState.failedProjectIds[project.id])),
+    [cacheState.failedProjectIds, projects]
+  )
 
   return {
     effectiveRefreshKey,

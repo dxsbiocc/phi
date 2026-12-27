@@ -192,27 +192,13 @@ const projectsFileCache = new Map<
   }
 >()
 
+const GIT_STATUS_CACHE_TTL_MS = 2_500
+const MAX_GIT_STATUS_CACHE_ENTRIES = 128
+
 const projectGitStatusCache = new Map<
   string,
-  { fingerprint: string; status: ProjectGitStatus | undefined }
+  { expiresAt: number; status: ProjectGitStatus | undefined }
 >()
-
-function gitRepoFingerprint(workingDirectory: string): string | null {
-  try {
-    const dirStat = statSync(workingDirectory)
-    const headStat = statSync(join(workingDirectory, '.git', 'HEAD'))
-    let indexStamp = 'no-index'
-    try {
-      const idx = statSync(join(workingDirectory, '.git', 'index'))
-      indexStamp = `${idx.mtimeMs}:${idx.size}`
-    } catch {
-      // Fresh repo before initial commit has no .git/index yet.
-    }
-    return `${dirStat.mtimeMs}|${headStat.mtimeMs}:${headStat.size}|${indexStamp}`
-  } catch {
-    return null
-  }
-}
 
 function readProjectsEntry(): {
   projects: readonly Project[]
@@ -292,10 +278,10 @@ export function readProjectGitStatus(
   workingDirectory: string,
   options?: { bypassCache?: boolean }
 ): ProjectGitStatus | undefined {
-  const fingerprint = !options?.bypassCache ? gitRepoFingerprint(workingDirectory) : null
-  if (fingerprint !== null) {
+  const now = Date.now()
+  if (!options?.bypassCache) {
     const cached = projectGitStatusCache.get(workingDirectory)
-    if (cached && cached.fingerprint === fingerprint) {
+    if (cached && cached.expiresAt > now) {
       return cached.status ? { ...cached.status } : undefined
     }
   }
@@ -310,8 +296,9 @@ export function readProjectGitStatus(
     let branch = 'detached'
     if (header.startsWith('## ')) {
       const rest = header.slice(3).trim()
-      if (rest.startsWith('No commits yet on ')) {
-        branch = rest.slice('No commits yet on '.length).trim() || 'detached'
+      const unbornMatch = /^(?:No commits yet on|Initial commit on)\s+(.+)$/u.exec(rest)
+      if (unbornMatch) {
+        branch = unbornMatch[1].trim() || 'detached'
       } else if (rest.startsWith('HEAD (no branch)')) {
         branch = gitOutput(workingDirectory, ['rev-parse', '--short', 'HEAD']) || 'detached'
       } else {
@@ -322,14 +309,14 @@ export function readProjectGitStatus(
     result = { branch, dirty }
   }
 
-  if (fingerprint !== null) {
-    projectGitStatusCache.set(workingDirectory, {
-      fingerprint,
-      status: result
-    })
-  } else {
-    projectGitStatusCache.delete(workingDirectory)
+  if (projectGitStatusCache.size >= MAX_GIT_STATUS_CACHE_ENTRIES) {
+    const oldest = projectGitStatusCache.keys().next().value
+    if (oldest !== undefined) projectGitStatusCache.delete(oldest)
   }
+  projectGitStatusCache.set(workingDirectory, {
+    expiresAt: now + GIT_STATUS_CACHE_TTL_MS,
+    status: result
+  })
   return result ? { ...result } : undefined
 }
 
@@ -365,8 +352,21 @@ function sortStoredProjects(projects: readonly Project[]): Project[] {
     if (aOrder !== undefined || bOrder !== undefined) {
       return aOrder !== undefined ? -1 : 1
     }
-    return b.createdAt.localeCompare(a.createdAt)
+    return b.createdAt < a.createdAt ? -1 : b.createdAt > a.createdAt ? 1 : 0
   })
+}
+
+/** Fast O(1) stat-cached project metadata lookup without spawning `git status` or `realpathSync`. */
+export function listStoredProjectSummaries(): Array<{
+  id: string
+  name: string
+  workingDirectory: string
+}> {
+  return readProjects().map((project) => ({
+    id: project.id,
+    name: project.name,
+    workingDirectory: project.workingDirectory
+  }))
 }
 
 function nextPrependedSortOrder(projects: readonly Project[]): number | undefined {

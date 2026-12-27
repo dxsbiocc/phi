@@ -25,6 +25,8 @@ export interface EnvRequestToolOptions {
   binding?: EnvRequestBinding
   /** Owning installed plugin ID for unbound plugin specialists (e.g. Clinical). */
   pluginId?: string
+  /** Whether a successful request should mutate `options.binding` into a single bound ref (defaults to `Boolean(binding)`). */
+  lockSessionBinding?: boolean
   /** Agent name sent to `environments.bindSession` after a bound request succeeds. */
   agent?: string
   /** Called once a newly created or updated environment is bound to this session. */
@@ -108,7 +110,14 @@ async function runEnvRequest(
     const requestId = randomUUID()
     const scopedRequest: SkillHostRequest = (method, params) =>
       request(method, params, options.agentRunId ? { agentRunId: options.agentRunId } : undefined)
-    const effectivePluginId = options.binding?.pluginId ?? options.pluginId
+    const candidatePluginId = options.binding?.pluginId ?? options.pluginId
+    const effectivePluginId =
+      candidatePluginId &&
+      (environment === options.binding?.ref ||
+        (environment.startsWith('plugin:') && !environment.slice('plugin:'.length).includes('/')))
+        ? candidatePluginId
+        : undefined
+    const shouldLockBinding = options.lockSessionBinding ?? Boolean(options.binding)
     const body = {
       runtimeSessionId: options.runtimeSessionId,
       cwd,
@@ -142,7 +151,7 @@ async function runEnvRequest(
     if (isFailure(result)) return errorResult(result.error, result)
     if (!isSuccess(result)) return errorResult('environments.request returned an unexpected result')
     if (options.binding || options.onEnvironmentReady) {
-      const rebound = await rebind(scopedRequest, options, result.ref, cwd)
+      const rebound = await rebind(scopedRequest, options, result.ref, cwd, shouldLockBinding)
       if (rebound) return rebound
     }
     return {
@@ -163,7 +172,8 @@ async function rebind(
   request: SkillHostRequest,
   options: EnvRequestToolOptions,
   ref: string,
-  cwd: string
+  cwd: string,
+  shouldLockBinding: boolean
 ): Promise<ToolResult | undefined> {
   const binding = options.binding
   if (!binding && !options.onEnvironmentReady) return undefined
@@ -202,7 +212,9 @@ async function rebind(
       variables,
       ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
     }
-    options.binding = nextBinding
+    if (shouldLockBinding) {
+      options.binding = nextBinding
+    }
     options.onEnvironmentReady?.(nextBinding)
   }
   return undefined

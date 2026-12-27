@@ -43,6 +43,8 @@ interface ActiveJob {
   controller: AbortController
   command: string
   done: Promise<void>
+  liveBuffer: string
+  previewDirty: boolean
 }
 
 function checkedRequest(input: unknown): StartChatShellJobRequest {
@@ -94,18 +96,34 @@ export class ChatShellJobs {
     const controller = new AbortController()
     this.options.publish({
       type: 'shell_job_started',
-      shellJob: job,
+      shellJob: { ...job },
       shellJobLaunchId: CHAT_SHELL_LAUNCH_ID
     })
     const done = Promise.resolve()
       .then(() => this.run(job, origin, command, controller.signal))
       .catch(this.options.onError)
-    this.active.set(job.jobId, { job, origin, controller, command, done })
-    return job
+    this.active.set(job.jobId, {
+      job,
+      origin,
+      controller,
+      command,
+      done,
+      liveBuffer: '',
+      previewDirty: false
+    })
+    return { ...job }
   }
 
   list(): BackgroundShellJob[] {
-    return [...Array.from(this.active.values(), ({ job }) => job), ...this.recent]
+    const activeSnapshots = Array.from(this.active.values(), (entry) => {
+      if (entry.previewDirty) {
+        entry.previewDirty = false
+        const preview = redactSensitiveText(entry.liveBuffer).trim()
+        if (preview) entry.job.output = preview.slice(-OUTPUT_PREVIEW_LENGTH)
+      }
+      return { ...entry.job }
+    })
+    return [...activeSnapshots, ...this.recent]
   }
 
   hasActiveForSession(sessionId: string): boolean {
@@ -146,14 +164,18 @@ export class ChatShellJobs {
     const signal = AbortSignal.any([userSignal, timeout])
     let result: CommandResult | undefined
     let failure: string | undefined
-    let liveBuffer = ''
+    const maxLiveBuffer = OUTPUT_PREVIEW_LENGTH * 2
     try {
       signal.throwIfAborted()
       result = await origin.run(command, signal, job.jobId, (chunk) => {
         if (!chunk) return
-        liveBuffer = (liveBuffer + chunk).slice(-(OUTPUT_PREVIEW_LENGTH * 2))
-        const preview = redactSensitiveText(liveBuffer).trim()
-        if (preview) job.output = preview.slice(-OUTPUT_PREVIEW_LENGTH)
+        const activeEntry = this.active.get(job.jobId)
+        if (!activeEntry) return
+        activeEntry.liveBuffer =
+          chunk.length >= maxLiveBuffer
+            ? chunk.slice(-maxLiveBuffer)
+            : (activeEntry.liveBuffer + chunk).slice(-maxLiveBuffer)
+        activeEntry.previewDirty = true
       })
     } catch (error) {
       if (!signal.aborted) failure = errorMessage(error)

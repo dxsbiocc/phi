@@ -70,7 +70,8 @@ export function formatWrapperRunLogTail(
 
 export function resolveWrapperRunLogTail(run: WrapperRun, agentDir: string): string | undefined {
   if (isResearchQcGated(run)) return undefined
-  if (run.logTail !== undefined) return formatWrapperRunLogTail(run, run.logTail)
+  const isActive = !TERMINAL_RUN_STATES.includes(run.state)
+  if (!isActive && run.logTail !== undefined) return formatWrapperRunLogTail(run, run.logTail)
   const runDir = join(getWrapperRunsDir(agentDir), run.runId)
   const nextflowTail = readTail(join(runDir, LOG_FILE), WRAPPER_RUN_LOG_TAIL_MAX_CHARS)
   if (nextflowTail.trim()) return formatWrapperRunLogTail(run, nextflowTail)
@@ -80,7 +81,8 @@ export function resolveWrapperRunLogTail(run: WrapperRun, agentDir: string): str
   ]
     .filter((chunk) => chunk.trim().length > 0)
     .join('\n')
-  return formatWrapperRunLogTail(run, planLogs)
+  if (planLogs.trim()) return formatWrapperRunLogTail(run, planLogs)
+  return run.logTail !== undefined ? formatWrapperRunLogTail(run, run.logTail) : undefined
 }
 
 function readSummary(runsDir: string, runId: string): { missingOutputs?: string[] } {
@@ -115,7 +117,7 @@ export function readStoredJobStatus(runId: string, agentDir: string): WrapperJob
     progress: run.progress ?? { started: 0 },
     logTail: isResearchQcGated(run)
       ? ''
-      : readTail(join(runsDir, run.runId, LOG_FILE), LOG_TAIL_CHARS),
+      : redactSensitiveText(readTail(join(runsDir, run.runId, LOG_FILE), LOG_TAIL_CHARS)),
     ...(run.outputs ? { outputs: run.outputs } : {}),
     ...(run.researchQc ? { researchQc: run.researchQc } : {}),
     ...(run.researchQcExpected ? { researchQcExpected: true } : {}),

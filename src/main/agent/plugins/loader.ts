@@ -1,4 +1,4 @@
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import semver from 'semver'
@@ -172,38 +172,78 @@ const validatedPluginDirCache = new Map<
   { fingerprint: string; result: ReturnType<typeof validatePlugin> }
 >()
 
+// Payload directories never read by `validatePlugin` (only root reserved-dir presence matters).
+const NON_CONTRACT_PLUGIN_SUBDIRS = new Set([
+  'data',
+  'assets',
+  'lib',
+  'references',
+  'templates',
+  '__pycache__',
+  'node_modules',
+  '.git',
+  '.pytest_cache',
+  '.mypy_cache'
+])
+
 function pluginDirStatFingerprint(rootDir: string): string | null {
   const parts: string[] = []
+  const visitedDirs = new Set<string>()
   function walk(dir: string, relPrefix: string, depth: number): boolean {
     if (depth > 8) return false
-    let st: ReturnType<typeof lstatSync>
+    let st: ReturnType<typeof statSync>
     try {
-      st = lstatSync(dir)
+      st = statSync(dir)
     } catch {
       return false
     }
+    const visitKey = `${st.dev}:${st.ino}`
+    if (visitedDirs.has(visitKey)) return false
+    visitedDirs.add(visitKey)
     parts.push(`D:${relPrefix}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}`)
     let names: string[]
     try {
       names = readdirSync(dir).sort()
     } catch {
+      visitedDirs.delete(visitKey)
       return false
     }
     for (const name of names) {
       const full = join(dir, name)
       const rel = relPrefix ? `${relPrefix}/${name}` : name
-      let childStat: ReturnType<typeof lstatSync>
+      let linkStat: ReturnType<typeof lstatSync>
       try {
-        childStat = lstatSync(full)
+        linkStat = lstatSync(full)
       } catch {
+        visitedDirs.delete(visitKey)
         return false
       }
-      if (childStat.isDirectory()) {
-        if (!walk(full, rel, depth + 1)) return false
+      const isSym = linkStat.isSymbolicLink()
+      let targetStat = linkStat
+      if (isSym) {
+        try {
+          targetStat = statSync(full)
+        } catch {
+          parts.push(`B:${rel}:${linkStat.ino}:${linkStat.mtimeMs}`)
+          continue
+        }
+      }
+      if (targetStat.isDirectory()) {
+        if (NON_CONTRACT_PLUGIN_SUBDIRS.has(name)) {
+          parts.push(`S:${rel}:${targetStat.ino}:${targetStat.mtimeMs}`)
+          continue
+        }
+        if (!walk(full, rel, depth + 1)) {
+          visitedDirs.delete(visitKey)
+          return false
+        }
       } else {
-        parts.push(`F:${rel}:${childStat.ino}:${childStat.size}:${childStat.mtimeMs}:${childStat.ctimeMs}`)
+        parts.push(
+          `F:${rel}:${targetStat.ino}:${targetStat.size}:${targetStat.mtimeMs}:${targetStat.ctimeMs}`
+        )
       }
     }
+    visitedDirs.delete(visitKey)
     return true
   }
   return walk(rootDir, '', 0) ? parts.join('|') : null

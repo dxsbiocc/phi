@@ -69,10 +69,22 @@ export async function materializeRemoteCondaEnvironment(
 ): Promise<boolean> {
   const { record, envName, signal, timeoutMs, maxOutputBytes } = input
   let effectiveBinary = input.binary
-  if (
-    !workspace.micromambaPath &&
-    !(await isFile(workspace, posix.relative(workspace.runtimeRoot, effectiveBinary)))
-  ) {
+  const checkBinaryAvailable = async (candidate: string): Promise<boolean> => {
+    const rel = posix.relative(workspace.runtimeRoot, candidate)
+    if (!rel.startsWith('..') && !posix.isAbsolute(rel)) {
+      return isFile(workspace, rel)
+    }
+    const probe = await workspace.projectHost.exec
+      .run(['sh', '-c', '[ -f "$1" ] && [ -x "$1" ]', 'phi-mm-check', candidate], {
+        cwd: workspace.projectRoot,
+        signal,
+        timeoutMs: 10_000,
+        maxOutputBytes: 4096
+      })
+      .catch(() => undefined)
+    return probe?.code === 0
+  }
+  if (!(await checkBinaryAvailable(effectiveBinary))) {
     let installedPath: string | undefined
     if (input.ensureMicromamba || workspace.hostProfileId) {
       input.onProgress(5, 'Installing micromamba on the server...')
@@ -81,7 +93,7 @@ export async function materializeRemoteCondaEnvironment(
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error)
         throw new Error(
-          `No usable micromamba was found in the server runtime root and automatic installation failed (${reason}). ${SETTINGS_GUIDANCE}`
+          `No usable micromamba was found on the server and automatic installation failed (${reason}). ${SETTINGS_GUIDANCE}`
         )
       }
       signal.throwIfAborted()
@@ -92,13 +104,14 @@ export async function materializeRemoteCondaEnvironment(
     const relInstalled = posix.relative(workspace.runtimeRoot, effectiveBinary)
     const verified =
       Boolean(installedPath && (relInstalled.startsWith('..') || posix.isAbsolute(relInstalled))) ||
-      (await isFile(workspace, relInstalled))
+      (await checkBinaryAvailable(effectiveBinary))
     if (!verified) {
       throw new Error(
         `No usable micromamba was found in the server runtime root. ${SETTINGS_GUIDANCE}`
       )
     }
   }
+  workspace.micromambaPath = effectiveBinary
 
   const runCreate = (args: readonly string[]): Promise<CommandResult> =>
     workspace.projectHost.exec.run(

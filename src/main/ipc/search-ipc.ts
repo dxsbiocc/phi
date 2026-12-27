@@ -9,7 +9,7 @@ import type {
   WorkspaceFileSearchRequest,
   WorkspaceFileSearchResponse
 } from '../../shared/searchTypes'
-import { listLocalProjectAllowRoots, listProjects } from '../agent/projects'
+import { listLocalProjectAllowRoots, listStoredProjectSummaries } from '../agent/projects'
 import { isLocalFilePathAllowedByRoots, localFileAllowRoots } from '../agent/local-file-access'
 import { getPhiAgentDir } from '../agent/runtime-paths'
 import { registerSearchSessionHooks } from '../agent/search/search-hooks'
@@ -71,12 +71,7 @@ export function registerSearchIpc(options: SearchIpcOptions): SearchService {
     options.searchService ??
     createSearchService({
       getAgentDir,
-      listProjects: () =>
-        listProjects().map((project) => ({
-          id: project.id,
-          name: project.name,
-          workingDirectory: project.workingDirectory
-        }))
+      listProjects: listStoredProjectSummaries
     })
 
   registerSearchSessionHooks({

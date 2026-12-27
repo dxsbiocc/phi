@@ -37,13 +37,29 @@ export function readPhiTimelineMessages(
       if (manifest) manifestsById.set(manifest.sessionId, manifest)
     }
   }
-  const manifests = [...manifestsById.values()].sort((left, right) =>
-    left.createdAt.localeCompare(right.createdAt)
-  )
+  const manifests =
+    manifestsById.size <= 1
+      ? [...manifestsById.values()]
+      : [...manifestsById.values()].sort((left, right) =>
+          left.createdAt < right.createdAt ? -1 : left.createdAt > right.createdAt ? 1 : 0
+        )
   if (manifests.length === 0) return []
-  const events = manifests
-    .flatMap((manifest) => readSessionEvents(manifest.sessionId))
-    .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+  const rawEvents =
+    manifests.length === 1
+      ? readSessionEvents(manifests[0].sessionId)
+      : manifests.flatMap((manifest) => readSessionEvents(manifest.sessionId))
+  let isMonotonic = true
+  for (let i = 1; i < rawEvents.length; i += 1) {
+    if (rawEvents[i].createdAt < rawEvents[i - 1].createdAt) {
+      isMonotonic = false
+      break
+    }
+  }
+  const events = isMonotonic
+    ? rawEvents
+    : [...rawEvents].sort((left, right) =>
+        left.createdAt < right.createdAt ? -1 : left.createdAt > right.createdAt ? 1 : 0
+      )
   const hasPhiText = events.some(
     (event) => event.type === 'user_message' || event.type === 'assistant_message_finalized'
   )

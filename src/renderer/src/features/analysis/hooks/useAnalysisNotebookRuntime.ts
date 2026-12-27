@@ -1087,7 +1087,9 @@ export function useAnalysisNotebookRuntime({
         await refreshAnalysisJupyterRuntimeStatus()
       } catch (error) {
         if (cwd !== getActiveCwd()) return
-        setAnalysisJupyterRuntimeError(formatUserFacingError(error, analysisCopy.stopKernelFailed))
+        const message = formatUserFacingError(error, analysisCopy.stopKernelFailed)
+        setAnalysisJupyterRuntimeError(message)
+        showSnackbar(message, 'error')
       } finally {
         if (cwd === getActiveCwd()) {
           setClosingRuntimeNotebookPath((current) => (current === notebookPath ? null : current))

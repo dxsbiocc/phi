@@ -252,6 +252,161 @@ export function readyEnvironment(
   }
 }
 
+async function resolvePrebuiltOrSolvedLock(
+  root: string,
+  descriptor: EnvironmentDescriptor,
+  options: {
+    signal?: AbortSignal
+    onProgress?: (event: EnsureProgressEvent) => void
+  }
+): Promise<string> {
+  const envId = computeEnvId({
+    scope: descriptor.scope,
+    owner: descriptor.owner,
+    name: descriptor.spec.name,
+    platform: descriptor.platform,
+    lockText: descriptor.lockText,
+    sourcePackages: descriptor.spec.sourcePackages,
+    installation: descriptor.spec.installation
+  })
+  const cachedLockPath = join(root, 'cache', 'solved-locks', `${envId}.txt`)
+  const prelockedPath = descriptor.sourceDir
+    ? join(descriptor.sourceDir, 'locks', `${descriptor.platform}.txt`)
+    : undefined
+  if (prelockedPath && existsSync(prelockedPath)) {
+    const prelockedText = readFileSync(prelockedPath, 'utf8')
+    if (parseExplicitLock(prelockedText).ok) {
+      mkdirSync(dirname(cachedLockPath), { recursive: true })
+      writeFileSync(cachedLockPath, prelockedText, 'utf8')
+      return prelockedText
+    }
+  }
+  if (existsSync(cachedLockPath)) {
+    const cachedText = readFileSync(cachedLockPath, 'utf8')
+    if (parseExplicitLock(cachedText).ok) return cachedText
+  }
+  if (descriptor.platform === 'win32-x64' || descriptor.spec.dependencies.length === 0) {
+    throw new Error(
+      `Environment ${descriptor.spec.name} is missing a pre-locked manifest (r.lock.json, uv.lock, or locks/${descriptor.platform}.txt)`
+    )
+  }
+  options.onProgress?.({
+    phase: 'create',
+    message: `Solving dependencies for ${descriptor.spec.name} (${descriptor.platform})`
+  })
+  const solvedLock = await solveExplicitLock({
+    root,
+    spec: descriptor.spec,
+    platform: descriptor.platform,
+    signal: options.signal
+  })
+  mkdirSync(dirname(cachedLockPath), { recursive: true })
+  writeFileSync(cachedLockPath, solvedLock, 'utf8')
+  return solvedLock
+}
+
+async function tryBuildModernDescriptor(
+  root: string,
+  descriptor: EnvironmentDescriptor,
+  sourceDir: string,
+  options: {
+    signal?: AbortSignal
+    onProgress?: (event: EnsureProgressEvent) => void
+    fetch?: typeof globalThis.fetch
+  }
+): Promise<{ handle?: EnvHandle; fellBackFromPhiR: boolean }> {
+  const resolution = detectEnvironmentBackend(sourceDir, descriptor.platform)
+  if (resolution.backend === 'unavailable') {
+    const alt = resolution.record.alternative
+      ? ` (alternative: ${resolution.record.alternative})`
+      : ''
+    throw new Error(
+      `Environment ${descriptor.spec.name} is unavailable on ${descriptor.platform}: ${resolution.record.reason}${alt}`
+    )
+  }
+  if (resolution.backend !== 'uv' && resolution.backend !== 'phi-r') {
+    return { fellBackFromPhiR: false }
+  }
+  const envId = computeEnvId({
+    scope: descriptor.scope,
+    owner: descriptor.owner,
+    name: descriptor.spec.name,
+    platform: descriptor.platform,
+    lockText: descriptor.lockText,
+    sourcePackages: descriptor.spec.sourcePackages,
+    installation: descriptor.spec.installation
+  })
+  const canFallbackToCondaOnError = (err: unknown): boolean =>
+    err instanceof PhiRRuntimeUnavailableError &&
+    descriptor.platform !== 'win32-x64' &&
+    (descriptor.spec.dependencies.length > 0 ||
+      existsSync(join(sourceDir, 'locks', `${descriptor.platform}.txt`)))
+
+  if (options.signal?.aborted) throw new Error('environment build aborted')
+  ensureRuntimeLayout(root)
+  const lock = await acquireEnvironmentLock({ root, envId, signal: options.signal })
+  try {
+    if (options.signal?.aborted) throw new Error('environment build aborted')
+    let modern: Awaited<ReturnType<typeof ensureModernBackendEnvironment>> | undefined
+    try {
+      modern = await ensureModernBackendEnvironment({
+        root,
+        envId,
+        envName: descriptor.spec.name,
+        specDir: sourceDir,
+        platform: descriptor.platform,
+        fetch: options.fetch,
+        suppressError: canFallbackToCondaOnError,
+        onSetupState: (state) => {
+          const phase =
+            state.stage === 'done' ? 'done' : state.stage === 'error' ? 'failed' : 'create'
+          options.onProgress?.({ phase, message: state.message })
+        }
+      })
+    } catch (err) {
+      if (!canFallbackToCondaOnError(err)) throw err
+      return { fellBackFromPhiR: true }
+    }
+    if (!modern) return { fellBackFromPhiR: false }
+    const prefix = join(root, 'envs', envId)
+    const pathPrepend =
+      modern.backend === 'uv'
+        ? [dirname(modern.result.pythonPath)]
+        : [dirname(modern.result.rscriptPath)]
+    const metadata: EnvMetadata = {
+      envId,
+      name: descriptor.spec.name,
+      kind: descriptor.kind,
+      platform: descriptor.platform,
+      lockSha256: lockSha256(descriptor.lockText),
+      createdAt: new Date().toISOString(),
+      runtimeEngine: modern.backend,
+      activation: { set: modern.result.env, pathPrepend },
+      host: {},
+      sourcePackages: [],
+      status: 'ready',
+      contractVersion: ENVIRONMENT_CONTRACT_VERSION
+    }
+    mkdirSync(join(prefix, '.phi'), { recursive: true })
+    writeFileSync(
+      join(prefix, '.phi', 'env.json'),
+      `${JSON.stringify(metadata, null, 2)}\n`,
+      'utf8'
+    )
+    updateEnvironmentEntry(root, envId, {
+      name: descriptor.spec.name,
+      kind: descriptor.kind,
+      platform: descriptor.platform,
+      prefix,
+      status: 'ready',
+      lockSha256: metadata.lockSha256
+    })
+    return { handle: { envId, prefix, metadata }, fellBackFromPhiR: false }
+  } finally {
+    lock.release()
+  }
+}
+
 export async function buildEnvironment(
   root: string,
   descriptor: EnvironmentDescriptor,
@@ -290,108 +445,14 @@ export async function buildEnvironment(
   }
   let fellBackFromPhiR = false
   if (descriptor.sourceDir) {
-    const resolution = detectEnvironmentBackend(descriptor.sourceDir, descriptor.platform)
-    if (resolution.backend === 'unavailable') {
-      const alt = resolution.record.alternative
-        ? ` (alternative: ${resolution.record.alternative})`
-        : ''
-      throw new Error(
-        `Environment ${descriptor.spec.name} is unavailable on ${descriptor.platform}: ${resolution.record.reason}${alt}`
-      )
-    }
-    if (resolution.backend === 'uv' || resolution.backend === 'phi-r') {
-      const envId = computeEnvId({
-        scope: descriptor.scope,
-        owner: descriptor.owner,
-        name: descriptor.spec.name,
-        platform: descriptor.platform,
-        lockText: descriptor.lockText,
-        sourcePackages: descriptor.spec.sourcePackages,
-        installation: descriptor.spec.installation
-      })
-      const canFallbackToCondaOnError = (err: unknown): boolean =>
-        err instanceof PhiRRuntimeUnavailableError &&
-        descriptor.platform !== 'win32-x64' &&
-        (descriptor.spec.dependencies.length > 0 ||
-          Boolean(
-            descriptor.sourceDir &&
-            existsSync(join(descriptor.sourceDir, 'locks', `${descriptor.platform}.txt`))
-          ))
-
-      if (options.signal?.aborted) throw new Error('environment build aborted')
-      ensureRuntimeLayout(root)
-      const lock = await acquireEnvironmentLock({
-        root,
-        envId,
-        signal: options.signal
-      })
-      try {
-        if (options.signal?.aborted) throw new Error('environment build aborted')
-        let modern: Awaited<ReturnType<typeof ensureModernBackendEnvironment>> | undefined
-        try {
-          modern = await ensureModernBackendEnvironment({
-            root,
-            envId,
-            envName: descriptor.spec.name,
-            specDir: descriptor.sourceDir,
-            platform: descriptor.platform,
-            fetch: options.fetch,
-            suppressError: canFallbackToCondaOnError,
-            onSetupState: (state) => {
-              options.onProgress?.({
-                phase:
-                  state.stage === 'done' ? 'done' : state.stage === 'error' ? 'failed' : 'create',
-                message: state.message
-              })
-            }
-          })
-        } catch (err) {
-          if (!canFallbackToCondaOnError(err)) throw err
-          fellBackFromPhiR = true
-        }
-        if (modern) {
-          const prefix = join(root, 'envs', envId)
-          const pathPrepend =
-            modern.backend === 'uv'
-              ? [dirname(modern.result.pythonPath)]
-              : [dirname(modern.result.rscriptPath)]
-          const metadata: EnvMetadata = {
-            envId,
-            name: descriptor.spec.name,
-            kind: descriptor.kind,
-            platform: descriptor.platform,
-            lockSha256: lockSha256(descriptor.lockText),
-            createdAt: new Date().toISOString(),
-            runtimeEngine: modern.backend,
-            activation: {
-              set: modern.result.env,
-              pathPrepend
-            },
-            host: {},
-            sourcePackages: [],
-            status: 'ready',
-            contractVersion: ENVIRONMENT_CONTRACT_VERSION
-          }
-          mkdirSync(join(prefix, '.phi'), { recursive: true })
-          writeFileSync(
-            join(prefix, '.phi', 'env.json'),
-            `${JSON.stringify(metadata, null, 2)}\n`,
-            'utf8'
-          )
-          updateEnvironmentEntry(root, envId, {
-            name: descriptor.spec.name,
-            kind: descriptor.kind,
-            platform: descriptor.platform,
-            prefix,
-            status: 'ready',
-            lockSha256: metadata.lockSha256
-          })
-          return { envId, prefix, metadata }
-        }
-      } finally {
-        lock.release()
-      }
-    }
+    const modernAttempt = await tryBuildModernDescriptor(
+      root,
+      descriptor,
+      descriptor.sourceDir,
+      options
+    )
+    if (modernAttempt.handle) return modernAttempt.handle
+    fellBackFromPhiR = modernAttempt.fellBackFromPhiR
   }
 
   try {
@@ -401,55 +462,7 @@ export async function buildEnvironment(
       allowEmpty: usesNativeApplicationRuntime(descriptor.spec)
     })
     if (!explicitLockCheck.ok) {
-      const envId = computeEnvId({
-        scope: descriptor.scope,
-        owner: descriptor.owner,
-        name: descriptor.spec.name,
-        platform: descriptor.platform,
-        lockText: descriptor.lockText,
-        sourcePackages: descriptor.spec.sourcePackages,
-        installation: descriptor.spec.installation
-      })
-      const cachedLockPath = join(root, 'cache', 'solved-locks', `${envId}.txt`)
-      let solvedLock: string | undefined
-
-      // Prefer a pre-locked conda manifest in sourceDir when falling back from phi-r/r.yaml
-      if (descriptor.sourceDir) {
-        const prelockedPath = join(descriptor.sourceDir, 'locks', `${descriptor.platform}.txt`)
-        if (existsSync(prelockedPath)) {
-          const prelockedText = readFileSync(prelockedPath, 'utf8')
-          if (parseExplicitLock(prelockedText).ok) {
-            solvedLock = prelockedText
-            mkdirSync(dirname(cachedLockPath), { recursive: true })
-            writeFileSync(cachedLockPath, solvedLock, 'utf8')
-          }
-        }
-      }
-
-      if (!solvedLock && existsSync(cachedLockPath)) {
-        const cachedText = readFileSync(cachedLockPath, 'utf8')
-        if (parseExplicitLock(cachedText).ok) solvedLock = cachedText
-      }
-      if (!solvedLock) {
-        if (descriptor.platform === 'win32-x64' || descriptor.spec.dependencies.length === 0) {
-          throw new Error(
-            `Environment ${descriptor.spec.name} is missing a pre-locked manifest (r.lock.json, uv.lock, or locks/${descriptor.platform}.txt)`
-          )
-        }
-        options.onProgress?.({
-          phase: 'create',
-          message: `Solving dependencies for ${descriptor.spec.name} (${descriptor.platform})`
-        })
-        solvedLock = await solveExplicitLock({
-          root,
-          spec: descriptor.spec,
-          platform: descriptor.platform,
-          signal: options.signal
-        })
-        mkdirSync(dirname(cachedLockPath), { recursive: true })
-        writeFileSync(cachedLockPath, solvedLock, 'utf8')
-      }
-      effectiveLockText = solvedLock
+      effectiveLockText = await resolvePrebuiltOrSolvedLock(root, descriptor, options)
       fingerprintLockText = descriptor.lockText
     }
 

@@ -30,6 +30,8 @@ export function prefixExecutable(
     join(prefix, 'venv', 'Scripts', fileName),
     join(prefix, 'venv', fileName),
     join(prefix, 'Library', 'bin', fileName),
+    join(prefix, 'bin', 'x64', fileName),
+    join(prefix, 'bin', fileName),
     join(prefix, 'lib', 'R', 'bin', 'x64', fileName),
     join(prefix, 'lib', 'R', 'bin', fileName)
   ]

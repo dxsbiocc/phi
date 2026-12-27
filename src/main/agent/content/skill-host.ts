@@ -141,15 +141,24 @@ export function createSkillHost({
     if (runs.get(requestId) === controller) runs.delete(requestId)
   }
 
+  function canonicalDirKey(dirPath: string): string {
+    try {
+      return realpathSync(dirPath)
+    } catch {
+      return resolve(dirPath)
+    }
+  }
+
+  function pluginOwnsSkillDir(plugin: LoadedPlugin, skillDirKey: string): boolean {
+    return plugin.components.skills.some(
+      (componentDir) => canonicalDirKey(componentDir) === skillDirKey
+    )
+  }
+
   function owningPlugin(skillDir: string, projectDir: string): LoadedPlugin | undefined {
+    const skillDirKey = canonicalDirKey(skillDir)
     return loadedPlugins({ ...(agentDir ? { agentDir } : {}), projectDir }).find((plugin) =>
-      plugin.components.skills.some((componentDir) => {
-        try {
-          return realpathSync(skillDir) === realpathSync(componentDir)
-        } catch {
-          return resolve(skillDir) === resolve(componentDir)
-        }
-      })
+      pluginOwnsSkillDir(plugin, skillDirKey)
     )
   }
 
@@ -172,8 +181,11 @@ export function createSkillHost({
         basename(candidate) === name || installedSkillPackageIdForDir(candidate, agentDir) === name
     )
     if (!dir) throw new Error(`unknown skill '${name}'`)
+    const dirKey = canonicalDirKey(dir)
+    const plugin =
+      owningPlugin(dir, cwd) ??
+      (requestedPlugin && pluginOwnsSkillDir(requestedPlugin, dirKey) ? requestedPlugin : undefined)
     let validation: SkillValidationResult
-    const plugin = requestedPlugin ?? owningPlugin(dir, cwd)
     try {
       validation = validateSkill(dir, {
         insidePlugin: plugin !== undefined,
@@ -264,31 +276,52 @@ export function createSkillHost({
       const problems: string[] = []
       const seenNames = new Set<string>()
       const cwdRemembered = new Map<string, RememberedTool>()
+      const activePlugins = loadedPlugins({ ...(agentDir ? { agentDir } : {}), projectDir: cwd })
+      const pluginBySkillDir = new Map<
+        string,
+        { plugin: LoadedPlugin; validatedSkill?: ValidatedSkill }
+      >()
+      for (const plugin of activePlugins) {
+        const skillByDirKey = new Map(
+          plugin.skills.map((skill) => [canonicalDirKey(skill.dir), skill] as const)
+        )
+        for (const componentDir of plugin.components.skills) {
+          const key = canonicalDirKey(componentDir)
+          pluginBySkillDir.set(key, {
+            plugin,
+            validatedSkill: skillByDirKey.get(key)
+          })
+        }
+      }
 
       for (const dir of dirs) {
-        const plugin = owningPlugin(dir, cwd)
-        let validation: SkillValidationResult
-        try {
-          validation = validateSkill(dir, {
-            insidePlugin: plugin !== undefined,
-            expectedName: installedSkillPackageIdForDir(dir, agentDir)
-          })
-        } catch (error) {
-          const message = errorMessage(error)
-          problems.push(`invalid skill '${basename(dir)}': ${message}`)
-          continue
+        const dirKey = canonicalDirKey(dir)
+        const pluginMatch = pluginBySkillDir.get(dirKey)
+        const plugin = pluginMatch?.plugin
+        let skill: ValidatedSkill | undefined = pluginMatch?.validatedSkill
+        if (!skill) {
+          let validation: SkillValidationResult
+          try {
+            validation = validateSkill(dir, {
+              insidePlugin: plugin !== undefined,
+              expectedName: installedSkillPackageIdForDir(dir, agentDir)
+            })
+          } catch (error) {
+            const message = errorMessage(error)
+            problems.push(`invalid skill '${basename(dir)}': ${message}`)
+            continue
+          }
+          if (!validation.ok || !validation.skill) {
+            const error = validation.errors[0]
+            problems.push(
+              error
+                ? `invalid skill '${basename(dir)}': ${error.path}: ${error.message}`
+                : `invalid skill '${basename(dir)}'`
+            )
+            continue
+          }
+          skill = validation.skill
         }
-        if (!validation.ok || !validation.skill) {
-          const error = validation.errors[0]
-          problems.push(
-            error
-              ? `invalid skill '${basename(dir)}': ${error.path}: ${error.message}`
-              : `invalid skill '${basename(dir)}'`
-          )
-          continue
-        }
-
-        const skill = validation.skill
         const prefix = plugin?.toolPrefix ?? skill.phi?.toolPrefix
         if (!prefix) continue
         for (const tool of scriptToolsOf(skill, { prefix })) {

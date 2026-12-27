@@ -29,6 +29,16 @@ const customRegistryPathsCache = new Map<
   { regFileFp: string; ghFileFp: string; teamDirFp: string; paths: string[] }
 >()
 
+interface CachedDirFingerprintEntry {
+  readonly ino: number
+  readonly mtimeMs: number
+  readonly ctimeMs: number
+  readonly subdirs: readonly string[]
+  readonly directSig: string
+}
+
+const dirFingerprintCache = new Map<string, CachedDirFingerprintEntry>()
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -37,12 +47,16 @@ export function clearFingerprintCaches(agentDir?: string): void {
   if (!agentDir) {
     pointerGenCache.clear()
     customRegistryPathsCache.clear()
+    dirFingerprintCache.clear()
     return
   }
   const resolved = resolve(agentDir)
   customRegistryPathsCache.delete(resolved)
   for (const key of [...pointerGenCache.keys()]) {
     if (key.startsWith(resolved)) pointerGenCache.delete(key)
+  }
+  for (const key of [...dirFingerprintCache.keys()]) {
+    if (key.startsWith(resolved)) dirFingerprintCache.delete(key)
   }
 }
 
@@ -99,37 +113,84 @@ function statFileFingerprint(filePath: string): string {
   }
 }
 
+function probeChildDirectorySig(dirPath: string, subName: string, depth: number): string {
+  const childPath = join(dirPath, subName)
+  try {
+    const childStat = lstatSync(childPath)
+    if (!childStat.isDirectory()) {
+      return `${subName}:f:${Math.trunc(childStat.mtimeMs)}:${childStat.size}`
+    }
+    let manifestSig = ''
+    for (const fname of CHILD_MANIFEST_PROBE_FILES) {
+      const sig = statFileFingerprint(join(childPath, fname))
+      if (sig) manifestSig += `|${fname}=${sig}`
+    }
+    if (depth + 1 < MAX_DIR_FINGERPRINT_DEPTH) {
+      const nestedSig = statDirFingerprint(childPath, depth + 1)
+      if (nestedSig) manifestSig += `|sub=${nestedSig}`
+    }
+    return `${subName}:d:${Math.trunc(childStat.mtimeMs)}${manifestSig}`
+  } catch {
+    return `${subName}:?`
+  }
+}
+
 function statDirFingerprint(dirPath: string, depth = 0): string {
+  const cacheKey = `${dirPath}#${depth}`
   try {
     const st = lstatSync(dirPath)
-    if (!st.isDirectory()) return ''
+    if (!st.isDirectory()) {
+      dirFingerprintCache.delete(cacheKey)
+      return ''
+    }
     const mtimeMs = Math.trunc(st.mtimeMs)
-    const entries = readdirSync(dirPath, { withFileTypes: true })
+    const ctimeMs = Math.trunc(st.ctimeMs)
+    const cached = dirFingerprintCache.get(cacheKey)
+    if (
+      cached &&
+      cached.ino === st.ino &&
+      cached.mtimeMs === mtimeMs &&
+      cached.ctimeMs === ctimeMs
+    ) {
+      if (cached.subdirs.length === 0) return cached.directSig
+      const subParts = cached.subdirs.map((subName) =>
+        probeChildDirectorySig(dirPath, subName, depth)
+      )
+      return `${cached.directSig}{${subParts.join(',')}}`
+    }
+
+    const fileParts: string[] = []
+    const subdirs: string[] = []
+    const subParts: string[] = []
+    const rawEntries = readdirSync(dirPath, { withFileTypes: true })
       .filter((entry) => entry.name !== '.git' && entry.name !== 'node_modules')
-      .map((entry) => {
-        const childPath = join(dirPath, entry.name)
-        try {
-          const childStat = lstatSync(childPath)
-          if (!childStat.isDirectory()) {
-            return `${entry.name}:f:${Math.trunc(childStat.mtimeMs)}:${childStat.size}`
-          }
-          let manifestSig = ''
-          for (const fname of CHILD_MANIFEST_PROBE_FILES) {
-            const sig = statFileFingerprint(join(childPath, fname))
-            if (sig) manifestSig += `|${fname}=${sig}`
-          }
-          if (depth + 1 < MAX_DIR_FINGERPRINT_DEPTH) {
-            const nestedSig = statDirFingerprint(childPath, depth + 1)
-            if (nestedSig) manifestSig += `|sub=${nestedSig}`
-          }
-          return `${entry.name}:d:${Math.trunc(childStat.mtimeMs)}${manifestSig}`
-        } catch {
-          return `${entry.name}:?`
+      .sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of rawEntries) {
+      const childPath = join(dirPath, entry.name)
+      try {
+        const childStat = lstatSync(childPath)
+        if (!childStat.isDirectory()) {
+          fileParts.push(`${entry.name}:f:${Math.trunc(childStat.mtimeMs)}:${childStat.size}`)
+        } else {
+          subdirs.push(entry.name)
+          subParts.push(probeChildDirectorySig(dirPath, entry.name, depth))
         }
-      })
-      .sort()
-    return `${mtimeMs}[${entries.join(',')}]`
+      } catch {
+        fileParts.push(`${entry.name}:?`)
+      }
+    }
+    const directSig = `${mtimeMs}[${fileParts.join(',')}]`
+    if (dirFingerprintCache.size > 2048) dirFingerprintCache.clear()
+    dirFingerprintCache.set(cacheKey, {
+      ino: st.ino,
+      mtimeMs,
+      ctimeMs,
+      subdirs,
+      directSig
+    })
+    return subdirs.length === 0 ? directSig : `${directSig}{${subParts.join(',')}}`
   } catch {
+    dirFingerprintCache.delete(cacheKey)
     return ''
   }
 }
@@ -222,11 +283,28 @@ export function computeCatalogSourceFingerprint(agentDir: string): string {
   return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 32)
 }
 
-export function computeGlobalSourceFingerprint(agentDir: string): string {
+export function computeGlobalSourceFingerprint(
+  agentDir: string,
+  precomputedCatalogFingerprint?: string
+): string {
   const resolved = resolve(agentDir)
-  const parts: string[] = [`cat:${computeCatalogSourceFingerprint(resolved)}`]
+  const parts: string[] = [
+    `cat:${precomputedCatalogFingerprint ?? computeCatalogSourceFingerprint(resolved)}`
+  ]
+  // Authoritative registry files are atomically replaced whenever packaged wrappers,
+  // plugins, skills, or MCP packages change — avoiding O(1000s) recursive lstatSync
+  // walks across `wrappers/tree/modules/**` and `packages/plugin/**` on every turn.
+  parts.push(`wtree:${statFileFingerprint(join(resolved, 'wrappers', 'tree.json'))}`)
+  parts.push(`wcustom:${statDirFingerprint(join(resolved, 'wrappers', 'custom'))}`)
+  parts.push(
+    `pkgs:${[
+      statFileFingerprint(join(resolved, 'packages', 'plugins.json')),
+      statFileFingerprint(join(resolved, 'packages', 'skills.json')),
+      statFileFingerprint(join(resolved, 'packages', 'mcp.json'))
+    ].join(',')}`
+  )
   // Intentionally exclude mcp.json (enable/disable state is dynamic per §3.4 and must not rewrite index.json).
-  for (const sub of ['wrappers', 'plugins', 'skills', 'mcp', 'packages']) {
+  for (const sub of ['plugins', 'skills', 'mcp']) {
     parts.push(`${sub}:${statDirFingerprint(join(resolved, sub))}`)
   }
   return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 32)

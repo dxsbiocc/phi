@@ -158,6 +158,18 @@ type ViewProps = {
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
 }
 
+function ActiveChatMessageList(
+  props: Omit<React.ComponentProps<typeof ChatMessageList>, 'messages'> & {
+    providedMessages?: ViewProps['messages']
+  }
+): React.JSX.Element {
+  const { providedMessages, ...rest } = props
+  const messages = useSessionStore(
+    (state) => providedMessages ?? agentEventTranscript(state.agentEventState)
+  )
+  return <ChatMessageList {...rest} messages={messages} />
+}
+
 function ChatView({
   sessionId,
   messages: providedMessages,
@@ -253,9 +265,6 @@ function ChatView({
   onArchiveFindings
 }: ViewProps): React.JSX.Element {
   useUiLanguage()
-  const messages = useSessionStore(
-    (state) => providedMessages ?? agentEventTranscript(state.agentEventState)
-  )
   const loadPlanRunRef = useRef(loadPlanRun)
   useLayoutEffect(() => {
     loadPlanRunRef.current = loadPlanRun
@@ -317,8 +326,8 @@ function ChatView({
       <ResourceMentionsProvider resources={messageResources}>
         <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative', display: 'flex' }}>
           <ChatCodeActions onRunBash={onRunBash} onCreateNotebook={onCreateCodeNotebook}>
-            <ChatMessageList
-              messages={messages}
+            <ActiveChatMessageList
+              providedMessages={providedMessages}
               messagesContainerRef={messagesContainerRef}
               scrollResetKey={scrollResetKey}
               scrollPositionStore={scrollPositionStore}

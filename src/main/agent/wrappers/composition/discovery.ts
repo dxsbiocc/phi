@@ -341,7 +341,10 @@ function catalogFor(options: WrapperCompositionDiscoveryOptions = {}): CachedCat
   }
   const loaded = loadCatalog(agentDir, projectDir)
   loaded.revision = revision
-  if (cachedCatalogsByScope.size >= MAX_SCOPED_CATALOG_CACHE && !cachedCatalogsByScope.has(scopeKey)) {
+  if (
+    cachedCatalogsByScope.size >= MAX_SCOPED_CATALOG_CACHE &&
+    !cachedCatalogsByScope.has(scopeKey)
+  ) {
     const oldestKey = cachedCatalogsByScope.keys().next().value
     if (oldestKey !== undefined) cachedCatalogsByScope.delete(oldestKey)
   }

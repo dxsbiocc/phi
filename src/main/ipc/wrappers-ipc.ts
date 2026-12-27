@@ -137,16 +137,21 @@ function withWrapperSessionOrigin(
   const origin = run.originSessionId ? resolveOrigin?.(run.originSessionId) : undefined
   const logTail = resolveWrapperRunLogTail(run, agentDir)
   if (!origin && logTail === run.logTail) return run
-  return {
+  const nextRun: import('../../shared/wrapperTypes').WrapperRun = {
     ...run,
     ...(origin
       ? {
           sessionId: origin.phiSessionId,
           sessionPath: phiOnlySessionPath(origin.phiSessionId)
         }
-      : {}),
-    ...(logTail ? { logTail } : {})
+      : {})
   }
+  if (logTail !== undefined) {
+    nextRun.logTail = logTail
+  } else {
+    delete nextRun.logTail
+  }
+  return nextRun
 }
 
 function wrapperPlanIpcContext(options: WrappersIpcOptions): WrapperPlanIpcContext {
@@ -339,8 +344,8 @@ function registerWrapperPlanCatalogIpc(context: WrapperPlanIpcContext): void {
     }
   })
   ipcMain.handle(IPC.wrappers.listRuns, async () =>
-    listWrapperRuns().map((run) =>
-      withWrapperSessionOrigin(run, AGENT_DIR, context.resolveRecoverableJobOrigin)!
+    listWrapperRuns(context.agentDir).map((run) =>
+      withWrapperSessionOrigin(run, context.agentDir, context.resolveRecoverableJobOrigin)!
     )
   )
 }

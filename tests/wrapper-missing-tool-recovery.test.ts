@@ -573,7 +573,10 @@ test('checkRemoteWrapperEnvironment flags outdated remote Nextflow and triggers 
     })
 
     assert.equal(promptedToolId, 'nextflow')
-    assert.ok('blocked' in result, 'expected outdated remote Nextflow to trigger recovery and block on cancel')
+    assert.ok(
+      'blocked' in result,
+      'expected outdated remote Nextflow to trigger recovery and block on cancel'
+    )
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }

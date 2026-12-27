@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -21,6 +22,7 @@ import {
 import { RemoteEnvironmentService } from './environment-service'
 import { remoteScriptArguments } from './script-arguments'
 import {
+  assertCombinedRemoteSkillLimits,
   prepareRemoteSkillBundle,
   prepareRemoteSkillBundleFiles,
   collectRemoteSkillBundleFiles,
@@ -61,6 +63,20 @@ const DEFAULT_OUTPUT_BYTES = 1024 * 1024
 const WRITE_PROBE_TIMEOUT_MS = 10_000
 const WRITE_PROBE_OUTPUT_BYTES = 8 * 1024
 const MAX_CANCELLED_REQUEST_IDS = 512
+const MAX_CACHED_VALIDATED_SKILLS = 256
+const validatedRemoteSkillCache = new Map<string, ReturnType<typeof validateSkill>>()
+
+function snapshotSignature(files: readonly RemoteSkillBundleFile[]): string {
+  const hash = createHash('sha256')
+  for (const file of files) {
+    hash
+      .update(file.relativePath)
+      .update('\0')
+      .update(file.contentHash)
+      .update(file.executable ? ':1\n' : ':0\n')
+  }
+  return hash.digest('hex')
+}
 interface RememberedTool {
   skill: ValidatedSkill
   tool: ScriptTool
@@ -120,6 +136,7 @@ export class RemoteSkillService {
     const problems: string[] = []
     const seen = new Set<string>()
     const runtimeSessionId = field(params, 'runtimeSessionId')
+    const sharedRootMemo = new Map<string, readonly RemoteSkillBundleFile[] | undefined>()
     for (const listed of await this.options.listSkills(runtimeSessionId)) {
       // The executable bytes and declaration share one trusted selection snapshot.
       let source: RemoteSkillSource
@@ -127,15 +144,23 @@ export class RemoteSkillService {
         const packageLayout =
           listed.packageLayout ??
           (!listed.remoteProject
-            ? collectRemoteSkillPackageLayout(listed.dir, { allowedRoot: listed.allowedRoot })
+            ? collectRemoteSkillPackageLayout(
+                listed.dir,
+                { allowedRoot: listed.allowedRoot },
+                sharedRootMemo
+              )
             : undefined)
+        const files =
+          listed.files ??
+          (!listed.remoteProject
+            ? collectRemoteSkillBundleFiles(listed.dir, { allowedRoot: listed.allowedRoot })
+            : undefined)
+        if (files) {
+          assertCombinedRemoteSkillLimits(files, packageLayout)
+        }
         source = {
           ...listed,
-          files:
-            listed.files ??
-            (!listed.remoteProject
-              ? collectRemoteSkillBundleFiles(listed.dir, { allowedRoot: listed.allowedRoot })
-              : undefined),
+          files,
           ...(packageLayout ? { packageLayout } : {})
         }
       } catch (error) {
@@ -336,20 +361,40 @@ export class RemoteSkillService {
     let temporaryRoot: string | undefined
     try {
       let dir = source.dir
-      if (source.files) {
+      let result: ReturnType<typeof validateSkill>
+      if (source.files && !source.remoteProject) {
         const files = validateRemoteSkillBundleFiles(source.files)
-        temporaryRoot = mkdtempSync(join(tmpdir(), 'phi-remote-skill-validation-'))
-        dir = join(temporaryRoot, 'skill')
-        materializeSkillSnapshot(dir, files)
-      } else if (source.remoteProject) {
-        throw new Error(
-          'The server project Skill has no discovered file snapshot. No local fallback was used.'
-        )
+        const cacheKey = `${source.dir}\0${source.insidePlugin ? '1' : '0'}\0${source.name}\0${snapshotSignature(files)}`
+        const cached = validatedRemoteSkillCache.get(cacheKey)
+        if (cached) {
+          result = cached
+        } else {
+          result = validateSkill(dir, {
+            insidePlugin: source.insidePlugin,
+            expectedName: source.name
+          })
+          if (validatedRemoteSkillCache.size >= MAX_CACHED_VALIDATED_SKILLS) {
+            const oldest = validatedRemoteSkillCache.keys().next().value
+            if (oldest !== undefined) validatedRemoteSkillCache.delete(oldest)
+          }
+          validatedRemoteSkillCache.set(cacheKey, result)
+        }
+      } else {
+        if (source.files) {
+          const files = validateRemoteSkillBundleFiles(source.files)
+          temporaryRoot = mkdtempSync(join(tmpdir(), 'phi-remote-skill-validation-'))
+          dir = join(temporaryRoot, 'skill')
+          materializeSkillSnapshot(dir, files)
+        } else if (source.remoteProject) {
+          throw new Error(
+            'The server project Skill has no discovered file snapshot. No local fallback was used.'
+          )
+        }
+        result = validateSkill(dir, {
+          insidePlugin: source.insidePlugin,
+          expectedName: source.name
+        })
       }
-      const result = validateSkill(dir, {
-        insidePlugin: source.insidePlugin,
-        expectedName: source.name
-      })
       if (result.ok && result.skill) {
         return consume(result.skill)
       }
@@ -394,7 +439,7 @@ export class RemoteSkillService {
     let temporaryRoot: string | undefined
     try {
       let dir = source.dir
-      if (source.files) {
+      if (source.files && source.remoteProject) {
         const files = validateRemoteSkillBundleFiles(source.files)
         temporaryRoot = mkdtempSync(join(tmpdir(), 'phi-remote-skill-env-'))
         dir = join(temporaryRoot, 'skill')
@@ -449,18 +494,27 @@ export class RemoteSkillService {
         notReadyMessage: ensured.message
       }
     }
-    const environment = await this.options.environments.resolveInWorkspace(
+    const resolved = await this.options.environments.resolveInWorkspaceWithStatus(
       choice.ref,
       workspace,
       signal
     )
-    if (!environment && choice.ref.startsWith('plugin:') && source.pluginId) {
-      const ensured = await this.options.environments.ensurePluginInWorkspace(
+    if (resolved.status === 'ready') {
+      return { ref: choice.ref, warnings: choice.warnings, environment: resolved.handle }
+    }
+    if (
+      resolved.status === 'missing' &&
+      (choice.ref.startsWith('phi:') ||
+        (choice.ref.startsWith('plugin:') && Boolean(source.pluginId)))
+    ) {
+      const ensured = await this.options.environments.ensureBaseInWorkspace(
         workspace,
         {
           runtimeSessionId,
           ref: choice.ref,
-          pluginId: source.pluginId,
+          ...(choice.ref.startsWith('plugin:') && source.pluginId
+            ? { pluginId: source.pluginId }
+            : {}),
           reason: `Prepare environment ${choice.ref} for skill ${skill.name}`
         },
         signal
@@ -475,7 +529,7 @@ export class RemoteSkillService {
         notReadyMessage: ensured.message
       }
     }
-    return { ref: choice.ref, warnings: choice.warnings, ...(environment ? { environment } : {}) }
+    return { ref: choice.ref, warnings: choice.warnings }
   }
 
   private async refreshRemoteSource(
@@ -664,7 +718,10 @@ export class RemoteSkillService {
         ? { ok: false, error: selected.notReadyMessage, warnings: selected.warnings }
         : missingToolEnvironment(remembered.skill, input.sessionEnvironment)
     }
-    const { flags } = await remoteScriptArguments(workspace, remembered.tool.args, input.args)
+    const { flags } = await remoteScriptArguments(workspace, remembered.tool.args, input.args, {
+      bundle,
+      ...(remembered.source.packageLayout ? { packageLayout: remembered.source.packageLayout } : {})
+    })
     const run = translatedRun(remembered.skill, remembered.tool, bundle)
     const timeout = (remembered.tool.timeoutSeconds ?? DEFAULT_TIMEOUT_MS / 1000) * 1000
     let result: CommandResult

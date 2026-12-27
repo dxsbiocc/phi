@@ -25,6 +25,23 @@ function touchAndCapCache(
   }
 }
 
+function computeBlockLocalPaths(block: string, cwd: string): readonly string[] {
+  const bare = collectBareFileReferencePaths(block, cwd)
+  const local = collectLocalPathTokenPaths(block, cwd)
+  return bare.length === 0 && local.length === 0
+    ? EMPTY_MARKDOWN_PATH_REFERENCES
+    : Array.from(new Set([...bare, ...local]))
+}
+
+function computeBlockRemotePaths(
+  block: string,
+  cwd: string,
+  remoteProject: RemoteProjectFileContextValue
+): readonly string[] {
+  const remote = collectRemoteProjectReferencePaths(block, cwd, remoteProject)
+  return remote.length === 0 ? EMPTY_MARKDOWN_PATH_REFERENCES : remote
+}
+
 export function collectCachedBlockLocalPaths(block: string, cwd: string): readonly string[] {
   const cacheKey = `${cwd}\u0000${block}`
   const cached = markdownBlockLocalPathsCache.get(cacheKey)
@@ -33,12 +50,7 @@ export function collectCachedBlockLocalPaths(block: string, cwd: string): readon
     markdownBlockLocalPathsCache.set(cacheKey, cached)
     return cached
   }
-  const bare = collectBareFileReferencePaths(block, cwd)
-  const local = collectLocalPathTokenPaths(block, cwd)
-  const paths =
-    bare.length === 0 && local.length === 0
-      ? EMPTY_MARKDOWN_PATH_REFERENCES
-      : Array.from(new Set([...bare, ...local]))
+  const paths = computeBlockLocalPaths(block, cwd)
   touchAndCapCache(markdownBlockLocalPathsCache, cacheKey, paths)
   return paths
 }
@@ -55,8 +67,7 @@ export function collectCachedBlockRemotePaths(
     markdownBlockRemotePathsCache.set(cacheKey, cached)
     return cached
   }
-  const remote = collectRemoteProjectReferencePaths(block, cwd, remoteProject)
-  const paths = remote.length === 0 ? EMPTY_MARKDOWN_PATH_REFERENCES : remote
+  const paths = computeBlockRemotePaths(block, cwd, remoteProject)
   touchAndCapCache(markdownBlockRemotePathsCache, cacheKey, paths)
   return paths
 }
@@ -82,8 +93,14 @@ export interface StreamingMarkdownPathCacheState {
 function collectSingleBlockPaths(
   block: string,
   cwd: string,
-  remoteProject: RemoteProjectFileContextValue | null | undefined
+  remoteProject: RemoteProjectFileContextValue | null | undefined,
+  cacheable = true
 ): readonly string[] {
+  if (!cacheable) {
+    return remoteProject
+      ? computeBlockRemotePaths(block, cwd, remoteProject)
+      : computeBlockLocalPaths(block, cwd)
+  }
   return remoteProject
     ? collectCachedBlockRemotePaths(block, cwd, remoteProject)
     : collectCachedBlockLocalPaths(block, cwd)
@@ -92,7 +109,8 @@ function collectSingleBlockPaths(
 /**
  * Incrementally resolves Markdown path references in O(active_tail_block) time per streaming
  * frame by accumulating path sets across newly frozen prefix blocks once and only inspecting
- * the active trailing block on each frame.
+ * the active trailing block on each frame (without polluting the 512-entry LRU block cache
+ * with transient half-typed streaming tail snapshots).
  */
 export function resolveStreamingMarkdownPathReferences(input: {
   blocks: readonly string[]
@@ -100,8 +118,9 @@ export function resolveStreamingMarkdownPathReferences(input: {
   cwd: string
   remoteProject: RemoteProjectFileContextValue | null | undefined
   previousState: StreamingMarkdownPathCacheState | null
+  isStreaming?: boolean
 }): StreamingMarkdownPathCacheState {
-  const { blocks, frozenBlocks, cwd, remoteProject, previousState } = input
+  const { blocks, frozenBlocks, cwd, remoteProject, previousState, isStreaming = false } = input
   const scopeKey = remoteProject
     ? `r\u0000${remoteProject.hostAlias}\u0000${remoteProject.canonicalRoot}\u0000${cwd}`
     : `l\u0000${cwd}`
@@ -118,13 +137,27 @@ export function resolveStreamingMarkdownPathReferences(input: {
     }
   }
   if (blocks.length === 1 || frozenBlocks.length === 0) {
-    const nextPaths = resolveMarkdownPathReferences({
-      text: '',
-      blocks,
-      cwd,
-      remoteProject,
-      previous: prevPaths
-    })
+    const nextPaths = isStreaming
+      ? (() => {
+          const maxPaths = remoteProject ? REMOTE_PATH_STAT_BATCH_LIMIT : Number.POSITIVE_INFINITY
+          const seen = new Set<string>()
+          for (const block of blocks) {
+            for (const candidate of collectSingleBlockPaths(block, cwd, remoteProject, false)) {
+              if (seen.size >= maxPaths) break
+              seen.add(candidate)
+            }
+            if (seen.size >= maxPaths) break
+          }
+          const resolved = seen.size === 0 ? EMPTY_MARKDOWN_PATH_REFERENCES : Array.from(seen)
+          return sameStringArray(prevPaths, resolved) ? prevPaths : resolved
+        })()
+      : resolveMarkdownPathReferences({
+          text: '',
+          blocks,
+          cwd,
+          remoteProject,
+          previous: prevPaths
+        })
     return {
       scopeKey,
       frozenBlocksRef: frozenBlocks,
@@ -182,7 +215,7 @@ export function resolveStreamingMarkdownPathReferences(input: {
   }
 
   const tailBlock = blocks[blocks.length - 1]
-  const tailCandidates = collectSingleBlockPaths(tailBlock, cwd, remoteProject)
+  const tailCandidates = collectSingleBlockPaths(tailBlock, cwd, remoteProject, !isStreaming)
   if (tailCandidates.length === 0) {
     const stablePaths = sameStringArray(prevPaths, frozenPaths) ? prevPaths : frozenPaths
     return {

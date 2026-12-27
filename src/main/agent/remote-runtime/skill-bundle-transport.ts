@@ -461,10 +461,13 @@ function nestedDirectories(files: readonly RemoteSkillBundleFile[]): string[] {
 }
 
 function wrappedBase64(content: Buffer): string {
-  return content
-    .toString('base64')
-    .replace(/.{1,76}/gu, '$&\n')
-    .replace(/\n$/u, '')
+  const b64 = content.toString('base64')
+  if (b64.length <= 76) return b64
+  const chunks: string[] = []
+  for (let offset = 0; offset < b64.length; offset += 76) {
+    chunks.push(b64.slice(offset, offset + 76))
+  }
+  return chunks.join('\n')
 }
 
 function validationReply(stdout: string): ValidationReply {

@@ -173,6 +173,75 @@ function classifyClosestPrecedingMode(
  * on the same target drops the contradictory `required` obligation while surfacing
  * an explicit conflict for clarification (preventing an unsolvable deadlock).
  */
+function recordSentenceCapMention(input: {
+  sentence: string
+  cap: KnownDirectCapability
+  idx: number
+  key: string
+  hasAmbiguousSource: boolean
+  collidingCaps: readonly KnownDirectCapability[]
+  handledAmbiguous: Set<string>
+  conflicts: string[]
+  rawIntents: PlanMethodIntent[]
+  sentenceInputs: readonly string[]
+  promptInputs: readonly string[]
+  sessionRunId: string
+  nextSeq: () => number
+}): void {
+  const mode = classifyClosestPrecedingMode(input.sentence, input.idx)
+  if (!mode) return
+  const isSpanAmbiguous = input.collidingCaps.length > 1
+  if ((input.hasAmbiguousSource || isSpanAmbiguous) && mode !== 'forbidden') {
+    const ambKey = isSpanAmbiguous ? `span:${input.idx}` : input.key
+    if (!input.handledAmbiguous.has(ambKey)) {
+      input.handledAmbiguous.add(ambKey)
+      const candidates = input.collidingCaps.map((c) => c.id).join(', ')
+      input.conflicts.push(
+        `Ambiguous capability mention matches multiple entries (${candidates || input.cap.id}); clarify which capability to use before execution.`
+      )
+    }
+    return
+  }
+  const ref = toCapabilityRef(input.cap, false)
+  if (ref.kind === 'mcp' && ref.tool !== '*' && ref.tool !== '') {
+    const wildcardIdx = input.rawIntents.findIndex(
+      (existing) =>
+        existing.mode === mode &&
+        existing.target.kind === 'mcp' &&
+        (existing.target.tool === '*' || existing.target.tool === '') &&
+        capabilityRefsMatch(existing.target, ref, 'broad')
+    )
+    if (wildcardIdx >= 0) {
+      input.rawIntents[wildcardIdx] = { ...input.rawIntents[wildcardIdx]!, target: ref }
+      return
+    }
+  }
+  const duplicate = input.rawIntents.some(
+    (existing) =>
+      existing.mode === mode &&
+      existing.target.kind !== 'methodology' &&
+      (capabilityRefsMatch(existing.target, ref, 'broad') ||
+        (ref.kind === 'mcp' &&
+          (ref.tool === '*' || ref.tool === '') &&
+          capabilityRefsMatch(ref, existing.target, 'broad')))
+  )
+  if (duplicate) return
+  const scopedInputs =
+    mode === 'required' && ref.kind !== 'mcp'
+      ? input.sentenceInputs.length > 0
+        ? input.sentenceInputs
+        : input.promptInputs
+      : []
+  input.rawIntents.push({
+    id: `direct:${input.sessionRunId}:${input.nextSeq()}`,
+    mode,
+    target: ref,
+    ...(scopedInputs.length > 0 ? { scope: { inputPaths: [...scopedInputs] } } : {}),
+    source: 'user',
+    sourceRef: `sessionRun:${input.sessionRunId}`
+  })
+}
+
 export function extractDirectMethodIntents(options: {
   prompt: string
   sessionRunId: string
@@ -230,63 +299,23 @@ export function extractDirectMethodIntents(options: {
       const key = `${cap.kind}:${cap.id.toLowerCase()}`
       const hasAmbiguousSource = (idCounts.get(key) ?? 0) > 1
       for (const idx of mentions) {
-        const mode = classifyClosestPrecedingMode(sentence, idx)
-        if (!mode) continue
-        const collidingCaps = hitsByIndex.get(idx) ?? []
-        const isSpanAmbiguous = collidingCaps.length > 1
-        if ((hasAmbiguousSource || isSpanAmbiguous) && mode !== 'forbidden') {
-          const ambKey = isSpanAmbiguous ? `span:${idx}` : key
-          if (!handledAmbiguous.has(ambKey)) {
-            handledAmbiguous.add(ambKey)
-            const candidates = collidingCaps.map((c) => c.id).join(', ')
-            conflicts.push(
-              `Ambiguous capability mention matches multiple entries (${candidates || cap.id}); clarify which capability to use before execution.`
-            )
+        recordSentenceCapMention({
+          sentence,
+          cap,
+          idx,
+          key,
+          hasAmbiguousSource,
+          collidingCaps: hitsByIndex.get(idx) ?? [],
+          handledAmbiguous,
+          conflicts,
+          rawIntents,
+          sentenceInputs,
+          promptInputs,
+          sessionRunId: options.sessionRunId,
+          nextSeq: () => {
+            seq += 1
+            return seq
           }
-          continue
-        }
-        const ref = toCapabilityRef(cap, false)
-        // If a specific MCP tool on the same server is mentioned alongside the server name,
-        // upgrade the existing server-wildcard intent rather than dropping the specific tool.
-        if (ref.kind === 'mcp' && ref.tool !== '*' && ref.tool !== '') {
-          const wildcardIdx = rawIntents.findIndex(
-            (existing) =>
-              existing.mode === mode &&
-              existing.target.kind === 'mcp' &&
-              (existing.target.tool === '*' || existing.target.tool === '') &&
-              capabilityRefsMatch(existing.target, ref, 'broad')
-          )
-          if (wildcardIdx >= 0) {
-            rawIntents[wildcardIdx] = { ...rawIntents[wildcardIdx]!, target: ref }
-            continue
-          }
-        }
-        const duplicate = rawIntents.some(
-          (existing) =>
-            existing.mode === mode &&
-            existing.target.kind !== 'methodology' &&
-            (capabilityRefsMatch(existing.target, ref, 'broad') ||
-              (ref.kind === 'mcp' &&
-                (ref.tool === '*' || ref.tool === '') &&
-                capabilityRefsMatch(ref, existing.target, 'broad')))
-        )
-        if (duplicate) continue
-        seq += 1
-        // MCP connectors query external APIs/databases by query/ID parameters rather than
-        // consuming local workspace file paths mentioned elsewhere in a multi-part prompt.
-        const scopedInputs =
-          mode === 'required' && ref.kind !== 'mcp'
-            ? sentenceInputs.length > 0
-              ? sentenceInputs
-              : promptInputs
-            : []
-        rawIntents.push({
-          id: `direct:${options.sessionRunId}:${seq}`,
-          mode,
-          target: ref,
-          ...(scopedInputs.length > 0 ? { scope: { inputPaths: scopedInputs } } : {}),
-          source: 'user',
-          sourceRef: `sessionRun:${options.sessionRunId}`
         })
       }
     }

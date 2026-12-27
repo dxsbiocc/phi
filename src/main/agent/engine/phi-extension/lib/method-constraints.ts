@@ -420,6 +420,36 @@ export interface CompletionConstraintCheckResult {
  * - Any execution of a forbidden capability blocks completion.
  * - Every required input path in scope must be covered by a confirmed succeeded execution.
  */
+function findMissingRequiredInputs(
+  executions: readonly ExecutionEvidenceRecord[],
+  requiredInputs: readonly string[]
+): string[] {
+  if (requiredInputs.length === 0) return []
+  const coveredPaths = new Set<string>()
+  for (const exec of executions) {
+    for (const inp of exec.actualInputs) {
+      coveredPaths.add(inp.canonicalPath)
+    }
+  }
+  return requiredInputs.filter((p) => !coveredPaths.has(p))
+}
+
+function findMissingRequiredDeliverables(
+  executions: readonly ExecutionEvidenceRecord[],
+  requiredDeliverables: readonly string[]
+): string[] {
+  if (requiredDeliverables.length === 0) return []
+  const producedPaths = new Set<string>()
+  for (const exec of executions) {
+    for (const art of exec.artifacts) {
+      if (art.verified !== false && !art.overwrittenOrUnattributed) {
+        producedPaths.add(art.path)
+      }
+    }
+  }
+  return requiredDeliverables.filter((d) => !producedPaths.has(d))
+}
+
 export function verifyMethodConstraintsForCompletion(
   input: CompletionConstraintCheckInput
 ): CompletionConstraintCheckResult {
@@ -490,38 +520,23 @@ export function verifyMethodConstraintsForCompletion(
         )
         continue
       }
-      const requiredInputs = intent.scope?.inputPaths ?? []
-      if (requiredInputs.length > 0) {
-        const coveredPaths = new Set<string>()
-        for (const exec of succeeded) {
-          for (const inp of exec.actualInputs) coveredPaths.add(inp.canonicalPath)
-        }
-        const missingInputs = requiredInputs.filter((p) => !coveredPaths.has(p))
-        if (missingInputs.length > 0) {
-          uncoveredRequiredInputs.push({ intentId: intent.id, missingInputs })
-          violations.push(
-            `Methodology requirement "${intent.target.name}" did not cover all required inputs: ${missingInputs.join(', ')}.`
-          )
-          continue
-        }
+      const missingInputs = findMissingRequiredInputs(succeeded, intent.scope?.inputPaths ?? [])
+      if (missingInputs.length > 0) {
+        uncoveredRequiredInputs.push({ intentId: intent.id, missingInputs })
+        violations.push(
+          `Methodology requirement "${intent.target.name}" did not cover all required inputs: ${missingInputs.join(', ')}.`
+        )
+        continue
       }
-      const requiredDeliverables = intent.scope?.deliverables ?? []
-      if (requiredDeliverables.length > 0) {
-        const producedPaths = new Set<string>()
-        for (const exec of succeeded) {
-          for (const art of exec.artifacts) {
-            if (art.verified !== false && !art.overwrittenOrUnattributed) {
-              producedPaths.add(art.path)
-            }
-          }
-        }
-        const missingDeliverables = requiredDeliverables.filter((d) => !producedPaths.has(d))
-        if (missingDeliverables.length > 0) {
-          violations.push(
-            `Methodology requirement "${intent.target.name}" did not produce all required deliverables: ${missingDeliverables.join(', ')}.`
-          )
-          continue
-        }
+      const missingDeliverables = findMissingRequiredDeliverables(
+        succeeded,
+        intent.scope?.deliverables ?? []
+      )
+      if (missingDeliverables.length > 0) {
+        violations.push(
+          `Methodology requirement "${intent.target.name}" did not produce all required deliverables: ${missingDeliverables.join(', ')}.`
+        )
+        continue
       }
       fulfilledIntentIds.push(intent.id)
       continue
@@ -546,41 +561,27 @@ export function verifyMethodConstraintsForCompletion(
       continue
     }
 
-    const requiredInputs = intent.scope?.inputPaths ?? []
-    if (requiredInputs.length > 0) {
-      const coveredPaths = new Set<string>()
-      for (const exec of matchingSucceeded) {
-        for (const inp of exec.actualInputs) {
-          coveredPaths.add(inp.canonicalPath)
-        }
-      }
-      const missingInputs = requiredInputs.filter((p) => !coveredPaths.has(p))
-      if (missingInputs.length > 0) {
-        uncoveredRequiredInputs.push({ intentId: intent.id, missingInputs })
-        violations.push(
-          `Required capability "${formatCapabilityRefLabel(intent.target)}" did not cover all required inputs: ${missingInputs.join(', ')}.`
-        )
-        continue
-      }
+    const missingInputs = findMissingRequiredInputs(
+      matchingSucceeded,
+      intent.scope?.inputPaths ?? []
+    )
+    if (missingInputs.length > 0) {
+      uncoveredRequiredInputs.push({ intentId: intent.id, missingInputs })
+      violations.push(
+        `Required capability "${formatCapabilityRefLabel(intent.target)}" did not cover all required inputs: ${missingInputs.join(', ')}.`
+      )
+      continue
     }
 
-    const requiredDeliverables = intent.scope?.deliverables ?? []
-    if (requiredDeliverables.length > 0) {
-      const producedPaths = new Set<string>()
-      for (const exec of matchingSucceeded) {
-        for (const art of exec.artifacts) {
-          if (art.verified !== false && !art.overwrittenOrUnattributed) {
-            producedPaths.add(art.path)
-          }
-        }
-      }
-      const missingDeliverables = requiredDeliverables.filter((d) => !producedPaths.has(d))
-      if (missingDeliverables.length > 0) {
-        violations.push(
-          `Required capability "${intent.target.id ?? intent.target.tool}" did not produce all required deliverables: ${missingDeliverables.join(', ')}.`
-        )
-        continue
-      }
+    const missingDeliverables = findMissingRequiredDeliverables(
+      matchingSucceeded,
+      intent.scope?.deliverables ?? []
+    )
+    if (missingDeliverables.length > 0) {
+      violations.push(
+        `Required capability "${intent.target.id ?? intent.target.tool}" did not produce all required deliverables: ${missingDeliverables.join(', ')}.`
+      )
+      continue
     }
 
     fulfilledIntentIds.push(intent.id)

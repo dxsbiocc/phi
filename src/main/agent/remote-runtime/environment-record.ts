@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 
 import {
+  DEFAULT_UV_PYTHON_VERSION,
   extractUnpinnedPyprojectDependencies,
   resolveEnvRequestChannels,
   type SourcePackage
@@ -181,7 +182,7 @@ export function buildExpectedRecord(
 ): EnvironmentRecord {
   if (base.backend === 'uv') {
     const uvLockSha256 = base.uvLockSha256 ?? digest(base.uvLockText ?? '')
-    const pythonVersion = base.pythonVersion ?? '3.14'
+    const pythonVersion = base.pythonVersion ?? DEFAULT_UV_PYTHON_VERSION
     const added = uniquePackages([
       ...(base.unpinnedPyprojectDeps ?? []),
       ...previousUvAdded,

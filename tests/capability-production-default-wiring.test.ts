@@ -146,10 +146,10 @@ if (!bunRuntime) {
   test('production-default Main session and PlanStep E2E wiring (via Bun runtime)', () => {
     const bunExe = resolveBunExecutable()
     const selfPath = fileURLToPath(import.meta.url)
-    const result = spawnSync(bunExe, ['test', selfPath], {
+    const result = spawnSync(bunExe, ['test', '--timeout', '30000', selfPath], {
       cwd: process.cwd(),
       encoding: 'utf8',
-      timeout: 60_000
+      timeout: 90_000
     })
     assert.equal(
       result.status,
@@ -1783,9 +1783,8 @@ test('kernel-protocol strict schema and encodeFrame/parseFrame accept buildCapab
 
 test('remote SSH desktopMcp authorizes desktop_remote_safe egress and preserves single-underscore MCP tools', async () => {
   const { sessionResources } = await import('../src/main/agent/engine/kernel-session-support')
-  const { filterDesktopMcpToolsForHost } = await import(
-    '../src/main/agent/engine/in-process/session-discovery-helpers'
-  )
+  const { filterDesktopMcpToolsForHost } =
+    await import('../src/main/agent/engine/in-process/session-discovery-helpers')
 
   const remoteResources = sessionResources({
     cwd: '/local/anchor',

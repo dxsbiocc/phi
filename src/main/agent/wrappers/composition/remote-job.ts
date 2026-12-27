@@ -676,7 +676,10 @@ async function writeLaunchFilesAndStart(
       ...overrideMount
     ]
     let effectiveReadOnlyMounts = candidateReadOnlyMounts
-    if (options.profile === 'singularity' && candidateReadOnlyMounts.length > 0) {
+    if (
+      (options.profile === 'singularity' || options.profile === 'docker') &&
+      candidateReadOnlyMounts.length > 0
+    ) {
       const checkScript = candidateReadOnlyMounts
         .map((dir, i) => `if [ -e ${shellQuote(dir)} ]; then printf '%s\\n' ${i}; fi`)
         .join('; ')

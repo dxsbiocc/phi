@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef } from 'react'
 
 import { useSessionStore } from '../../../stores/sessionStore'
 import type { AgentEventSummary } from '../../../types'
@@ -48,8 +48,12 @@ function registerSessionEventSubscriptions(
     rendererApi.onAgentUserInteractionCancelled(
       flushBefore(batcher, (requestId) => handleAgentUserInteractionCancelled(bridge, requestId))
     ),
-    rendererApi.onAnalysisNotebookDraftChanged(bridge.handleNotebookDraftChanged),
-    rendererApi.onAnalysisNotebookFileChanged(bridge.handleNotebookFileChangedEvent),
+    rendererApi.onAnalysisNotebookDraftChanged((change) =>
+      bridge.handleNotebookDraftChanged(change)
+    ),
+    rendererApi.onAnalysisNotebookFileChanged((change) =>
+      bridge.handleNotebookFileChangedEvent(change)
+    ),
     rendererApi.onSessionChanged(
       flushBefore(batcher, (session) => handleSessionChanged(bridge, session))
     )
@@ -57,27 +61,17 @@ function registerSessionEventSubscriptions(
 }
 
 /**
- * Wires every main-process session subscription to its handler.
+ * Wires every main-process session subscription to its handler once per window mount.
  *
- * The subscriptions share one lifetime and one cleanup; splitting them into
- * separate effects would only change the order in which they detach. The
- * routing itself lives in `lib/sessionEventBridge` so it can be tested with a
- * fake store instead of a mounted shell.
+ * Mutable shell callbacks are read through a layout-synced ref so switching file tabs,
+ * projects, or notebooks never tears down IPC channels, drops pending debounced sidebar
+ * refreshes, or re-triggers `showPendingRequests()`.
  */
 export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'>): void {
-  const {
-    rendererApi,
-    isSendingRef,
-    projectsRef,
-    refreshProjects,
-    enqueueTrustedOverlay,
-    cancelTrustedOverlay,
-    handleAuthInteractionEvent,
-    showSettings,
-    handleNotebookDraftChanged,
-    handleNotebookFileChangedEvent,
-    resetJupyterRuntimeForCwdChange
-  } = deps
+  const depsRef = useRef(deps)
+  useLayoutEffect(() => {
+    depsRef.current = deps
+  })
 
   const store = useMemo<SessionEventStore>(
     () => ({
@@ -90,17 +84,22 @@ export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'
   useEffect(() => {
     const bridge: SessionEventBridgeDeps = {
       store,
-      rendererApi,
-      isSendingRef,
-      projectsRef,
-      refreshProjects,
-      enqueueTrustedOverlay,
-      cancelTrustedOverlay,
-      handleAuthInteractionEvent,
-      showSettings,
-      handleNotebookDraftChanged,
-      handleNotebookFileChangedEvent,
-      resetJupyterRuntimeForCwdChange
+      rendererApi: deps.rendererApi,
+      get isSendingRef() {
+        return depsRef.current.isSendingRef
+      },
+      get projectsRef() {
+        return depsRef.current.projectsRef
+      },
+      refreshProjects: () => depsRef.current.refreshProjects(),
+      enqueueTrustedOverlay: (request) => depsRef.current.enqueueTrustedOverlay(request),
+      cancelTrustedOverlay: (kind, key) => depsRef.current.cancelTrustedOverlay(kind, key),
+      handleAuthInteractionEvent: (event) => depsRef.current.handleAuthInteractionEvent(event),
+      showSettings: () => depsRef.current.showSettings(),
+      handleNotebookDraftChanged: (change) => depsRef.current.handleNotebookDraftChanged(change),
+      handleNotebookFileChangedEvent: (change) =>
+        depsRef.current.handleNotebookFileChangedEvent(change),
+      resetJupyterRuntimeForCwdChange: () => depsRef.current.resetJupyterRuntimeForCwdChange()
     }
     const batcher = createAgentEventBatcher({
       onFlushBatch: (events) => handleAgentEventBatch(bridge, events),
@@ -108,24 +107,11 @@ export function useSessionEventBridge(deps: Omit<SessionEventBridgeDeps, 'store'
     })
     const unsubscribes = registerSessionEventSubscriptions(bridge, batcher)
     // Approvals and questions asked while no window was listening, e.g. after closing the window.
-    void rendererApi.showPendingRequests?.().catch(() => undefined)
+    void deps.rendererApi.showPendingRequests?.().catch(() => undefined)
     return () => {
       batcher.flush()
       for (const unsubscribe of unsubscribes) unsubscribe()
       store.getState().cancelScheduledSessionRefresh()
     }
-  }, [
-    cancelTrustedOverlay,
-    enqueueTrustedOverlay,
-    handleAuthInteractionEvent,
-    handleNotebookDraftChanged,
-    handleNotebookFileChangedEvent,
-    isSendingRef,
-    showSettings,
-    projectsRef,
-    refreshProjects,
-    rendererApi,
-    resetJupyterRuntimeForCwdChange,
-    store
-  ])
+  }, [deps.rendererApi, store])
 }

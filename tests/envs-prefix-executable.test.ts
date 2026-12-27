@@ -49,8 +49,14 @@ test('uv-backed prefixes resolve executables inside venv/bin on Unix and venv/Sc
     writeFileSync(join(prefix, 'venv', 'Scripts', 'python.exe'), 'MZ')
     writeFileSync(join(prefix, 'venv', 'Scripts', 'jupyter.exe'), 'MZ')
 
-    assert.equal(prefixExecutable(prefix, 'python', 'darwin'), join(prefix, 'venv', 'bin', 'python'))
-    assert.equal(prefixExecutable(prefix, 'jupyter', 'linux'), join(prefix, 'venv', 'bin', 'jupyter'))
+    assert.equal(
+      prefixExecutable(prefix, 'python', 'darwin'),
+      join(prefix, 'venv', 'bin', 'python')
+    )
+    assert.equal(
+      prefixExecutable(prefix, 'jupyter', 'linux'),
+      join(prefix, 'venv', 'bin', 'jupyter')
+    )
     assert.equal(
       prefixExecutable(prefix, 'python', 'win32'),
       join(prefix, 'venv', 'Scripts', 'python.exe')

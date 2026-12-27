@@ -263,32 +263,8 @@ class TranscriptNoticeQueue {
   private async runPump(runId: string): Promise<void> {
     try {
       while (!this.disposed) {
-        const queue = this.ops.get(runId)
-        const head = queue?.[0]
-        if (!queue || !head) {
-          this.ops.delete(runId)
-          return
-        }
-        if (head.kind === 'rpc') {
-          queue.shift()
-          if (queue.length === 0) this.ops.delete(runId)
-          try {
-            await Promise.resolve(head.send())
-          } catch {
-            // Best-effort notice forwarding; keep draining subsequent ops.
-          } finally {
-            head.resolve()
-          }
-          continue
-        }
-        const batch = this.batchRejectedByHost
-          ? [head.events.shift()!]
-          : takeTranscriptEventBatch(head.events)
-        if (head.events.length === 0) {
-          queue.shift()
-          if (queue.length === 0) this.ops.delete(runId)
-        }
-        await this.sendEventBatch(runId, head.childRunKey, batch)
+        const drained = await this.drainNextRunOp(runId)
+        if (!drained) return
       }
     } finally {
       this.pumping.delete(runId)
@@ -297,6 +273,36 @@ class TranscriptNoticeQueue {
         if (remaining && remaining.length > 0) this.pump(runId)
       }
     }
+  }
+
+  private async drainNextRunOp(runId: string): Promise<boolean> {
+    const queue = this.ops.get(runId)
+    const head = queue?.[0]
+    if (!queue || !head) {
+      this.ops.delete(runId)
+      return false
+    }
+    if (head.kind === 'rpc') {
+      queue.shift()
+      if (queue.length === 0) this.ops.delete(runId)
+      try {
+        await Promise.resolve(head.send())
+      } catch {
+        // Best-effort notice forwarding; keep draining subsequent ops.
+      } finally {
+        head.resolve()
+      }
+      return true
+    }
+    const batch = this.batchRejectedByHost
+      ? [head.events.shift()!]
+      : takeTranscriptEventBatch(head.events)
+    if (head.events.length === 0) {
+      queue.shift()
+      if (queue.length === 0) this.ops.delete(runId)
+    }
+    await this.sendEventBatch(runId, head.childRunKey, batch)
+    return true
   }
 
   private async sendEventBatch(
@@ -312,17 +318,25 @@ class TranscriptNoticeQueue {
     } catch (error) {
       if (batch.length > 1 && isBatchSchemaRejection(error)) {
         this.batchRejectedByHost = true
-        for (const event of batch) {
-          if (this.disposed) return
-          try {
-            await this.requestHost(
-              AGENT_RUN_HOST_METHODS.transcriptEvent,
-              buildTranscriptEventParams(this.sessionId, childRunKey, runId, [event])
-            )
-          } catch {
-            // Best-effort fallback delivery.
-          }
-        }
+        await this.sendEventsIndividually(runId, childRunKey, batch)
+      }
+    }
+  }
+
+  private async sendEventsIndividually(
+    runId: string,
+    childRunKey: string,
+    batch: readonly PhiAgentEvent[]
+  ): Promise<void> {
+    for (const event of batch) {
+      if (this.disposed) return
+      try {
+        await this.requestHost(
+          AGENT_RUN_HOST_METHODS.transcriptEvent,
+          buildTranscriptEventParams(this.sessionId, childRunKey, runId, [event])
+        )
+      } catch {
+        // Best-effort fallback delivery.
       }
     }
   }

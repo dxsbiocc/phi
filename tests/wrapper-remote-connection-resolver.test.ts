@@ -301,10 +301,7 @@ test('migrated absolute host runtimeRoot propagates to hpc.remoteCacheRoot and r
     }
     const resolved = resolveProjectRemoteTarget(project(connection), undefined, agentDir)
     assert.ok('target' in resolved)
-    assert.equal(
-      resolved.target.hpc?.remoteCacheRoot,
-      '/cluster/facility/yzhang/.phi/runtime'
-    )
+    assert.equal(resolved.target.hpc?.remoteCacheRoot, '/cluster/facility/yzhang/.phi/runtime')
 
     const launchScript = buildRemoteLaunchScript({
       layout: {
@@ -323,16 +320,31 @@ test('migrated absolute host runtimeRoot propagates to hpc.remoteCacheRoot and r
       },
       remoteCacheRoot: resolved.target.hpc?.remoteCacheRoot
     })
-    assert.match(launchScript, /NXF_HOME='\/cluster\/facility\/yzhang\/\.phi\/runtime\/wrappers\/nextflow-home'/)
-    assert.match(launchScript, /MAMBA_PKGS_DIRS='\/cluster\/facility\/yzhang\/\.phi\/runtime\/pkgs'/)
-    assert.match(launchScript, /CONDA_PKGS_DIRS='\/cluster\/facility\/yzhang\/\.phi\/runtime\/pkgs'/)
-    assert.match(launchScript, /unset JAVA_HOME JAVA_CMD; export JAVA_CMD='\/cluster\/facility\/yzhang\/miniconda3\/envs\/nextflow\/bin'\/java/)
+    assert.match(
+      launchScript,
+      /NXF_HOME='\/cluster\/facility\/yzhang\/\.phi\/runtime\/wrappers\/nextflow-home'/
+    )
+    assert.match(
+      launchScript,
+      /MAMBA_PKGS_DIRS='\/cluster\/facility\/yzhang\/\.phi\/runtime\/pkgs'/
+    )
+    assert.match(
+      launchScript,
+      /CONDA_PKGS_DIRS='\/cluster\/facility\/yzhang\/\.phi\/runtime\/pkgs'/
+    )
+    assert.match(
+      launchScript,
+      /unset JAVA_HOME JAVA_CMD; export JAVA_CMD='\/cluster\/facility\/yzhang\/miniconda3\/envs\/nextflow\/bin'\/java/
+    )
   })
 })
 
 test('startRemoteCompositionWithTimeout decouples 60s submitMs from 300s remoteLaunchHandshakeMs', async () => {
-  const { DEFAULT_MACHINE_PHASE_TIMEOUTS, resolveMachinePhaseTimeouts, startRemoteCompositionWithTimeout } =
-    await import('../src/main/agent/wrappers/composition/job-helpers')
+  const {
+    DEFAULT_MACHINE_PHASE_TIMEOUTS,
+    resolveMachinePhaseTimeouts,
+    startRemoteCompositionWithTimeout
+  } = await import('../src/main/agent/wrappers/composition/job-helpers')
   const resolved = resolveMachinePhaseTimeouts()
   assert.equal(resolved.submitMs, 60_000)
   assert.equal(resolved.remoteLaunchHandshakeMs, 300_000)
@@ -457,7 +469,7 @@ test('remote preflight rejects mamba 0.x/1.x for conda.useMamba, discovers manag
 
   assert.equal(
     isContainerOrEnvironmentFailureLog(
-      "Failed to create Conda environment\n  command: mamba env create --yes --prefix /tmp/env\n  mamba: error: unrecognized arguments: --yes"
+      'Failed to create Conda environment\n  command: mamba env create --yes --prefix /tmp/env\n  mamba: error: unrecognized arguments: --yes'
     ),
     true
   )

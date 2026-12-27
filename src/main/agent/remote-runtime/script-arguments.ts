@@ -4,7 +4,8 @@ import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv'
 import Ajv2020 from 'ajv/dist/2020.js'
 
 import type { ScriptTool } from '../content/skill'
-import type { RemoteRuntimeWorkspace } from './types'
+import type { RemoteSkillBundle } from './skill-bundle'
+import type { RemoteRuntimeWorkspace, RemoteSkillPackageLayout } from './types'
 
 import { isRecord } from '../../../shared/guards'
 const OPTIONS = { allErrors: true, strict: false } as const
@@ -15,10 +16,16 @@ const validators = new WeakMap<object, ValidateFunction>()
 export const REMOTE_PATH_GUIDANCE =
   'Upload or copy inputs to the remote project first, then provide project-relative paths. No local fallback was used.'
 
+export interface RemoteScriptBundleInputScope {
+  readonly bundle: RemoteSkillBundle
+  readonly packageLayout?: RemoteSkillPackageLayout
+}
+
 export async function remoteScriptArguments(
   workspace: RemoteRuntimeWorkspace,
   schema: Record<string, unknown>,
-  value: unknown
+  value: unknown,
+  bundleScope?: RemoteScriptBundleInputScope
 ): Promise<{ args: Record<string, unknown>; flags: string[] }> {
   const validate = validatorFor(schema)
   if (!validate(value)) throw new Error(formatErrors(validate.errors))
@@ -28,7 +35,7 @@ export async function remoteScriptArguments(
     if (!Object.hasOwn(args, name) || args[name] === undefined) continue
     const format = pathFormat(property)
     if (!format) continue
-    args[name] = await resolvePathValue(workspace, property, format, args[name], name)
+    args[name] = await resolvePathValue(workspace, property, format, args[name], name, bundleScope)
   }
   return { args, flags: flagsFor(schema, args) }
 }
@@ -81,22 +88,64 @@ async function resolvePathValue(
   property: unknown,
   format: 'input-path' | 'project-path',
   value: unknown,
-  name: string
+  name: string,
+  bundleScope?: RemoteScriptBundleInputScope
 ): Promise<unknown> {
   if (isRecord(property) && property.type === 'array') {
     if (!Array.isArray(value)) return value
-    return Promise.all(value.map((item) => resolveRemotePath(workspace, format, item, name)))
+    return Promise.all(
+      value.map((item) => resolveRemotePath(workspace, format, item, name, bundleScope))
+    )
   }
-  return resolveRemotePath(workspace, format, value, name)
+  return resolveRemotePath(workspace, format, value, name, bundleScope)
+}
+
+function resolveVerifiedBundleInputPath(
+  value: string,
+  bundleScope?: RemoteScriptBundleInputScope
+): string | undefined {
+  if (!bundleScope || !posix.isAbsolute(value) || value.includes('\0')) return undefined
+  const { bundle, packageLayout } = bundleScope
+  const normalized = posix.normalize(value)
+  const relSkill = posix.relative(bundle.absoluteDir, normalized)
+  if (
+    relSkill &&
+    relSkill !== '.' &&
+    !relSkill.startsWith('../') &&
+    relSkill !== '..' &&
+    !posix.isAbsolute(relSkill) &&
+    bundle.files.has(relSkill)
+  ) {
+    return posix.join(bundle.absoluteDir, relSkill)
+  }
+  if (bundle.rootDir && packageLayout) {
+    const relRoot = posix.relative(bundle.rootDir, normalized)
+    if (
+      relRoot &&
+      relRoot !== '.' &&
+      !relRoot.startsWith('../') &&
+      relRoot !== '..' &&
+      !posix.isAbsolute(relRoot) &&
+      packageLayout.sharedFiles.some((file) => file.relativePath === relRoot)
+    ) {
+      return posix.join(bundle.rootDir, relRoot)
+    }
+  }
+  return undefined
 }
 
 async function resolveRemotePath(
   workspace: RemoteRuntimeWorkspace,
   format: 'input-path' | 'project-path',
   value: unknown,
-  name: string
+  name: string,
+  bundleScope?: RemoteScriptBundleInputScope
 ): Promise<string> {
   if (typeof value !== 'string') throw new Error(`${name} must be a string path`)
+  if (format === 'input-path') {
+    const bundled = resolveVerifiedBundleInputPath(value, bundleScope)
+    if (bundled) return bundled
+  }
   const relative = projectRelative(workspace.projectRoot, value)
   const target = posix.join(workspace.projectRoot, relative)
   if (format === 'input-path') {

@@ -1,5 +1,13 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  unlinkSync,
+  writeFileSync
+} from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 
 import semver from 'semver'
@@ -31,18 +39,55 @@ export function skillVersionDir(id: string, version: string, agentDir = getPhiAg
   return join(skillPackagesDir(agentDir), id, version)
 }
 
+const skillsRegistryCache = new Map<
+  string,
+  { ino: number; size: number; mtimeMs: number; ctimeMs: number; rawJson: string }
+>()
+
 export function readSkillsRegistry(agentDir = getPhiAgentDir()): SkillsRegistry {
   const file = skillsRegistryPath(agentDir)
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(file)
+  } catch (error) {
+    skillsRegistryCache.delete(file)
+    if (errorCode(error) === 'ENOENT') return { version: 1, skills: {} }
+    throw error
+  }
+  const cached = skillsRegistryCache.get(file)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs
+  ) {
+    return JSON.parse(cached.rawJson) as SkillsRegistry
+  }
+  let rawJson: string
   let value: unknown
   try {
-    value = JSON.parse(readFileSync(file, 'utf8')) as unknown
+    rawJson = readFileSync(file, 'utf8')
+    value = JSON.parse(rawJson) as unknown
   } catch (error) {
+    skillsRegistryCache.delete(file)
     if (errorCode(error) === 'ENOENT') return { version: 1, skills: {} }
     if (error instanceof SyntaxError)
       throw new Error(`invalid skill package registry JSON: ${file}`)
     throw error
   }
-  if (!isSkillsRegistry(value)) throw new Error(`invalid skill package registry: ${file}`)
+  if (!isSkillsRegistry(value)) {
+    skillsRegistryCache.delete(file)
+    throw new Error(`invalid skill package registry: ${file}`)
+  }
+  if (skillsRegistryCache.size > 32) skillsRegistryCache.clear()
+  skillsRegistryCache.set(file, {
+    ino: st.ino,
+    size: st.size,
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    rawJson
+  })
   return value
 }
 
@@ -52,10 +97,24 @@ export function writeSkillsRegistry(registry: SkillsRegistry, agentDir = getPhiA
   const parent = dirname(target)
   mkdirSync(parent, { recursive: true })
   const temporary = join(parent, `.skills.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  const rawJson = `${JSON.stringify(registry, null, 2)}\n`
   try {
-    writeFileSync(temporary, `${JSON.stringify(registry, null, 2)}\n`, 'utf8')
+    writeFileSync(temporary, rawJson, 'utf8')
     renameSync(temporary, target)
+    try {
+      const st = statSync(target)
+      skillsRegistryCache.set(target, {
+        ino: st.ino,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+        rawJson
+      })
+    } catch {
+      skillsRegistryCache.delete(target)
+    }
   } catch (error) {
+    skillsRegistryCache.delete(target)
     try {
       unlinkSync(temporary)
     } catch {

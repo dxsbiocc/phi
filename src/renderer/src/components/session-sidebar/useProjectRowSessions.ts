@@ -104,7 +104,15 @@ export function useProjectRowSessions({
   }, [])
 
   useEffect(() => {
-    if (!shouldPrefetchProjectSessions(expanded, searchSessions !== undefined)) return
+    if (
+      !shouldPrefetchProjectSessions(
+        expanded,
+        searchSessions !== undefined,
+        project.location?.kind === 'ssh'
+      )
+    ) {
+      return
+    }
     let cancelled = false
     void loadProjectSessionsCached(project.id, effectiveRefreshKey, () =>
       onFetchSessions(project.workingDirectory, project.id)
@@ -113,7 +121,9 @@ export function useProjectRowSessions({
         if (cancelled) return
         registerProjectSessions(project.id, nextSessions)
         setLoadFailed((prev) => (prev ? false : prev))
-        setSessions((prev) => (areProjectSessionListsEqual(prev, nextSessions) ? prev : nextSessions))
+        setSessions((prev) =>
+          areProjectSessionListsEqual(prev, nextSessions) ? prev : nextSessions
+        )
       },
       () => {
         if (cancelled) return

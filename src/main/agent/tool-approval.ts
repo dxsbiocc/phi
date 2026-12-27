@@ -761,8 +761,8 @@ function evaluateLegacyLocalPolicy(input: {
     ...(outsideProject ? { outsideProject } : {}),
     ...(cwd ? { cwd } : {}),
     // Legacy `minor < 5` kernels do not convey remote `planModeActive`; preserve pre-Wave-2
-    // local:// and xd://propose pass-through for legacy fallback only.
-    planModeActive: true,
+    // local:// and xd://propose pass-through for legacy fallback without auto-allowing `propose`.
+    planModeActive: event.toolName !== 'propose',
     homeDir: homedir()
   })
   return { action: decision.action, reason: decision.reason }

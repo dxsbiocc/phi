@@ -820,7 +820,11 @@ async function resolveManagedBashJobOutput(job: SessionAsyncJobLike): Promise<st
     }
   } else if (job.status === 'running' && job.progressText?.trim()) {
     raw = job.progressText
-  } else if (job.outputs && typeof job.outputs.list === 'function' && typeof job.outputs.readLines === 'function') {
+  } else if (
+    job.outputs &&
+    typeof job.outputs.list === 'function' &&
+    typeof job.outputs.readLines === 'function'
+  ) {
     try {
       const streams = await job.outputs.list()
       const primary =
@@ -885,9 +889,9 @@ export async function listShellJobsForSession(options: {
         )
       ).flat()
     : []
-  const runningJobs = options.manager?.getRunningJobs?.() ?? []
+  const allManagedJobs = options.manager?.getAllJobs() ?? []
   const trackedToolCallIds = new Set<string>()
-  for (const job of runningJobs) {
+  for (const job of allManagedJobs) {
     const callId = extractAsyncJobToolCallId(job, options.sessionId)
     if (callId) trackedToolCallIds.add(callId)
   }

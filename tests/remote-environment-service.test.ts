@@ -1828,12 +1828,10 @@ test('remote env_request auto-installs micromamba when missing and hostProfileId
 })
 
 test('resolveRemoteBaseEnvironmentFromDir reconciles unpinned pyproject.toml dependencies missing from uv.lock', async () => {
-  const { resolveRemoteBaseEnvironmentFromDir } = await import(
-    '../src/main/agent/remote-runtime/base-environment'
-  )
-  const { buildExpectedRecord } = await import(
-    '../src/main/agent/remote-runtime/environment-record'
-  )
+  const { resolveRemoteBaseEnvironmentFromDir } =
+    await import('../src/main/agent/remote-runtime/base-environment')
+  const { buildExpectedRecord } =
+    await import('../src/main/agent/remote-runtime/environment-record')
   const fixture = createRemoteRuntimeFixture()
   try {
     const specDir = join(fixture.root, 'single-cell-spec')
@@ -1917,9 +1915,8 @@ test('resolveRemoteBaseEnvironmentFromDir reconciles unpinned pyproject.toml dep
 })
 
 test('buildRemoteSourcePackageInstallScript normalizes hyphenated CRAN ref (0.3-6) against R packageVersion() dot output (0.3.6)', async () => {
-  const { buildRemoteSourcePackageInstallScript } = await import(
-    '../src/main/agent/remote-runtime/source-packages'
-  )
+  const { buildRemoteSourcePackageInstallScript } =
+    await import('../src/main/agent/remote-runtime/source-packages')
   const script = buildRemoteSourcePackageInstallScript({
     runtimeRoot: '/runtime',
     binary: '/runtime/bin/micromamba',

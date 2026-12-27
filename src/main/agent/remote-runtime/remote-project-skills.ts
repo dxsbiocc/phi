@@ -41,10 +41,7 @@ export function createRemoteRuntimeSkillLister(
     })
     const projectNames = new Set(projectCatalog.sources.map((skill) => skill.name))
     const filteredGlobal = globalSkills.filter((skill) => !projectNames.has(skill.name))
-    const resolvedNames = new Set([
-      ...projectNames,
-      ...filteredGlobal.map((skill) => skill.name)
-    ])
+    const resolvedNames = new Set([...projectNames, ...filteredGlobal.map((skill) => skill.name)])
     const untrustedProjectSources: RemoteSkillSource[] = projectCatalog.entries
       .filter((entry) => entry.trustState === 'pending' && !resolvedNames.has(entry.name))
       .map((entry) => ({

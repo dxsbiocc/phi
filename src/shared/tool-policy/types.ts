@@ -28,6 +28,7 @@ export interface ToolPolicyCall {
   readonly risk?: RiskAssessment
   readonly cwd?: string
   readonly planModeActive?: boolean
+  readonly planExecuteModeActive?: boolean
   readonly declaredClassification?: ToolClassification
   readonly agentRunId?: string
   /** Optional home directory used to expand `~` when matching outside-project grants. */

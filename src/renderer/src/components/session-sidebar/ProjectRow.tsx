@@ -1,13 +1,6 @@
 import { navigationCopy } from '../../lib/navigationCopy'
 import { useUiLanguage } from '../../lib/i18n'
-import {
-  memo,
-  useCallback,
-  useRef,
-  useState,
-  type HTMLAttributes,
-  type RefObject
-} from 'react'
+import { memo, useCallback, useRef, useState, type HTMLAttributes, type RefObject } from 'react'
 import {
   Box,
   Collapse,

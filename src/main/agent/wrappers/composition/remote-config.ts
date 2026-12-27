@@ -513,10 +513,16 @@ export function buildRemoteLaunchScript(input: {
     ...(mambaRcFile ? [`export MAMBARC=${shellQuote(mambaRcFile)}`] : []),
     ...(condaRcFile ? [`export CONDARC=${shellQuote(condaRcFile)}`] : [])
   ]
+  const nextflowBinExpr = hpc?.nextflowBin ? shellPathExpr(hpc.nextflowBin) : 'nextflow'
+  const javaReconcileLines = [
+    `phi_nf_bin=$(command -v -- ${nextflowBinExpr} 2>/dev/null || true)`,
+    'if [ -n "$phi_nf_bin" ]; then phi_nf_dir=$(dirname "$phi_nf_bin"); if [ -x "$phi_nf_dir/java" ]; then unset JAVA_HOME JAVA_CMD; export JAVA_CMD="$phi_nf_dir/java"; fi; fi'
+  ]
   const setup = [
     ...toolPathExports(hpc, profile, safeCacheRoot),
     ...condaMirrorExports,
     ...(hpc?.setupCommands ?? []),
+    ...javaReconcileLines,
     ...cacheExports,
     ...apptainerCompatShimLines(hpc, profile)
   ]

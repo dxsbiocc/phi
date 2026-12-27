@@ -215,12 +215,18 @@ test('readTail O(1) end-seek handles multi-byte UTF-8 boundaries and resolveWrap
   const dir = mkdtempSync(join(tmpdir(), 'phi-wrapper-tail-'))
   try {
     const logPath = join(dir, 'utf8.log')
-    const repeated = Array.from({ length: 400 }, (_, i) => `第${i}行：集群任务运行正常 🚀`).join('\n')
+    const repeated = Array.from({ length: 400 }, (_, i) => `第${i}行：集群任务运行正常 🚀`).join(
+      '\n'
+    )
     writeFileSync(logPath, repeated, 'utf-8')
 
     for (const maxChars of [17, 18, 19, 20, 64, 250]) {
       const tail = readTail(logPath, maxChars)
-      assert.equal(tail.includes('\uFFFD'), false, `unexpected replacement char at maxChars=${maxChars}`)
+      assert.equal(
+        tail.includes('\uFFFD'),
+        false,
+        `unexpected replacement char at maxChars=${maxChars}`
+      )
       assert.equal(tail, repeated.slice(-maxChars))
     }
 
@@ -263,9 +269,10 @@ test('readTail O(1) end-seek handles multi-byte UTF-8 boundaries and resolveWrap
 })
 
 test('list row subtitle summarizes output to 1 compact line and detail activity caps shell & wrapper lines', () => {
-  const fiftyLines = Array.from({ length: 50 }, (_, idx) => `progress line ${idx + 1} ${'a'.repeat(30)}`).join(
-    '\n'
-  )
+  const fiftyLines = Array.from(
+    { length: 50 },
+    (_, idx) => `progress line ${idx + 1} ${'a'.repeat(30)}`
+  ).join('\n')
   const summary = summarizeBackgroundOutputLine(fiftyLines, 80)
   assert.ok(summary)
   assert.equal(summary.includes('\n'), false)
@@ -323,7 +330,9 @@ test('list row subtitle summarizes output to 1 compact line and detail activity 
       updatedAt: '2026-12-26T00:00:05.000Z'
     }
   }
-  const wrapperOutEntries = jobActivityEntries(unifiedWrapper).filter((entry) => entry.kind === 'output')
+  const wrapperOutEntries = jobActivityEntries(unifiedWrapper).filter(
+    (entry) => entry.kind === 'output'
+  )
   assert.equal(wrapperOutEntries.length, COMPACT_OUTPUT_MAX_LINES)
   assert.match(wrapperOutEntries.at(-1)?.text ?? '', /^progress line 50 /)
 })

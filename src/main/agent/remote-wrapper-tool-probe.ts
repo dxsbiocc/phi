@@ -162,7 +162,11 @@ export async function probeRemoteNextflowCompatibility(
         message: `Nextflow ${parsedVersion} at ${nextflowCommand} is older than required ${MIN_NEXTFLOW_VERSION}`
       }
     }
-    if (parsed.nfCode === 0 && parsedVersion && !isSupportedJavaOutput(parsed.javaOutput, parsed.javaCode)) {
+    if (
+      parsed.nfCode === 0 &&
+      parsedVersion &&
+      !isSupportedJavaOutput(parsed.javaOutput, parsed.javaCode)
+    ) {
       return {
         checkId: 'java',
         message: `Java for Nextflow (${nextflowCommand}) is missing or older than Java 17`

@@ -184,11 +184,11 @@ export function resolveProjectRemoteTarget(
         workspaceRoot: project.remoteWorkspaceRoot,
         agentDir,
         hpc: withHostEnvironmentPaths(
-      connection.hpc,
-      connection.hostProfileId,
-      agentDir,
-      connection.runtimeRoot
-    )
+          connection.hpc,
+          connection.hostProfileId,
+          agentDir,
+          connection.runtimeRoot
+        )
       },
       connectionId: connection.id,
       projectId: project.id,

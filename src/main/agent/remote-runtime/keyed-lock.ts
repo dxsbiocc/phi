@@ -7,7 +7,11 @@ import { untilAbort } from './abort-wait'
 export class KeyedAbortableLock {
   private readonly locks = new Map<string, Promise<void>>()
 
-  async run<T>(key: string, signal: AbortSignal, operation: () => Promise<T>): Promise<T> {
+  async run<T>(
+    key: string,
+    signal: AbortSignal | undefined,
+    operation: () => Promise<T>
+  ): Promise<T> {
     const previous = this.locks.get(key) ?? Promise.resolve()
     let release = (): void => undefined
     const held = new Promise<void>((resolve) => {
@@ -23,7 +27,7 @@ export class KeyedAbortableLock {
       throw error
     }
     try {
-      signal.throwIfAborted()
+      signal?.throwIfAborted()
       return await operation()
     } finally {
       release()

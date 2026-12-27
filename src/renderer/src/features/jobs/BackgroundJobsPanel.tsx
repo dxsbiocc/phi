@@ -188,7 +188,10 @@ export function BackgroundJobsPanel({
       return () => window.clearTimeout(timer)
     }
     const key = resolveRequestedBackgroundJobKey(requestedJobKey, data, jobs.recent)
-    if (!key) return
+    if (!key) {
+      onRequestedJobHandled?.(requestedJobKey)
+      return
+    }
     const resolved = resolveSelectedBackgroundJob(key, all, data.notebookAiJobs)
     const timer = window.setTimeout(() => {
       if (resolved) setSelectedKey(key)

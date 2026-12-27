@@ -37,7 +37,12 @@ export function readDirectSkills(files: readonly string[]): DirectSkillRecord[] 
         cached.ctimeMs === st.ctimeMs
       ) {
         return cached.entry
-          ? [{ ...cached.entry, ...(cached.entry.attachTo ? { attachTo: [...cached.entry.attachTo] } : {}) }]
+          ? [
+              {
+                ...cached.entry,
+                ...(cached.entry.attachTo ? { attachTo: [...cached.entry.attachTo] } : {})
+              }
+            ]
           : []
       }
 
@@ -77,7 +82,9 @@ export function readDirectSkills(files: readonly string[]): DirectSkillRecord[] 
         ctimeMs: st.ctimeMs,
         entry
       })
-      return entry ? [{ ...entry, ...(entry.attachTo ? { attachTo: [...entry.attachTo] } : {}) }] : []
+      return entry
+        ? [{ ...entry, ...(entry.attachTo ? { attachTo: [...entry.attachTo] } : {}) }]
+        : []
     } catch {
       directSkillFileCache.delete(filePath)
       return []

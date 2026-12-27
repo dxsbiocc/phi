@@ -323,14 +323,22 @@ export class BackgroundJobHistory {
   /** Return the same serialized snapshot that local storage receives. */
   observe(items: readonly LiveBackgroundJob[]): string {
     const records = new Map(this.state.records.map((item) => [item.key, item]))
+    let mutated = false
     for (const item of items) {
       // A new live attempt supersedes the old terminal snapshot for that source identity.
-      if (item.active) records.delete(item.key)
-      else {
+      if (item.active) {
+        if (records.delete(item.key)) mutated = true
+      } else {
+        const existing = records.get(item.key)
+        if (existing && existing.timestamp === item.timestamp) continue
         const snapshot = snapshotOf(item)
-        if (snapshot && this.visible(snapshot)) records.set(item.key, snapshot)
+        if (snapshot && this.visible(snapshot)) {
+          records.set(item.key, snapshot)
+          mutated = true
+        }
       }
     }
+    if (!mutated && this.saved !== undefined) return this.saved
     this.state.records = [...records.values()]
       .filter((item) => this.visible(item))
       .sort(newestFirst)

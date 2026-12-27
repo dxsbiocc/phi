@@ -891,7 +891,8 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   }
 
   private noteReported(status: WrapperJobStatus | undefined): WrapperJobStatus | undefined {
-    if (status && TERMINAL_RUN_STATES.includes(status.state)) this.reported.add(status.runId)
+    if (status && TERMINAL_RUN_STATES.includes(status.state))
+      jobRuntimeHelpers.rememberReportedTerminalRun(this.reported, status.runId)
     return status
   }
 

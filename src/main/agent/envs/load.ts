@@ -142,8 +142,9 @@ function validateAndNormalizeModernMetadata(
     }
     const rscriptName = metadata.platform.startsWith('win32') ? 'Rscript.exe' : 'Rscript'
     const hasRscript =
-      metadata.activation.pathPrepend.length === 0 ||
-      metadata.activation.pathPrepend.some((dir) => existsSync(join(dir, rscriptName)))
+      metadata.activation.pathPrepend.length > 0
+        ? metadata.activation.pathPrepend.some((dir) => existsSync(join(dir, rscriptName)))
+        : existsSync(join(prefix, 'bin', rscriptName))
     if (!hasRscript) {
       throw new Error(`environment ${envId} is not ready (status: phi-r runtime is missing)`)
     }

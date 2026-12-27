@@ -245,6 +245,7 @@ async function createSessionBody(input: {
     record.workMode === 'plan_execute'
       ? record.workMode
       : 'direct'
+  let effectiveBaseWorkMode: typeof workMode = workMode
   const isSshHost = record.executionHost === 'ssh' || record.remoteProject != null
   const executionProfile = resolveSessionExecutionProfile({ isSshHost, workMode })
   const clusterExecutionEnv = resolveSessionClusterExecutionEnv({ record, agentDir, isSshHost })
@@ -410,7 +411,8 @@ async function createSessionBody(input: {
       }
     },
     enterAutoPlanMode: async (input) => {
-      if (workMode !== 'auto') throw new Error('Automatic work mode is not active')
+      if (effectiveBaseWorkMode !== 'auto') throw new Error('Automatic work mode is not active')
+      effectiveBaseWorkMode = input.execute ? 'plan_execute' : 'plan'
       await enterSessionPlanMode({ sessionId, execute: input.execute, autoTriggered: true })
       await requestHost('workMode.selected', input, { originSessionId: sessionId })
     },
@@ -781,7 +783,7 @@ async function createSessionBody(input: {
         : (defaultPrompt) => {
             const liveSession = created?.session ?? parentRef.current?.session
             const effectiveWorkMode = resolveEffectiveMainWorkMode(
-              workMode,
+              effectiveBaseWorkMode,
               liveSession?.getPlanModeState?.(),
               liveSession !== undefined
             )

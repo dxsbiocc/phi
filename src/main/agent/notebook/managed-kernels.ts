@@ -14,7 +14,7 @@ import {
   rmSync,
   writeFileSync
 } from 'node:fs'
-import { join } from 'node:path'
+import { join, posix } from 'node:path'
 
 import {
   EnvironmentNotReadyError,
@@ -310,11 +310,25 @@ function managedWslKernelSpec(
   baseEnv: NodeJS.ProcessEnv | undefined
 ): KernelSpecFile {
   const python = definition.language === 'python'
+  const wslPrefix = toLinuxPath(handle.prefix, handle.wsl?.ready.distro)
   const [command, ...args] = python
-    ? [join(handle.prefix, 'bin', 'python'), '-m', 'ipykernel_launcher', '-f', '{connection_file}']
-    : irkernelArgv(handle, 'linux')
+    ? [
+        posix.join(wslPrefix, 'bin', 'python'),
+        '-m',
+        'ipykernel_launcher',
+        '-f',
+        '{connection_file}'
+      ]
+    : [
+        posix.join(wslPrefix, 'bin', 'R'),
+        '--slave',
+        '-e',
+        'IRkernel::main()',
+        '--args',
+        '{connection_file}'
+      ]
   return {
-    argv: wslKernelArgv(handle, [toLinuxPath(command, handle.wsl?.ready.distro), ...args], {
+    argv: wslKernelArgv(handle, [command, ...args], {
       baseEnv: kernelLocale(baseEnv),
       ...(python ? { extraEnv: PYTHON_KERNEL_EXTRA_ENV } : {})
     }),

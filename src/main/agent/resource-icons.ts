@@ -118,20 +118,140 @@ function register(registration: Registration): ResourceIconRef {
   return { key }
 }
 
+interface CachedDirIconProbe {
+  readonly dev: number
+  readonly ino: number
+  readonly mtimeMs: number
+  readonly ctimeMs: number
+  readonly canonicalRoot: string
+  readonly foundPath: string | null
+  readonly foundIno?: number
+  readonly foundSize?: number
+  readonly foundMtimeMs?: number
+}
+
+const MAX_DIR_ICON_PROBES = 2048
+const dirIconProbeCache = new Map<string, CachedDirIconProbe>()
+
+function rememberDirIconProbe(resolvedRoot: string, entry: CachedDirIconProbe): void {
+  if (dirIconProbeCache.size >= MAX_DIR_ICON_PROBES) {
+    const oldest = dirIconProbeCache.keys().next().value
+    if (oldest !== undefined) dirIconProbeCache.delete(oldest)
+  }
+  dirIconProbeCache.set(resolvedRoot, entry)
+}
+
+function tryCachedDirIcon(
+  resolvedRoot: string,
+  rootStat: Stats
+): { hit: true; ref: ResourceIconRef | undefined } | { hit: false } {
+  const cached = dirIconProbeCache.get(resolvedRoot)
+  if (
+    !cached ||
+    cached.dev !== rootStat.dev ||
+    cached.ino !== rootStat.ino ||
+    cached.mtimeMs !== rootStat.mtimeMs ||
+    cached.ctimeMs !== rootStat.ctimeMs
+  ) {
+    return { hit: false }
+  }
+  if (cached.foundPath === null) return { hit: true, ref: undefined }
+  try {
+    const st = lstatSync(join(cached.canonicalRoot, cached.foundPath))
+    const valid =
+      !st.isSymbolicLink() &&
+      st.isFile() &&
+      st.ino === cached.foundIno &&
+      st.size === cached.foundSize &&
+      st.mtimeMs === cached.foundMtimeMs &&
+      st.size > 0 &&
+      st.size <= RESOURCE_ICON_MAX_BYTES
+    if (valid) {
+      return {
+        hit: true,
+        ref: register({
+          root: resolvedRoot,
+          canonicalRoot: cached.canonicalRoot,
+          path: cached.foundPath
+        })
+      }
+    }
+  } catch {
+    // Icon modified/removed in place; fall through to re-probe.
+  }
+  return { hit: false }
+}
+
+function probeConventionalDirIcon(root: string): ResourceIconRef | undefined {
+  const resolvedRoot = resolve(root)
+  let rootStat: Stats
+  try {
+    rootStat = lstatSync(resolvedRoot)
+  } catch {
+    dirIconProbeCache.delete(resolvedRoot)
+    return undefined
+  }
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    dirIconProbeCache.delete(resolvedRoot)
+    return undefined
+  }
+  const cachedResult = tryCachedDirIcon(resolvedRoot, rootStat)
+  if (cachedResult.hit) return cachedResult.ref
+  let canonicalRoot: string
+  try {
+    canonicalRoot = realpathSync(resolvedRoot)
+  } catch {
+    return undefined
+  }
+  for (const name of ICON_NAMES) {
+    const iconFile = join(canonicalRoot, name)
+    let st: Stats
+    try {
+      st = lstatSync(iconFile)
+      if (
+        st.isSymbolicLink() ||
+        !st.isFile() ||
+        st.size === 0 ||
+        st.size > RESOURCE_ICON_MAX_BYTES ||
+        realpathSync(iconFile) !== iconFile
+      ) {
+        continue
+      }
+    } catch {
+      continue
+    }
+    rememberDirIconProbe(resolvedRoot, {
+      dev: rootStat.dev,
+      ino: rootStat.ino,
+      mtimeMs: rootStat.mtimeMs,
+      ctimeMs: rootStat.ctimeMs,
+      canonicalRoot,
+      foundPath: name,
+      foundIno: st.ino,
+      foundSize: st.size,
+      foundMtimeMs: st.mtimeMs
+    })
+    return register({ root: resolvedRoot, canonicalRoot, path: name })
+  }
+  rememberDirIconProbe(resolvedRoot, {
+    dev: rootStat.dev,
+    ino: rootStat.ino,
+    mtimeMs: rootStat.mtimeMs,
+    ctimeMs: rootStat.ctimeMs,
+    canonicalRoot,
+    foundPath: null
+  })
+  return undefined
+}
+
 /** Register conventional resource-local filenames without reading image bytes. */
 export function findResourceIcon(
   directory: string,
   fallbackDirectories: readonly string[] = []
 ): ResourceIconRef | undefined {
   for (const root of [directory, ...fallbackDirectories.slice(0, 16)]) {
-    for (const path of ICON_NAMES) {
-      try {
-        const candidate = safeFile(root, path)
-        if (candidate) return register({ root: resolve(root), canonicalRoot: candidate.root, path })
-      } catch {
-        // Optional presentation metadata never blocks resource discovery.
-      }
-    }
+    const found = probeConventionalDirIcon(root)
+    if (found) return found
   }
   return undefined
 }

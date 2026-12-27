@@ -1166,7 +1166,11 @@ test('watchRemoteJob closes reconnected SSH sessions when the run completes', as
       assert.equal(result.success, true, result.output)
       assert.equal(injectedFailure, true, 'expected transient poll failure to trigger reconnect')
       assert.ok(reconnects >= 2, `expected reconnect session, got ${reconnects} connects`)
-      assert.equal(closedReconnected, reconnects - 1, 'reconnected SSH session must be closed on exit')
+      assert.equal(
+        closedReconnected,
+        reconnects - 1,
+        'reconnected SSH session must be closed on exit'
+      )
     })
   })
 })

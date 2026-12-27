@@ -1,13 +1,5 @@
 import { Box, CircularProgress, Typography } from '@mui/material'
-import {
-  memo,
-  useCallback,
-  useMemo,
-  useRef,
-  useState,
-  type FormEvent,
-  type ReactNode
-} from 'react'
+import { memo, useCallback, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 
 import type { PromptImageInput } from '../../../../../shared/promptImageTypes'
 import type { SessionPermissionMode, WorkMode } from '../../../../../shared/sessionMode'
@@ -372,9 +364,7 @@ export const ChatComposerDock = memo(function ChatComposerDock({
   return (
     <Box sx={chatComposerLayoutSx}>
       {planRunPanel ? (
-        <Box sx={{ maxWidth: 'var(--phi-chat-content-max-width)', mx: 'auto' }}>
-          {planRunPanel}
-        </Box>
+        <Box sx={{ maxWidth: 'var(--phi-chat-content-max-width)', mx: 'auto' }}>{planRunPanel}</Box>
       ) : null}
       {legacyRemoteSession ? (
         <Box sx={{ maxWidth: 'var(--phi-chat-content-max-width)', mx: 'auto' }}>
@@ -460,7 +450,7 @@ export const ChatComposerDock = memo(function ChatComposerDock({
             editorDisabled={inputDisabled}
             compact={compactComposerControls}
             fileDropTarget
-            sendDisabled={!canSend || (!input.trim() && images.length > 0)}
+            sendDisabled={!canSend || (!input.trim() && images.length === 0)}
             showStop={effectiveShowStop}
             isStopping={isStopping}
             stoppingLabel={chatCopy.stoppingGenerating}

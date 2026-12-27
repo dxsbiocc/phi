@@ -4,7 +4,12 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { getEnablementSnapshot, isEnabled, readEnablementState, setEnabled } from '../src/main/agent/enablement'
+import {
+  getEnablementSnapshot,
+  isEnabled,
+  readEnablementState,
+  setEnabled
+} from '../src/main/agent/enablement'
 import { listInstalledPlugins } from '../src/main/agent/plugins/loader'
 import { writePluginRegistry } from '../src/main/agent/plugins/store'
 import { readDirectSkills } from '../src/main/agent/runtime/direct-skills'
@@ -54,7 +59,10 @@ test('enablement state cache serves repeated reads, clones mutable state, and in
       isEnabled({ key: 'skill:demo', source: 'user' }, { agentDir, projectDir: projectA, logger }),
       true
     )
-    assert.equal(getEnablementSnapshot({ agentDir, projectDir: projectA }).project['skill:demo'], true)
+    assert.equal(
+      getEnablementSnapshot({ agentDir, projectDir: projectA }).project['skill:demo'],
+      true
+    )
   })
 })
 

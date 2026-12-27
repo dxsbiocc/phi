@@ -4,6 +4,7 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'nod
 import Ajv, { type ErrorObject, type ValidateFunction } from 'ajv'
 import Ajv2020 from 'ajv/dist/2020.js'
 
+import { listInstalledPlugins } from '../plugins/loader'
 import { runInEnvironment, type EnvHandle, type PhiPlatform, type RunResult } from '../envs'
 import { applyOverrides } from '../envs/project-environments'
 import type { ScriptTool, ValidatedSkill } from './skill'
@@ -80,9 +81,20 @@ export async function runScriptTool(input: RunScriptToolInput): Promise<ScriptTo
     return { ok: false, error: 'arguments must be an object', warnings }
   }
 
+  const allowedInputRoots = [
+    input.skill.dir,
+    ...(input.pluginId
+      ? (() => {
+          const plugin = listInstalledPlugins(
+            input.agentDir ? { agentDir: input.agentDir } : {}
+          ).find((item) => item.id === input.pluginId)
+          return plugin ? [plugin.dir] : []
+        })()
+      : [])
+  ]
   let args: Record<string, unknown>
   try {
-    args = resolveArgumentPaths(input.projectDir, input.tool.args, input.args)
+    args = resolveArgumentPaths(input.projectDir, input.tool.args, input.args, allowedInputRoots)
   } catch (error) {
     const message = errorMessage(error)
     return { ok: false, error: message, warnings }
@@ -258,7 +270,8 @@ function formatErrors(errors: ErrorObject[] | null | undefined): string {
 function resolveArgumentPaths(
   projectDir: string,
   schema: Record<string, unknown>,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  allowedInputRoots: readonly string[] = []
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...args }
   for (const [name, prop] of Object.entries(objectProperties(schema))) {
@@ -268,10 +281,12 @@ function resolveArgumentPaths(
     const value = next[name]
     if (isRecord(prop) && prop.type === 'array') {
       if (!Array.isArray(value)) continue
-      next[name] = value.map((item) => resolveFormattedPath(projectDir, format, item, name))
+      next[name] = value.map((item) =>
+        resolveFormattedPath(projectDir, format, item, name, allowedInputRoots)
+      )
       continue
     }
-    next[name] = resolveFormattedPath(projectDir, format, value, name)
+    next[name] = resolveFormattedPath(projectDir, format, value, name, allowedInputRoots)
   }
   return next
 }
@@ -280,15 +295,20 @@ function resolveFormattedPath(
   projectDir: string,
   format: 'input-path' | 'project-path',
   value: unknown,
-  name: string
+  name: string,
+  allowedInputRoots: readonly string[] = []
 ): string {
   if (typeof value !== 'string') throw new Error(`${name} must be a string path`)
   return format === 'input-path'
-    ? resolveInputPath(projectDir, value)
+    ? resolveInputPath(projectDir, value, allowedInputRoots)
     : resolveProjectPath(projectDir, value)
 }
 
-function resolveInputPath(projectDir: string, value: string): string {
+function resolveInputPath(
+  projectDir: string,
+  value: string,
+  allowedInputRoots: readonly string[] = []
+): string {
   if (value.length === 0) throw new Error(`input-path '${value}' is outside the project`)
   const absolute = isAbsolute(value) ? resolve(value) : resolve(projectDir, value)
   if (!isAbsolute(value) && !isInside(resolve(projectDir), absolute)) {
@@ -302,8 +322,17 @@ function resolveInputPath(projectDir: string, value: string): string {
   } catch {
     throw new Error(`input-path '${value}' does not exist`)
   }
-  if (!isInside(realRoot, real)) throw new Error(`input-path '${value}' is outside the project`)
-  return real
+  if (isInside(realRoot, real)) return real
+  if (isAbsolute(value)) {
+    for (const extraRoot of allowedInputRoots) {
+      try {
+        if (isInside(realpathSync(extraRoot), real)) return real
+      } catch {
+        // Ignore missing extra root.
+      }
+    }
+  }
+  throw new Error(`input-path '${value}' is outside the project`)
 }
 
 function resolveProjectPath(projectDir: string, value: string): string {
