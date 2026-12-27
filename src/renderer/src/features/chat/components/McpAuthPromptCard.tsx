@@ -1,5 +1,5 @@
 import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 
 import { useUiLanguage } from '../../../lib/i18n'
 import type { AgentUserInteractionResponse } from '../../../types'
@@ -89,6 +89,32 @@ function McpAuthPromptLinks({ request }: { request: McpAuthPromptRequest }): Rea
   )
 }
 
+const MCP_PROMPT_OAUTH_TIMEOUT_SECONDS = 120
+
+function formatPromptCountdown(seconds: number): string {
+  const clamped = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(clamped / 60)
+  const remainder = String(clamped % 60).padStart(2, '0')
+  return `${minutes}:${remainder}`
+}
+
+function McpAuthWaitingNotice(): React.JSX.Element {
+  useUiLanguage()
+  const [remaining, setRemaining] = useState(MCP_PROMPT_OAUTH_TIMEOUT_SECONDS)
+  useEffect(() => {
+    const timer = globalThis.setInterval(() => {
+      setRemaining((prev) => (prev > 0 ? prev - 1 : 0))
+    }, 1000)
+    return () => globalThis.clearInterval(timer)
+  }, [])
+
+  return (
+    <Alert severity="info" variant="outlined" sx={{ py: 0 }}>
+      {mcpAuthPromptCopy.waitingBrowserSignInWithCountdown(formatPromptCountdown(remaining))}
+    </Alert>
+  )
+}
+
 function McpAuthPromptNotices({
   request,
   draft
@@ -109,11 +135,7 @@ function McpAuthPromptNotices({
           {mcpAuthPromptCopy.serpApiDisclosure}
         </Alert>
       )}
-      {request.kind === 'oauth' && draft.busy && (
-        <Alert severity="info" variant="outlined" sx={{ py: 0 }}>
-          {mcpAuthPromptCopy.waitingBrowserSignIn}
-        </Alert>
-      )}
+      {request.kind === 'oauth' && draft.busy && <McpAuthWaitingNotice />}
       {draft.error && (
         <Alert severity="error" variant="outlined" sx={{ py: 0 }}>
           {formatMcpAuthError(draft.error)}

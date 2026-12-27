@@ -721,6 +721,7 @@ function App(): React.JSX.Element {
     submitProviderApiKey,
     saveCustomProvider,
     submitProviderOAuth,
+    cancelProviderOAuth,
     logoutProvider,
     onSubmitAuthPrompt,
     onUpdatePromptValue,
@@ -5396,6 +5397,7 @@ function App(): React.JSX.Element {
           submitProviderApiKey={submitProviderApiKey}
           saveCustomProvider={saveCustomProvider}
           submitProviderOAuth={submitProviderOAuth}
+          cancelProviderOAuth={cancelProviderOAuth}
           onSubmitAuthPrompt={onSubmitAuthPrompt}
           onUpdatePromptValue={onUpdatePromptValue}
           isNewProjectDialogOpen={isNewProjectDialogOpen}

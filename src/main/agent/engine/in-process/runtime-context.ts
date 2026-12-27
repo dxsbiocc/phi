@@ -1,7 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { PASTE_CODE_LOGIN_PROVIDERS, isJudgmentApi } from '@oh-my-pi/pi-ai'
+import {
+  PASTE_CODE_LOGIN_PROVIDERS,
+  isJudgmentApi,
+  setOAuthCallbackRenderer
+} from '@oh-my-pi/pi-ai'
 import { ModelRegistry, discoverAuthStorage } from '@oh-my-pi/pi-coding-agent'
 import { readAppUiLanguage } from '../../app-settings'
+import { createPhiOAuthCallbackRenderer } from '../../oauth-callback-page'
+import { getPhiAgentDir } from '../../runtime-paths'
 import {
   authPolicyFor,
   getCatalogProviderEntry,
@@ -31,6 +37,11 @@ import { RuntimeThinkingLevel, contexts, pendingAuthPrompts } from './state'
 export const THINKING_LEVELS: ThinkingLevel[] = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
 const injectedContexts = new WeakMap<ModelRegistry, RuntimeContext>()
+let oauthCallbackAgentDir: string | undefined
+
+setOAuthCallbackRenderer(
+  createPhiOAuthCallbackRenderer(() => oauthCallbackAgentDir || getPhiAgentDir())
+)
 
 async function refreshDiscoverableLocalProviders(
   modelRegistry: ModelRegistry,
@@ -57,6 +68,7 @@ export function contextForModelAccess(
   const existing = injectedContexts.get(access.modelRegistry)
   if (existing) return existing
   const agentDir = stringValue(agentDirParam, process.env.PI_CODING_AGENT_DIR)
+  if (agentDir) oauthCallbackAgentDir = agentDir
   const onModelAccessChange = access.onChange?.bind(access)
   const cursorBaseUrl = access.cursorBaseUrl?.bind(access)
   const waitUntilReady = access.waitUntilReady?.bind(access)
@@ -76,6 +88,7 @@ export function contextForModelAccess(
 
 export async function getContext(agentDirParam?: unknown): Promise<RuntimeContext> {
   const agentDir = stringValue(agentDirParam, process.env.PI_CODING_AGENT_DIR)
+  if (agentDir) oauthCallbackAgentDir = agentDir
   const key = agentDir || '__default__'
   const existing = contexts.get(key)
   if (existing) return existing
@@ -320,6 +333,18 @@ function createManualCodeInputHandler(
   }
 }
 
+export const MODEL_OAUTH_TIMEOUT_MS = 2 * 60_000
+export const MODEL_DEVICE_CODE_TIMEOUT_MS = 5 * 60_000
+
+function resolveModelLoginTimeoutMs(providerId: string, override: unknown): number {
+  if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
+    return override
+  }
+  return authPolicyFor(providerId)?.login?.kind === 'device-code'
+    ? MODEL_DEVICE_CODE_TIMEOUT_MS
+    : MODEL_OAUTH_TIMEOUT_MS
+}
+
 export async function loginModelRuntime(params: unknown): Promise<unknown> {
   const record = isRecord(params) ? params : {}
   const providerId = stringValue(record.providerId)
@@ -344,6 +369,13 @@ export async function loginModelRuntime(params: unknown): Promise<unknown> {
   const controller = new AbortController()
   const { signal } = controller
   oauthAttempts.set(attemptId, controller)
+  let timedOut = false
+  const timeoutMs = resolveModelLoginTimeoutMs(providerId, record.timeoutMs)
+  const timer = setTimeout(() => {
+    timedOut = true
+    controller.abort(new Error('Authorization timed out'))
+  }, timeoutMs)
+  timer.unref?.()
   try {
     const ctx = await getContext(record.agentDir)
     signal.throwIfAborted()
@@ -377,7 +409,17 @@ export async function loginModelRuntime(params: unknown): Promise<unknown> {
     signal.throwIfAborted()
     await ctx.modelRegistry.refresh('offline').catch(() => undefined)
     return await modelRuntimeSnapshot(record)
+  } catch (error) {
+    const rawMessage = error instanceof Error ? error.message : String(error ?? '')
+    if (
+      timedOut ||
+      /Authorization timed out|Device flow timed out|TimeoutError/i.test(rawMessage)
+    ) {
+      throw new Error('Authorization timed out')
+    }
+    throw error
   } finally {
+    clearTimeout(timer)
     oauthAttempts.delete(attemptId)
     controller.abort(new Error('Auth interaction has ended'))
   }

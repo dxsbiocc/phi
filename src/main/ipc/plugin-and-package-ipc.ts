@@ -1,4 +1,5 @@
 import { IPC } from '../../shared/ipcChannels'
+import { focusAuthWindow } from '../focus-auth-window'
 import { registerAgentsIpc } from './agents-ipc'
 import { registerGithubSourceIpc } from './github-sources-ipc'
 import { registerMcpIpc } from './mcp-ipc'
@@ -147,7 +148,8 @@ export function registerCapabilityResourceIpc(options: RegisterCapabilityResourc
     lifecycle: {
       getAppVersion: options.lifecycle.getAppVersion,
       invalidateAgentSession: options.lifecycle.invalidateAgentSession,
-      sendToAllWindows: options.lifecycle.sendToAllWindows
+      sendToAllWindows: options.lifecycle.sendToAllWindows,
+      focusAuthWindow: (sender) => focusAuthWindow({ sender })
     },
     workspace: {
       agentDir: options.workspace.agentDir,
