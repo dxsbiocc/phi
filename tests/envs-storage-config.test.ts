@@ -32,6 +32,9 @@ function withTempDir(run: (dir: string) => void): void {
 function writeReadyEnv(prefix: string, envId: string): void {
   const metaDir = join(prefix, '.phi')
   mkdirSync(metaDir, { recursive: true })
+  mkdirSync(join(prefix, 'lib'), { recursive: true })
+  mkdirSync(join(prefix, 'bin'), { recursive: true })
+  writeFileSync(join(prefix, 'bin', 'Rscript'), '#!/bin/sh\n', 'utf8')
   const metadata: EnvMetadata = {
     envId,
     name: 'bulk-rna-seq',

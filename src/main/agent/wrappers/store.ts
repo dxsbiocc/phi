@@ -175,10 +175,10 @@ function normalizeLoadedWrapperRun(run: WrapperRun | undefined): WrapperRun | un
   return { ...run, researchQc, state }
 }
 
-function cacheNormalizedWrapperRun(filePath: string, run: WrapperRun): void {
+function cacheNormalizedWrapperRun(filePath: string, rawJson: string): void {
   try {
     const st = statSync(filePath)
-    const normalizedRun = normalizeLoadedWrapperRun(structuredClone(run))
+    const normalizedRun = normalizeLoadedWrapperRun(JSON.parse(rawJson) as WrapperRun)
     if (!normalizedRun) return
     if (wrapperRunFileCache.size >= MAX_CACHED_WRAPPER_RUNS) {
       const oldest = wrapperRunFileCache.keys().next().value
@@ -212,7 +212,7 @@ export function writeWrapperRun(run: WrapperRun, agentDir = getPhiAgentDir()): W
     }
     throw error
   }
-  cacheNormalizedWrapperRun(filePath, run)
+  cacheNormalizedWrapperRun(filePath, rawJson)
   wrapperRunDirIdsCache.delete(getWrapperRunsDir(agentDir))
   for (const listener of wrapperRunWriteListeners) {
     try {

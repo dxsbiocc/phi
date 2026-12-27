@@ -4498,6 +4498,9 @@ async function harness(
         releaseAll: async () => undefined
       }
     },
+    './focus-auth-window': {
+      focusAuthWindow: () => undefined
+    },
     './agent/remote-runtime/workspace': {
       openRemoteRuntimeWorkspace: async (): Promise<unknown> => {
         if (options.remoteRuntimeWorkspace) return options.remoteRuntimeWorkspace()

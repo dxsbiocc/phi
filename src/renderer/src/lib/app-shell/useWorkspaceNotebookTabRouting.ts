@@ -369,7 +369,8 @@ export function useWorkspaceNotebookTabRouting({
       if (
         tab.kind === 'notebook' &&
         tab.ownerProjectId === activeProjectId &&
-        (tab.ownerCwd !== activeCwd || (!tab.ownerSessionPath && activeSessionPath))
+        (tab.ownerCwd !== activeCwd ||
+          (activeSessionPath && tab.ownerSessionPath !== activeSessionPath))
       ) {
         setWorkspaceFileTabs((tabs) =>
           tabs.map((item) =>
@@ -377,7 +378,7 @@ export function useWorkspaceNotebookTabRouting({
               ? {
                   ...item,
                   ownerCwd: activeCwd,
-                  ownerSessionPath: item.ownerSessionPath ?? activeSessionPath
+                  ownerSessionPath: activeSessionPath ?? item.ownerSessionPath
                 }
               : item
           )

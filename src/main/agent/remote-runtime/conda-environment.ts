@@ -74,6 +74,9 @@ export async function materializeRemoteCondaEnvironment(
     if (!rel.startsWith('..') && !posix.isAbsolute(rel)) {
       return isFile(workspace, rel)
     }
+    if (!input.ensureMicromamba && !workspace.hostProfileId) {
+      return true
+    }
     const probe = await workspace.projectHost.exec
       .run(['sh', '-c', '[ -f "$1" ] && [ -x "$1" ]', 'phi-mm-check', candidate], {
         cwd: workspace.projectRoot,

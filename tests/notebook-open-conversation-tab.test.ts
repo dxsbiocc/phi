@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { runInNewContext } from 'node:vm'
+import { runInNewContext as rawRunInNewContext } from 'node:vm'
+import {
+  SessionNotebookMemory,
+  syncNotebookTabFileMetadata
+} from '../src/renderer/src/lib/app-shell/sessionNotebookMemory'
+
+function runInNewContext(code: string, context: Record<string, unknown>): unknown {
+  context.sessionNotebookMemoryRef ??= { current: new SessionNotebookMemory() }
+  context.syncNotebookTabFileMetadata ??= syncNotebookTabFileMetadata
+  return rawRunInNewContext(code, context)
+}
 import test from 'node:test'
 import ts from 'typescript'
 import { sidebarStateForFileOpenConversationLayout } from '../src/renderer/src/features/chat/lib/fileOpenConversationLayout'
@@ -22,41 +32,53 @@ import {
   type WorkspaceFileTab
 } from '../src/renderer/src/useWorkspaceFileTabs'
 
-const source = ts.createSourceFile(
-  'App.tsx',
-  readFileSync('src/renderer/src/App.tsx', 'utf8'),
-  ts.ScriptTarget.Latest,
-  true
-)
+const sources = [
+  ts.createSourceFile(
+    'App.tsx',
+    readFileSync('src/renderer/src/App.tsx', 'utf8'),
+    ts.ScriptTarget.Latest,
+    true
+  ),
+  ts.createSourceFile(
+    'useWorkspaceNotebookTabRouting.ts',
+    readFileSync('src/renderer/src/lib/app-shell/useWorkspaceNotebookTabRouting.ts', 'utf8'),
+    ts.ScriptTarget.Latest,
+    true
+  )
+]
 
 function expression(name: string): string {
-  let value: ts.Expression | undefined
-  const visit = (node: ts.Node): void => {
-    if (ts.isVariableDeclaration(node) && node.name.getText(source) === name)
-      value = node.initializer
-    ts.forEachChild(node, visit)
+  for (const source of sources) {
+    let value: ts.Expression | undefined
+    const visit = (node: ts.Node): void => {
+      if (ts.isVariableDeclaration(node) && node.name.getText(source) === name)
+        value = node.initializer
+      ts.forEachChild(node, visit)
+    }
+    visit(source)
+    if (value) return (ts.isCallExpression(value) ? value.arguments[0] : value).getText(source)
   }
-  visit(source)
-  assert.ok(value, `${name} must exist`)
-  return (ts.isCallExpression(value) ? value.arguments[0] : value).getText(source)
+  assert.fail(`${name} must exist`)
 }
 
 function pendingNotebookTabEffect(): string {
-  let effect: ts.Expression | undefined
-  const visit = (node: ts.Node): void => {
-    if (
-      ts.isCallExpression(node) &&
-      node.expression.getText(source) === 'useEffect' &&
-      node.arguments[0]?.getText(source).includes('pendingNotebookTab.ownerCwd') &&
-      node.arguments[0]?.getText(source).includes('workspaceFileTabs.some')
-    ) {
-      effect = node.arguments[0]
+  for (const source of sources) {
+    let effect: ts.Expression | undefined
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isCallExpression(node) &&
+        node.expression.getText(source) === 'useEffect' &&
+        node.arguments[0]?.getText(source).includes('pendingNotebookTab.ownerCwd') &&
+        node.arguments[0]?.getText(source).includes('workspaceFileTabs.some')
+      ) {
+        effect = node.arguments[0]
+      }
+      ts.forEachChild(node, visit)
     }
-    ts.forEachChild(node, visit)
+    visit(source)
+    if (effect) return effect.getText(source)
   }
-  visit(source)
-  assert.ok(effect, 'Notebook tab restoration effect must exist')
-  return effect.getText(source)
+  assert.fail('Notebook tab restoration effect must exist')
 }
 
 const script = ts.transpileModule(

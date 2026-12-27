@@ -681,7 +681,13 @@ async function writeLaunchFilesAndStart(
       candidateReadOnlyMounts.length > 0
     ) {
       const checkScript = candidateReadOnlyMounts
-        .map((dir, i) => `if [ -e ${shellQuote(dir)} ]; then printf '%s\\n' ${i}; fi`)
+        .map((dir, i) => {
+          const parentDir = dir.endsWith('/assets') ? dir.slice(0, -'/assets'.length) : ''
+          const ensureAssets = parentDir
+            ? `if [ ! -e ${shellQuote(dir)} ] && [ -d ${shellQuote(parentDir)} ]; then mkdir -p ${shellQuote(dir)} 2>/dev/null || true; fi; `
+            : ''
+          return `${ensureAssets}if [ -e ${shellQuote(dir)} ]; then printf '%s\\n' ${i}; fi`
+        })
         .join('; ')
       const checkResult = await state.session
         .exec(`sh -c ${shellQuote(checkScript)}`)

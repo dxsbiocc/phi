@@ -387,7 +387,7 @@ export function listWrapperCompositionCatalogStatus(
   options: WrapperCompositionDiscoveryOptions = {}
 ): WrapperCompositionCatalogItem[] {
   const catalog = catalogFor(options)
-  if (catalog.statusItems) return [...catalog.statusItems]
+  if (!options.sourceRoot && catalog.statusItems) return [...catalog.statusItems]
   const items = catalog.entries.map((entry) => {
     const icon =
       findResourceIcon(entry.wrapperDir, [
@@ -411,7 +411,7 @@ export function listWrapperCompositionCatalogStatus(
       ...(entry.hiddenReason ? { hiddenReason: entry.hiddenReason } : {})
     }
   })
-  catalog.statusItems = items
+  if (!options.sourceRoot) catalog.statusItems = items
   return [...items]
 }
 

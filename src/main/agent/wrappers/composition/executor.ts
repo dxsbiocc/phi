@@ -219,10 +219,7 @@ export function startWrapperComposition(
       args.push('-c', configPath)
     }
     if (profile === 'docker') {
-      const existingOptionalMounts = (options.readOnlyBindMounts ?? []).filter((dir) =>
-        existsSync(dir)
-      )
-      const mounts = uniqueBindMounts([componentDir, ...existingOptionalMounts])
+      const mounts = uniqueBindMounts([componentDir, ...(options.readOnlyBindMounts ?? [])])
       const volumeFlags = mounts
         .map((dir) => {
           const escapedDir = dir.replace(/(["\\$`])/g, '\\$1')

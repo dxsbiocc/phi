@@ -395,14 +395,17 @@ test('workspace session tabs do not stack stale file previews under chat', () =>
 })
 
 test('reselecting an open workspace file preserves the manually chosen sidebar', () => {
-  const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
+  const routingSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/lib/app-shell/useWorkspaceNotebookTabRouting.ts'),
+    'utf8'
+  )
 
-  const selectFileTabStart = appSource.indexOf('const onSelectWorkspaceFileTab = useCallback')
-  const closeFileTabStart = appSource.indexOf('const onCloseWorkspaceFileTab = useCallback')
+  const selectFileTabStart = routingSource.indexOf('const onSelectWorkspaceFileTab = useCallback')
+  const closeFileTabStart = routingSource.indexOf('const onCloseWorkspaceFileTab = useCallback')
   assert.ok(selectFileTabStart >= 0)
   assert.ok(closeFileTabStart > selectFileTabStart)
   assert.doesNotMatch(
-    appSource.slice(selectFileTabStart, closeFileTabStart),
+    routingSource.slice(selectFileTabStart, closeFileTabStart),
     /applyFileOpenConversationLayout\(\)|setWorkspaceSidebarMode/
   )
 })
@@ -438,8 +441,12 @@ test('file opening applies the saved conversation layout preference', () => {
     openersSource,
     /export function previewFileInWorkspaceTab[\s\S]{0,240}targets\.applyLayout\(\)/
   )
+  const routingSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/lib/app-shell/useWorkspaceNotebookTabRouting.ts'),
+    'utf8'
+  )
   assert.match(
-    appSource,
+    routingSource,
     /const onOpenNotebookWorkspaceFile = useCallback[\s\S]{0,260}applyFileOpenConversationLayout\(\)/
   )
 })
@@ -513,7 +520,7 @@ test('collapsed-sidebar workspace titlebars keep their leading reserve with any 
   )
   assert.match(
     appSource,
-    /const chromeLayout = windowChromeLayout\(\{\s*isMac,\s*sidebarOpen: isSidebarOpen,\s*fullscreen: isWindowFullscreen\s*\}\)/
+    /const chromeLayout =\s*(?:useMemo\(\s*\(\)\s*=>\s*)?windowChromeLayout\(\{\s*isMac,\s*sidebarOpen: isSidebarOpen,\s*fullscreen: isWindowFullscreen\s*\}\)/
   )
   const viewSource = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/features/workspace/WorkspaceView.tsx'),
@@ -537,15 +544,18 @@ test('collapsed-sidebar workspace titlebars keep their leading reserve with any 
 })
 
 test('workspace file tabs reuse cached surfaces when switching', () => {
-  const appSource = readFileSync(resolve(process.cwd(), 'src/renderer/src/App.tsx'), 'utf8')
+  const routingSource = readFileSync(
+    resolve(process.cwd(), 'src/renderer/src/lib/app-shell/useWorkspaceNotebookTabRouting.ts'),
+    'utf8'
+  )
   const analysisSource = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/features/analysis/AnalysisView.tsx'),
     'utf8'
   )
 
-  assert.match(appSource, /const showCachedOrLoadFilePreview = useCallback/)
-  assert.match(appSource, /filePreviewCache\[tab\.path\]/)
-  assert.match(appSource, /activateCachedAnalysisNotebook\(tab\.path\)/)
+  assert.match(routingSource, /const showCachedOrLoadFilePreview = useCallback/)
+  assert.match(routingSource, /filePreviewCache\[tab\.path\]/)
+  assert.match(routingSource, /activateCachedAnalysisNotebook\(tab\.path\)/)
   assert.doesNotMatch(analysisSource, /<NotebookCanvas[\s\S]{0,240}key=\{notebookFile/)
 })
 
@@ -649,7 +659,7 @@ test('docked conversation state is decoupled from the conversations list and sid
   )
   assert.doesNotMatch(appSource, /projectSidebarSelectionRequestRef/)
   assert.match(sidebarSource, /data-phi-show-conversation-list="true"/)
-  assert.doesNotMatch(sidebarSource, /memo\(AppWorkspaceSidebarImpl\)/)
+  assert.match(sidebarSource, /memo\(AppWorkspaceSidebarImpl\)/)
 })
 
 test('active env setup telemetry shows top-bar indicator without inflating background job badge count', () => {

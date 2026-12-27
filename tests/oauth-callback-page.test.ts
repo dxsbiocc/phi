@@ -172,12 +172,13 @@ test('production runtime-context wires OAuthCallbackFlow and MCPOAuthFlow loopba
       // 1. Model OAuth surface via production default wiring
       let modelErrorChecked = false
       let modelOkHtml = ''
+      let modelCallbackDone = Promise.resolve()
       const modelFlow = new TestModelFlow({
         onAuth: ({ url }) => {
           const parsed = new URL(url)
           const redirect = parsed.searchParams.get('redirect_uri') ?? ''
           const st = parsed.searchParams.get('state') ?? ''
-          void (async () => {
+          modelCallbackDone = (async () => {
             const badRes = await requestCallback(\`\${redirect}?error=invalid_scope&error_description=bad%20%3Ctag%3E\`)
             const badHtml = await badRes.text()
             assert.equal(badRes.status, 500)
@@ -192,6 +193,7 @@ test('production runtime-context wires OAuthCallbackFlow and MCPOAuthFlow loopba
         }
       })
       const creds = await modelFlow.login()
+      await modelCallbackDone
       assert.equal(creds.access, 'tok-model-ok')
       assert.equal(modelErrorChecked, true)
       assert.match(modelOkHtml, /登录授权成功/)
@@ -201,6 +203,7 @@ test('production runtime-context wires OAuthCallbackFlow and MCPOAuthFlow loopba
       // 2. MCP OAuth surface (MCPOAuthFlow subclass) via production default wiring
       let mcpCallbackStatus = 0
       let mcpCallbackHtml = ''
+      let mcpCallbackDone = Promise.resolve()
       const mcpFlow = new MCPOAuthFlow(
         {
           authorizationUrl: 'https://mcp-auth.example.test/authorize',
@@ -212,7 +215,7 @@ test('production runtime-context wires OAuthCallbackFlow and MCPOAuthFlow loopba
             const parsed = new URL(url)
             const redirect = parsed.searchParams.get('redirect_uri') ?? ''
             const st = parsed.searchParams.get('state') ?? ''
-            void (async () => {
+            mcpCallbackDone = (async () => {
               const res = await requestCallback(\`\${redirect}?error=access_denied&state=\${encodeURIComponent(st)}\`)
               mcpCallbackStatus = res.status
               mcpCallbackHtml = await res.text()
@@ -221,6 +224,7 @@ test('production runtime-context wires OAuthCallbackFlow and MCPOAuthFlow loopba
         }
       )
       await assert.rejects(() => mcpFlow.login(), /access_denied|Authorization failed/)
+      await mcpCallbackDone
       assert.equal(mcpCallbackStatus, 200)
       assert.match(mcpCallbackHtml, /已取消登录授权/)
       assert.doesNotMatch(mcpCallbackHtml, /wordmark">omp</i)

@@ -54,6 +54,7 @@ function callback(path: string, name: string): string {
 }
 
 const app = 'src/renderer/src/App.tsx'
+const notebookRouting = 'src/renderer/src/lib/app-shell/useWorkspaceNotebookTabRouting.ts'
 const files = 'src/renderer/src/useWorkspaceFileTabs.ts'
 const callbacks = [
   callback(app, 'applyFileOpenConversationLayout'),
@@ -169,7 +170,7 @@ test('the explicit side-by-side conversation preference still opens its requeste
 test('opening a notebook in tab layout keeps the selected sidebar folded', () => {
   const state = { open: false, mode: 'projects' as WorkspaceSidebarMode, view: 'chat', path: '' }
   const invoke = runInNewContext(
-    `${callback(app, 'applyFileOpenConversationLayout')}\n${callback(app, 'onOpenNotebookWorkspaceFile')}\nonOpenNotebookWorkspaceFile`,
+    `${callback(app, 'applyFileOpenConversationLayout')}\n${callback(notebookRouting, 'onOpenNotebookWorkspaceFile')}\nonOpenNotebookWorkspaceFile`,
     {
       fileOpenConversationLayout: 'tab',
       sidebarStateForFileOpenConversationLayout,

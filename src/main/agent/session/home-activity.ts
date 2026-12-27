@@ -13,8 +13,7 @@ import {
   SessionActivityProjection,
   type SessionActivityEvent
 } from './session-activity-index'
-import { listSessionDirIds } from './manifest-file'
-import { getMessagesPath, getPhiSessionsDir, readSessionActivityEvents } from './session-store'
+import { getMessagesPath, listPhiSessions, readSessionActivityEvents } from './session-store'
 import { manifestStatEquals, statManifestFile, type ManifestStatStamp } from './manifest-cache'
 
 const CALENDAR_DAYS = 53 * 7
@@ -385,7 +384,7 @@ function loadActivitySources(sessions: readonly string[]): {
 }
 
 function aggregateActivity(today: Date, clockKey: string): ActivityAggregate {
-  const sessions = listSessionDirIds(getPhiSessionsDir())
+  const sessions = listPhiSessions().map((manifest) => manifest.sessionId)
   let before: ActivityFileStamp[] | undefined
   if (overflowSnapshot) {
     before = readActivityFileStamps(sessions)

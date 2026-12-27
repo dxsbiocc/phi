@@ -108,18 +108,32 @@ test('the actual App cache scope isolates projects and remote hosts that share a
     ts.ScriptKind.TSX
   )
   let expression: ts.Expression | undefined
+  let declExpression: ts.Expression | undefined
   const visit = (node: ts.Node): void => {
     if (ts.isJsxAttribute(node) && node.name.getText(source) === 'notebookViewStateScope') {
       assert.ok(node.initializer && ts.isJsxExpression(node.initializer))
       expression = node.initializer.expression
     }
+    if (
+      ts.isVariableDeclaration(node) &&
+      ts.isIdentifier(node.name) &&
+      node.name.text === 'notebookViewStateScope' &&
+      node.initializer
+    ) {
+      declExpression = node.initializer
+    }
     ts.forEachChild(node, visit)
   }
   visit(source)
   assert.ok(expression)
-  const scopeExpression = expression.getText(source)
+  const resolvedExpression =
+    ts.isIdentifier(expression) && expression.text === 'notebookViewStateScope' && declExpression
+      ? declExpression
+      : expression
+  const scopeExpression = resolvedExpression.getText(source)
   const scope = (projectId: string | null, hostAlias: string | null, cwd = '/same'): unknown =>
     runInNewContext(`(${scopeExpression})`, {
+      useMemo: <T>(factory: () => T): T => factory(),
       activeProjectId: projectId,
       activeCwd: cwd,
       activeProjectLocation: hostAlias

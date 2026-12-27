@@ -276,10 +276,10 @@ function gitOutput(cwd: string, args: string[]): string | null {
 
 export function readProjectGitStatus(
   workingDirectory: string,
-  options?: { bypassCache?: boolean }
+  options?: { useCache?: boolean; bypassCache?: boolean }
 ): ProjectGitStatus | undefined {
   const now = Date.now()
-  if (!options?.bypassCache) {
+  if (options?.useCache && !options?.bypassCache) {
     const cached = projectGitStatusCache.get(workingDirectory)
     if (cached && cached.expiresAt > now) {
       return cached.status ? { ...cached.status } : undefined
@@ -392,7 +392,7 @@ export function listProjects(): Project[] {
       ...project,
       gitStatus:
         project.location.kind === 'local' && project.pathAvailable
-          ? readProjectGitStatus(project.workingDirectory)
+          ? readProjectGitStatus(project.workingDirectory, { useCache: true })
           : undefined
     }))
 }

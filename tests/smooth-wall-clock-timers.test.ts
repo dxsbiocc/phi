@@ -271,7 +271,12 @@ test('StepHeader ticks every second while launching/running and freezes when ste
     const rowModule: { exports: Record<string, unknown> } = { exports: {} }
     new Function('require', 'module', 'exports', rowCode)(
       (specifier: string) => {
-        if (specifier === 'react') return { ...hooks, useRef: () => ({ current: null }) }
+        if (specifier === 'react')
+          return {
+            ...hooks,
+            memo: <T>(component: T): T => component,
+            useRef: () => ({ current: null })
+          }
         if (specifier === 'react/jsx-runtime') return jsxRuntime
         if (specifier === '@mui/material') {
           return {

@@ -150,9 +150,15 @@ export function createPlanRunTimelineStore(deps: PlanRunTimelineStoreDeps): Plan
   const cachedReceipts = new Map<string, ReceiptIndex>()
   function hasResearchPauseReceipt(sessionId: string, event: ResearchPlanPausedEvent): boolean {
     const receipt = receiptsForSession(deps, cachedReceipts, sessionId).get(event.runId)
-    if (!receipt) return false
-    if (receipt.finished) return true
-    return receipt.researchPauses?.has(researchPauseKey(event.stepId, event.attempt)) ?? false
+    if (receipt?.finished) return true
+    if (receipt?.researchPauses?.has(researchPauseKey(event.stepId, event.attempt))) return true
+    // Re-read once on miss because external timeline writers (e.g. run_started admission)
+    // may have appended a researchPauses receipt since this session was cached.
+    cachedReceipts.delete(sessionId)
+    const refreshed = receiptsForSession(deps, cachedReceipts, sessionId).get(event.runId)
+    if (!refreshed) return false
+    if (refreshed.finished) return true
+    return refreshed.researchPauses?.has(researchPauseKey(event.stepId, event.attempt)) ?? false
   }
   return {
     hasResearchPauseReceipt,

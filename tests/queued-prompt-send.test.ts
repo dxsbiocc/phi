@@ -38,6 +38,8 @@ function appCallback<T>(name: string, context: Record<string, unknown>): T {
   return runInNewContext(code, {
     useCallback: (callback: unknown) => callback,
     appCopy,
+    isSessionTransitioning: false,
+    forkInProgressRef: { current: false },
     ...context
   }) as T
 }
