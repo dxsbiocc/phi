@@ -187,7 +187,7 @@ export function suppressPlanExecutePromptContext<T>(messages: readonly T[]): T[]
 }
 
 function isPlanDraftToolAllowed(toolName: string, input: unknown): boolean {
-  return isPlanDraftWriteAllowed(toolName, input)
+  return toolName === 'propose' || isPlanDraftWriteAllowed(toolName, input)
 }
 
 function isPlanningToolBlocked(toolName: string, blockedTool?: string): boolean {

@@ -278,8 +278,9 @@ function evaluateRiskPreflight(call: ToolPolicyCall): ToolPolicyDecision | undef
 function evaluateEarlyAllow(call: ToolPolicyCall): ToolPolicyDecision | undefined {
   if (
     call.planModeActive === true &&
-    (call.toolName === 'write' || call.toolName === 'edit') &&
-    isPlanDraftWriteAllowed(call.toolName, call.input)
+    (call.toolName === 'propose' ||
+      ((call.toolName === 'write' || call.toolName === 'edit') &&
+        isPlanDraftWriteAllowed(call.toolName, call.input)))
   ) {
     return { action: 'allow', reason: 'plan_mode_allowed' }
   }

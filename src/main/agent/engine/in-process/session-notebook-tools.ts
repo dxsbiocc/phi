@@ -176,7 +176,10 @@ export function buildSessionNotebookTools(
       }
       try {
         const result = await raceWithAbort(
-          requestHost('notebookTool.execute', request, { originSessionId: sessionId }),
+          requestHost('notebookTool.execute', request, {
+            originSessionId: sessionId,
+            ...(request.requestId ? { toolCallId: request.requestId } : {})
+          }),
           control?.signal
         )
         control?.signal?.throwIfAborted()

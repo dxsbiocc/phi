@@ -113,7 +113,7 @@ export function checkedRawArgs(
     if (
       posix.isAbsolute(arg) &&
       !inside(workspace.projectRoot, arg) &&
-      !inside(bundle.absoluteDir, arg)
+      !inside(bundle.rootDir ?? bundle.absoluteDir, arg)
     ) {
       throw new Error(
         `Unable to safely route the local input path to the remote project: ${arg}. ${REMOTE_PATH_GUIDANCE}`

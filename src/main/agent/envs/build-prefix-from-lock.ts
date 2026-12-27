@@ -1,8 +1,17 @@
-import { createWriteStream, mkdirSync, unlinkSync, writeFileSync, type WriteStream } from 'node:fs'
+import {
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  rmSync,
+  unlinkSync,
+  writeFileSync,
+  type WriteStream
+} from 'node:fs'
 import { join } from 'node:path'
 import { finished } from 'node:stream/promises'
 
 import type { EnsureEnvironmentInput } from './ensure'
+import { removeTree } from './ensure'
 import {
   isReplacedSourcePackageLinkFailure,
   linkScriptFailureFromOutput,
@@ -11,6 +20,35 @@ import {
 import { acquirePackageCacheLock } from './lock'
 import { runMicromamba, withWsl, type RunMicromambaOptions } from './runtime'
 import { toLinuxPath, wslRuntimeDirectory } from './wsl'
+
+function findCorruptedCachedPackageDirs(root: string, output: string): string[] {
+  const pkgsRoot = join(root, 'pkgs')
+  const escapedRoot = pkgsRoot.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const pattern = new RegExp(`${escapedRoot}[\\\\/]([A-Za-z0-9._+-]+)(?=[\\\\/])`, 'g')
+  const dirs = new Set<string>()
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(output)) !== null) {
+    const pkgName = match[1]
+    if (!pkgName || pkgName === 'urls.txt' || pkgName === 'cache') continue
+    const candidate = join(pkgsRoot, pkgName)
+    if (existsSync(candidate)) dirs.add(candidate)
+  }
+  return [...dirs]
+}
+
+function purgeCorruptedCachedPackages(
+  root: string,
+  prefix: string,
+  output: string
+): number {
+  const corruptedDirs = findCorruptedCachedPackageDirs(root, output)
+  if (corruptedDirs.length === 0) return 0
+  for (const dir of corruptedDirs) {
+    rmSync(dir, { recursive: true, force: true })
+  }
+  if (existsSync(prefix)) removeTree(prefix)
+  return corruptedDirs.length
+}
 
 function logStamp(date = new Date()): string {
   return date.toISOString().replace(/[:.]/g, '-')
@@ -51,9 +89,8 @@ export async function createFromLock(
       }
     })
     let result: Awaited<ReturnType<typeof runMicromamba>>
-    try {
-      // micromamba 2.9.0: create --yes -p <prefix> -f <explicit lock>
-      result = await runMicromamba(
+    const invokeCreate = (): Promise<Awaited<ReturnType<typeof runMicromamba>>> =>
+      runMicromamba(
         ['create', '--yes', '-p', prefix, '-f', lock],
         withWsl(
           {
@@ -68,6 +105,24 @@ export async function createFromLock(
           wsl
         )
       )
+    try {
+      // micromamba 2.9.0: create --yes -p <prefix> -f <explicit lock>
+      result = await invokeCreate()
+      const purged =
+        result.code !== 0 && !wsl && !input.signal?.aborted
+          ? purgeCorruptedCachedPackages(
+              prepared.root,
+              prepared.prefix,
+              `${result.stderr}\n${result.stdout}`
+            )
+          : 0
+      if (purged > 0) {
+        input.onProgress?.({
+          phase: 'create',
+          message: `purged ${purged} corrupted cached package(s); retrying micromamba create`
+        })
+        result = await invokeCreate()
+      }
     } finally {
       cacheLock.release()
     }

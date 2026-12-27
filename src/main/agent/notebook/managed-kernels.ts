@@ -228,8 +228,9 @@ const DEFAULT_IRKERNEL_ARGV = [
   '{connection_file}'
 ]
 
-/** IRkernel's own installed spec when present, with its `R` replaced by the prefix's. */
-function irkernelArgv(prefix: string, platform?: NodeJS.Platform): string[] {
+/** IRkernel's own installed spec when present, with its `R` replaced by the prefix's or portable phi-r runtime's. */
+function irkernelArgv(handle: EnvHandle, platform?: NodeJS.Platform): string[] {
+  const { prefix } = handle
   const installed = join(prefix, 'share', 'jupyter', 'kernels', 'ir', 'kernel.json')
   let argv = DEFAULT_IRKERNEL_ARGV
   try {
@@ -246,8 +247,17 @@ function irkernelArgv(prefix: string, platform?: NodeJS.Platform): string[] {
     // Not installed there (or unreadable): use IRkernel's documented argv.
   }
   const [command, ...rest] = argv
-  const r =
-    command && command.startsWith(prefix) ? command : prefixExecutable(prefix, 'R', platform)
+  let r = command && command.startsWith(prefix) ? command : prefixExecutable(prefix, 'R', platform)
+  if (!existsSync(r) && handle.metadata.runtimeEngine === 'phi-r') {
+    const rExeName = (platform ?? process.platform) === 'win32' ? 'R.exe' : 'R'
+    for (const dir of handle.metadata.activation.pathPrepend) {
+      const candidate = join(dir, rExeName)
+      if (existsSync(candidate)) {
+        r = candidate
+        break
+      }
+    }
+  }
   return [r, ...rest]
 }
 
@@ -285,7 +295,7 @@ export function managedKernelSpec(
     }
   }
   return {
-    argv: irkernelArgv(handle.prefix, ctx.hostPlatform),
+    argv: irkernelArgv(handle, ctx.hostPlatform),
     display_name: definition.displayName,
     language: 'R',
     env,
@@ -302,7 +312,7 @@ function managedWslKernelSpec(
   const python = definition.language === 'python'
   const [command, ...args] = python
     ? [join(handle.prefix, 'bin', 'python'), '-m', 'ipykernel_launcher', '-f', '{connection_file}']
-    : irkernelArgv(handle.prefix, 'linux')
+    : irkernelArgv(handle, 'linux')
   return {
     argv: wslKernelArgv(handle, [toLinuxPath(command, handle.wsl?.ready.distro), ...args], {
       baseEnv: kernelLocale(baseEnv),

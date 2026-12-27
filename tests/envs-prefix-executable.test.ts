@@ -38,3 +38,28 @@ test('Windows prefixes use the first existing conda location', () => {
     rmSync(prefix, { recursive: true, force: true })
   }
 })
+
+test('uv-backed prefixes resolve executables inside venv/bin on Unix and venv/Scripts on Windows', () => {
+  const prefix = mkdtempSync(join(tmpdir(), 'phi-uv-prefix-exe-'))
+  try {
+    mkdirSync(join(prefix, 'venv', 'bin'), { recursive: true })
+    mkdirSync(join(prefix, 'venv', 'Scripts'), { recursive: true })
+    writeFileSync(join(prefix, 'venv', 'bin', 'python'), '#!/bin/sh\n')
+    writeFileSync(join(prefix, 'venv', 'bin', 'jupyter'), '#!/bin/sh\n')
+    writeFileSync(join(prefix, 'venv', 'Scripts', 'python.exe'), 'MZ')
+    writeFileSync(join(prefix, 'venv', 'Scripts', 'jupyter.exe'), 'MZ')
+
+    assert.equal(prefixExecutable(prefix, 'python', 'darwin'), join(prefix, 'venv', 'bin', 'python'))
+    assert.equal(prefixExecutable(prefix, 'jupyter', 'linux'), join(prefix, 'venv', 'bin', 'jupyter'))
+    assert.equal(
+      prefixExecutable(prefix, 'python', 'win32'),
+      join(prefix, 'venv', 'Scripts', 'python.exe')
+    )
+    assert.equal(
+      prefixExecutable(prefix, 'jupyter', 'win32'),
+      join(prefix, 'venv', 'Scripts', 'jupyter.exe')
+    )
+  } finally {
+    rmSync(prefix, { recursive: true, force: true })
+  }
+})

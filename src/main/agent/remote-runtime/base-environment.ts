@@ -4,7 +4,10 @@ import { join } from 'node:path'
 
 import { describeEnvironment } from '../content/environment-refs'
 import { condaSpecOf, isPipDependency, parseEnvironmentSpec, type SourcePackage } from '../envs'
-import { resolvePythonVersionFromLock } from '../envs/uv'
+import {
+  extractUnpinnedPyprojectDependencies,
+  resolvePythonVersionFromLock
+} from '../envs/uv'
 import type { HostCapabilityProfile } from '../workspace-host/types'
 import { assertRemoteBaseEnvironmentRef } from './environment-request-validation'
 import { resolveRemoteRYamlPlan, type RemoteRSpecPlan } from './r-yaml-environment'
@@ -22,6 +25,7 @@ export interface ResolvedRemoteBaseEnvironment {
   uvLockSha256?: string
   pyprojectText?: string
   pythonVersion?: string
+  unpinnedPyprojectDeps?: readonly string[]
 }
 
 const DEFAULT_REMOTE_UV_PYTHON_VERSION = '3.14'
@@ -100,16 +104,18 @@ export function resolveRemoteBaseEnvironmentFromDir(
     const pyprojectText = existsSync(pyprojectPath)
       ? readFileSync(pyprojectPath, 'utf8')
       : undefined
+    const unpinnedPyprojectDeps = extractUnpinnedPyprojectDependencies(pyprojectText, uvLockText)
     const pythonVersion =
       resolvePythonVersionFromLock(uvLockText) ?? DEFAULT_REMOTE_UV_PYTHON_VERSION
     return {
       backend: 'uv',
-      packages: extractUvLockedPackageNames(uvLockText),
+      packages: [...new Set([...extractUvLockedPackageNames(uvLockText), ...unpinnedPyprojectDeps])].sort(),
       channels: ['pypi'],
       uvLockText,
       uvLockSha256,
       pythonVersion,
-      ...(pyprojectText !== undefined ? { pyprojectText } : {})
+      ...(pyprojectText !== undefined ? { pyprojectText } : {}),
+      ...(unpinnedPyprojectDeps.length > 0 ? { unpinnedPyprojectDeps } : {})
     }
   }
   const envYmlPath = join(sourceDir, 'environment.yml')

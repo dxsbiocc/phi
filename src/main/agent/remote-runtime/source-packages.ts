@@ -245,7 +245,9 @@ export function buildRemoteSourcePackageInstallScript(options: {
     '  echo "PHI_SRC_ERR: installed version is empty after R CMD INSTALL" >&2',
     '  exit 25',
     'fi',
-    'if [ "$phi_pkg_source" = "cran" ] && [ "$phi_installed_ver" != "$phi_pkg_ref" ]; then',
+    'phi_norm_installed=$(printf "%s" "$phi_installed_ver" | tr "-" ".")',
+    'phi_norm_ref=$(printf "%s" "$phi_pkg_ref" | tr "-" ".")',
+    'if [ "$phi_pkg_source" = "cran" ] && [ "$phi_norm_installed" != "$phi_norm_ref" ]; then',
     '  echo "PHI_SRC_ERR: installed version $phi_installed_ver does not equal $phi_pkg_ref" >&2',
     '  exit 26',
     'fi'

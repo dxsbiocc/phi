@@ -280,9 +280,95 @@ export function parseUvLockRootMetadata(lockText: string): UvLockRootMetadata | 
   }
 }
 
+export function normalizePythonDistName(name: string): string {
+  return name.trim().toLowerCase().replace(/[-_.]+/g, '-')
+}
+
+function stripTomlLineComment(line: string): string {
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < line.length; i += 1) {
+    const ch = line[i]
+    if (quote) {
+      if (ch === '\\' && quote === '"') {
+        i += 1
+        continue
+      }
+      if (ch === quote) quote = null
+      continue
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch
+      continue
+    }
+    if (ch === '#') return line.slice(0, i)
+  }
+  return line
+}
+
+/**
+ * Extracts `[project].dependencies` entries from `pyproject.toml` whose normalized
+ * PEP 503 distribution name is missing from `uv.lock` (recovering from out-of-sync
+ * plugin specs without altering hashes or `envId` for properly locked environments).
+ */
+export function extractUnpinnedPyprojectDependencies(
+  pyprojectText: string | undefined,
+  lockText: string
+): string[] {
+  if (!pyprojectText) return []
+  const lines = pyprojectText.split(/\r?\n/).map(stripTomlLineComment)
+  let inProjectSection = false
+  const projectLines: string[] = []
+  for (const line of lines) {
+    const sectionMatch = /^\s*\[([^\]]+)\]\s*$/.exec(line)
+    if (sectionMatch) {
+      if (inProjectSection) break
+      inProjectSection = sectionMatch[1].trim() === 'project'
+      continue
+    }
+    if (inProjectSection) projectLines.push(line)
+  }
+  if (projectLines.length === 0) return []
+  const projectBody = projectLines.join('\n')
+  const depsMatch = /^\s*dependencies\s*=\s*\[([\s\S]*?)\]/m.exec(projectBody)
+  if (!depsMatch) return []
+
+  const lockedNormalized = new Set<string>()
+  const pkgHeaderRe = /^\[\[package\]\]\s*$/gm
+  const starts: number[] = []
+  let headerMatch: RegExpExecArray | null
+  while ((headerMatch = pkgHeaderRe.exec(lockText)) !== null) {
+    starts.push(headerMatch.index)
+  }
+  for (let i = 0; i < starts.length; i += 1) {
+    const start = starts[i]
+    const end = i + 1 < starts.length ? starts[i + 1] : lockText.length
+    const block = lockText.slice(start, end)
+    if (/^\s*source\s*=\s*\{\s*(?:virtual|editable)\s*=/m.test(block)) continue
+    const nameMatch = /^\s*name\s*=\s*"([^"]+)"/m.exec(block)
+    if (nameMatch?.[1]) lockedNormalized.add(normalizePythonDistName(nameMatch[1]))
+  }
+
+  const unpinnedByNormalized = new Map<string, string>()
+  const itemRe = /"([^"\\]*(?:\\.[^"\\]*)*)"|'([^']*)'/g
+  let itemMatch: RegExpExecArray | null
+  while ((itemMatch = itemRe.exec(depsMatch[1])) !== null) {
+    const rawSpec = (itemMatch[1] ?? itemMatch[2] ?? '').trim()
+    if (!rawSpec) continue
+    const distMatch = /^([A-Za-z0-9](?:[A-Za-z0-9._-]*[A-Za-z0-9])?)/.exec(rawSpec)
+    if (!distMatch?.[1]) continue
+    const norm = normalizePythonDistName(distMatch[1])
+    if (!lockedNormalized.has(norm) && !unpinnedByNormalized.has(norm)) {
+      unpinnedByNormalized.set(norm, rawSpec)
+    }
+  }
+  return [...unpinnedByNormalized.values()].sort((a, b) => a.localeCompare(b))
+}
+
 function isUvExportRootMismatchError(err: unknown): boolean {
   const message = err instanceof Error ? err.message : String(err)
-  return /could not find root|No `pyproject\.toml` found/i.test(message)
+  return /could not find root|No `pyproject\.toml` found|needs to be updated.*--frozen|--locked.*out of date/i.test(
+    message
+  )
 }
 
 async function swapStagingEnv(stagingEnv: string, envDir: string): Promise<void> {
@@ -310,9 +396,19 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
   }
 
   const lockText = await readFile(lockPath, 'utf8')
+  const pyprojectPath = join(options.specDir, 'pyproject.toml')
+  const pyprojectText = existsSync(pyprojectPath) ? await readFile(pyprojectPath, 'utf8') : undefined
+  const unpinnedDeps = extractUnpinnedPyprojectDependencies(pyprojectText, lockText)
   const pythonVersion =
     options.pythonVersion ?? resolvePythonVersionFromLock(lockText) ?? DEFAULT_UV_PYTHON_VERSION
-  const lockDigest = createHash('sha256').update(lockText).digest('hex')
+  const lockDigest =
+    unpinnedDeps.length > 0
+      ? createHash('sha256')
+          .update(lockText)
+          .update('\0')
+          .update(unpinnedDeps.join('\n'))
+          .digest('hex')
+      : createHash('sha256').update(lockText).digest('hex')
   const envDir = join(options.root, 'envs', options.envId)
   const venvDir = join(envDir, 'venv')
   const markerPath = join(envDir, '.phi-uv-ready.json')
@@ -414,6 +510,33 @@ async function ensureUvEnvironmentImpl(options: EnsureUvOptions): Promise<Ensure
     } catch (syncErr) {
       if (!resolvedIndex.isMirror) throw syncErr
       await runUv(buildSyncArgs(exportedReq, undefined), { env: toolEnv })
+    }
+
+    if (unpinnedDeps.length > 0) {
+      emit({
+        phase: 'sync',
+        percent: 80,
+        message: `Installing additional pyproject dependencies (${unpinnedDeps.join(', ')})`
+      })
+      const buildInstallArgs = (indexUrl?: string): string[] => {
+        const args = [
+          'pip',
+          'install',
+          '--python',
+          venvPythonPath(stagingVenv, options.platform),
+          '--only-binary',
+          ':all:'
+        ]
+        if (indexUrl) args.push('--default-index', indexUrl)
+        args.push(...unpinnedDeps)
+        return args
+      }
+      try {
+        await runUv(buildInstallArgs(effectiveIndexUrl), { env: toolEnv })
+      } catch (installErr) {
+        if (!resolvedIndex.isMirror) throw installErr
+        await runUv(buildInstallArgs(undefined), { env: toolEnv })
+      }
     }
 
     await writeFile(

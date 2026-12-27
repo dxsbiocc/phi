@@ -327,8 +327,11 @@ export async function selectPlanMode(page: Page): Promise<{ trigger: string; opt
     '[data-testid="gui-e2e-work-mode-plan"]:visible, [data-testid="gui-e2e-session-mode-plan"]:visible'
   )
   const option =
-    (await stableOption.count()) > 0 ? stableOption : page.locator('ul[role="list"] > *').nth(2)
-  await option.click()
+    (await stableOption.count()) > 0
+      ? stableOption.first()
+      : page.locator('ul[role="list"] > *').nth(2)
+  await option.waitFor({ state: 'attached', timeout: 10_000 })
+  await option.evaluate((element) => (element as HTMLElement).click())
   const activeTrigger =
     (await trigger.count()) > 0 ? trigger : page.locator('form button[aria-describedby]').last()
   const triggerColor = await activeTrigger.evaluate((element) => getComputedStyle(element).color)
@@ -340,6 +343,34 @@ export async function selectPlanMode(page: Page): Promise<{ trigger: string; opt
     .evaluate((element) => getComputedStyle(element).color)
   if (!(await dismissUiOverlays(page))) throw new Error('Work mode menu did not close')
   return { trigger: triggerColor, option: optionColor }
+}
+
+export async function selectPlanExecuteMode(
+  page: Page
+): Promise<{ trigger: string; option: string }> {
+  const trigger = page.locator(WORK_MODE_TRIGGER).last()
+  if ((await trigger.count()) === 0) {
+    const fallback = page
+      .locator('form button[aria-describedby]:not([data-phi-model-thinking])')
+      .last()
+    await fallback.click()
+  } else {
+    await trigger.click()
+  }
+  const stableOption = page.locator(
+    '[data-testid="gui-e2e-work-mode-plan_execute"]:visible, [data-testid="gui-e2e-session-mode-plan_execute"]:visible'
+  )
+  const option =
+    (await stableOption.count()) > 0
+      ? stableOption.first()
+      : page.locator('ul[role="list"] > *').nth(3)
+  await option.waitFor({ state: 'attached', timeout: 10_000 })
+  await option.evaluate((element) => (element as HTMLElement).click())
+  const activeTrigger =
+    (await trigger.count()) > 0 ? trigger : page.locator('form button[aria-describedby]').last()
+  const triggerColor = await activeTrigger.evaluate((element) => getComputedStyle(element).color)
+  if (!(await dismissUiOverlays(page))) throw new Error('Work mode menu did not close')
+  return { trigger: triggerColor, option: triggerColor }
 }
 
 export async function approvePlanReview(
@@ -377,6 +408,13 @@ export async function openAndCloseSessionModeMenu(page: Page): Promise<boolean> 
 }
 
 export async function clickLastFork(page: Page): Promise<void> {
+  const sessionRows = page.locator(SESSION_ROW)
+  const beforeCount = await sessionRows.count()
+  const selectedRow = page
+    .locator(`${SESSION_ROW}.Mui-selected, ${SESSION_ROW}[aria-selected="true"]`)
+    .first()
+  const beforeSelectedText =
+    (await selectedRow.count()) > 0 ? await selectedRow.textContent() : null
   const stable = page.locator('[data-testid="gui-e2e-fork-message"]')
   const button =
     (await stable.count()) > 0
@@ -384,7 +422,29 @@ export async function clickLastFork(page: Page): Promise<void> {
       : page.locator('[data-phi-user-message-actions] button').last()
   await button.scrollIntoViewIfNeeded()
   await button.click({ force: true })
-  await page.waitForTimeout(250)
+  const deadline = Date.now() + 15_000
+  while (Date.now() < deadline) {
+    const afterCount = await sessionRows.count()
+    const currentSelectedText =
+      (await selectedRow.count()) > 0 ? await selectedRow.textContent() : null
+    const forkSettled =
+      afterCount > beforeCount &&
+      (beforeSelectedText === null || currentSelectedText !== beforeSelectedText)
+    const editorDisabled = await page
+      .locator(CHAT_EDITOR)
+      .last()
+      .evaluate(
+        (el) =>
+          el.getAttribute('aria-disabled') === 'true' ||
+          el.getAttribute('contenteditable') === 'false'
+      )
+      .catch(() => false)
+    if (forkSettled && !editorDisabled) {
+      await page.waitForTimeout(150)
+      return
+    }
+    await page.waitForTimeout(100)
+  }
 }
 
 export async function clickApproval(

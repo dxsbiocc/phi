@@ -127,7 +127,9 @@ function copyPhiProfile(sourceHome: string, destinationHome: string, stats: Copy
   }
   mkdirSync(destination, { recursive: true, mode: 0o700 })
   for (const entry of readdirSync(source, { withFileTypes: true })) {
-    if (entry.name === 'logs') continue
+    // `runtime` holds Conda/uv package caches and virtualenvs whose internal symlinks
+    // would be corrupted by symlink-stripping profile copies.
+    if (entry.name === 'logs' || entry.name === 'runtime') continue
     copyProfileTree(join(source, entry.name), join(destination, entry.name), stats)
   }
 }

@@ -875,3 +875,176 @@ test('RemoteSkillService surfaces trust guidance for pending remote project skil
     fixture.cleanup()
   }
 })
+
+test('RemoteSkillService preserves plugin shared lib topology (../../../lib) for scriptTool and skill_run', async () => {
+  const setup = await services()
+  try {
+    const pluginRoot = join(setup.fixture.root, 'plugin-pkg')
+    const pluginLibDir = join(pluginRoot, 'lib')
+    const pluginSkillDir = join(pluginRoot, 'skills', 'plugin-demo')
+    const pluginScriptsDir = join(pluginSkillDir, 'scripts')
+    mkdirSync(pluginLibDir, { recursive: true })
+    mkdirSync(pluginScriptsDir, { recursive: true })
+    writeFileSync(join(pluginLibDir, '_common.sh'), 'PHI_SHARED_MSG="from-plugin-lib"\n')
+    writeFileSync(
+      join(pluginSkillDir, 'SKILL.md'),
+      [
+        '---',
+        'name: plugin-demo',
+        'description: Plugin skill importing ../../../lib/_common.sh',
+        'phi:',
+        '  environment: phi:python@1',
+        '  scripts:',
+        '    - name: check',
+        '      description: Read shared plugin lib',
+        '      run: [bash, ./scripts/check.sh]',
+        '      approval: read',
+        '      args:',
+        '        type: object',
+        '        additionalProperties: false',
+        '        properties: {}',
+        '---',
+        '# Plugin Demo',
+        ''
+      ].join('\n')
+    )
+    writeFileSync(
+      join(pluginScriptsDir, 'check.sh'),
+      [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"',
+        'source "$SCRIPT_DIR/../../../lib/_common.sh"',
+        'printf \'{"shared":"%s"}\\n\' "$PHI_SHARED_MSG"',
+        ''
+      ].join('\n'),
+      { mode: 0o755 }
+    )
+
+    const pluginSkillService = new RemoteSkillService({
+      openWorkspace: async () => setup.fixture.workspace,
+      environments: setup.environments,
+      listSkills: async () => [
+        {
+          name: 'plugin-demo',
+          filePath: join(pluginSkillDir, 'SKILL.md'),
+          dir: pluginSkillDir,
+          allowedRoot: pluginRoot,
+          insidePlugin: true,
+          pluginId: 'plugin-demo-pkg',
+          toolPrefix: 'plugdemo'
+        }
+      ]
+    })
+
+    const declared = await pluginSkillService.scriptTools({ runtimeSessionId: 'runtime-1' })
+    assert.deepEqual(declared.problems, [])
+    assert.equal(declared.tools.length, 1)
+    assert.equal(declared.tools[0]?.name, 'plugdemo_check')
+
+    const toolRes = await pluginSkillService.scriptTool({
+      requestId: 'plugin-lib-tool-1',
+      runtimeSessionId: 'runtime-1',
+      tool: 'plugdemo_check',
+      args: {}
+    })
+    assert.equal(toolRes.ok, true, JSON.stringify(toolRes))
+    if (toolRes.ok) {
+      assert.deepEqual(toolRes.output, { shared: 'from-plugin-lib' })
+    }
+
+    const runRes = await pluginSkillService.run({
+      requestId: 'plugin-lib-run-1',
+      runtimeSessionId: 'runtime-1',
+      skill: 'plugin-demo',
+      script: 'check.sh',
+      args: []
+    })
+    assertCompletedSkillRun(runRes)
+    assert.equal(runRes.exitCode, 0)
+    assert.match(runRes.stdout, /"shared":"from-plugin-lib"/u)
+  } finally {
+    setup.fixture.cleanup()
+  }
+})
+
+test('RemoteSkillService auto-builds missing plugin: environment for unbound plugin skills', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    const pluginRoot = join(fixture.root, 'clinical-pkg')
+    const pluginSkillDir = join(pluginRoot, 'skills', 'clinical-survival')
+    const pluginScriptsDir = join(pluginSkillDir, 'scripts')
+    mkdirSync(pluginScriptsDir, { recursive: true })
+    writeFileSync(
+      join(pluginSkillDir, 'SKILL.md'),
+      [
+        '---',
+        'name: clinical-survival',
+        'description: Unbound plugin skill declaring plugin:clinical environment',
+        'phi:',
+        '  environment: plugin:clinical',
+        '  scripts:',
+        '    - name: inspect',
+        '      description: Inspect clinical cohort',
+        '      run: [bash, ./scripts/inspect.sh]',
+        '      approval: read',
+        '      args:',
+        '        type: object',
+        '        additionalProperties: false',
+        '        properties: {}',
+        '---',
+        '# Clinical Survival',
+        ''
+      ].join('\n')
+    )
+    writeFileSync(
+      join(pluginScriptsDir, 'inspect.sh'),
+      '#!/usr/bin/env bash\nprintf \'{"ok":true}\\n\'\n',
+      { mode: 0o755 }
+    )
+
+    let confirmCalls = 0
+    const environments = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async () => fixture.workspace,
+      confirm: async () => {
+        confirmCalls += 1
+        return true
+      },
+      resolveBaseEnvironment: async (ref, pluginId) => {
+        assert.equal(ref, 'plugin:clinical')
+        assert.equal(pluginId, 'clinical')
+        return { packages: ['bash'], channels: ['conda-forge'] }
+      }
+    })
+    const skillService = new RemoteSkillService({
+      openWorkspace: async () => fixture.workspace,
+      environments,
+      listSkills: async () => [
+        {
+          name: 'clinical-survival',
+          filePath: join(pluginSkillDir, 'SKILL.md'),
+          dir: pluginSkillDir,
+          allowedRoot: pluginRoot,
+          insidePlugin: true,
+          pluginId: 'clinical',
+          toolPrefix: 'clin'
+        }
+      ]
+    })
+
+    const declared = await skillService.scriptTools({ runtimeSessionId: 'rt-clin' })
+    assert.deepEqual(declared.problems, [])
+    const res = await skillService.scriptTool({
+      requestId: 'clin-auto-build-1',
+      runtimeSessionId: 'rt-clin',
+      tool: 'clin_inspect',
+      args: {}
+    })
+    assert.equal(res.ok, true, JSON.stringify(res))
+    assert.equal(confirmCalls, 1)
+  } finally {
+    fixture.cleanup()
+  }
+})

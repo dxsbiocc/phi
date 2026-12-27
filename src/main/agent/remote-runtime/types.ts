@@ -56,6 +56,11 @@ export interface RemoteSkillBundleFile {
   executable: boolean
 }
 
+export interface RemoteSkillPackageLayout {
+  readonly skillSubdir: string
+  readonly sharedFiles: readonly RemoteSkillBundleFile[]
+}
+
 export interface RemoteSkillSource {
   name: string
   filePath: string
@@ -67,5 +72,6 @@ export interface RemoteSkillSource {
   toolPrefix?: string
   remoteUnsupportedReason?: string
   files?: readonly RemoteSkillBundleFile[]
+  packageLayout?: RemoteSkillPackageLayout
   remoteProject?: boolean
 }

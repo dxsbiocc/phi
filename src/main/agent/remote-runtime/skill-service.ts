@@ -24,6 +24,7 @@ import {
   prepareRemoteSkillBundle,
   prepareRemoteSkillBundleFiles,
   collectRemoteSkillBundleFiles,
+  collectRemoteSkillPackageLayout,
   validateRemoteSkillBundleFiles
 } from './skill-bundle'
 import { diagnoseRemoteCommandFailure, type RemoteWriteDiagnosis } from './write-diagnostics'
@@ -50,6 +51,7 @@ import type {
   RemoteEnvironmentHandle,
   RemoteRuntimeWorkspace,
   RemoteSkillBundleFile,
+  RemoteSkillPackageLayout,
   RemoteSkillSource
 } from './types'
 
@@ -122,13 +124,19 @@ export class RemoteSkillService {
       // The executable bytes and declaration share one trusted selection snapshot.
       let source: RemoteSkillSource
       try {
+        const packageLayout =
+          listed.packageLayout ??
+          (!listed.remoteProject
+            ? collectRemoteSkillPackageLayout(listed.dir, { allowedRoot: listed.allowedRoot })
+            : undefined)
         source = {
           ...listed,
           files:
             listed.files ??
             (!listed.remoteProject
               ? collectRemoteSkillBundleFiles(listed.dir, { allowedRoot: listed.allowedRoot })
-              : undefined)
+              : undefined),
+          ...(packageLayout ? { packageLayout } : {})
         }
       } catch (error) {
         problems.push(`${listed.name}: ${errorText(error)}`)
@@ -435,7 +443,7 @@ export class RemoteSkillService {
         return { ref, warnings: choice.warnings, environment: ensured.handle }
       }
       return {
-        ref,
+        ref: choice.ref,
         warnings: choice.warnings,
         ...(ensured.status === 'aborted' ? { aborted: true } : {}),
         notReadyMessage: ensured.message
@@ -446,6 +454,27 @@ export class RemoteSkillService {
       workspace,
       signal
     )
+    if (!environment && choice.ref.startsWith('plugin:') && source.pluginId) {
+      const ensured = await this.options.environments.ensurePluginInWorkspace(
+        workspace,
+        {
+          runtimeSessionId,
+          ref: choice.ref,
+          pluginId: source.pluginId,
+          reason: `Prepare environment ${choice.ref} for skill ${skill.name}`
+        },
+        signal
+      )
+      if (ensured.status === 'ready') {
+        return { ref: choice.ref, warnings: choice.warnings, environment: ensured.handle }
+      }
+      return {
+        ref: choice.ref,
+        warnings: choice.warnings,
+        ...(ensured.status === 'aborted' ? { aborted: true } : {}),
+        notReadyMessage: ensured.message
+      }
+    }
     return { ref: choice.ref, warnings: choice.warnings, ...(environment ? { environment } : {}) }
   }
 
@@ -461,15 +490,26 @@ export class RemoteSkillService {
         candidate.pluginId === remembered.source.pluginId &&
         candidate.toolPrefix === remembered.source.toolPrefix
     )
+    const packageLayout =
+      current &&
+      (current.packageLayout ??
+        (!current.remoteProject
+          ? collectRemoteSkillPackageLayout(current.dir, { allowedRoot: current.allowedRoot })
+          : undefined))
     const source = current && {
       ...current,
       files:
         current.files ??
         (!current.remoteProject
           ? collectRemoteSkillBundleFiles(current.dir, { allowedRoot: current.allowedRoot })
-          : undefined)
+          : undefined),
+      ...(packageLayout ? { packageLayout } : {})
     }
-    if (!source?.files || !sameSkillSnapshot(remembered.source.files, source.files)) {
+    if (
+      !source?.files ||
+      !sameSkillSnapshot(remembered.source.files, source.files) ||
+      !samePackageLayout(remembered.source.packageLayout, source.packageLayout)
+    ) {
       throw new Error(
         `Skill '${remembered.source.name}' is no longer trusted or its content has changed. Refresh and trust it again before running.`
       )
@@ -550,7 +590,9 @@ export class RemoteSkillService {
   ): ReturnType<typeof prepareRemoteSkillBundle> {
     try {
       return source.files
-        ? await prepareRemoteSkillBundleFiles(source.files, workspace, signal)
+        ? await prepareRemoteSkillBundleFiles(source.files, workspace, signal, {
+            ...(source.packageLayout ? { packageLayout: source.packageLayout } : {})
+          })
         : await prepareRemoteSkillBundle(source.dir, workspace, signal, {
             allowedRoot: source.allowedRoot
           })
@@ -807,6 +849,17 @@ function field(value: unknown, key: string): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const item = (value as Record<string, unknown>)[key]
   return typeof item === 'string' && item ? item : undefined
+}
+
+function samePackageLayout(
+  left: RemoteSkillPackageLayout | undefined,
+  right: RemoteSkillPackageLayout | undefined
+): boolean {
+  if (!left && !right) return true
+  if (!left || !right) return false
+  return (
+    left.skillSubdir === right.skillSubdir && sameSkillSnapshot(left.sharedFiles, right.sharedFiles)
+  )
 }
 
 function sameSkillSnapshot(

@@ -69,6 +69,7 @@ export type PlanReviewSession = {
   setPlanReferencePath: (path: string) => void
 }
 
+export const PROPOSE_TOOL_NAME = 'propose'
 export const PLAN_STEPS_TOOL_NAME = 'propose_plan_steps'
 export const CHECK_ENVIRONMENT_TOOL_NAME = 'check_environment'
 export const INSPECT_DATASET_TOOL_NAME = 'inspect_dataset'
@@ -279,10 +280,7 @@ async function applyMarkdownDecision(
     content: [
       {
         type: 'text',
-        text: revisionInstruction(
-          choice,
-          'Update the plan and submit it again through xd://propose.'
-        )
+        text: revisionInstruction(choice, 'Update the plan and submit it again through propose.')
       }
     ],
     details: { ...proposal, planExists: true, decision: 'revise' }
@@ -324,6 +322,9 @@ export async function enterPlanReviewMode(
   const previousTools = snapshotEnabledTools(session)
   const activatedCapabilities = [...(options.snapshotActivatedCapabilities?.() ?? [])]
   const hasInspectDataset = previousTools.includes(INSPECT_DATASET_TOOL_NAME)
+  const hasProposeTool =
+    !options.execute &&
+    (previousTools.includes(PROPOSE_TOOL_NAME) || session.hasBuiltInTool(PROPOSE_TOOL_NAME))
   const planTools = [
     ...new Set([
       ...previousTools.filter(
@@ -332,6 +333,7 @@ export async function enterPlanReviewMode(
           (PLAN_TOOLS.has(name) || options.isReadOnlyTool?.(name) === true)
       ),
       'write',
+      ...(hasProposeTool ? [PROPOSE_TOOL_NAME] : []),
       ...(options.execute ? [PLAN_STEPS_TOOL_NAME] : []),
       CHECK_ENVIRONMENT_TOOL_NAME,
       ...(hasInspectDataset ? [INSPECT_DATASET_TOOL_NAME] : [])

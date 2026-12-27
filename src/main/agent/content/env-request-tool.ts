@@ -23,6 +23,8 @@ export interface EnvRequestToolOptions {
   agentRunId?: string
   /** Bound specialist session. `environment` defaults to `binding.ref`. */
   binding?: EnvRequestBinding
+  /** Owning installed plugin ID for unbound plugin specialists (e.g. Clinical). */
+  pluginId?: string
   /** Agent name sent to `environments.bindSession` after a bound request succeeds. */
   agent?: string
   /** Called once a newly created or updated environment is bound to this session. */
@@ -106,6 +108,7 @@ async function runEnvRequest(
     const requestId = randomUUID()
     const scopedRequest: SkillHostRequest = (method, params) =>
       request(method, params, options.agentRunId ? { agentRunId: options.agentRunId } : undefined)
+    const effectivePluginId = options.binding?.pluginId ?? options.pluginId
     const body = {
       runtimeSessionId: options.runtimeSessionId,
       cwd,
@@ -120,7 +123,7 @@ async function runEnvRequest(
             projectId: options.remoteProject.projectId
           }
         : {}),
-      ...(options.binding?.pluginId ? { pluginId: options.binding.pluginId } : {})
+      ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
     }
     const result = await callCancellable(
       scopedRequest,
@@ -165,6 +168,7 @@ async function rebind(
   const binding = options.binding
   if (!binding && !options.onEnvironmentReady) return undefined
   if (!options.agent) return errorResult('environment binding requires an agent name')
+  const effectivePluginId = binding?.pluginId ?? options.pluginId
   const bound = await request('environments.bindSession', {
     runtimeSessionId: options.runtimeSessionId,
     ref,
@@ -176,7 +180,7 @@ async function rebind(
           projectId: options.remoteProject.projectId
         }
       : {}),
-    ...(binding?.pluginId ? { pluginId: binding.pluginId } : {})
+    ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
   })
   if (!isRecord(bound)) return errorResult('environments.bindSession returned an unexpected result')
   if (isRecord(bound.notReady)) {
@@ -193,7 +197,11 @@ async function rebind(
     binding.variables = variables
     options.onEnvironmentReady?.(binding)
   } else {
-    const nextBinding: EnvRequestBinding = { ref: bound.ref, variables }
+    const nextBinding: EnvRequestBinding = {
+      ref: bound.ref,
+      variables,
+      ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
+    }
     options.binding = nextBinding
     options.onEnvironmentReady?.(nextBinding)
   }

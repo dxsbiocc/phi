@@ -69,14 +69,20 @@ test('A14/A15 desktop broker preserves host, cwd, references, and Wrapper owners
   core.attachTransport(serverTransport, { trusted: true, connectionId: 'desktop' })
   const client = new KernelProtocolClient(clientTransport)
   const services = new HostServiceRegistry()
-  const observed: Array<{ method: string; params: Record<string, unknown>; origin?: string }> = []
+  const observed: Array<{
+    method: string
+    params: Record<string, unknown>
+    origin?: string
+    toolCallId?: string
+  }> = []
   const owners = new Map<string, string>()
 
   services.register('notebookTool.execute', (params, context) => {
     observed.push({
       method: 'notebookTool.execute',
       params: params as Record<string, unknown>,
-      origin: context.originSessionId
+      origin: context.originSessionId,
+      ...(context.toolCallId ? { toolCallId: context.toolCallId } : {})
     })
     return { summary: 'remote notebook saved' }
   })
@@ -203,16 +209,23 @@ test('A14/A15 desktop broker preserves host, cwd, references, and Wrapper owners
   try {
     const notebook = await core.requestHost(
       'notebookTool.execute',
-      { action: 'save', cwd: '/server/project-a', params: { path: 'analysis.ipynb' } },
+      {
+        action: 'save',
+        cwd: '/server/project-a',
+        requestId: 'nb-call-1',
+        params: { path: 'analysis.ipynb' }
+      },
       { sessionId: 'kernel-a', runId: 'run-a' }
     )
     assert.deepEqual(notebook, { summary: 'remote notebook saved' })
     assert.deepEqual(observed[0], {
       method: 'notebookTool.execute',
       origin: 'runtime-a',
+      toolCallId: 'nb-call-1',
       params: {
         action: 'save',
         cwd: '/server/project-a',
+        requestId: 'nb-call-1',
         params: { path: 'analysis.ipynb' },
         remoteProject: {
           runtimeSessionId: 'runtime-a',

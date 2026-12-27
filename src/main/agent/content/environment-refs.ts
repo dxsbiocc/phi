@@ -13,6 +13,7 @@ import {
   ensureEnvironment,
   ensureModernBackendEnvironment,
   ensureRuntimeLayout,
+  extractUnpinnedPyprojectDependencies,
   getSharedEnvRoots,
   loadEnvironmentFromRoots,
   lockSha256,
@@ -592,6 +593,13 @@ function loadDescriptor(
   let lockText: string
   if (preferredModernLock) {
     lockText = readText(preferredModernLock, 'modern environment lock')
+    if (backendResolution.backend === 'uv' && existsSync(join(dir, 'pyproject.toml'))) {
+      const pyprojectText = readText(join(dir, 'pyproject.toml'), 'pyproject.toml')
+      const unpinnedDeps = extractUnpinnedPyprojectDependencies(pyprojectText, lockText)
+      if (unpinnedDeps.length > 0) {
+        lockText = `${lockText}\n# unpinned-pyproject-deps: ${unpinnedDeps.join(',')}\n`
+      }
+    }
   } else if (existsSync(lockPath)) {
     lockText = readText(lockPath, 'environment lock')
     if (spec.installation) {

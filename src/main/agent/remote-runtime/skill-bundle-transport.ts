@@ -201,15 +201,20 @@ export function buildSkillBundleTarGz(files: readonly RemoteSkillBundleFile[]): 
   return gzipSync(Buffer.concat(chunks), { level: 6 })
 }
 
+function bundleRootDir(bundle: RemoteSkillBundle): string {
+  return bundle.rootDir ?? bundle.absoluteDir
+}
+
 function singleBundleValidationChecks(
   bundle: RemoteSkillBundle,
   files: readonly RemoteSkillBundleFile[]
 ): string[] {
   const directories = nestedDirectories(files)
-  const parent = posix.dirname(bundle.absoluteDir)
+  const targetDir = bundleRootDir(bundle)
+  const parent = posix.dirname(targetDir)
   return [
     `phi_parent=${shellQuote(parent)}`,
-    `phi_target=${shellQuote(bundle.absoluteDir)}`,
+    `phi_target=${shellQuote(targetDir)}`,
     `phi_hash=${shellQuote(bundle.hash)}`,
     '[ -e "$phi_parent" ] || phi_repair missing-parent',
     '[ ! -L "$phi_parent" ] || phi_unsafe parent-symlink',
@@ -265,7 +270,8 @@ function validationEntryLines(
   directories: readonly string[],
   files: readonly RemoteSkillBundleFile[]
 ): string[] {
-  const marker = posix.join(bundle.absoluteDir, MARKER)
+  const targetDir = bundleRootDir(bundle)
+  const marker = posix.join(targetDir, MARKER)
   const lines = [
     `phi_marker=${shellQuote(marker)}`,
     '[ -f "$phi_marker" ] && [ ! -L "$phi_marker" ] || phi_repair marker-type',
@@ -276,11 +282,11 @@ function validationEntryLines(
     '[ "$phi_bad_dirs" = 0 ] || phi_repair directory-mode'
   ]
   for (const directory of directories) {
-    const dirPath = shellQuote(posix.join(bundle.absoluteDir, directory))
+    const dirPath = shellQuote(posix.join(targetDir, directory))
     lines.push(`[ -d ${dirPath} ] && [ ! -L ${dirPath} ] || phi_repair directory-type`)
   }
   for (const file of files) {
-    const filePath = shellQuote(posix.join(bundle.absoluteDir, file.relativePath))
+    const filePath = shellQuote(posix.join(targetDir, file.relativePath))
     lines.push(`[ -f ${filePath} ] && [ ! -L ${filePath} ] || phi_repair file-type`)
     lines.push(
       file.executable
@@ -296,7 +302,7 @@ function validationEntryLines(
   if (files.length > 0) {
     // Batch-verify all file digests in one process (compatible with GNU, BusyBox, and BSD/macOS).
     const manifestLines = files.map(
-      (file) => `${file.contentHash}  ${posix.join(bundle.absoluteDir, file.relativePath)}`
+      (file) => `${file.contentHash}  ${posix.join(targetDir, file.relativePath)}`
     )
     const delimiter = `PHI_SKILL_SHA_${randomUUID().replace(/-/gu, '')}`
     lines.push('if command -v sha256sum >/dev/null 2>&1 || command -v shasum >/dev/null 2>&1; then')
@@ -308,7 +314,7 @@ function validationEntryLines(
     lines.push(delimiter)
     lines.push('else')
     for (const file of files) {
-      const filePath = shellQuote(posix.join(bundle.absoluteDir, file.relativePath))
+      const filePath = shellQuote(posix.join(targetDir, file.relativePath))
       lines.push(`  [ "$(phi_sha ${filePath})" = ${file.contentHash} ] || phi_repair file-content`)
     }
     lines.push('fi')
@@ -320,7 +326,8 @@ function buildPublishScript(
   bundle: RemoteSkillBundle,
   files: readonly RemoteSkillBundleFile[]
 ): string {
-  const parent = posix.dirname(bundle.absoluteDir)
+  const targetDir = bundleRootDir(bundle)
+  const parent = posix.dirname(targetDir)
   const suffix = randomUUID()
   const stage = posix.join(parent, `.${bundle.hash}.phi-upload-${suffix}`)
   const trash = posix.join(parent, `.${bundle.hash}.phi-trash-${suffix}`)
@@ -334,7 +341,7 @@ function buildPublishScript(
     'set -eu',
     'umask 077',
     `phi_parent=${shellQuote(parent)}`,
-    `phi_target=${shellQuote(bundle.absoluteDir)}`,
+    `phi_target=${shellQuote(targetDir)}`,
     `phi_hash=${shellQuote(bundle.hash)}`,
     `phi_stage=${shellQuote(stage)}`,
     `phi_trash=${shellQuote(trash)}`,

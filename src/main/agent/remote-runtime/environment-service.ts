@@ -10,10 +10,8 @@ import {
   normalizePluginEnvironmentRef,
   type EnvBuildRpcResult
 } from '../content/env-build-tool'
-import { broadcastEnvSetupState } from '../envs/env-setup-events'
 import type { installRemoteMicromambaForHost } from '../remote-micromamba-settings'
 import { remoteMicromambaPath } from '../../../shared/remoteMicromambaTypes'
-import type { CommandResult } from '../workspace-host/types'
 import type {
   OpenRemoteRuntimeWorkspace,
   RemoteEnvironmentHandle,
@@ -27,7 +25,7 @@ import {
   type RemoteBaseEnvironmentPlatform,
   type ResolvedRemoteBaseEnvironment
 } from './base-environment'
-import { materializeRemoteCondaEnvironment } from './conda-environment'
+import { materializeRemoteEnvironment } from './environment-materialize'
 import {
   aliasPath,
   bindSessionPayload,
@@ -35,7 +33,6 @@ import {
   digest,
   errorText,
   handleFromRecord,
-  inferRemoteRuntimeKind,
   json,
   notReady,
   optionalRequestId,
@@ -50,7 +47,6 @@ import {
   storedRecordAsBase,
   type EnvironmentRecord
 } from './environment-record'
-import { materializeRemoteUvEnvironment } from './uv-environment'
 import {
   assertRemoteBaseEnvironmentRef,
   validRemoteEnvironmentRequest,
@@ -59,18 +55,10 @@ import {
 import {
   ensureEnvironmentAliases,
   probeEnvironmentAlias,
-  probeEnvironmentMarker,
-  publishEnvironmentMarker
+  probeEnvironmentMarker
 } from './environment-transport'
-import { diagnoseRemoteCommandFailure, type RemoteWriteProbeFailure } from './write-diagnostics'
+import type { RemoteWriteProbeFailure } from './write-diagnostics'
 import { findReusableRemoteSuperset, formatSupersetReuseNotice } from './superset-reuse'
-
-import { shellQuote } from '../wrappers/remote-ssh-session'
-const DEFAULT_TIMEOUT_MS = 10 * 60_000
-const DEFAULT_OUTPUT_BYTES = 1024 * 1024
-const WRITE_PROBE_TIMEOUT_MS = 10_000
-const WRITE_PROBE_OUTPUT_BYTES = 32 * 1024
-const CLEANUP_TIMEOUT_MS = 10_000
 
 export interface RemoteEnvironmentBuildConfirm {
   runtimeSessionId: string
@@ -587,6 +575,31 @@ export class RemoteEnvironmentService {
     )
   }
 
+  async ensurePluginInWorkspace(
+    workspace: RemoteRuntimeWorkspace,
+    input: {
+      runtimeSessionId: string
+      ref: string
+      pluginId: string
+      reason: string
+    },
+    signal: AbortSignal
+  ): Promise<
+    | { status: 'ready'; handle: RemoteEnvironmentHandle }
+    | { status: 'aborted' | 'notReady'; message: string }
+  > {
+    return this.ensureInWorkspace(
+      workspace,
+      {
+        runtimeSessionId: input.runtimeSessionId,
+        ref: input.ref,
+        pluginId: input.pluginId,
+        reason: input.reason
+      },
+      signal
+    )
+  }
+
   /** Read an already-created environment without confirming, building or publishing anything. */
   async describeReadyInWorkspace(
     ref: string,
@@ -808,157 +821,26 @@ export class RemoteEnvironmentService {
     base: ResolvedRemoteBaseEnvironment,
     signal: AbortSignal
   ): Promise<boolean> {
-    const runtime = inferRemoteRuntimeKind(record)
-    const envName = record.baseRef
-    const publish = (
-      stage: 'idle' | 'preparing' | 'done' | 'error',
-      percent: number,
-      message: string
-    ): void => {
-      broadcastEnvSetupState({ stage, envName, runtime, percent, message })
-    }
-    if (record.backend === 'uv') {
-      if (!base.uvLockText) {
-        throw new Error(`Missing uv.lock payload for remote uv environment ${envName}`)
-      }
-      let prefixTouched = false
-      try {
-        await materializeRemoteUvEnvironment(workspace, {
-          envId: record.envId,
-          envName,
-          prefix: record.prefix,
-          uvLockText: base.uvLockText,
-          ...(base.pyprojectText !== undefined ? { pyprojectText: base.pyprojectText } : {}),
-          ...(record.pythonVersion ? { pythonVersion: record.pythonVersion } : {}),
-          addedPackages: record.added,
-          signal,
-          timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-          maxOutputBytes: this.options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES,
-          toolchain: {
-            ...(this.options.agentDir ? { agentDir: this.options.agentDir } : {}),
-            ...(this.options.uvManifestPath ? { manifestPath: this.options.uvManifestPath } : {}),
-            ...(this.options.uvFetch ? { fetch: this.options.uvFetch } : {})
-          },
-          onProgress: (percent, message) => publish('preparing', percent, message),
-          onCommandFailure: (res) => this.throwDiagnosedFailure(workspace, res, signal)
-        })
-        prefixTouched = true
-        signal.throwIfAborted()
-        await publishEnvironmentMarker(workspace, record.envId, json(record), signal)
-        publish('done', 100, `Remote environment ${envName} is ready`)
-        return false
-      } catch (error) {
-        if (signal.aborted) {
-          publish('idle', 0, '')
-        } else {
-          publish('error', 0, errorText(error))
-        }
-        if (prefixTouched) {
-          await this.cleanupFailedPrefix(workspace, record)
-        }
-        throw error
-      }
-    }
-    const binary = this.micromambaPath(workspace)
-    let prefixTouched = false
-    try {
-      const usedLocalCache = await materializeRemoteCondaEnvironment(workspace, {
-        binary,
-        record,
-        envName,
-        signal,
-        timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-        maxOutputBytes: this.options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES,
-        ...(this.options.agentDir ? { agentDir: this.options.agentDir } : {}),
-        ...(this.options.installMicromamba
-          ? { installMicromamba: this.options.installMicromamba }
-          : {}),
-        onProgress: (percent, message) => publish('preparing', percent, message),
-        onPrefixTouched: () => {
-          prefixTouched = true
-        },
-        cleanupFailedPrefix: () => this.cleanupFailedPrefix(workspace, record),
-        onCommandFailure: (res) => this.throwDiagnosedFailure(workspace, res, signal)
-      })
-      await publishEnvironmentMarker(workspace, record.envId, json(record), signal)
-      publish('done', 100, `Remote environment ${envName} is ready`)
-      return usedLocalCache
-    } catch (error) {
-      if (signal.aborted) {
-        publish('idle', 0, '')
-      } else {
-        publish('error', 0, errorText(error))
-      }
-      if (prefixTouched) {
-        await this.cleanupFailedPrefix(workspace, record)
-      }
-      throw error
-    }
-  }
-
-  private async cleanupFailedPrefix(
-    workspace: RemoteRuntimeWorkspace,
-    record: EnvironmentRecord
-  ): Promise<void> {
-    if (!safeId(record.envId)) return
-    const targetPrefix = posix.join(workspace.runtimeRoot, 'envs', record.envId)
-    try {
-      await workspace.execWithInput(`rm -rf -- ${shellQuote(targetPrefix)}\n`, {
-        timeoutMs: CLEANUP_TIMEOUT_MS,
-        maxOutputBytes: WRITE_PROBE_OUTPUT_BYTES
-      })
-    } catch {
-      // Best-effort cleanup of an unmarked partial prefix.
-    }
-  }
-
-  private async throwDiagnosedFailure(
-    workspace: RemoteRuntimeWorkspace,
-    result: CommandResult,
-    signal: AbortSignal
-  ): Promise<void> {
-    const diagnosis = await diagnoseRemoteCommandFailure(
-      result,
-      workspace.runtimeRoot,
-      async (script) => {
-        const probed = await workspace.projectHost.exec.run(
-          ['sh', '-c', script],
-          this.writeProbeOptions(workspace, signal)
-        )
-        return probed
-      },
-      this.options.writeProbeFailure
-    )
-    if (diagnosis && diagnosis.kind !== 'other') throw new Error(diagnosis.message)
-  }
-
-  private runOptions(
-    workspace: RemoteRuntimeWorkspace,
-    signal: AbortSignal
-  ): {
-    cwd: string
-    signal: AbortSignal
-    timeoutMs: number
-    maxOutputBytes: number
-  } {
-    return {
-      cwd: workspace.projectRoot,
+    return materializeRemoteEnvironment({
+      workspace,
+      record,
+      base,
+      micromambaBinary: this.micromambaPath(workspace),
       signal,
-      timeoutMs: this.options.timeoutMs ?? DEFAULT_TIMEOUT_MS,
-      maxOutputBytes: this.options.maxOutputBytes ?? DEFAULT_OUTPUT_BYTES
-    }
-  }
-
-  private writeProbeOptions(
-    workspace: RemoteRuntimeWorkspace,
-    signal: AbortSignal
-  ): ReturnType<RemoteEnvironmentService['runOptions']> {
-    const options = this.runOptions(workspace, signal)
-    return {
-      ...options,
-      timeoutMs: Math.min(options.timeoutMs, WRITE_PROBE_TIMEOUT_MS),
-      maxOutputBytes: Math.min(options.maxOutputBytes, WRITE_PROBE_OUTPUT_BYTES)
-    }
+      ...(this.options.agentDir ? { agentDir: this.options.agentDir } : {}),
+      ...(this.options.uvManifestPath ? { uvManifestPath: this.options.uvManifestPath } : {}),
+      ...(this.options.uvFetch ? { uvFetch: this.options.uvFetch } : {}),
+      ...(this.options.installMicromamba
+        ? { installMicromamba: this.options.installMicromamba }
+        : {}),
+      ...(this.options.timeoutMs !== undefined ? { timeoutMs: this.options.timeoutMs } : {}),
+      ...(this.options.maxOutputBytes !== undefined
+        ? { maxOutputBytes: this.options.maxOutputBytes }
+        : {}),
+      ...(this.options.writeProbeFailure
+        ? { writeProbeFailure: this.options.writeProbeFailure }
+        : {})
+    })
   }
 
   private async writeAliases(

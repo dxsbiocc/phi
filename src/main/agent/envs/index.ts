@@ -202,4 +202,9 @@ export {
   type PhiRSpecGitHubPackage
 } from './phi-r-spec'
 export { solveExplicitLock, type SolveExplicitLockInput } from './solve'
-export { ensureUvEnvironment, type EnsureUvResult } from './uv'
+export {
+  ensureUvEnvironment,
+  extractUnpinnedPyprojectDependencies,
+  normalizePythonDistName,
+  type EnsureUvResult
+} from './uv'

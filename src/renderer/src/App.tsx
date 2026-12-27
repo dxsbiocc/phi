@@ -1633,6 +1633,12 @@ function App(): React.JSX.Element {
     setWorkspaceSidebarMode
   ])
 
+  const rememberedNotebookSessionPathsRef = useRef<Set<string>>(new Set())
+  const workspaceFileTabsRef = useRef<WorkspaceFileTab[]>(workspaceFileTabs)
+  useLayoutEffect(() => {
+    workspaceFileTabsRef.current = workspaceFileTabs
+  }, [workspaceFileTabs])
+
   const onNotebookDirtyChange = useCallback(
     (file: { path: string }, dirty: boolean): void => {
       setWorkspaceFileTabs((tabs) => {
@@ -1671,6 +1677,9 @@ function App(): React.JSX.Element {
       if (blockNotebookWorkspaceOpen(path)) return
       applyFileOpenConversationLayout()
       const session = useSessionStore.getState()
+      if (session.activeSessionPath) {
+        rememberedNotebookSessionPathsRef.current.add(session.activeSessionPath)
+      }
       const normalizedPath = absoluteWorkspacePath(session.activeCwd, path)
       const tabId = notebookWorkspaceTabId(session.activeProjectId, normalizedPath)
       const title = fileNameFromPath(normalizedPath)
@@ -2822,6 +2831,19 @@ function App(): React.JSX.Element {
     queueMicrotask(() => {
       if (cancelled) return
       clearFileWorkspace({ preserveNotebookTabs: true })
+      const currentSessionPath = useSessionStore.getState().activeSessionPath
+      const ownedNotebook =
+        currentSessionPath && rememberedNotebookSessionPathsRef.current.has(currentSessionPath)
+          ? workspaceFileTabsRef.current.find(
+              (tab) => tab.kind === 'notebook' && tab.ownerSessionPath === currentSessionPath
+            )
+          : undefined
+      if (ownedNotebook) {
+        setActiveWorkspaceTabKey(workspaceFileTabKey(ownedNotebook.id))
+        setActiveWorkspaceFilePath(ownedNotebook.path)
+        previousRemoteFileIdentityRef.current = remoteFileIdentity
+        return
+      }
       setActiveWorkspaceTabKey(currentSessionTab.key)
       if (activeView === 'analysis') navigateToView('chat')
       previousRemoteFileIdentityRef.current = remoteFileIdentity
@@ -3188,6 +3210,7 @@ function App(): React.JSX.Element {
     [activeDraftKey, activeQueuedPrompts, inputImages, removeQueuedPrompt]
   )
   const forkInProgressRef = useRef(false)
+  const [isForkingSession, setIsForkingSession] = useState(false)
   const onForkUserMessage = useCallback(
     async (eventId: string): Promise<void> => {
       if (forkInProgressRef.current) return
@@ -3195,6 +3218,7 @@ function App(): React.JSX.Element {
       const sourceId = origin.phiSessionId
       if (!sourceId) return
       forkInProgressRef.current = true
+      setIsForkingSession(true)
       try {
         if (historyNeedsFull(origin) && !(await ensureCompleteHistory(origin))) return
         if (!sameHistorySelection(origin, activeHistorySelection())) return
@@ -3208,6 +3232,7 @@ function App(): React.JSX.Element {
         showSnackbarError(error, appCopy.forkFailed)
       } finally {
         forkInProgressRef.current = false
+        setIsForkingSession(false)
       }
     },
     [
@@ -3254,7 +3279,7 @@ function App(): React.JSX.Element {
       currentSessionIsBusy,
       currentSessionIsCompacting,
       queuedPromptsPaused: queuedPromptsPaused || isQueueDragging,
-      isSessionChanging: isSessionChanging || historyPagingStatus !== null,
+      isSessionChanging: isSessionChanging || isForkingSession || historyPagingStatus !== null,
       isBusy
     },
     readiness: { modelStateReady: isModelStateReady, providers: providerStatuses, availableModels },
@@ -3364,11 +3389,35 @@ function App(): React.JSX.Element {
   )
   const onOpenSessionFromSidebar = useCallback(
     async (path: string): Promise<void> => {
+      const ownedNotebook = rememberedNotebookSessionPathsRef.current.has(path)
+        ? workspaceFileTabsRef.current.find(
+            (tab) => tab.kind === 'notebook' && tab.ownerSessionPath === path
+          )
+        : undefined
+      if (ownedNotebook) {
+        applyFileOpenConversationLayout()
+        await onSelectSession(path)
+        setActiveWorkspaceTabKey(workspaceFileTabKey(ownedNotebook.id))
+        setActiveWorkspaceFilePath(ownedNotebook.path)
+        navigateToView('analysis')
+        if (!activateCachedAnalysisNotebook(ownedNotebook.path)) {
+          onOpenNotebookWorkspaceFile(ownedNotebook.path)
+        }
+        return
+      }
       setIsConversationDocked(false)
       await onSelectSession(path)
       navigateToView('chat')
     },
-    [navigateToView, onSelectSession, setIsConversationDocked]
+    [
+      activateCachedAnalysisNotebook,
+      applyFileOpenConversationLayout,
+      navigateToView,
+      onOpenNotebookWorkspaceFile,
+      onSelectSession,
+      setActiveWorkspaceFilePath,
+      setIsConversationDocked
+    ]
   )
 
   const [pendingNotebookTab, setPendingNotebookTab] = useState<{
@@ -3421,6 +3470,9 @@ function App(): React.JSX.Element {
       setActiveWorkspaceFilePath(tab.path)
       navigateToView('analysis')
       if (tab.kind === 'notebook') {
+        if (activeSessionPath) {
+          rememberedNotebookSessionPathsRef.current.add(activeSessionPath)
+        }
         if (!activateCachedAnalysisNotebook(tab.path)) {
           onOpenNotebookWorkspaceFile(tab.path)
         }
@@ -3530,6 +3582,9 @@ function App(): React.JSX.Element {
         showSnackbar(appCopy.saveFileFirst, 'warning')
         return
       }
+      if (closingTab.kind === 'notebook' && closingTab.ownerSessionPath) {
+        rememberedNotebookSessionPathsRef.current.delete(closingTab.ownerSessionPath)
+      }
       if (closingTab.kind !== 'notebook') useTextFileDrafts.getState().release(closingTab.path)
       const remainingTabs = workspaceFileTabs.filter((tab) => tab.id !== closingTab.id)
       setWorkspaceFileTabs(remainingTabs)
@@ -3604,7 +3659,7 @@ function App(): React.JSX.Element {
 
   const {
     upsertTab: upsertWorkspaceTab,
-    selectTab: onSelectWorkspaceTab,
+    selectTab: selectWorkspaceTabRaw,
     closeTab: closeWorkspaceTabRaw,
     openResourceTab: openWorkspaceResourceTab,
     openPluginsTab: onOpenPhiPlugins,
@@ -3633,6 +3688,16 @@ function App(): React.JSX.Element {
     onCloseWorkspaceFileTab,
     activeSessionPath: activeSessionPath ?? null
   })
+
+  const onSelectWorkspaceTab = useCallback(
+    (tab: Parameters<typeof selectWorkspaceTabRaw>[0]): void => {
+      if (tab.kind === 'session' && activeSessionPath) {
+        rememberedNotebookSessionPathsRef.current.delete(activeSessionPath)
+      }
+      selectWorkspaceTabRaw(tab)
+    },
+    [activeSessionPath, selectWorkspaceTabRaw]
+  )
 
   const onCloseWorkspaceTab = useCallback(
     (tab: WorkspaceTab): void => {
@@ -4014,13 +4079,17 @@ function App(): React.JSX.Element {
   }, [setIsConversationDocked, setIsSidebarOpen, setWorkspaceSidebarMode])
 
   const onRestoreConversationToMain = useCallback((): void => {
+    if (activeSessionPath) {
+      rememberedNotebookSessionPathsRef.current.delete(activeSessionPath)
+    }
     setIsConversationDocked(false)
-    onSelectWorkspaceTab(currentSessionTab)
+    selectWorkspaceTabRaw(currentSessionTab)
     setWorkspaceSidebarMode(workspaceFilesRootPath ? 'files' : 'conversations')
     setIsSidebarOpen(true)
   }, [
+    activeSessionPath,
     currentSessionTab,
-    onSelectWorkspaceTab,
+    selectWorkspaceTabRaw,
     setIsConversationDocked,
     setIsSidebarOpen,
     setWorkspaceSidebarMode,
@@ -4428,9 +4497,10 @@ function App(): React.JSX.Element {
             tabViewStateStore={tabViewStateStore}
             historyPrependRevision={historyPrependRevision}
             historyPaging={chatHistoryPaging}
-            inputDisabled={historyPagingStatus?.loadingMode === 'full'}
+            inputDisabled={historyPagingStatus?.loadingMode === 'full' || isForkingSession}
             canSend={
               !isSessionChanging &&
+              !isForkingSession &&
               !currentSessionIsBusy &&
               !currentSessionIsCompacting &&
               !isBusy &&
@@ -4438,6 +4508,7 @@ function App(): React.JSX.Element {
             }
             canQueue={
               !isSessionChanging &&
+              !isForkingSession &&
               currentSessionIsBusy &&
               !currentSessionIsCompacting &&
               !isBusy &&
@@ -4467,7 +4538,10 @@ function App(): React.JSX.Element {
             onResumeOlderKernelPrompt={onResumeOlderKernelPrompt}
             sessionTitle={activeSessionName ?? undefined}
             onForkUserMessage={
-              currentSessionIsBusy || currentSessionIsCompacting || !activePhiSessionId
+              currentSessionIsBusy ||
+              currentSessionIsCompacting ||
+              isForkingSession ||
+              !activePhiSessionId
                 ? undefined
                 : onForkUserMessage
             }

@@ -300,6 +300,7 @@ export async function createPhiAgentSession(
     ...(planStepDiscovery ? [planStepDiscovery.extension] : []),
     ...(capabilityRegistrar ? [capabilityRegistrar.extension] : [])
   ]
+  const owningPluginId = liveBinding?.pluginId ?? runtimeDefinition.pluginId
   const skillHost: {
     runtimeSessionId: string
     agentRunId?: string
@@ -309,12 +310,8 @@ export async function createPhiAgentSession(
   } = {
     runtimeSessionId: sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-    ...(liveBinding
-      ? {
-          environmentBinding: liveBinding,
-          ...(liveBinding.pluginId ? { pluginId: liveBinding.pluginId } : {})
-        }
-      : {}),
+    ...(liveBinding ? { environmentBinding: liveBinding } : {}),
+    ...(owningPluginId ? { pluginId: owningPluginId } : {}),
     resolveEcosystemEnvironment: (eco) =>
       managedResolutionToEnvRef(
         subagentShimController?.sync().resolutions.find((r) => r.ecosystem === eco),
@@ -521,6 +518,7 @@ export async function createPhiAgentSession(
         buildEnvRequestTool(requestHost, {
           runtimeSessionId: sessionId,
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+          ...(owningPluginId ? { pluginId: owningPluginId } : {}),
           ...(liveBinding
             ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } }
             : { requireEnvironment: true }),
@@ -568,6 +566,7 @@ export async function createPhiAgentSession(
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
       ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+      ...(owningPluginId ? { pluginId: owningPluginId } : {}),
       ...(liveBinding
         ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } }
         : { requireEnvironment: true }),

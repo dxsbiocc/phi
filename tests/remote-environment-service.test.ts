@@ -1826,3 +1826,114 @@ test('remote env_request auto-installs micromamba when missing and hostProfileId
     fixture.cleanup()
   }
 })
+
+test('resolveRemoteBaseEnvironmentFromDir reconciles unpinned pyproject.toml dependencies missing from uv.lock', async () => {
+  const { resolveRemoteBaseEnvironmentFromDir } = await import(
+    '../src/main/agent/remote-runtime/base-environment'
+  )
+  const { buildExpectedRecord } = await import(
+    '../src/main/agent/remote-runtime/environment-record'
+  )
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const specDir = join(fixture.root, 'single-cell-spec')
+    mkdirSync(specDir, { recursive: true })
+    const uvLock = [
+      'version = 1',
+      'requires-python = "==3.12.*"',
+      '',
+      '[[package]]',
+      'name = "phi-env-single-cell-scanpy"',
+      'version = "0.1.0"',
+      'source = { virtual = "." }',
+      '',
+      '[[package]]',
+      'name = "anndata"',
+      'version = "0.11.0"',
+      'source = { registry = "https://pypi.org/simple" }',
+      ''
+    ].join('\n')
+    const syncedPyproject = [
+      '[project]',
+      'name = "phi-env-single-cell"',
+      'version = "0.1.0"',
+      'requires-python = ">=3.12,<3.13"',
+      'dependencies = ["anndata"]',
+      ''
+    ].join('\n')
+    writeFileSync(join(specDir, 'uv.lock'), uvLock)
+    writeFileSync(join(specDir, 'pyproject.toml'), syncedPyproject)
+
+    const cleanBase = resolveRemoteBaseEnvironmentFromDir(
+      specDir,
+      'plugin:single-cell',
+      'linux-x64'
+    )
+    assert.equal(cleanBase.unpinnedPyprojectDeps, undefined)
+    const cleanRecord = buildExpectedRecord(
+      fixture.workspace,
+      {
+        runtimeSessionId: 'rt-1',
+        environment: 'plugin:single-cell',
+        pluginId: 'single-cell',
+        packages: [],
+        reason: 'test'
+      },
+      cleanBase
+    )
+    assert.deepEqual(cleanRecord.added, [])
+
+    const driftedPyproject = [
+      '[project]',
+      'name = "phi-env-single-cell"',
+      'version = "0.1.0"',
+      'requires-python = ">=3.12,<3.13"',
+      'dependencies = ["anndata", "click", "statsmodels>=0.14"] # drift comment',
+      ''
+    ].join('\n')
+    writeFileSync(join(specDir, 'pyproject.toml'), driftedPyproject)
+    const driftedBase = resolveRemoteBaseEnvironmentFromDir(
+      specDir,
+      'plugin:single-cell',
+      'linux-x64'
+    )
+    assert.deepEqual(driftedBase.unpinnedPyprojectDeps, ['click', 'statsmodels>=0.14'])
+    const driftedRecord = buildExpectedRecord(
+      fixture.workspace,
+      {
+        runtimeSessionId: 'rt-1',
+        environment: 'plugin:single-cell',
+        pluginId: 'single-cell',
+        packages: [],
+        reason: 'test'
+      },
+      driftedBase
+    )
+    assert.deepEqual(driftedRecord.added, ['click', 'statsmodels>=0.14'])
+    assert.notEqual(driftedRecord.envId, cleanRecord.envId)
+  } finally {
+    fixture.cleanup()
+  }
+})
+
+test('buildRemoteSourcePackageInstallScript normalizes hyphenated CRAN ref (0.3-6) against R packageVersion() dot output (0.3.6)', async () => {
+  const { buildRemoteSourcePackageInstallScript } = await import(
+    '../src/main/agent/remote-runtime/source-packages'
+  )
+  const script = buildRemoteSourcePackageInstallScript({
+    runtimeRoot: '/runtime',
+    binary: '/runtime/bin/micromamba',
+    prefix: '/runtime/envs/env1',
+    pkg: {
+      language: 'r',
+      name: 'ResourceSelection',
+      source: 'cran',
+      ref: '0.3-6',
+      sha256: '0e83ea4aaa57304b99cd5cbf5c5fe306e291129bf86476c024835a0999a5710f'
+    },
+    urls: ['https://cloud.r-project.org/src/contrib/ResourceSelection_0.3-6.tar.gz']
+  })
+  assert.match(script, /phi_norm_installed=.*tr "-" "\."/)
+  assert.match(script, /phi_norm_ref=.*tr "-" "\."/)
+  assert.match(script, /"\$phi_norm_installed" != "\$phi_norm_ref"/)
+})
