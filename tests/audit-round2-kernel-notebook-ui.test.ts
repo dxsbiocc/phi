@@ -252,7 +252,8 @@ test('resolveChatTranscriptProjection incrementally updates active turn across r
   assert.equal(nextProjection.historicalGroups, withSubagent.historicalGroups)
   assert.equal(nextProjection.runningAgents, withSubagent.runningAgents)
   const liveAssistant = agentEventTranscript(state).find(
-    (item) => item.role === 'assistant' && item.content.includes('Launching specialist… Step 2 ready.')
+    (item) =>
+      item.role === 'assistant' && item.content.includes('Launching specialist… Step 2 ready.')
   )
   assert.ok(liveAssistant)
   assert.equal(nextProjection.assistantForkAnchors.get(liveAssistant.id), 'u-live')

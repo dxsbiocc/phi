@@ -149,7 +149,10 @@ export function formatWrapperRunDuration(seconds: number, language: UiLanguage =
   return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
 }
 
-function resolveFinishedRunRootCause(run: WrapperRun, hasMissingOutputs: boolean): string | undefined {
+function resolveFinishedRunRootCause(
+  run: WrapperRun,
+  hasMissingOutputs: boolean
+): string | undefined {
   if (run.state !== 'failed') return undefined
   return (
     run.failureGuidance?.summary ??
