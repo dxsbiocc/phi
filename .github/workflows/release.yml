@@ -57,6 +57,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.0.2
         with:
           bun-version: '1.4.5'
+          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/bun-linux-x64.zip
       - uses: actions/setup-node@v4.4.0
         with:
           # The Node line Electron bundles, so the suites run on what the main process runs.
@@ -98,16 +99,19 @@ jobs:
             builder: --mac dmg zip --arm64
             kernel_target: all
             artifact: Phi-macos-arm64
+            bun_artifact: bun-darwin-aarch64.zip
           - name: Linux x64
             os: ubuntu-22.04
             builder: --linux AppImage deb --x64
             kernel_target: linux-x64
             artifact: Phi-linux-x64
+            bun_artifact: bun-linux-x64.zip
           - name: Windows x64
             os: windows-2022
             builder: --win nsis --x64
             kernel_target: win32-x64
             artifact: Phi-windows-x64
+            bun_artifact: bun-windows-x64.zip
     steps:
       - uses: actions/checkout@v4.2.2
         with:
@@ -115,6 +119,7 @@ jobs:
       - uses: oven-sh/setup-bun@v2.0.2
         with:
           bun-version: '1.4.5'
+          bun-download-url: https://github.com/oven-sh/bun/releases/download/bun-v1.4.5/${{ matrix.bun_artifact }}
       - uses: actions/setup-node@v4.4.0
         with:
           node-version: '22.15.0'
