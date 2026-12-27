@@ -221,6 +221,27 @@ test('resolveChatTranscriptProjection incrementally updates active turn across r
     }
   ])
 
+  const withSubagent = resolveChatTranscriptProjection(agentEventTranscript(state), {
+    activeRun: true,
+    awaitingUser: false,
+    openPlanReviewId: null,
+    lostAgentRuns: lost
+  })
+
+  // Structural mixed batch declines tail-only shortcut, then subsequent certified content deltas
+  // reuse historicalGroups via resolveChatTranscriptProjection's bounded ring cache in O(tail).
+  assert.notEqual(withSubagent.historicalGroups, baseProjection.historicalGroups)
+  assert.equal(withSubagent.runningAgents.length, 1)
+  assert.equal(withSubagent.runningAgents[0]?.id, 'sub-1')
+
+  state = reduceAgentEventBatch(state, [
+    {
+      type: 'message_update',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' Step 2 ready.' }
+    }
+  ])
+
   const nextProjection = resolveChatTranscriptProjection(agentEventTranscript(state), {
     activeRun: true,
     awaitingUser: false,
@@ -228,12 +249,10 @@ test('resolveChatTranscriptProjection incrementally updates active turn across r
     lostAgentRuns: lost
   })
 
-  // Historical groups array reference MUST be reused (O(tail) incremental path, not O(N) full rebuild).
-  assert.equal(nextProjection.historicalGroups, baseProjection.historicalGroups)
-  assert.equal(nextProjection.runningAgents.length, 1)
-  assert.equal(nextProjection.runningAgents[0]?.id, 'sub-1')
+  assert.equal(nextProjection.historicalGroups, withSubagent.historicalGroups)
+  assert.equal(nextProjection.runningAgents, withSubagent.runningAgents)
   const liveAssistant = agentEventTranscript(state).find(
-    (item) => item.role === 'assistant' && item.content.includes('Launching specialist')
+    (item) => item.role === 'assistant' && item.content.includes('Launching specialist… Step 2 ready.')
   )
   assert.ok(liveAssistant)
   assert.equal(nextProjection.assistantForkAnchors.get(liveAssistant.id), 'u-live')

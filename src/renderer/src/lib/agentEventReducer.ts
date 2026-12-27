@@ -42,10 +42,7 @@ import {
   eventTimestampMs
 } from '../features/chat/lib/agentEventTiming'
 import { applyAgentExecutionUpdate } from '../features/chat/lib/agentExecutionEvents'
-import {
-  recordTranscriptContentRevision,
-  recordTranscriptTailRevision
-} from '../features/chat/lib/agentEventContentRevision'
+import { recordTranscriptContentRevision } from '../features/chat/lib/agentEventContentRevision'
 import {
   SegmentedChatTranscript,
   type ChatTranscriptSource
@@ -178,75 +175,11 @@ export function updateAgentEventMessages(
   }
 }
 
-function findLastUserIndex(messages: readonly ChatItem[]): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].role === 'user') return i
-  }
-  return -1
-}
-
-function isSafeTailOnlyProjectionItem(item: ChatItem): boolean {
-  if (
-    item.role === 'thinking' ||
-    item.role === 'assistant' ||
-    item.role === 'agent_execution' ||
-    item.role === 'wrapper_plan'
-  ) {
-    return true
-  }
-  if (item.role === 'run') {
-    return item.event === 'started'
-  }
-  if (item.role === 'tool') {
-    return !isTodoToolName(item.toolName)
-  }
-  return false
-}
-function findMessageIndexReverse(messages: readonly ChatItem[], id: string): number {
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    if (messages[i].id === id) return i
-  }
-  return -1
-}
-
-function findFirstDiffIndexFromEnd(
-  prevMessages: readonly ChatItem[],
-  nextMessages: readonly ChatItem[],
-  stopBelow: number
-): number {
-  const limit = Math.min(prevMessages.length, nextMessages.length)
-  let firstDiff = limit
-  for (let i = limit - 1; i >= stopBelow; i -= 1) {
-    if (prevMessages[i] !== nextMessages[i]) firstDiff = i
-  }
-  return firstDiff
-}
-
 /** Process ordered events for one session, committing one immutable transcript snapshot.
  * A certified content-only batch copies only its active tail. The fallback private
  * array is copied on its first edit. Historical items are never mutated.
  * Empty/ignored events reuse state.
  */
-function tryRecordActiveTurnTailRevision(
-  prevMessages: readonly ChatItem[],
-  nextMessages: readonly ChatItem[]
-): void {
-  if (nextMessages === prevMessages || nextMessages.length < prevMessages.length) return
-  const lastUserIndex = findLastUserIndex(prevMessages)
-  if (lastUserIndex < 0) return
-  // First verify the active tail items are safe tail-only items in O(tail).
-  for (let i = lastUserIndex + 1; i < nextMessages.length; i += 1) {
-    if (!isSafeTailOnlyProjectionItem(nextMessages[i])) return
-  }
-  if (prevMessages[lastUserIndex] !== nextMessages[lastUserIndex]) return
-  // Verify the prefix [0..lastUserIndex] was not mutated.
-  for (let i = 0; i < lastUserIndex; i += 1) {
-    if (prevMessages[i] !== nextMessages[i]) return
-  }
-  void findFirstDiffIndexFromEnd
-  recordTranscriptTailRevision(prevMessages, nextMessages, lastUserIndex)
-}
-
 export function reduceAgentEventBatch(
   state: AgentEventReducerState,
   events: readonly AgentEventSummary[]
@@ -273,8 +206,6 @@ export function reduceAgentEventBatch(
   for (const event of events) next = reduceAgentEvent(next, event, editMessages, markContentChange)
   if (firstContentChange >= 0 && Number.isFinite(firstContentChange)) {
     recordTranscriptContentRevision(state.messages, next.messages, firstContentChange)
-  } else {
-    tryRecordActiveTurnTailRevision(state.messages, next.messages)
   }
   return next
 }
@@ -294,19 +225,6 @@ function reduceAgentEvent(
 ): AgentEventReducerState {
   const fastPath = reduceAssistantDeltaFastPath(state, event, editMessages, markContentChange)
   if (fastPath !== null) return fastPath
-  if (event.type === 'tool_execution_update' && typeof event.toolCallId === 'string') {
-    const toolIndex = findMessageIndexReverse(state.messages, event.toolCallId)
-    const currentTool = toolIndex >= 0 ? state.messages[toolIndex] : null
-    if (currentTool?.role === 'tool' && !isTodoToolName(currentTool.toolName)) {
-      const partial = extractToolText(event.partialResult)
-      const output = partial ? outputPreviewText({ output: partial }) : currentTool.output
-      if (output === currentTool.output) return state
-      const updated = editMessages()
-      updated[toolIndex] = { ...currentTool, output }
-      markContentChange(toolIndex)
-      return { ...state, messages: updated }
-    }
-  }
   // Any other event may change the public transcript structure. Do not make an
   // incremental rendering assertion even when the particular event is a no-op.
   markContentChange(-1)
@@ -340,19 +258,19 @@ function reduceAgentEvent(
   if (terminalRunStatus) {
     finalizeRunningItemsForRun(edit, next, event)
   }
-  if (lifecycleItem && findMessageIndexReverse(next, lifecycleItem.id) < 0) {
+  if (lifecycleItem && !next.some((item) => item.id === lifecycleItem.id)) {
     edit().push(lifecycleItem)
   }
 
   const workspaceChanges = workspaceChangesItemFromPhiTimelineEvent(event)
   if (workspaceChanges) {
-    if (findMessageIndexReverse(next, workspaceChanges.id) < 0) edit().push(workspaceChanges)
+    if (!next.some((item) => item.id === workspaceChanges.id)) edit().push(workspaceChanges)
     return finish()
   }
 
   const planReview = planReviewItemFromEvent(event)
   if (planReview) {
-    if (findMessageIndexReverse(next, planReview.id) < 0) edit().push(planReview)
+    if (!next.some((item) => item.id === planReview.id)) edit().push(planReview)
     return finish()
   }
   if (event.type === 'plan_review_decided' && applyPlanReviewDecision(edit(), event)) {
@@ -361,7 +279,7 @@ function reduceAgentEvent(
 
   const presentedFiles = presentedFilesItemFromPhiTimelineEvent(event)
   if (presentedFiles) {
-    if (findMessageIndexReverse(next, presentedFiles.id) < 0) edit().push(presentedFiles)
+    if (!next.some((item) => item.id === presentedFiles.id)) edit().push(presentedFiles)
     return finish()
   }
 
@@ -391,7 +309,7 @@ function reduceAgentEvent(
       })
       return finish()
     }
-    if (findMessageIndexReverse(next, timelineItem.id) < 0) {
+    if (!next.some((item) => item.id === timelineItem.id)) {
       edit().push(timelineItem)
     }
     return finish()
@@ -455,7 +373,7 @@ function reduceAgentEvent(
 
   if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string') {
     const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
-    const existingIndex = findMessageIndexReverse(next, event.toolCallId)
+    const existingIndex = next.findIndex((item) => item.id === event.toolCallId)
     if (existingIndex >= 0 && next[existingIndex].role === 'agent_execution') {
       return finish()
     }
@@ -486,7 +404,7 @@ function reduceAgentEvent(
     (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') &&
     typeof event.toolCallId === 'string'
   ) {
-    const index = findMessageIndexReverse(next, event.toolCallId)
+    const index = next.findIndex((item) => item.id === event.toolCallId)
     const current = index >= 0 ? next[index] : null
     if (current && current.role === 'wrapper_plan') {
       if (event.type === 'tool_execution_end') {
@@ -526,7 +444,7 @@ function reduceAgentEvent(
     if (event.type === 'tool_execution_end') {
       const uiBlocks =
         uiBlocksItemFromToolEvent(event) ?? unavailableUiBlocksItemFromToolEvent(event)
-      if (uiBlocks && findMessageIndexReverse(next, uiBlocks.id) < 0) edit().push(uiBlocks)
+      if (uiBlocks && !next.some((item) => item.id === uiBlocks.id)) edit().push(uiBlocks)
     }
     return finish()
   }
