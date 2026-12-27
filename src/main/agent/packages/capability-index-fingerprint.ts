@@ -33,8 +33,8 @@ interface CachedDirFingerprintEntry {
   readonly ino: number
   readonly mtimeMs: number
   readonly ctimeMs: number
+  readonly files: readonly string[]
   readonly subdirs: readonly string[]
-  readonly directSig: string
 }
 
 const dirFingerprintCache = new Map<string, CachedDirFingerprintEntry>()
@@ -152,13 +152,19 @@ function statDirFingerprint(dirPath: string, depth = 0): string {
       cached.mtimeMs === mtimeMs &&
       cached.ctimeMs === ctimeMs
     ) {
-      if (cached.subdirs.length === 0) return cached.directSig
+      const fileParts = cached.files.map((fileName) => {
+        const sig = statFileFingerprint(join(dirPath, fileName))
+        return sig ? `${fileName}:f:${sig}` : `${fileName}:?`
+      })
+      const directSig = `${mtimeMs}[${fileParts.join(',')}]`
+      if (cached.subdirs.length === 0) return directSig
       const subParts = cached.subdirs.map((subName) =>
         probeChildDirectorySig(dirPath, subName, depth)
       )
-      return `${cached.directSig}{${subParts.join(',')}}`
+      return `${directSig}{${subParts.join(',')}}`
     }
 
+    const files: string[] = []
     const fileParts: string[] = []
     const subdirs: string[] = []
     const subParts: string[] = []
@@ -170,12 +176,14 @@ function statDirFingerprint(dirPath: string, depth = 0): string {
       try {
         const childStat = lstatSync(childPath)
         if (!childStat.isDirectory()) {
+          files.push(entry.name)
           fileParts.push(`${entry.name}:f:${Math.trunc(childStat.mtimeMs)}:${childStat.size}`)
         } else {
           subdirs.push(entry.name)
           subParts.push(probeChildDirectorySig(dirPath, entry.name, depth))
         }
       } catch {
+        files.push(entry.name)
         fileParts.push(`${entry.name}:?`)
       }
     }
@@ -185,8 +193,8 @@ function statDirFingerprint(dirPath: string, depth = 0): string {
       ino: st.ino,
       mtimeMs,
       ctimeMs,
-      subdirs,
-      directSig
+      files,
+      subdirs
     })
     return subdirs.length === 0 ? directSig : `${directSig}{${subParts.join(',')}}`
   } catch {

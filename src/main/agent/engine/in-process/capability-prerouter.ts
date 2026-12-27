@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { isEnabled } from '../../enablement'
+import { getEnablementPath, isEnabled } from '../../enablement'
 import { loadOrBuildCapabilityIndex, type WrapperKind } from '../../packages/capability-index-store'
 import { listWrapperCompositionCatalog } from '../../wrappers/composition/discovery'
 
@@ -156,19 +156,27 @@ function isPluginEntryEnabled(id: string, agentDir: string, cwd?: string): boole
   )
 }
 
-export function buildCapabilityCatalogSnapshot(
+const MAX_SNAPSHOT_CACHE_ENTRIES = 32
+const catalogSnapshotCache = new Map<
+  string,
+  { fingerprint: string; snapshot: CapabilityCatalogSnapshot }
+>()
+
+function enablementStamp(agentDir: string): string {
+  try {
+    const st = statSync(getEnablementPath(agentDir))
+    return `${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
+  } catch {
+    return 'missing'
+  }
+}
+
+function computeCapabilityCatalogSnapshot(
+  index: ReturnType<typeof loadOrBuildCapabilityIndex>,
   agentDir: string,
   cwd?: string
 ): CapabilityCatalogSnapshot {
-  if (process.env.PHI_UNIFIED_INDEX === '0') {
-    return {
-      installedWrappers: [],
-      catalogPackages: []
-    }
-  }
-  const index = loadOrBuildCapabilityIndex(agentDir, cwd ? { cwd } : {})
   const activeWrapperIds = collectActiveWrapperIds(agentDir, cwd)
-
   const installedWrappers: PrerouterInstalledWrapper[] = []
   const installedPluginIds: string[] = []
   const catalogPackages: PrerouterCatalogPackage[] = []
@@ -186,12 +194,10 @@ export function buildCapabilityCatalogSnapshot(
       }
       continue
     }
-
     if (entry.type === 'plugin' && entry.installed) {
       if (isPluginEntryEnabled(entry.id, agentDir, cwd)) installedPluginIds.push(entry.id)
       continue
     }
-
     if (!entry.installed || entry.type === 'mcp') {
       appendSnapshotCatalogEntry(entry, catalogPackages, seenCatalogKeys)
     }
@@ -202,7 +208,6 @@ export function buildCapabilityCatalogSnapshot(
     .map((item) => item.id)
     .sort()
     .join(',')
-
   const generation = createHash('sha256')
     .update(
       `${index.metadata.indexGeneration}|ep:${installedPluginIds.join(',')}|ew:${enabledWrapperDigest}`
@@ -216,6 +221,28 @@ export function buildCapabilityCatalogSnapshot(
     ...(installedPluginIds.length > 0 ? { installedPluginIds } : {}),
     catalogPackages
   }
+}
+
+export function buildCapabilityCatalogSnapshot(
+  agentDir: string,
+  cwd?: string
+): CapabilityCatalogSnapshot {
+  if (process.env.PHI_UNIFIED_INDEX === '0') {
+    return { installedWrappers: [], catalogPackages: [] }
+  }
+  const index = loadOrBuildCapabilityIndex(agentDir, cwd ? { cwd } : {})
+  const cacheKey = `${agentDir}\0${cwd ?? ''}`
+  const snapshotFingerprint = `${index.metadata.sourceFingerprint}|${enablementStamp(agentDir)}`
+  const cached = catalogSnapshotCache.get(cacheKey)
+  if (cached && cached.fingerprint === snapshotFingerprint) return cached.snapshot
+
+  const snapshot = computeCapabilityCatalogSnapshot(index, agentDir, cwd)
+  if (catalogSnapshotCache.size >= MAX_SNAPSHOT_CACHE_ENTRIES) {
+    const oldest = catalogSnapshotCache.keys().next().value
+    if (oldest !== undefined) catalogSnapshotCache.delete(oldest)
+  }
+  catalogSnapshotCache.set(cacheKey, { fingerprint: snapshotFingerprint, snapshot })
+  return snapshot
 }
 
 export function resolveOrientationActiveTools(

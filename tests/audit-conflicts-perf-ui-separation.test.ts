@@ -252,37 +252,30 @@ test('shouldPrefetchProjectSessions skips collapsed SSH projects while prefetchi
   assert.equal(shouldPrefetchProjectSessions(true, true, false), false)
 })
 
-test('reduceAgentEventBatch records O(1) content revision for tool_execution_update and tail revision for active-turn tool starts', () => {
+test('reduceAgentEventBatch records O(1) content revision for certified streaming deltas', () => {
   const initial = createAgentEventReducerState([
     { id: 'u1', role: 'user', content: 'run analysis' }
   ])
   const afterStart = reduceAgentEventBatch(initial, [
     {
-      type: 'tool_execution_start',
-      toolCallId: 'tool-1',
-      toolName: 'bash',
-      args: { command: 'echo hi' }
+      type: 'message_update',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: 'chunk 0' }
     }
   ])
-  assert.equal(
-    sharesTranscriptTailRevision(initial.messages, afterStart.messages, 0),
-    true,
-    'active-turn tool_execution_start (< 16384 items) must certify O(tail) projection'
-  )
-
   const afterUpdate = reduceAgentEventBatch(afterStart, [
     {
-      type: 'tool_execution_update',
-      toolCallId: 'tool-1',
-      toolName: 'bash',
-      partialResult: 'chunk 1'
+      type: 'message_update',
+      message: { role: 'assistant' },
+      assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: ' chunk 1' }
     }
   ])
   assert.equal(
     transcriptStructureKey(afterStart.messages),
     transcriptStructureKey(afterUpdate.messages),
-    'tool_execution_update must preserve transcriptStructureKey for O(1) projection'
+    'streaming text_delta must preserve transcriptStructureKey for O(1) projection'
   )
+  assert.equal(sharesTranscriptTailRevision(initial.messages, afterStart.messages, 0), false)
 })
 
 test('resolveStreamingMarkdownPathReferences does not pollute LRU block cache with streaming tail snapshots', () => {

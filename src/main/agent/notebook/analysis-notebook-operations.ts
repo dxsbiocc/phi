@@ -156,13 +156,13 @@ export class AnalysisNotebookOperations {
     const remote = this.remoteBackendFor(workspace)
     if (remote) {
       const closed = await remote.close(notebookPath)
-      this.options.notebookToolExecutor.evictDraft(remote.projectCwd, closed.path)
+      this.options.notebookToolExecutor.evictDraft?.(remote.projectCwd, closed.path)
       return closed
     }
     const closed = closeProjectNotebook(workspace.workingDirectory, notebookPath)
     await this.options.notebookSessionRegistry.closeSession(workspace.workingDirectory, closed.path)
     this.options.notebookFileWatcher.unwatch(workspace.workingDirectory, closed.path)
-    this.options.notebookToolExecutor.evictDraft(workspace.workingDirectory, closed.path)
+    this.options.notebookToolExecutor.evictDraft?.(workspace.workingDirectory, closed.path)
     return closed
   }
 
@@ -173,13 +173,13 @@ export class AnalysisNotebookOperations {
     const remote = this.remoteBackendFor(workspace)
     if (remote) {
       const deleted = await remote.delete(notebookPath)
-      this.options.notebookToolExecutor.evictDraft(remote.projectCwd, deleted.path)
+      this.options.notebookToolExecutor.evictDraft?.(remote.projectCwd, deleted.path)
       return deleted
     }
     const closed = closeProjectNotebook(workspace.workingDirectory, notebookPath)
     await this.options.notebookSessionRegistry.closeSession(workspace.workingDirectory, closed.path)
     this.options.notebookFileWatcher.unwatch(workspace.workingDirectory, closed.path)
-    this.options.notebookToolExecutor.evictDraft(workspace.workingDirectory, closed.path)
+    this.options.notebookToolExecutor.evictDraft?.(workspace.workingDirectory, closed.path)
     return deleteProjectNotebook(workspace.workingDirectory, notebookPath)
   }
 }

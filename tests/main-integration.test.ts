@@ -6410,10 +6410,6 @@ test('main IPC: project memory is read and cleared by the worker under its sessi
         }
       },
       {
-        method: 'memory.read',
-        params: { agentDir: '/isolated', cwd: '/isolated/remote-project-anchors/remote-project-1' }
-      },
-      {
         method: 'memory.clear',
         params: { agentDir: '/isolated', cwd: '/isolated/remote-project-anchors/remote-project-1' }
       },

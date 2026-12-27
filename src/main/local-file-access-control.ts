@@ -310,7 +310,7 @@ class LocalFileAccessController {
     const targetAllowed = this.isLocalFilePathAllowed(target, pathScope, projectRoots)
     const entries = readdirSync(target, { withFileTypes: true }).flatMap((entry) => {
       const entryPath = join(target, entry.name)
-      if (!entry.isSymbolicLink()) {
+      if (typeof entry.isSymbolicLink === 'function' && !entry.isSymbolicLink()) {
         if (!targetAllowed) return []
         const isDir = entry.isDirectory()
         const isRegular = entry.isFile()
