@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import {
   Alert,
@@ -59,8 +59,8 @@ export interface HostStoreConfigSectionProps {
   onClearSaveNotice?: () => void
   dirty: boolean
   onDraftChange: (updater: (prev: HostStoreConfigDraft) => HostStoreConfigDraft) => void
-  onProbe: () => void
-  onSave: () => void
+  onProbe: () => void | Promise<void>
+  onSave: () => void | Promise<void>
 }
 
 function ProbeCandidateCard(props: {
@@ -459,7 +459,7 @@ function WritableRootSection(props: HostStoreConfigSectionProps): React.JSX.Elem
         <Button
           variant="outlined"
           disabled={props.probing || props.saving}
-          onClick={props.onProbe}
+          onClick={() => void props.onProbe()}
           startIcon={icon}
           sx={{ minHeight: 40, flexShrink: 0 }}
         >
@@ -534,7 +534,9 @@ function ConfigSectionHeader(props: { dirty: boolean; confirmedAt?: string }): R
   )
 }
 
-export function HostStoreConfigSection(props: HostStoreConfigSectionProps): React.JSX.Element {
+export const HostStoreConfigSection = memo(function HostStoreConfigSection(
+  props: HostStoreConfigSectionProps
+): React.JSX.Element {
   useUiLanguage()
   const { snapshot, draft, saving, saveError, saveNotice } = props
   useAppSnackbarMessage(saveError, 'error', props.onClearSaveError)
@@ -570,11 +572,16 @@ export function HostStoreConfigSection(props: HostStoreConfigSectionProps): Reac
           }
         />
         <Box>
-          <Button variant="contained" disabled={saving} onClick={props.onSave} startIcon={saveIcon}>
+          <Button
+            variant="contained"
+            disabled={saving}
+            onClick={() => void props.onSave()}
+            startIcon={saveIcon}
+          >
             {saving ? sharedResourcesCopy.savingConfig : sharedResourcesCopy.saveConfig}
           </Button>
         </Box>
       </Stack>
     </Paper>
   )
-}
+})

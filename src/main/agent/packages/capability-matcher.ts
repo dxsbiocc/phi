@@ -39,6 +39,19 @@ const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_FILLER_RE =
   /帮我|请问|请|一下|做个|做一个|进行|使用|分析|数据|文件|工具|怎么|如何|查找|搜索|安装|一个|这个|那个|我的|的|做|用/g
 
+const ZH_ENTRIES_BY_FIRST_CODE = (() => {
+  const map = new Map<number, number[]>()
+  for (let i = 0; i < ZH_ENTRIES.length; i += 1) {
+    const phrase = ZH_ENTRIES[i]!.phrase
+    if (!phrase) continue
+    const code = phrase.charCodeAt(0)
+    const bucket = map.get(code)
+    if (bucket) bucket.push(i)
+    else map.set(code, [i])
+  }
+  return map
+})()
+
 interface CjkMatchState {
   phrases: string[]
   concepts: DomainConcept[]
@@ -68,7 +81,7 @@ function matchZhEntry(
   state: CjkMatchState
 ): void {
   let from = 0
-  while (from < query.length) {
+  while (from <= query.length - phrase.length) {
     const idx = query.indexOf(phrase, from)
     if (idx === -1) break
     from = idx + phrase.length
@@ -86,6 +99,28 @@ function matchZhEntry(
 }
 
 function extractCjkMatches(query: string): { phrases: string[]; concepts: DomainConcept[] } {
+  let hasCjk = false
+  let candidateIndices: number[] | null = null
+  let seenFirstCodes: Set<number> | null = null
+
+  for (let i = 0; i < query.length; i += 1) {
+    const code = query.charCodeAt(i)
+    if (code >= 0x4e00 && code <= 0x9fff) hasCjk = true
+    const bucket = ZH_ENTRIES_BY_FIRST_CODE.get(code)
+    if (!bucket) continue
+    if (seenFirstCodes?.has(code)) continue
+    seenFirstCodes ??= new Set<number>()
+    seenFirstCodes.add(code)
+    candidateIndices ??= []
+    for (let b = 0; b < bucket.length; b += 1) {
+      candidateIndices.push(bucket[b]!)
+    }
+  }
+
+  if (!hasCjk && !candidateIndices) {
+    return { phrases: [], concepts: [] }
+  }
+
   const state: CjkMatchState = {
     phrases: [],
     concepts: [],
@@ -94,18 +129,26 @@ function extractCjkMatches(query: string): { phrases: string[]; concepts: Domain
     covered: new Uint8Array(query.length)
   }
 
-  for (const { phrase, concept } of ZH_ENTRIES) {
-    matchZhEntry(query, phrase, concept, state)
+  if (candidateIndices) {
+    if (seenFirstCodes!.size > 1) {
+      candidateIndices.sort((a, b) => a - b)
+    }
+    for (let i = 0; i < candidateIndices.length; i += 1) {
+      const entry = ZH_ENTRIES[candidateIndices[i]!]!
+      matchZhEntry(query, entry.phrase, entry.concept, state)
+    }
   }
 
-  for (const match of query.matchAll(/[\u4e00-\u9fff]+/g)) {
-    const run = match[0]
-    const start = match.index ?? 0
-    if (hasAnyCovered(state.covered, start, run.length)) continue
-    for (const chunk of run.split(CJK_FILLER_RE)) {
-      if (chunk.length >= 2 && !state.seenPhrases.has(chunk)) {
-        state.seenPhrases.add(chunk)
-        state.phrases.push(chunk)
+  if (hasCjk) {
+    for (const match of query.matchAll(/[\u4e00-\u9fff]+/g)) {
+      const run = match[0]
+      const start = match.index ?? 0
+      if (hasAnyCovered(state.covered, start, run.length)) continue
+      for (const chunk of run.split(CJK_FILLER_RE)) {
+        if (chunk.length >= 2 && !state.seenPhrases.has(chunk)) {
+          state.seenPhrases.add(chunk)
+          state.phrases.push(chunk)
+        }
       }
     }
   }
@@ -148,6 +191,7 @@ export interface PreparedCapabilityQuery {
   readonly asciiPlans?: readonly PreparedAsciiTokenPlan[]
   readonly cjkPhrases: readonly string[]
   readonly cjkPhraseToConcept: ReadonlyMap<string, DomainConcept>
+  readonly totalDistinctiveQueryUnits?: number
 }
 
 export interface CapabilityMatchDetail {
@@ -228,17 +272,44 @@ function buildAsciiTokenPlan(token: string): PreparedAsciiTokenPlan {
   }
 }
 
-export function prepareCapabilityQuery(query: string): PreparedCapabilityQuery {
-  const trimmed = query.trim().toLowerCase()
-  if (!trimmed) {
-    return {
-      trimmed: '',
-      asciiTokens: [],
-      asciiPlans: [],
-      cjkPhrases: [],
-      cjkPhraseToConcept: new Map()
+function countRootAsciiDistinctiveWords(trimmedLower: string): number {
+  if (!trimmedLower) return 0
+  const rawWords = trimmedLower.split(/\s+/u)
+  let count = 0
+  for (let i = 0; i < rawWords.length; i += 1) {
+    const w = rawWords[i]!.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gu, '')
+    if (
+      w.length >= 2 &&
+      w.charCodeAt(0) >= 48 &&
+      (w.charCodeAt(0) <= 57 || (w.charCodeAt(0) >= 97 && w.charCodeAt(0) <= 122)) &&
+      !HARD_STOP_WORDS.has(w) &&
+      !GENERIC_SUPPORT_WORDS.has(w)
+    ) {
+      count += 1
     }
   }
+  return count
+}
+
+const EMPTY_PREPARED_QUERY: PreparedCapabilityQuery = {
+  trimmed: '',
+  asciiTokens: [],
+  asciiPlans: [],
+  cjkPhrases: [],
+  cjkPhraseToConcept: new Map(),
+  totalDistinctiveQueryUnits: 0
+}
+
+const MAX_PREPARED_QUERY_CACHE = 256
+const preparedQueryCache = new Map<string, PreparedCapabilityQuery>()
+
+export function prepareCapabilityQuery(query: string): PreparedCapabilityQuery {
+  const cached = preparedQueryCache.get(query)
+  if (cached) return cached
+
+  const trimmed = query.trim().toLowerCase()
+  if (!trimmed) return EMPTY_PREPARED_QUERY
+
   const cleaned = preprocessCapabilityQuery(query)
   const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(cleaned)
   const asciiTokens = extractAsciiTokens(cleaned, cjkPhrases.length > 0)
@@ -246,13 +317,20 @@ export function prepareCapabilityQuery(query: string): PreparedCapabilityQuery {
   for (const concept of cjkConcepts) {
     for (const zh of concept.zh) cjkPhraseToConcept.set(zh, concept)
   }
-  return {
+  const prepared: PreparedCapabilityQuery = {
     trimmed,
     asciiTokens,
     asciiPlans: asciiTokens.map(buildAsciiTokenPlan),
     cjkPhrases,
-    cjkPhraseToConcept
+    cjkPhraseToConcept,
+    totalDistinctiveQueryUnits: cjkPhrases.length + countRootAsciiDistinctiveWords(trimmed)
   }
+  if (preparedQueryCache.size >= MAX_PREPARED_QUERY_CACHE) {
+    const oldestKey = preparedQueryCache.keys().next().value
+    if (oldestKey !== undefined) preparedQueryCache.delete(oldestKey)
+  }
+  preparedQueryCache.set(query, prepared)
+  return prepared
 }
 
 function isAsciiWordChar(code: number): boolean {
@@ -440,20 +518,9 @@ export function analyzePreparedCapabilityMatch(
   }
 
   const plans = prepared.asciiPlans ?? prepared.asciiTokens.map(buildAsciiTokenPlan)
-  // Count root whitespace-separated non-generic query units so a single hyphenated term
-  // (e.g. "rna-seq" expanded into ["rna-seq", "rnaseq", "rna"]) is counted as 1 unit, not 3.
-  const rootAsciiWords = prepared.trimmed
-    .toLowerCase()
-    .split(/\s+/u)
-    .map((w) => w.replace(/^[^a-z0-9]+|[^a-z0-9]+$/gu, ''))
-    .filter(
-      (w) =>
-        w.length >= 2 &&
-        /^[a-z0-9]/u.test(w) &&
-        !HARD_STOP_WORDS.has(w) &&
-        !GENERIC_SUPPORT_WORDS.has(w)
-    )
-  const totalDistinctiveQueryUnits = prepared.cjkPhrases.length + rootAsciiWords.length
+  const totalDistinctiveQueryUnits =
+    prepared.totalDistinctiveQueryUnits ??
+    prepared.cjkPhrases.length + countRootAsciiDistinctiveWords(prepared.trimmed.toLowerCase())
   for (let i = 0; i < plans.length; i += 1) {
     const plan = plans[i]!
     if (plan.isGeneric) {
@@ -699,10 +766,18 @@ function collectCandidateDocIndices<T extends CapabilityMatchEntry>(
     addPostingsByAscendingDf(synonymTerms)
   }
   if (candidateDocs.size > 0) return [...candidateDocs]
+  // Mathematical equivalence to scanning index.postings for `isSafeToolPrefixMatch(token, key)`:
+  // `key` matches iff `key === token.slice(0, len)` for `3 <= len < token.length` where
+  // `token.charCodeAt(len)` is `-`, `_`, `+`, or `'0'..'9'` -> O(|token|) hash lookups instead of O(|vocab|).
   for (const token of prepared.asciiTokens) {
     if (token.length < 4) continue
-    for (const [key, posting] of index.postings) {
-      if (!isSafeToolPrefixMatch(token, key)) continue
+    for (let len = 3; len < token.length; len += 1) {
+      const nextCode = token.charCodeAt(len)
+      const isDelimOrDigit =
+        nextCode === 45 || nextCode === 95 || nextCode === 43 || (nextCode >= 48 && nextCode <= 57)
+      if (!isDelimOrDigit) continue
+      const posting = index.postings.get(token.slice(0, len))
+      if (!posting) continue
       for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
     }
   }

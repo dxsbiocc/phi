@@ -41,21 +41,25 @@ export const JOB_TONE_COLOR: Record<JobTone, string> = {
   neutral: 'text.disabled'
 }
 
-export type JobDetailField = {
-  label: string
-  value: string
-  mono?: boolean
-  scroll?: boolean
-  scrollX?: boolean
-}
-
+export { jobDetailFields, type JobDetailField } from './backgroundJobDetailFields'
 export { sanitizeAgentTaskText }
 
 type PluginInstall = Extract<UnifiedBackgroundJob, { kind: 'plugin' }>['install']
 
+let lastPluginTitleCache: { id: string; rawTitle: string; resolved: string } | undefined
+
 /** Name a plugin the same way the plugin list does, so 科研绘图 shows as Visualization. */
 function pluginTitle(install: PluginInstall): string {
-  return phiPluginDisplayTitle({ id: install.pluginId, title: install.title })
+  if (
+    lastPluginTitleCache &&
+    lastPluginTitleCache.id === install.pluginId &&
+    lastPluginTitleCache.rawTitle === install.title
+  ) {
+    return lastPluginTitleCache.resolved
+  }
+  const resolved = phiPluginDisplayTitle({ id: install.pluginId, title: install.title })
+  lastPluginTitleCache = { id: install.pluginId, rawTitle: install.title, resolved }
+  return resolved
 }
 
 /** History saved before display names were applied still holds the raw registry title. */
@@ -550,13 +554,42 @@ const OMIT_OPERATION_PREFIX_KINDS = new Set<LiveBackgroundJob['kind']>([
   'shell'
 ])
 
+let lastPluginSubtitleCache:
+  | {
+      locale: string
+      action: PluginInstall['action']
+      packageType: PluginInstall['packageType']
+      version: string
+      text: string
+    }
+  | undefined
+
 /** Second line of a job card: the operation, then its target, e.g. "安装插件 · 0.7.0". */
 export function jobSubtitle(item: UnifiedBackgroundJob): string {
+  if (item.kind === 'plugin') {
+    const locale = getUiLocale()
+    const { action, packageType, version } = item.install
+    if (
+      lastPluginSubtitleCache &&
+      lastPluginSubtitleCache.locale === locale &&
+      lastPluginSubtitleCache.action === action &&
+      lastPluginSubtitleCache.packageType === packageType &&
+      lastPluginSubtitleCache.version === version
+    ) {
+      return lastPluginSubtitleCache.text
+    }
+    const op = pluginOperation(action, packageType)
+    const text = version ? `${op} · ${version}` : op
+    lastPluginSubtitleCache = { locale, action, packageType, version, text }
+    return text
+  }
   const sourceKind = item.kind === 'history' ? item.snapshot.sourceKind : item.kind
   if (OMIT_OPERATION_PREFIX_KINDS.has(sourceKind)) {
     return operationTarget(item) ?? ''
   }
-  return [jobOperation(item), operationTarget(item)].filter(Boolean).join(' · ')
+  const op = jobOperation(item)
+  const target = operationTarget(item)
+  return target ? `${op} · ${target}` : op
 }
 
 function elapsed(
@@ -770,12 +803,30 @@ const FINISHED_STATUS_BY_KIND: Record<
   }
 }
 
+let lastRunningStatusCache:
+  | {
+      locale: string
+      generic: { label: string; tone: JobTone }
+      jupyter: { label: string; tone: JobTone }
+      connector: { label: string; tone: JobTone }
+    }
+  | undefined
+
 export function jobStatus(item: UnifiedBackgroundJob): { label: string; tone: JobTone } {
   if (item.kind === 'history') return item.snapshot.status
   if (item.active) {
-    if (item.kind === 'jupyter') return { label: JUPYTER_STATE_LABELS.running, tone: 'running' }
-    if (item.kind === 'connector') return { label: connectorJobCopy.inProgress, tone: 'running' }
-    return { label: jobsCopy.inProgress, tone: 'running' }
+    const locale = getUiLocale()
+    if (!lastRunningStatusCache || lastRunningStatusCache.locale !== locale) {
+      lastRunningStatusCache = {
+        locale,
+        generic: { label: jobsCopy.inProgress, tone: 'running' },
+        jupyter: { label: JUPYTER_STATE_LABELS.running, tone: 'running' },
+        connector: { label: connectorJobCopy.inProgress, tone: 'running' }
+      }
+    }
+    if (item.kind === 'jupyter') return lastRunningStatusCache.jupyter
+    if (item.kind === 'connector') return lastRunningStatusCache.connector
+    return lastRunningStatusCache.generic
   }
   return FINISHED_STATUS_BY_KIND[item.kind](item)
 }
@@ -808,183 +859,4 @@ export function stopAriaLabel(item: UnifiedBackgroundJob): string {
   if (item.kind === 'upload') return jobsCopy.cancelUploadValue(title)
   if (item.kind === 'connector') return connectorJobCopy.cancelNamed(title)
   return jobsCopy.stopValue(title)
-}
-
-function timeLabel(value: string | number | undefined): string {
-  if (value === undefined) return ''
-  const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(getUiLocale())
-}
-
-type MaybeField = JobDetailField | undefined
-
-const DETAIL_FIELDS_BY_KIND: Record<
-  Exclude<UnifiedBackgroundJob['kind'], 'history'>,
-  (item: UnifiedBackgroundJob, nowMs: number) => MaybeField[]
-> = {
-  'notebook-ai': (item, nowMs) => {
-    const { job } = item as Extract<UnifiedBackgroundJob, { kind: 'notebook-ai' }>
-    return [
-      { label: 'Notebook', value: job.notebookPath || job.notebookName },
-      { label: jobsCopy.project, value: job.projectCwd },
-      { label: jobsCopy.model, value: job.model },
-      job.cellCount === undefined
-        ? undefined
-        : { label: jobsCopy.generatedCells, value: jobsCopy.valueCells(job.cellCount) },
-      { label: jobsCopy.started, value: timeLabel(job.startedAt) },
-      { label: jobsCopy.duration, value: elapsed(job.startedAt, job.completedAt, nowMs) },
-      job.completedAt ? { label: jobsCopy.finished, value: timeLabel(job.completedAt) } : undefined,
-      { label: jobsCopy.request, value: job.prompt },
-      job.sourcePreview
-        ? {
-            label: jobsCopy.generatedContentPreview,
-            value: job.sourcePreview,
-            mono: true,
-            scroll: true
-          }
-        : undefined,
-      job.error ? { label: jobsCopy.error, value: job.error, mono: true } : undefined
-    ]
-  },
-  agent: (item, nowMs) => {
-    const { run } = item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>
-    const cleanTask = sanitizeAgentTaskText(run.task)
-    return [
-      { label: jobsCopy.conversation, value: run.sessionTitle },
-      cleanTask ? { label: jobsCopy.task, value: cleanTask } : undefined,
-      run.historyAvailable === false
-        ? {
-            label: jobsCopy.description,
-            value: jobsCopy.taskRecordFromAnOldConnectionExecutionHistoryIsUnavailable
-          }
-        : undefined,
-      { label: jobsCopy.started, value: timeLabel(run.startedAt) },
-      { label: jobsCopy.duration, value: elapsed(run.startedAt, run.completedAt, nowMs) },
-      run.toolCalls
-        ? { label: jobsCopy.toolCall, value: jobsCopy.valueSteps(run.toolCalls) }
-        : undefined
-    ]
-  },
-  shell: (item, nowMs) => {
-    const { run } = item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>
-    return [
-      { label: jobsCopy.conversation, value: run.sessionTitle },
-      { label: jobsCopy.command, value: run.command, mono: true, scrollX: true },
-      { label: jobsCopy.started, value: timeLabel(run.startedAt) },
-      { label: jobsCopy.duration, value: elapsed(run.startedAt, run.completedAt, nowMs) }
-    ]
-  },
-  wrapper: (item, nowMs) => {
-    const { run } = item as Extract<UnifiedBackgroundJob, { kind: 'wrapper' }>
-    return [
-      { label: 'Wrapper', value: run.wrapper.canonicalId },
-      { label: jobsCopy.runID, value: run.runId, mono: true },
-      run.remote ? { label: jobsCopy.server, value: run.remote.host } : undefined,
-      ['slurm', 'slurm-controller'].includes(run.executor)
-        ? { label: jobsCopy.scheduler, value: 'Slurm' }
-        : undefined,
-      { label: jobsCopy.started, value: timeLabel(run.startedAt ?? run.createdAt) },
-      {
-        label: jobsCopy.duration,
-        value: elapsed(run.startedAt ?? run.createdAt, run.completedAt, nowMs)
-      },
-      { label: jobsCopy.outputDirectory, value: run.outDir }
-    ]
-  },
-  environment: (item, nowMs) => {
-    const { build } = item as Extract<UnifiedBackgroundJob, { kind: 'environment' }>
-    return [
-      { label: jobsCopy.environment, value: build.ref },
-      { label: jobsCopy.environmentID, value: build.envId, mono: true },
-      { label: jobsCopy.started, value: timeLabel(build.startedAt) },
-      { label: jobsCopy.duration, value: elapsed(build.startedAt, build.finishedAt, nowMs) }
-    ]
-  },
-  upload: (item) => {
-    const { upload } = item as Extract<UnifiedBackgroundJob, { kind: 'upload' }>
-    return [
-      { label: jobsCopy.file, value: upload.files.map((file) => file.name).join('\n') },
-      {
-        label: jobsCopy.destinationDirectory,
-        value: upload.destinationDirectory || jobsCopy.projectRoot
-      },
-      { label: jobsCopy.started, value: timeLabel(upload.createdAt) }
-    ]
-  },
-  plugin: (item, nowMs) => {
-    const { install } = item as Extract<UnifiedBackgroundJob, { kind: 'plugin' }>
-    return [
-      { label: pluginPackageSource(install.packageType), value: pluginTitle(install) },
-      { label: jobsCopy.pluginVersion, value: install.version },
-      { label: jobsCopy.pluginJobAction, value: pluginActionLabel(install) },
-      { label: jobsCopy.started, value: timeLabel(install.startedAt) },
-      { label: jobsCopy.duration, value: elapsed(install.startedAt, install.finishedAt, nowMs) },
-      install.finishedAt
-        ? { label: jobsCopy.finished, value: timeLabel(install.finishedAt) }
-        : undefined,
-      install.state === 'failed'
-        ? { label: jobsCopy.pluginFailureLabel, value: pluginInstallError(install) }
-        : undefined
-    ]
-  },
-  uninstall: (item, nowMs) => {
-    const { uninstall } = item as Extract<UnifiedBackgroundJob, { kind: 'uninstall' }>
-    return [
-      { label: uninstallTargetSource(uninstall.targetKind), value: uninstall.title },
-      uninstall.version ? { label: jobsCopy.pluginVersion, value: uninstall.version } : undefined,
-      uninstall.detail ? { label: jobsCopy.description, value: uninstall.detail } : undefined,
-      { label: jobsCopy.pluginJobAction, value: jobsCopy.pluginUninstallAction },
-      { label: jobsCopy.started, value: timeLabel(uninstall.startedAt) },
-      {
-        label: jobsCopy.duration,
-        value: elapsed(uninstall.startedAt, uninstall.finishedAt, nowMs)
-      },
-      uninstall.finishedAt
-        ? { label: jobsCopy.finished, value: timeLabel(uninstall.finishedAt) }
-        : undefined
-    ]
-  },
-  jupyter: (item, nowMs) => {
-    const { job } = item as Extract<UnifiedBackgroundJob, { kind: 'jupyter' }>
-    return [
-      { label: jobsCopy.project, value: job.projectName },
-      { label: jobsCopy.server, value: job.serverLabel },
-      { label: jobsCopy.started, value: timeLabel(job.startedAt) },
-      { label: jobsCopy.duration, value: elapsed(job.startedAt, job.finishedAt, nowMs) }
-    ]
-  },
-  'older-kernel-wait': (item, nowMs) => {
-    const { wait } = item as Extract<UnifiedBackgroundJob, { kind: 'older-kernel-wait' }>
-    return [
-      { label: jobsCopy.conversation, value: wait.sessionTitle || wait.sessionId },
-      { label: '旧内核 PID', value: String(wait.holderPid) },
-      { label: '轮询次数', value: String(wait.pollCount) },
-      { label: jobsCopy.started, value: timeLabel(wait.startedAt) },
-      { label: jobsCopy.duration, value: elapsed(wait.startedAt, wait.finishedAt, nowMs) },
-      wait.finishedAt ? { label: jobsCopy.finished, value: timeLabel(wait.finishedAt) } : undefined,
-      wait.error ? { label: jobsCopy.pluginFailureLabel, value: wait.error } : undefined
-    ]
-  },
-  connector: () => []
-}
-
-/** Fields of the in-panel detail view. Status lives in the header icon; live steps live in JobActivityStream. */
-export function jobDetailFields(item: UnifiedBackgroundJob, nowMs: number): JobDetailField[] {
-  if (item.kind === 'history') {
-    return item.snapshot.fields
-      .filter(
-        (field) =>
-          field.label !== jobsCopy.status && field.label !== 'Status' && field.label !== '状态'
-      )
-      .flatMap((field) => {
-        if (item.snapshot.sourceKind === 'agent' && TASK_FIELD_LABELS.has(field.label)) {
-          const cleanTask = sanitizeAgentTaskText(field.value)
-          return cleanTask ? [{ ...field, value: cleanTask }] : []
-        }
-        return [{ ...field, value: historyPluginTitle(item.snapshot.key, field.value) }]
-      })
-  }
-  return DETAIL_FIELDS_BY_KIND[item.kind](item, nowMs).filter(
-    (field): field is JobDetailField => field !== undefined && field.value !== ''
-  )
 }

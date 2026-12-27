@@ -4,7 +4,12 @@ import {
   queryBigramPostingCorpus,
   type BigramPostingCorpus
 } from '../../../lib/fastSubstringFilter'
-import { phiPluginSourceCategoryOrder, type PhiPluginSourceCategory } from './phiPlugins'
+import { resourceSourceSearchTerms } from '../../../lib/resourceUi'
+import {
+  phiPluginDistributionLabel,
+  phiPluginSourceCategoryOrder,
+  type PhiPluginSourceCategory
+} from './phiPlugins'
 
 export type PhiPluginGroup = {
   category: PhiPluginSourceCategory
@@ -53,12 +58,20 @@ function getPluginCorpus(
   if (hit && sameElementRefs(hit.snapshot, plugins)) {
     return hit.corpus
   }
-  const corpus = buildBigramPostingCorpus(plugins, (plugin) =>
-    [plugin.title, plugin.id, plugin.version, plugin.summary, plugin.directory]
+  const distTermsCache = new Map<PhiPluginDisplayItem['distribution'], string>()
+  const corpus = buildBigramPostingCorpus(plugins, (plugin) => {
+    let distTerms = distTermsCache.get(plugin.distribution)
+    if (distTerms === undefined) {
+      distTerms = resourceSourceSearchTerms(phiPluginDistributionLabel(plugin.distribution))
+        .join('\n')
+        .toLowerCase()
+      distTermsCache.set(plugin.distribution, distTerms)
+    }
+    return [plugin.title, plugin.id, plugin.version, plugin.summary, plugin.directory, distTerms]
       .filter(Boolean)
       .join('\n')
       .toLowerCase()
-  )
+  })
   PLUGIN_CORPUS_CACHE.set(plugins, {
     snapshot: plugins.slice(),
     corpus

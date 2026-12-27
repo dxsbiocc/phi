@@ -42,6 +42,91 @@ export function runtimeStatusesSnapshot(statuses: readonly AnalysisJupyterRuntim
   )
 }
 
+function sameMessageParams(
+  left: AnalysisJupyterRuntimeStatus['server']['messageParams'],
+  right: AnalysisJupyterRuntimeStatus['server']['messageParams']
+): boolean {
+  if (left === right) return true
+  if (!left || !right) return false
+  const leftRec = left as unknown as Record<string, unknown>
+  const rightRec = right as unknown as Record<string, unknown>
+  const leftKeys = Object.keys(leftRec)
+  const rightKeys = Object.keys(rightRec)
+  if (leftKeys.length !== rightKeys.length) return false
+  for (let i = 0; i < leftKeys.length; i += 1) {
+    const key = leftKeys[i]!
+    if (!Object.hasOwn(rightRec, key) || leftRec[key] !== rightRec[key]) return false
+  }
+  return true
+}
+
+function sameServerStatus(
+  sa: AnalysisJupyterRuntimeStatus['server'],
+  sb: AnalysisJupyterRuntimeStatus['server']
+): boolean {
+  return (
+    sa.projectCwd === sb.projectCwd &&
+    sa.runtimeKind === sb.runtimeKind &&
+    sa.state === sb.state &&
+    sa.serverLabel === sb.serverLabel &&
+    sa.pid === sb.pid &&
+    sa.port === sb.port &&
+    sa.remotePort === sb.remotePort &&
+    sa.hasEndpoint === sb.hasEndpoint &&
+    sa.message === sb.message &&
+    sa.messageCode === sb.messageCode &&
+    sa.cleanupUnconfirmed === sb.cleanupUnconfirmed &&
+    sa.canAbandonCleanup === sb.canAbandonCleanup &&
+    sameMessageParams(sa.messageParams, sb.messageParams)
+  )
+}
+
+function sameNotebookSessions(
+  sessionsA: AnalysisJupyterRuntimeStatus['notebooks']['sessions'],
+  sessionsB: AnalysisJupyterRuntimeStatus['notebooks']['sessions']
+): boolean {
+  if (sessionsA === sessionsB) return true
+  if (sessionsA.length !== sessionsB.length) return false
+  for (let s = 0; s < sessionsA.length; s += 1) {
+    const ka = sessionsA[s]!
+    const kb = sessionsB[s]!
+    if (
+      ka.projectCwd !== kb.projectCwd ||
+      ka.notebookPath !== kb.notebookPath ||
+      ka.sessionId !== kb.sessionId ||
+      ka.state !== kb.state ||
+      ka.kernelName !== kb.kernelName ||
+      ka.kernelDisplayName !== kb.kernelDisplayName
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Zero-allocation structural equality matching `runtimeStatusesSnapshot` field-for-field,
+ * eliminating 2.5s nested array allocations and `JSON.stringify` during polling.
+ */
+export function areRuntimeStatusesEqual(
+  left: readonly AnalysisJupyterRuntimeStatus[],
+  right: readonly AnalysisJupyterRuntimeStatus[]
+): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    const a = left[i]!
+    const b = right[i]!
+    if (
+      !sameServerStatus(a.server, b.server) ||
+      !sameNotebookSessions(a.notebooks.sessions, b.notebooks.sessions)
+    ) {
+      return false
+    }
+  }
+  return true
+}
+
 function sshHostKey(serverLabel?: string): string {
   const host = serverLabel?.trim().toLowerCase() ?? ''
   return host ? `ssh:${host}` : ''

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Box,
@@ -35,9 +35,9 @@ import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { RemoteHostProfile } from '../../../types'
 import { remoteSetupCopy } from '../lib/remoteSetupCopy'
 import {
+  filterRemoteManagedEnvironments,
   formatInlineRemoteEnvSummary,
-  isOrphanedRemoteEnvironment,
-  matchesRemoteEnvironmentQuery
+  isOrphanedRemoteEnvironment
 } from '../lib/remoteManagedEnvironments'
 
 function formatBytes(bytes: number): string {
@@ -130,6 +130,142 @@ function showOrphanCleanupOutcome(outcome: {
     removedCount > 0 ? 'success' : 'warning'
   )
 }
+
+export const RemoteManagedEnvironmentRow = memo(function RemoteManagedEnvironmentRow({
+  entry,
+  expanded,
+  deleteDisabled,
+  onToggleExpand,
+  onRequestRemove
+}: {
+  entry: RemoteManagedEnvironmentEntry
+  expanded: boolean
+  deleteDisabled: boolean
+  onToggleExpand: (envId: string) => void
+  onRequestRemove: (entry: RemoteManagedEnvironmentEntry) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const orphaned = isOrphanedRemoteEnvironment(entry)
+  const inlineSummary = useMemo(() => formatInlineRemoteEnvSummary(entry), [entry])
+
+  return (
+    <Paper
+      variant="outlined"
+      data-phi-remote-env-row={entry.envId}
+      sx={{ p: 1.5, borderRadius: 1.5 }}
+    >
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Stack
+            direction="row"
+            spacing={0.75}
+            sx={{ alignItems: 'center', flexWrap: 'wrap' }}
+            useFlexGap
+          >
+            <Typography variant="subtitle2" sx={{ fontWeight: 650 }} noWrap>
+              {entry.ref}
+            </Typography>
+            <Chip size="small" variant="outlined" label={backendBadgeLabel(entry)} />
+            <Chip
+              size="small"
+              variant="outlined"
+              label={entry.runtimeKind === 'r' ? 'R' : 'Python'}
+            />
+            <Chip
+              size="small"
+              color={entry.state === 'ready' ? 'success' : 'warning'}
+              variant="outlined"
+              label={
+                entry.state === 'ready'
+                  ? remoteSetupCopy.remoteEnvReady
+                  : remoteSetupCopy.remoteEnvIncomplete
+              }
+            />
+            {orphaned && entry.state === 'ready' && (
+              <Chip
+                size="small"
+                color="warning"
+                variant="outlined"
+                label={remoteSetupCopy.remoteEnvOrphaned}
+              />
+            )}
+            <Typography variant="caption" color="text.secondary">
+              {formatBytes(entry.sizeBytes)}
+            </Typography>
+          </Stack>
+          {inlineSummary && (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: 'block', mt: 0.35 }}
+              noWrap
+            >
+              {inlineSummary}
+            </Typography>
+          )}
+        </Box>
+        <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
+          <Button
+            size="small"
+            color="inherit"
+            endIcon={expanded ? <GoChevronUp size={14} /> : <GoChevronDown size={14} />}
+            onClick={() => onToggleExpand(entry.envId)}
+          >
+            {expanded ? remoteSetupCopy.remoteEnvHideDetails : remoteSetupCopy.remoteEnvShowDetails}
+          </Button>
+          <Tooltip title={remoteSetupCopy.deleteItem(entry.ref)} arrow>
+            <span>
+              <IconButton
+                size="small"
+                aria-label={remoteSetupCopy.deleteItem(entry.ref)}
+                disabled={deleteDisabled}
+                onClick={() => onRequestRemove(entry)}
+                sx={{ color: 'text.secondary' }}
+              >
+                <GoTrash size={16} aria-hidden="true" />
+              </IconButton>
+            </span>
+          </Tooltip>
+        </Stack>
+      </Stack>
+
+      <Collapse in={expanded} unmountOnExit>
+        <Divider sx={{ my: 1 }} />
+        <Stack spacing={0.75}>
+          <Typography
+            variant="caption"
+            color="text.secondary"
+            sx={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}
+          >
+            {remoteSetupCopy.remoteEnvPrefix}: {entry.prefix}
+          </Typography>
+          {entry.aliases.length > 0 && (
+            <Typography variant="caption" color="text.secondary">
+              {remoteSetupCopy.remoteEnvAliases}: {entry.aliases.join(', ')}
+            </Typography>
+          )}
+          {entry.packages.length > 0 && (
+            <Typography variant="caption" color="text.secondary">
+              {remoteSetupCopy.remoteEnvPackages}: {entry.packages.slice(0, 12).join(', ')}
+              {entry.packages.length > 12 ? ` (+${entry.packages.length - 12})` : ''}
+            </Typography>
+          )}
+          {entry.rPackages.length > 0 && (
+            <Typography variant="caption" color="text.secondary">
+              {remoteSetupCopy.remoteEnvRPackages}: {entry.rPackages.slice(0, 12).join(', ')}
+              {entry.rPackages.length > 12 ? ` (+${entry.rPackages.length - 12})` : ''}
+            </Typography>
+          )}
+          {entry.added.length > 0 && (
+            <Typography variant="caption" color="text.secondary">
+              {remoteSetupCopy.remoteEnvAddedPackages}: {entry.added.join(', ')}
+            </Typography>
+          )}
+        </Stack>
+      </Collapse>
+    </Paper>
+  )
+})
 
 export function RemoteManagedEnvironmentsSection({
   host,
@@ -246,12 +382,16 @@ export function RemoteManagedEnvironmentsSection({
     [snapshot]
   )
   const visibleEnvs = useMemo(
-    () =>
-      snapshot
-        ? snapshot.environments.filter((entry) => matchesRemoteEnvironmentQuery(entry, searchQuery))
-        : [],
+    () => (snapshot ? filterRemoteManagedEnvironments(snapshot.environments, searchQuery) : []),
     [snapshot, searchQuery]
   )
+  const handleToggleExpand = useCallback((envId: string): void => {
+    setExpandedEnvId((prev) => (prev === envId ? null : envId))
+  }, [])
+  const handleRequestRemove = useCallback((entry: RemoteManagedEnvironmentEntry): void => {
+    setPendingAction({ kind: 'remove', entry })
+  }, [])
+  const deleteDisabled = disabled || loading || mutating
 
   return (
     <Stack spacing={1.5} data-phi-remote-managed-environments={host.id}>
@@ -274,7 +414,7 @@ export function RemoteManagedEnvironmentsSection({
               size="small"
               variant="outlined"
               color="warning"
-              disabled={disabled || loading || mutating}
+              disabled={deleteDisabled}
               onClick={() => setPendingAction({ kind: 'clean-orphaned', entries: orphanedEnvs })}
               data-testid="remote-env-clean-orphaned"
             >
@@ -285,7 +425,7 @@ export function RemoteManagedEnvironmentsSection({
             <Button
               size="small"
               variant="outlined"
-              disabled={disabled || loading || mutating}
+              disabled={deleteDisabled}
               onClick={() => setPendingAction({ kind: 'trim-cache' })}
               data-testid="remote-env-trim-cache"
             >
@@ -295,7 +435,7 @@ export function RemoteManagedEnvironmentsSection({
           <Button
             size="small"
             variant={snapshot ? 'outlined' : 'contained'}
-            disabled={disabled || loading || mutating}
+            disabled={deleteDisabled}
             onClick={() => void load()}
             startIcon={
               loading ? (
@@ -361,143 +501,16 @@ export function RemoteManagedEnvironmentsSection({
                   </Typography>
                 </Paper>
               ) : (
-                visibleEnvs.map((entry) => {
-                  const expanded = expandedEnvId === entry.envId
-                  const orphaned = isOrphanedRemoteEnvironment(entry)
-                  const inlineSummary = formatInlineRemoteEnvSummary(entry)
-                  return (
-                    <Paper
-                      key={entry.envId}
-                      variant="outlined"
-                      data-phi-remote-env-row={entry.envId}
-                      sx={{ p: 1.5, borderRadius: 1.5 }}
-                    >
-                      <Stack direction="row" spacing={1} sx={{ alignItems: 'center' }}>
-                        <Box sx={{ flex: 1, minWidth: 0 }}>
-                          <Stack
-                            direction="row"
-                            spacing={0.75}
-                            sx={{ alignItems: 'center', flexWrap: 'wrap' }}
-                            useFlexGap
-                          >
-                            <Typography variant="subtitle2" sx={{ fontWeight: 650 }} noWrap>
-                              {entry.ref}
-                            </Typography>
-                            <Chip
-                              size="small"
-                              variant="outlined"
-                              label={backendBadgeLabel(entry)}
-                            />
-                            <Chip
-                              size="small"
-                              variant="outlined"
-                              label={entry.runtimeKind === 'r' ? 'R' : 'Python'}
-                            />
-                            <Chip
-                              size="small"
-                              color={entry.state === 'ready' ? 'success' : 'warning'}
-                              variant="outlined"
-                              label={
-                                entry.state === 'ready'
-                                  ? remoteSetupCopy.remoteEnvReady
-                                  : remoteSetupCopy.remoteEnvIncomplete
-                              }
-                            />
-                            {orphaned && entry.state === 'ready' && (
-                              <Chip
-                                size="small"
-                                color="warning"
-                                variant="outlined"
-                                label={remoteSetupCopy.remoteEnvOrphaned}
-                              />
-                            )}
-                            <Typography variant="caption" color="text.secondary">
-                              {formatBytes(entry.sizeBytes)}
-                            </Typography>
-                          </Stack>
-                          {inlineSummary && (
-                            <Typography
-                              variant="caption"
-                              color="text.secondary"
-                              sx={{ display: 'block', mt: 0.35 }}
-                              noWrap
-                            >
-                              {inlineSummary}
-                            </Typography>
-                          )}
-                        </Box>
-                        <Stack direction="row" spacing={0.5} sx={{ flexShrink: 0 }}>
-                          <Button
-                            size="small"
-                            color="inherit"
-                            endIcon={
-                              expanded ? <GoChevronUp size={14} /> : <GoChevronDown size={14} />
-                            }
-                            onClick={() => setExpandedEnvId(expanded ? null : entry.envId)}
-                          >
-                            {expanded
-                              ? remoteSetupCopy.remoteEnvHideDetails
-                              : remoteSetupCopy.remoteEnvShowDetails}
-                          </Button>
-                          <Tooltip title={remoteSetupCopy.deleteItem(entry.ref)} arrow>
-                            <span>
-                              <IconButton
-                                size="small"
-                                aria-label={remoteSetupCopy.deleteItem(entry.ref)}
-                                disabled={disabled || loading || mutating}
-                                onClick={() => setPendingAction({ kind: 'remove', entry })}
-                                sx={{ color: 'text.secondary' }}
-                              >
-                                <GoTrash size={16} aria-hidden="true" />
-                              </IconButton>
-                            </span>
-                          </Tooltip>
-                        </Stack>
-                      </Stack>
-
-                      <Collapse in={expanded} unmountOnExit>
-                        <Divider sx={{ my: 1 }} />
-                        <Stack spacing={0.75}>
-                          <Typography
-                            variant="caption"
-                            color="text.secondary"
-                            sx={{ fontFamily: 'var(--font-mono)', wordBreak: 'break-all' }}
-                          >
-                            {remoteSetupCopy.remoteEnvPrefix}: {entry.prefix}
-                          </Typography>
-                          {entry.aliases.length > 0 && (
-                            <Typography variant="caption" color="text.secondary">
-                              {remoteSetupCopy.remoteEnvAliases}: {entry.aliases.join(', ')}
-                            </Typography>
-                          )}
-                          {entry.packages.length > 0 && (
-                            <Typography variant="caption" color="text.secondary">
-                              {remoteSetupCopy.remoteEnvPackages}:{' '}
-                              {entry.packages.slice(0, 12).join(', ')}
-                              {entry.packages.length > 12
-                                ? ` (+${entry.packages.length - 12})`
-                                : ''}
-                            </Typography>
-                          )}
-                          {entry.rPackages.length > 0 && (
-                            <Typography variant="caption" color="text.secondary">
-                              {remoteSetupCopy.remoteEnvRPackages}:{' '}
-                              {entry.rPackages.slice(0, 12).join(', ')}
-                              {entry.rPackages.length > 12
-                                ? ` (+${entry.rPackages.length - 12})`
-                                : ''}
-                            </Typography>
-                          )}
-                          {entry.added.length > 0 && (
-                            <Typography variant="caption" color="text.secondary">
-                              {remoteSetupCopy.remoteEnvAddedPackages}: {entry.added.join(', ')}
-                            </Typography>
-                          )}
-                        </Stack>
-                      </Collapse>
-                    </Paper>
-                  )
-                })
+                visibleEnvs.map((entry) => (
+                  <RemoteManagedEnvironmentRow
+                    key={entry.envId}
+                    entry={entry}
+                    expanded={expandedEnvId === entry.envId}
+                    deleteDisabled={deleteDisabled}
+                    onToggleExpand={handleToggleExpand}
+                    onRequestRemove={handleRequestRemove}
+                  />
+                ))
               )}
             </Stack>
           )}

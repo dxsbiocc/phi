@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import {
   Alert,
@@ -83,7 +83,11 @@ function AssetDeleteConfirmation({
   )
 }
 
-function AssetMetadataBlock({ asset }: { asset: SharedResourceAssetView }): React.JSX.Element {
+const AssetMetadataBlock = memo(function AssetMetadataBlock({
+  asset
+}: {
+  asset: SharedResourceAssetView
+}): React.JSX.Element {
   useUiLanguage()
   const locale = getUiLocale()
   const labels = formatAssetLabels(asset.labels)
@@ -126,9 +130,9 @@ function AssetMetadataBlock({ asset }: { asset: SharedResourceAssetView }): Reac
       </Stack>
     </Stack>
   )
-}
+})
 
-function SharedAssetRow({
+const SharedAssetRow = memo(function SharedAssetRow({
   asset,
   confirming,
   deleting,
@@ -141,9 +145,9 @@ function SharedAssetRow({
   confirming: boolean
   deleting: boolean
   disabled: boolean
-  onRequestDelete: () => void
+  onRequestDelete: (assetId: string) => void
   onCancelDelete: () => void
-  onConfirmDelete: () => void
+  onConfirmDelete: (asset: SharedResourceAssetView) => void
 }): React.JSX.Element {
   useUiLanguage()
   return (
@@ -181,7 +185,7 @@ function SharedAssetRow({
               variant="outlined"
               disabled={disabled}
               startIcon={<DeleteIcon fontSize="small" />}
-              onClick={onRequestDelete}
+              onClick={() => onRequestDelete(asset.assetId)}
               sx={{ flexShrink: 0, alignSelf: { xs: 'flex-start', sm: 'center' } }}
             >
               {sharedResourcesCopy.deleteAsset}
@@ -195,13 +199,13 @@ function SharedAssetRow({
           <AssetDeleteConfirmation
             deleting={deleting}
             onCancel={onCancelDelete}
-            onConfirm={onConfirmDelete}
+            onConfirm={() => onConfirmDelete(asset)}
           />
         ) : null}
       </Stack>
     </Box>
   )
-}
+})
 
 function SharedAssetListBody({
   assets,
@@ -260,16 +264,16 @@ function SharedAssetListBody({
           confirming={confirmingAssetId === asset.assetId}
           deleting={deletingAssetId === asset.assetId}
           disabled={deletingAssetId !== null}
-          onRequestDelete={() => onRequestDelete(asset.assetId)}
+          onRequestDelete={onRequestDelete}
           onCancelDelete={onCancelDelete}
-          onConfirmDelete={() => onConfirmDelete(asset)}
+          onConfirmDelete={onConfirmDelete}
         />
       ))}
     </Stack>
   )
 }
 
-function AssetFilterToolbar({
+const AssetFilterToolbar = memo(function AssetFilterToolbar({
   kinds,
   selectedKind,
   query,
@@ -310,9 +314,9 @@ function AssetFilterToolbar({
       />
     </Stack>
   )
-}
+})
 
-export function SharedAssetListSection({
+export const SharedAssetListSection = memo(function SharedAssetListSection({
   assets,
   totalSizeBytes,
   loading,
@@ -338,10 +342,19 @@ export function SharedAssetListSection({
     [assets, effectiveKind, query]
   )
 
-  const handleConfirmDelete = async (asset: SharedResourceAssetView): Promise<void> => {
-    await onDeleteAsset(asset)
-    setConfirmingAssetId((current) => (current === asset.assetId ? null : current))
-  }
+  const handleCancelDelete = useCallback((): void => {
+    setConfirmingAssetId(null)
+  }, [])
+
+  const handleConfirmDelete = useCallback(
+    (asset: SharedResourceAssetView): void => {
+      void (async () => {
+        await onDeleteAsset(asset)
+        setConfirmingAssetId((current) => (current === asset.assetId ? null : current))
+      })()
+    },
+    [onDeleteAsset]
+  )
 
   const summaryLine = `${sharedResourcesCopy.assetsSummary(assets.length, formatResourceBytes(totalSizeBytes))}${
     filteredAssets.length !== assets.length
@@ -379,9 +392,9 @@ export function SharedAssetListSection({
         confirmingAssetId={confirmingAssetId}
         deletingAssetId={deletingAssetId}
         onRequestDelete={setConfirmingAssetId}
-        onCancelDelete={() => setConfirmingAssetId(null)}
-        onConfirmDelete={(asset) => void handleConfirmDelete(asset)}
+        onCancelDelete={handleCancelDelete}
+        onConfirmDelete={handleConfirmDelete}
       />
     </Paper>
   )
-}
+})

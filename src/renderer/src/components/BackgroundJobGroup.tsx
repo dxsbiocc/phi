@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Box, ButtonBase, Collapse, Stack, Tooltip, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 
@@ -139,7 +140,7 @@ function GroupTotalBadge({
  * with internal scrolling so expanding a group never compresses or overlaps
  * sibling groups.
  */
-export function BackgroundJobGroup({
+export const BackgroundJobGroup = memo(function BackgroundJobGroup({
   id,
   title,
   icon,
@@ -223,4 +224,4 @@ export function BackgroundJobGroup({
       </Collapse>
     </Box>
   )
-}
+})

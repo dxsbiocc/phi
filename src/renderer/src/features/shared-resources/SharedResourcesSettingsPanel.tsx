@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState, type MutableRefObject } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type MutableRefObject
+} from 'react'
 import {
   Alert,
   Box,
@@ -361,6 +368,8 @@ function createHostSwitchPatch(
   }
 }
 
+const EMPTY_SHARED_ASSETS: SharedResourceAssetView[] = []
+
 function useSharedResourcesController(
   fixedHostId?: string,
   hostLabel?: string
@@ -447,36 +456,71 @@ function useSharedResourcesController(
 
   const selectedHost =
     state.hosts.find((h) => h.hostProfileId === state.selectedHostId) ?? state.hosts[0] ?? null
-  return {
-    state,
-    selectedHost,
-    selectHost: (hostId) => {
-      if (hostId === selectedHost?.hostProfileId) return
-      const next = state.hosts.find((h) => h.hostProfileId === hostId) ?? null
+  const latestRef = useRef({ selectedHost, hosts: state.hosts, draft: state.draft })
+  useLayoutEffect(() => {
+    latestRef.current = { selectedHost, hosts: state.hosts, draft: state.draft }
+  })
+
+  const selectHost = useCallback(
+    (hostId: string): void => {
+      const { selectedHost: currentHost, hosts: currentHosts } = latestRef.current
+      if (hostId === currentHost?.hostProfileId) return
+      const next = currentHosts.find((h) => h.hostProfileId === hostId) ?? null
       probeSeqRef.current += 1
       patch(createHostSwitchPatch(hostId, next))
       void inspectHost(hostId)
     },
-    refreshHost: () =>
-      selectedHost && void inspectHost(selectedHost.hostProfileId, { refresh: true }),
-    updateDraft: (updater) =>
-      patch((prev) => ({ ...prev, saveError: null, saveNotice: null, draft: updater(prev.draft) })),
-    probeStorage: () =>
-      selectedHost
-        ? runProbeHostStorage(selectedHost.hostProfileId, probeSeqRef, patch)
-        : Promise.resolve(),
-    saveConfig: () =>
-      selectedHost
-        ? runSaveHostConfig(selectedHost, state.draft, patch, inspectHost)
-        : Promise.resolve(),
-    deleteAsset: (asset) =>
-      selectedHost
-        ? runDeleteSharedAsset(selectedHost, asset, patch, inspectHost)
-        : Promise.resolve(),
-    clearSaveError: () => patch({ saveError: null }),
-    clearSaveNotice: () => patch({ saveNotice: null }),
-    clearDeleteError: () => patch({ deleteError: null }),
-    clearDeleteNotice: () => patch({ deleteNotice: null })
+    [inspectHost, patch]
+  )
+  const refreshHost = useCallback((): void => {
+    const currentHost = latestRef.current.selectedHost
+    if (currentHost) void inspectHost(currentHost.hostProfileId, { refresh: true })
+  }, [inspectHost])
+  const updateDraft = useCallback(
+    (updater: (prev: HostStoreConfigDraft) => HostStoreConfigDraft): void => {
+      patch((prev) => ({ ...prev, saveError: null, saveNotice: null, draft: updater(prev.draft) }))
+    },
+    [patch]
+  )
+  const probeStorage = useCallback((): Promise<void> => {
+    const currentHost = latestRef.current.selectedHost
+    return currentHost
+      ? runProbeHostStorage(currentHost.hostProfileId, probeSeqRef, patch)
+      : Promise.resolve()
+  }, [patch])
+  const saveConfig = useCallback((): Promise<void> => {
+    const { selectedHost: currentHost, draft: currentDraft } = latestRef.current
+    return currentHost
+      ? runSaveHostConfig(currentHost, currentDraft, patch, inspectHost)
+      : Promise.resolve()
+  }, [inspectHost, patch])
+  const deleteAsset = useCallback(
+    (asset: SharedResourceAssetView): Promise<void> => {
+      const currentHost = latestRef.current.selectedHost
+      return currentHost
+        ? runDeleteSharedAsset(currentHost, asset, patch, inspectHost)
+        : Promise.resolve()
+    },
+    [inspectHost, patch]
+  )
+  const clearSaveError = useCallback((): void => patch({ saveError: null }), [patch])
+  const clearSaveNotice = useCallback((): void => patch({ saveNotice: null }), [patch])
+  const clearDeleteError = useCallback((): void => patch({ deleteError: null }), [patch])
+  const clearDeleteNotice = useCallback((): void => patch({ deleteNotice: null }), [patch])
+
+  return {
+    state,
+    selectedHost,
+    selectHost,
+    refreshHost,
+    updateDraft,
+    probeStorage,
+    saveConfig,
+    deleteAsset,
+    clearSaveError,
+    clearSaveNotice,
+    clearDeleteError,
+    clearDeleteNotice
   }
 }
 
@@ -505,7 +549,7 @@ function PanelHostBody({
     )
   }
   const savedConfig = state.snapshot ? state.snapshot.config : selectedHost.config
-  const assets = state.snapshot ? state.snapshot.assets : []
+  const assets = state.snapshot ? state.snapshot.assets : EMPTY_SHARED_ASSETS
   const totalSizeBytes = state.snapshot ? state.snapshot.totalSizeBytes : 0
   return (
     <Stack spacing={2.5}>
@@ -523,8 +567,8 @@ function PanelHostBody({
         onClearSaveNotice={controller.clearSaveNotice}
         dirty={isHostStoreDraftDirty(state.draft, savedConfig)}
         onDraftChange={controller.updateDraft}
-        onProbe={() => void controller.probeStorage()}
-        onSave={() => void controller.saveConfig()}
+        onProbe={controller.probeStorage}
+        onSave={controller.saveConfig}
       />
       <SharedAssetListSection
         key={selectedHost.hostProfileId}

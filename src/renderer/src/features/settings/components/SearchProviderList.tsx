@@ -170,6 +170,125 @@ export const SearchProviderApiKeyDialog = memo(function SearchProviderApiKeyDial
   )
 })
 
+const SearchProviderTableRow = memo(function SearchProviderTableRow({
+  provider,
+  priorityIndex,
+  isOnlyEnabled,
+  disabled,
+  clearingBusy,
+  hasKey,
+  canConfigureKey,
+  onToggle,
+  onOpenKeyDialog,
+  onOpenProviderSettings,
+  onOpenMenu
+}: {
+  provider: WebSearchProviderOption
+  priorityIndex: number
+  isOnlyEnabled: boolean
+  disabled: boolean
+  clearingBusy: boolean
+  hasKey: boolean
+  canConfigureKey: boolean
+  onToggle: (id: string) => void
+  onOpenKeyDialog: (provider: WebSearchProviderOption) => void
+  onOpenProviderSettings?: () => void
+  onOpenMenu: (provider: WebSearchProviderOption, anchor: HTMLElement) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const enabled = priorityIndex >= 0
+  const canSetKey =
+    provider.auth === 'api-key' || provider.auth === 'oauth-or-key' || provider.auth === 'optional'
+  const canLogin = provider.auth === 'oauth' || provider.auth === 'oauth-or-key'
+
+  return (
+    <TableRow hover>
+      <TableCell padding="checkbox">
+        <Switch
+          size="small"
+          checked={enabled}
+          disabled={disabled || (enabled && isOnlyEnabled)}
+          onChange={() => onToggle(provider.id)}
+          slotProps={{
+            input: { 'aria-label': settingsUi.enableValueSearch(provider.label) }
+          }}
+        />
+      </TableCell>
+      <TableCell>
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {provider.label}
+        </Typography>
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontFamily: 'var(--font-mono)' }}
+        >
+          {provider.id}
+        </Typography>
+      </TableCell>
+      <TableCell>
+        <Chip size="small" label={costLabel(provider.access)} />
+      </TableCell>
+      <TableCell>
+        <Typography variant="caption" color="text.secondary">
+          {authDescription(provider)}
+        </Typography>
+        {(hasKey || provider.oauthConfigured) && (
+          <Stack direction="row" spacing={0.5} sx={{ mt: 0.25 }}>
+            {hasKey && <Chip size="small" color="success" label={settingsUi.keyConfigured} />}
+            {provider.oauthConfigured && (
+              <Chip size="small" color="success" label={settingsUi.authorized} />
+            )}
+          </Stack>
+        )}
+        {(canSetKey || canLogin) && (
+          <Stack
+            direction="row"
+            spacing={0.5}
+            sx={{ mt: 0.25, flexWrap: 'nowrap', alignItems: 'center' }}
+          >
+            {canSetKey && canConfigureKey && (
+              <Button
+                size="small"
+                disabled={disabled || clearingBusy}
+                onClick={() => onOpenKeyDialog(provider)}
+                sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 0.75 }}
+              >
+                {hasKey ? settingsUi.changeKey : settingsUi.enterKey}
+              </Button>
+            )}
+            {canLogin && onOpenProviderSettings && (
+              <Tooltip title={settingsUi.accountAuthorization}>
+                <span>
+                  <Button
+                    size="small"
+                    disabled={disabled || clearingBusy}
+                    onClick={onOpenProviderSettings}
+                    sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 0.75 }}
+                  >
+                    {settingsUi.authorize}
+                  </Button>
+                </span>
+              </Tooltip>
+            )}
+          </Stack>
+        )}
+      </TableCell>
+      <TableCell>{enabled ? `#${priorityIndex + 1}` : '—'}</TableCell>
+      <TableCell align="right">
+        <IconButton
+          size="small"
+          aria-label={settingsUi.moreActionsForValue(provider.label)}
+          disabled={disabled || clearingBusy}
+          onClick={(event) => onOpenMenu(provider, event.currentTarget)}
+        >
+          <GoKebabHorizontal size={18} />
+        </IconButton>
+      </TableCell>
+    </TableRow>
+  )
+})
+
 export function SearchProviderList({
   providers,
   enabledIds,
@@ -241,6 +360,14 @@ export function SearchProviderList({
     ? (keyStatus[menuProvider.id]?.apiKeyStored ?? menuProvider.apiKeyStored ?? false)
     : false
 
+  const handleOpenMenu = useCallback(
+    (provider: WebSearchProviderOption, anchor: HTMLElement): void => {
+      setMenuProvider(provider)
+      setMenuAnchor(anchor)
+    },
+    []
+  )
+
   const closeMenu = useCallback((): void => {
     setMenuAnchor(null)
     setMenuProvider(null)
@@ -277,6 +404,9 @@ export function SearchProviderList({
       setClearingBusy(false)
     }
   }
+
+  const canConfigureKey = Boolean(onSetApiKey)
+  const isOnlyEnabled = enabledIds.length === 1
 
   return (
     <>
@@ -374,108 +504,24 @@ export function SearchProviderList({
               </TableRow>
             </TableHead>
             <TableBody>
-              {result.rows.map((provider) => {
-                const index = enabledIndexById.get(provider.id) ?? -1
-                const enabled = index >= 0
-                const canSetKey =
-                  provider.auth === 'api-key' ||
-                  provider.auth === 'oauth-or-key' ||
-                  provider.auth === 'optional'
-                const canLogin = provider.auth === 'oauth' || provider.auth === 'oauth-or-key'
-                const hasKey =
-                  keyStatus[provider.id]?.apiKeyConfigured ?? provider.apiKeyConfigured ?? false
-                return (
-                  <TableRow key={provider.id} hover>
-                    <TableCell padding="checkbox">
-                      <Switch
-                        size="small"
-                        checked={enabled}
-                        disabled={disabled || (enabled && enabledIds.length === 1)}
-                        onChange={() => onToggle(provider.id)}
-                        slotProps={{
-                          input: { 'aria-label': settingsUi.enableValueSearch(provider.label) }
-                        }}
-                      />
-                    </TableCell>
-                    <TableCell>
-                      <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                        {provider.label}
-                      </Typography>
-                      <Typography
-                        variant="caption"
-                        color="text.secondary"
-                        sx={{ fontFamily: 'var(--font-mono)' }}
-                      >
-                        {provider.id}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>
-                      <Chip size="small" label={costLabel(provider.access)} />
-                    </TableCell>
-                    <TableCell>
-                      <Typography variant="caption" color="text.secondary">
-                        {authDescription(provider)}
-                      </Typography>
-                      {(hasKey || provider.oauthConfigured) && (
-                        <Stack direction="row" spacing={0.5} sx={{ mt: 0.25 }}>
-                          {hasKey && (
-                            <Chip size="small" color="success" label={settingsUi.keyConfigured} />
-                          )}
-                          {provider.oauthConfigured && (
-                            <Chip size="small" color="success" label={settingsUi.authorized} />
-                          )}
-                        </Stack>
-                      )}
-                      {(canSetKey || canLogin) && (
-                        <Stack
-                          direction="row"
-                          spacing={0.5}
-                          sx={{ mt: 0.25, flexWrap: 'nowrap', alignItems: 'center' }}
-                        >
-                          {canSetKey && onSetApiKey && (
-                            <Button
-                              size="small"
-                              disabled={disabled || clearingBusy}
-                              onClick={() => setKeyProvider(provider)}
-                              sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 0.75 }}
-                            >
-                              {hasKey ? settingsUi.changeKey : settingsUi.enterKey}
-                            </Button>
-                          )}
-                          {canLogin && onOpenProviderSettings && (
-                            <Tooltip title={settingsUi.accountAuthorization}>
-                              <span>
-                                <Button
-                                  size="small"
-                                  disabled={disabled || clearingBusy}
-                                  onClick={onOpenProviderSettings}
-                                  sx={{ whiteSpace: 'nowrap', minWidth: 0, px: 0.75 }}
-                                >
-                                  {settingsUi.authorize}
-                                </Button>
-                              </span>
-                            </Tooltip>
-                          )}
-                        </Stack>
-                      )}
-                    </TableCell>
-                    <TableCell>{enabled ? `#${index + 1}` : '—'}</TableCell>
-                    <TableCell align="right">
-                      <IconButton
-                        size="small"
-                        aria-label={settingsUi.moreActionsForValue(provider.label)}
-                        disabled={disabled || clearingBusy}
-                        onClick={(event) => {
-                          setMenuProvider(provider)
-                          setMenuAnchor(event.currentTarget)
-                        }}
-                      >
-                        <GoKebabHorizontal size={18} />
-                      </IconButton>
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
+              {result.rows.map((provider) => (
+                <SearchProviderTableRow
+                  key={provider.id}
+                  provider={provider}
+                  priorityIndex={enabledIndexById.get(provider.id) ?? -1}
+                  isOnlyEnabled={isOnlyEnabled}
+                  disabled={disabled}
+                  clearingBusy={clearingBusy}
+                  hasKey={
+                    keyStatus[provider.id]?.apiKeyConfigured ?? provider.apiKeyConfigured ?? false
+                  }
+                  canConfigureKey={canConfigureKey}
+                  onToggle={onToggle}
+                  onOpenKeyDialog={setKeyProvider}
+                  onOpenProviderSettings={onOpenProviderSettings}
+                  onOpenMenu={handleOpenMenu}
+                />
+              ))}
               {result.rows.length === 0 && (
                 <TableRow>
                   <TableCell colSpan={6} align="center" sx={{ py: 3, color: 'text.secondary' }}>

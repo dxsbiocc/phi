@@ -4,6 +4,10 @@ import { chatCopy } from '../features/chat/lib/chatCopy'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { useUiLanguage } from '../lib/i18n'
 import {
+  filterProjectsByPermission,
+  type PermissionFilterMode
+} from '../lib/projectPermissionSearch'
+import {
   Box,
   Button,
   Chip,
@@ -42,7 +46,6 @@ import type {
   ToolApprovalResponseOptions
 } from '../types'
 
-type PermissionFilterMode = 'all' | PermissionMode
 type SecurityRuleKey = keyof GlobalSecurityPolicy
 
 export type PermissionViewProps = {
@@ -413,24 +416,79 @@ const SecurityRuleEditor = memo(function SecurityRuleEditor({
   )
 })
 
-const projectPermissionSearchCache = new WeakMap<
-  Project,
-  { nameRaw: string; dirRaw: string; nameLower: string; dirLower: string }
->()
+export const ProjectPermissionRow = memo(function ProjectPermissionRow({
+  project,
+  disabled,
+  onUpdateProjectPermissionMode
+}: {
+  project: Project
+  disabled: boolean
+  onUpdateProjectPermissionMode: (projectId: string, mode: PermissionMode) => void | Promise<void>
+}): React.JSX.Element {
+  useUiLanguage()
+  const permissionIcon = PERMISSION_MODE_ICON_META[project.permissionMode]
+  const PermissionIcon = permissionIcon.Icon
+  const handleChange = useCallback(
+    (next: PermissionMode): void => {
+      void onUpdateProjectPermissionMode(project.id, next)
+    },
+    [onUpdateProjectPermissionMode, project.id]
+  )
 
-function matchesProjectPermissionQuery(project: Project, query: string): boolean {
-  let cached = projectPermissionSearchCache.get(project)
-  if (!cached || cached.nameRaw !== project.name || cached.dirRaw !== project.workingDirectory) {
-    cached = {
-      nameRaw: project.name,
-      dirRaw: project.workingDirectory,
-      nameLower: project.name.toLowerCase(),
-      dirLower: project.workingDirectory.toLowerCase()
-    }
-    projectPermissionSearchCache.set(project, cached)
-  }
-  return cached.nameLower.includes(query) || cached.dirLower.includes(query)
-}
+  return (
+    <Stack
+      direction={{ xs: 'column', sm: 'row' }}
+      spacing={1.5}
+      sx={{
+        px: 2.5,
+        py: 1.25,
+        alignItems: { xs: 'flex-start', sm: 'center' },
+        justifyContent: 'space-between',
+        '&:hover': { bgcolor: 'action.hover' }
+      }}
+    >
+      <Stack
+        direction="row"
+        spacing={1.25}
+        sx={{ alignItems: 'center', flex: 1, minWidth: 0, width: '100%' }}
+      >
+        <Box sx={permissionIconBadgeSx(project.permissionMode, 28)}>
+          <PermissionIcon aria-label={permissionIcon.label} sx={{ fontSize: 15 }} />
+        </Box>
+        <Box sx={{ flex: 1, minWidth: 0 }}>
+          <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
+            {project.name}
+          </Typography>
+          <ScrollSafeTooltip
+            onlyWhenTruncated
+            title={project.workingDirectory}
+            placement="bottom-start"
+          >
+            <Typography
+              variant="caption"
+              component="div"
+              color="text.secondary"
+              noWrap
+              sx={{
+                fontFamily: 'var(--font-mono)',
+                fontSize: '0.75rem'
+              }}
+            >
+              {project.workingDirectory}
+            </Typography>
+          </ScrollSafeTooltip>
+        </Box>
+      </Stack>
+
+      <PermissionModeToggle
+        compact
+        value={project.permissionMode}
+        disabled={disabled}
+        onChange={handleChange}
+      />
+    </Stack>
+  )
+})
 
 export const PermissionSettingsSection = memo(function PermissionSettingsSection({
   projects,
@@ -471,15 +529,10 @@ export const PermissionSettingsSection = memo(function PermissionSettingsSection
     }
   }, [projects])
 
-  const filteredProjects = useMemo(() => {
-    const query = deferredSearchQuery.trim().toLowerCase()
-    if (modeFilter === 'all' && !query) return projects
-    return projects.filter((project) => {
-      if (modeFilter !== 'all' && project.permissionMode !== modeFilter) return false
-      if (!query) return true
-      return matchesProjectPermissionQuery(project, query)
-    })
-  }, [projects, modeFilter, deferredSearchQuery])
+  const filteredProjects = useMemo(
+    () => filterProjectsByPermission(projects, modeFilter, deferredSearchQuery),
+    [projects, modeFilter, deferredSearchQuery]
+  )
 
   const pendingOutsideDirectory =
     pendingApproval?.outsideProject?.readOnly && pendingApproval.outsideProject.directory
@@ -859,65 +912,14 @@ export const PermissionSettingsSection = memo(function PermissionSettingsSection
           </Box>
         ) : (
           <Stack divider={<Divider flexItem />} sx={{ maxHeight: 380, overflowY: 'auto' }}>
-            {filteredProjects.map((project) => {
-              const permissionIcon = PERMISSION_MODE_ICON_META[project.permissionMode]
-              const PermissionIcon = permissionIcon.Icon
-
-              return (
-                <Stack
-                  key={project.id}
-                  direction={{ xs: 'column', sm: 'row' }}
-                  spacing={1.5}
-                  sx={{
-                    px: 2.5,
-                    py: 1.25,
-                    alignItems: { xs: 'flex-start', sm: 'center' },
-                    justifyContent: 'space-between',
-                    '&:hover': { bgcolor: 'action.hover' }
-                  }}
-                >
-                  <Stack
-                    direction="row"
-                    spacing={1.25}
-                    sx={{ alignItems: 'center', flex: 1, minWidth: 0, width: '100%' }}
-                  >
-                    <Box sx={permissionIconBadgeSx(project.permissionMode, 28)}>
-                      <PermissionIcon aria-label={permissionIcon.label} sx={{ fontSize: 15 }} />
-                    </Box>
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Typography variant="body2" sx={{ fontWeight: 600 }} noWrap>
-                        {project.name}
-                      </Typography>
-                      <ScrollSafeTooltip
-                        onlyWhenTruncated
-                        title={project.workingDirectory}
-                        placement="bottom-start"
-                      >
-                        <Typography
-                          variant="caption"
-                          component="div"
-                          color="text.secondary"
-                          noWrap
-                          sx={{
-                            fontFamily: 'var(--font-mono)',
-                            fontSize: '0.75rem'
-                          }}
-                        >
-                          {project.workingDirectory}
-                        </Typography>
-                      </ScrollSafeTooltip>
-                    </Box>
-                  </Stack>
-
-                  <PermissionModeToggle
-                    compact
-                    value={project.permissionMode}
-                    disabled={updatingProjectId === project.id || isBatchDowngrading}
-                    onChange={(next) => onUpdateProjectPermissionMode(project.id, next)}
-                  />
-                </Stack>
-              )
-            })}
+            {filteredProjects.map((project) => (
+              <ProjectPermissionRow
+                key={project.id}
+                project={project}
+                disabled={updatingProjectId === project.id || isBatchDowngrading}
+                onUpdateProjectPermissionMode={onUpdateProjectPermissionMode}
+              />
+            ))}
           </Stack>
         )}
       </Paper>

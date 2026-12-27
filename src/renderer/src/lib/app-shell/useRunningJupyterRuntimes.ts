@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { AnalysisJupyterRuntimeStatus } from '../../types'
-import { runtimeStatusesSnapshot } from '../../features/runtime/lib/runtimeGroups'
+import { areRuntimeStatusesEqual } from '../../features/runtime/lib/runtimeGroups'
 
 /** A poll joins an in-flight read. An explicit invalidation during a read needs
  * a trailing read to observe the change, but concurrent invalidations share it. */
@@ -8,7 +8,7 @@ export function createJupyterRuntimeStatusRefresh(
   read: () => Promise<AnalysisJupyterRuntimeStatus[]>,
   publish: (statuses: AnalysisJupyterRuntimeStatus[]) => void
 ): { poll: () => Promise<void>; refresh: () => Promise<void> } {
-  let snapshot = '[]'
+  let previousStatuses: AnalysisJupyterRuntimeStatus[] = []
   let active: Promise<void> | undefined
   let trailing: Promise<void> | undefined
   const poll = (): Promise<void> => {
@@ -16,9 +16,8 @@ export function createJupyterRuntimeStatusRefresh(
     const request = Promise.resolve()
       .then(read)
       .then((statuses) => {
-        const next = runtimeStatusesSnapshot(statuses)
-        if (snapshot === next) return
-        snapshot = next
+        if (areRuntimeStatusesEqual(previousStatuses, statuses)) return
+        previousStatuses = statuses
         publish(statuses)
       })
       .catch(() => {

@@ -34,8 +34,10 @@ function latestAttemptKey(job: WrapperJob): string {
 }
 
 function compareAttempts(left: WrapperJob, right: WrapperJob): number {
-  const byCreatedAt = left.run.createdAt.localeCompare(right.run.createdAt)
-  return byCreatedAt !== 0 ? byCreatedAt : left.run.runId.localeCompare(right.run.runId)
+  if (left.run.createdAt !== right.run.createdAt) {
+    return left.run.createdAt < right.run.createdAt ? -1 : 1
+  }
+  return left.run.runId < right.run.runId ? -1 : left.run.runId > right.run.runId ? 1 : 0
 }
 
 /**

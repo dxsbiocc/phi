@@ -12,7 +12,6 @@ import Tooltip from '@mui/material/Tooltip'
 import Typography from '@mui/material/Typography'
 
 import { PhiIcons } from '../../../icons'
-import { computeAsciiSearchMask } from '../../../lib/fastSubstringFilter'
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
 import {
   ANIMATED_LIST_VIEWPORT_STYLE,
@@ -24,17 +23,17 @@ import type {
   ManagedEnvironmentEntry
 } from '../../../../../shared/environmentTypes'
 import {
+  filterInstalledManagedEnvironments,
   formatBuildEstimate,
   formatEnvironmentSize,
   installedManagedEnvironments,
   managedEnvironmentSourceLabel,
   managedEnvironmentStateLabel,
-  unifiedManagedEnvironmentList
+  unifiedManagedEnvironmentList,
+  type InstalledEnvironmentFilter
 } from '../lib/environmentPanel'
 import { environmentUi } from '../lib/environmentUi'
 import { EnvironmentBrandIcon } from './EnvironmentBrandIcon'
-
-type InstalledFilter = 'all' | 'builtin' | 'extensions' | 'issues'
 
 type InstalledEnvironmentsSectionProps = {
   environments: readonly ManagedEnvironmentEntry[]
@@ -55,13 +54,6 @@ type InstalledEnvironmentsSectionProps = {
   onTrimCache: () => void
 }
 
-const EXTENSION_SOURCES = new Set<ManagedEnvironmentEntry['source']>([
-  'plugin',
-  'skill',
-  'mcp',
-  'project'
-])
-
 function stateChipColor(
   state: ManagedEnvironmentEntry['state']
 ): 'default' | 'primary' | 'success' | 'warning' | 'error' {
@@ -70,45 +62,6 @@ function stateChipColor(
   if (state === 'failed') return 'error'
   if (state === 'drifted') return 'warning'
   return 'default'
-}
-
-function matchesFilter(entry: ManagedEnvironmentEntry, filter: InstalledFilter): boolean {
-  if (filter === 'builtin') return entry.source === 'official'
-  if (filter === 'extensions') return EXTENSION_SOURCES.has(entry.source)
-  if (filter === 'issues') {
-    return entry.source === 'orphaned' || entry.state === 'failed' || entry.state === 'drifted'
-  }
-  return true
-}
-
-interface PreparedManagedEnvironmentItem {
-  entry: ManagedEnvironmentEntry
-  haystack: string
-  asciiMask: number
-}
-
-function prepareManagedEnvironmentItem(
-  entry: ManagedEnvironmentEntry,
-  remoteReadyHosts?: readonly string[]
-): PreparedManagedEnvironmentItem {
-  const parts: string[] = [entry.ref, entry.envId]
-  if (entry.label) parts.push(entry.label)
-  if (entry.ownerLabel) parts.push(entry.ownerLabel)
-  if (entry.pluginId) parts.push(entry.pluginId)
-  if (entry.skillId) parts.push(entry.skillId)
-  if (entry.mcpId) parts.push(entry.mcpId)
-  if (remoteReadyHosts) {
-    for (let i = 0; i < remoteReadyHosts.length; i += 1) parts.push(remoteReadyHosts[i])
-  }
-  for (let i = 0; i < entry.consumers.length; i += 1) {
-    parts.push(entry.consumers[i].label || entry.consumers[i].name)
-  }
-  const haystack = parts.join('\n').toLowerCase()
-  return {
-    entry,
-    haystack,
-    asciiMask: computeAsciiSearchMask(haystack)
-  }
 }
 
 function sourceBadgeLabel(environment: ManagedEnvironmentEntry): string {
@@ -439,7 +392,7 @@ function InstalledSectionActions({
   )
 }
 
-function InstalledSectionToolbar({
+const InstalledSectionToolbar = memo(function InstalledSectionToolbar({
   installedCount,
   totalBytes,
   loading,
@@ -458,6 +411,7 @@ function InstalledSectionToolbar({
   onClean: () => void
   onTrimCache: () => void
 }): React.JSX.Element {
+  useUiLanguage()
   return (
     <Stack
       direction={{ xs: 'column', sm: 'row' }}
@@ -506,20 +460,21 @@ function InstalledSectionToolbar({
       />
     </Stack>
   )
-}
+})
 
-function InstalledFilterBar({
+const InstalledFilterBar = memo(function InstalledFilterBar({
   query,
   filter,
   onQueryChange,
   onFilterChange
 }: {
   query: string
-  filter: InstalledFilter
+  filter: InstalledEnvironmentFilter
   onQueryChange: (value: string) => void
-  onFilterChange: (value: InstalledFilter) => void
+  onFilterChange: (value: InstalledEnvironmentFilter) => void
 }): React.JSX.Element {
-  const filterChips: Array<{ id: InstalledFilter; label: string }> = [
+  useUiLanguage()
+  const filterChips: Array<{ id: InstalledEnvironmentFilter; label: string }> = [
     { id: 'all', label: environmentUi.filterAll },
     { id: 'builtin', label: environmentUi.filterBuiltin },
     { id: 'extensions', label: environmentUi.filterExtensions },
@@ -562,9 +517,9 @@ function InstalledFilterBar({
       </Stack>
     </Stack>
   )
-}
+})
 
-export function InstalledEnvironmentsSection({
+export const InstalledEnvironmentsSection = memo(function InstalledEnvironmentsSection({
   environments,
   loading,
   busyEnvId,
@@ -581,41 +536,22 @@ export function InstalledEnvironmentsSection({
   onTrimCache
 }: InstalledEnvironmentsSectionProps): React.JSX.Element {
   useUiLanguage()
-  const [filter, setFilter] = useState<InstalledFilter>('all')
+  const [filter, setFilter] = useState<InstalledEnvironmentFilter>('all')
   const [query, setQuery] = useState('')
   const listRef = useRef<HTMLDivElement | null>(null)
   const listTrackRef = useRef<HTMLDivElement | null>(null)
 
   const installed = useMemo(() => installedManagedEnvironments(environments), [environments])
   const listItems = useMemo(() => unifiedManagedEnvironmentList(environments), [environments])
-  const preparedItems = useMemo(
-    () =>
-      listItems.map((entry) =>
-        prepareManagedEnvironmentItem(entry, remoteReadyHostsByRef?.[entry.ref])
-      ),
-    [listItems, remoteReadyHostsByRef]
-  )
   const totalBytes = useMemo(
     () => installed.reduce((sum, item) => sum + (item.sizeBytes ?? 0), 0),
     [installed]
   )
   const normalizedQuery = query.trim().toLowerCase()
-  const filtered = useMemo(() => {
-    const needleMask = normalizedQuery ? computeAsciiSearchMask(normalizedQuery) : 0
-    const result: ManagedEnvironmentEntry[] = []
-    for (let i = 0; i < preparedItems.length; i += 1) {
-      const item = preparedItems[i]
-      if (!matchesFilter(item.entry, filter)) continue
-      if (
-        normalizedQuery &&
-        ((item.asciiMask & needleMask) !== needleMask || !item.haystack.includes(normalizedQuery))
-      ) {
-        continue
-      }
-      result.push(item.entry)
-    }
-    return result
-  }, [preparedItems, filter, normalizedQuery])
+  const filtered = useMemo(
+    () => filterInstalledManagedEnvironments(listItems, filter, query, remoteReadyHostsByRef),
+    [listItems, filter, query, remoteReadyHostsByRef]
+  )
 
   useAnimatedList(listRef, {
     contentRef: listTrackRef,
@@ -695,4 +631,4 @@ export function InstalledEnvironmentsSection({
       </Box>
     </Stack>
   )
-}
+})

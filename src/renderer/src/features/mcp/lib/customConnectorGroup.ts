@@ -1,3 +1,8 @@
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
 import { getUiLocale } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from './connectorCopy'
@@ -33,6 +38,17 @@ export interface CustomConnectorJobEntry {
 
 export type CustomConnectorEntry = CustomConnectorServerEntry | CustomConnectorJobEntry
 
+const collatorByLocale = new Map<string, Intl.Collator>()
+
+function getLocaleCollator(locale: string): Intl.Collator {
+  let collator = collatorByLocale.get(locale)
+  if (!collator) {
+    collator = new Intl.Collator(locale)
+    collatorByLocale.set(locale, collator)
+  }
+  return collator
+}
+
 function commandLine(server: McpServerSummary): string {
   return [server.command, ...(server.args ?? [])].filter(Boolean).join(' ')
 }
@@ -63,32 +79,44 @@ export function customConnectorEntries(
   servers: readonly McpServerSummary[],
   jobs: readonly McpConnectorSetupProgress[]
 ): CustomConnectorEntry[] {
-  const serverEntries: CustomConnectorServerEntry[] = servers
-    .filter(
-      (server) =>
-        server.userStdio === true ||
-        (Boolean(server.url) && !server.packageId && !server.connectorId)
-    )
-    .map((server) => ({
-      kind: 'server' as const,
-      name: server.name,
-      subtitle: server.userStdio ? commandLine(server) : server.url!,
-      origin: server.userStdio ? connectorCopy.customLocal : connectorCopy.customRemote,
-      status: server.enabled === false ? resourceUi.disabled : resourceUi.enabled,
-      enabled: server.enabled !== false,
-      server
-    }))
-    .sort((left, right) => left.name.localeCompare(right.name))
-  const serverNames = new Set(servers.map((server) => server.name))
-  const jobEntries: CustomConnectorJobEntry[] = jobs
-    .filter(
-      (job) =>
-        job.kind === 'local-stdio' &&
-        (job.phase === 'starting' || job.phase === 'failed') &&
-        !serverNames.has(job.id)
-    )
-    .map((job) => ({
-      kind: 'job' as const,
+  const collator = getLocaleCollator(getUiLocale())
+  const serverEntries: CustomConnectorServerEntry[] = []
+  const serverNames = new Set<string>()
+
+  for (let i = 0; i < servers.length; i += 1) {
+    const server = servers[i]!
+    serverNames.add(server.name)
+    if (
+      server.userStdio === true ||
+      (Boolean(server.url) && !server.packageId && !server.connectorId)
+    ) {
+      serverEntries.push({
+        kind: 'server',
+        name: server.name,
+        subtitle: server.userStdio ? commandLine(server) : server.url!,
+        origin: server.userStdio ? connectorCopy.customLocal : connectorCopy.customRemote,
+        status: server.enabled === false ? resourceUi.disabled : resourceUi.enabled,
+        enabled: server.enabled !== false,
+        server
+      })
+    }
+  }
+  if (serverEntries.length > 1) {
+    serverEntries.sort((left, right) => collator.compare(left.name, right.name))
+  }
+
+  const jobEntries: CustomConnectorJobEntry[] = []
+  for (let i = 0; i < jobs.length; i += 1) {
+    const job = jobs[i]!
+    if (
+      job.kind !== 'local-stdio' ||
+      (job.phase !== 'starting' && job.phase !== 'failed') ||
+      serverNames.has(job.id)
+    ) {
+      continue
+    }
+    jobEntries.push({
+      kind: 'job',
       name: job.title?.trim() || job.id,
       subtitle: job.summary?.trim() || job.id,
       origin: connectorCopy.customLocal,
@@ -99,15 +127,54 @@ export function customConnectorEntries(
             ? connectorCopy.needsSetup
             : connectorCopy.addFailed,
       job
-    }))
-    .sort((left, right) => {
+    })
+  }
+  if (jobEntries.length > 1) {
+    jobEntries.sort((left, right) => {
       const timeDifference = Date.parse(right.job.updatedAt) - Date.parse(left.job.updatedAt)
       if (Number.isFinite(timeDifference) && timeDifference !== 0) return timeDifference
       const revisionDifference = right.job.revision - left.job.revision
-      return revisionDifference || left.name.localeCompare(right.name)
+      return revisionDifference || collator.compare(left.name, right.name)
     })
+  }
 
   return [...jobEntries, ...serverEntries]
+}
+
+interface CachedCustomConnectorCorpus {
+  readonly snapshot: readonly CustomConnectorEntry[]
+  readonly corpus: BigramPostingCorpus<CustomConnectorEntry>
+}
+
+const customConnectorCorpusCache = new WeakMap<
+  readonly CustomConnectorEntry[],
+  CachedCustomConnectorCorpus
+>()
+
+function sameEntryRefs(
+  left: readonly CustomConnectorEntry[],
+  right: readonly CustomConnectorEntry[]
+): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+function getCustomConnectorCorpus(
+  entries: readonly CustomConnectorEntry[]
+): BigramPostingCorpus<CustomConnectorEntry> {
+  const hit = customConnectorCorpusCache.get(entries)
+  if (hit && sameEntryRefs(hit.snapshot, entries)) return hit.corpus
+  const corpus = buildBigramPostingCorpus(entries, (entry) =>
+    `${entry.name}\n${entry.subtitle}\n${entry.origin}\n${entry.status}`.toLowerCase()
+  )
+  customConnectorCorpusCache.set(entries, {
+    snapshot: entries.slice(),
+    corpus
+  })
+  return corpus
 }
 
 export function filterCustomConnectorEntries(
@@ -119,19 +186,23 @@ export function filterCustomConnectorEntries(
     sort: ConnectorSort
   }
 ): CustomConnectorEntry[] {
+  if (entries.length === 0) return []
+  if (options.signIn !== 'all' && options.signIn !== '无需登录') return []
+
   const query = options.query.trim().toLowerCase()
-  const matched = entries.filter((entry) => {
-    if (options.signIn !== 'all' && options.signIn !== '无需登录') return false
-    const configured = entry.kind === 'server'
-    if (options.install === 'added' && !configured) return false
-    if (options.install === 'not-added' && configured) return false
-    if (!query) return true
-    return [entry.name, entry.subtitle, entry.origin, entry.status].some((value) =>
-      value.toLowerCase().includes(query)
-    )
-  })
+  const predicate =
+    options.install === 'all'
+      ? undefined
+      : (entry: CustomConnectorEntry): boolean => {
+          const configured = entry.kind === 'server'
+          return options.install === 'added' ? configured : !configured
+        }
+
+  const matched = queryBigramPostingCorpus(getCustomConnectorCorpus(entries), query, predicate)
+  if (matched.length <= 1) return matched
   if (options.sort === 'name') {
-    return [...matched].sort((left, right) => left.name.localeCompare(right.name, getUiLocale()))
+    const collator = getLocaleCollator(getUiLocale())
+    return [...matched].sort((left, right) => collator.compare(left.name, right.name))
   }
   if (options.sort === 'added') {
     return [...matched].sort(

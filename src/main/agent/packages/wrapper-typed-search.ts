@@ -344,6 +344,60 @@ const NON_FAMILY_TYPO_WORDS = new Set(
   ).split(' ')
 )
 
+interface FamilyTypoEntry {
+  readonly family: string
+  readonly charMask: number
+  readonly baseNoDigits: string
+}
+
+interface FamilyTypoIndex {
+  readonly size: number
+  readonly byLength: ReadonlyMap<number, readonly FamilyTypoEntry[]>
+}
+
+const familyTypoIndexCache = new WeakMap<ReadonlySet<string>, FamilyTypoIndex>()
+
+function computeFamilyCharMask(text: string): number {
+  let mask = 0
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i)
+    if (code >= 97 && code <= 122) {
+      mask |= 1 << (code - 97)
+    } else if (code >= 48 && code <= 52) {
+      mask |= 1 << (26 + (code - 48))
+    } else if (code === 45 || code === 95) {
+      mask |= 1 << 31
+    }
+  }
+  return mask
+}
+
+function popcount32(x: number): number {
+  let v = x - ((x >>> 1) & 0x55555555)
+  v = (v & 0x33333333) + ((v >>> 2) & 0x33333333)
+  return (((v + (v >>> 4)) & 0x0f0f0f0f) * 0x01010101) >>> 24
+}
+
+function getFamilyTypoIndex(knownFamilies: ReadonlySet<string>): FamilyTypoIndex {
+  const hit = familyTypoIndexCache.get(knownFamilies)
+  if (hit && hit.size === knownFamilies.size) return hit
+
+  const byLength = new Map<number, FamilyTypoEntry[]>()
+  for (const family of knownFamilies) {
+    const entry: FamilyTypoEntry = {
+      family,
+      charMask: computeFamilyCharMask(family),
+      baseNoDigits: family.replace(/\d+$/, '')
+    }
+    const bucket = byLength.get(family.length)
+    if (bucket) bucket.push(entry)
+    else byLength.set(family.length, [entry])
+  }
+  const index: FamilyTypoIndex = { size: knownFamilies.size, byLength }
+  familyTypoIndexCache.set(knownFamilies, index)
+  return index
+}
+
 function findClosestFamily(
   tokens: readonly string[],
   knownFamilies: ReadonlySet<string>,
@@ -369,20 +423,31 @@ function findClosestFamily(
     }
   }
   if (genericFallback) return genericFallback
-  if (!allowFuzzyTypo) return undefined
+  if (!allowFuzzyTypo || knownFamilies.size === 0) return undefined
 
+  const typoIndex = getFamilyTypoIndex(knownFamilies)
   let best: { familyId: string; dist: number; matchedToken: string } | undefined
   for (const tok of tokens) {
     if (tok.length < 5 || SHARED_OPERATION_WORDS.has(tok) || NON_FAMILY_TYPO_WORDS.has(tok))
       continue
-    for (const family of knownFamilies) {
-      if (Math.abs(family.length - tok.length) > 2) continue
-      const maxDist = tok.length >= 7 ? 2 : 1
-      const dist = levenshtein(tok, family)
-      if (dist <= 0 || dist > maxDist) continue
-      if (family.replace(/\d+$/, '') === tok.replace(/\d+$/, '')) continue
-      if (!best || dist < best.dist || (dist === best.dist && family < best.familyId)) {
-        best = { familyId: family, dist, matchedToken: tok }
+    const maxDist = tok.length >= 7 ? 2 : 1
+    const maxMaskDiff = maxDist * 2
+    const tokMask = computeFamilyCharMask(tok)
+    const tokBaseNoDigits = tok.replace(/\d+$/, '')
+    const minLen = Math.max(1, tok.length - maxDist)
+    const maxLen = tok.length + maxDist
+    for (let len = minLen; len <= maxLen; len += 1) {
+      const bucket = typoIndex.byLength.get(len)
+      if (!bucket) continue
+      for (let i = 0; i < bucket.length; i += 1) {
+        const candidate = bucket[i]!
+        if (candidate.baseNoDigits === tokBaseNoDigits) continue
+        if (popcount32(tokMask ^ candidate.charMask) > maxMaskDiff) continue
+        const dist = levenshtein(tok, candidate.family)
+        if (dist <= 0 || dist > maxDist) continue
+        if (!best || dist < best.dist || (dist === best.dist && candidate.family < best.familyId)) {
+          best = { familyId: candidate.family, dist, matchedToken: tok }
+        }
       }
     }
   }

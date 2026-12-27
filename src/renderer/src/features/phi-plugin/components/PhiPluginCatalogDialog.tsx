@@ -73,6 +73,7 @@ import {
   type PhiPluginCatalogAction,
   type PhiPluginCatalogEntry
 } from '../lib/phiPluginCatalog'
+import { filterPhiPlugins } from '../lib/phiPluginSidebar'
 import {
   formatPhiPluginProblems,
   isSemanticUpgrade,
@@ -406,24 +407,10 @@ export function PhiPluginCatalogContent({
       ...categories
     ]
   }, [catalog, plugins.length, uiLanguage])
-  const pluginSearchIndex = useMemo(
-    () =>
-      plugins.map((plugin) => ({
-        plugin,
-        haystack:
-          `${plugin.title}\n${plugin.id}\n${plugin.version}\n${plugin.summary}`.toLowerCase()
-      })),
-    [plugins]
-  )
   const normalizedQuery = deferredQuery.trim().toLowerCase()
   const visiblePlugins = useMemo(
-    () =>
-      normalizedQuery
-        ? pluginSearchIndex
-            .filter((entry) => entry.haystack.includes(normalizedQuery))
-            .map((entry) => entry.plugin)
-        : plugins,
-    [normalizedQuery, pluginSearchIndex, plugins]
+    () => (normalizedQuery ? filterPhiPlugins(plugins, deferredQuery) : plugins),
+    [deferredQuery, normalizedQuery, plugins]
   )
   const visibleItems = useMemo(
     () => filterPhiPluginCatalog(catalog, category, deferredQuery),
@@ -804,9 +791,12 @@ export function PhiPluginCatalogDialog({
     async (entry: PhiPluginCatalogEntry, update: boolean): Promise<void> => {
       if (!beginLocalBusy(entry.id)) return
       setError(null)
-      const jobPollTimer = window.setTimeout(() => {
-        void refreshBackgroundJobs().catch(() => undefined)
-      }, 0)
+      const needsFallbackPoll = typeof window.api?.onPluginInstallJobsChanged !== 'function'
+      const jobPollTimer = needsFallbackPoll
+        ? window.setTimeout(() => {
+            void refreshBackgroundJobs().catch(() => undefined)
+          }, 0)
+        : null
       try {
         if (update) await window.api.applyPackageUpdate('plugin', entry.id)
         else await installCatalogPackage(window.api, entry.registryPath, entry)
@@ -814,9 +804,9 @@ export function PhiPluginCatalogDialog({
       } catch (cause) {
         if (mountedRef.current) setError(formatUserFacingError(cause))
       } finally {
-        window.clearTimeout(jobPollTimer)
+        if (jobPollTimer !== null) window.clearTimeout(jobPollTimer)
         endLocalBusy(entry.id)
-        void refreshBackgroundJobs().catch(() => undefined)
+        if (needsFallbackPoll) void refreshBackgroundJobs().catch(() => undefined)
       }
     },
     [beginLocalBusy, endLocalBusy, onChanged, syncCatalog]
@@ -865,9 +855,12 @@ export function PhiPluginCatalogDialog({
     const upgrade = installIsUpgrade(preview)
     setPendingInstall(null)
     setError(null)
-    const jobPollTimer = window.setTimeout(() => {
-      void refreshBackgroundJobs().catch(() => undefined)
-    }, 0)
+    const needsFallbackPoll = typeof window.api?.onPluginInstallJobsChanged !== 'function'
+    const jobPollTimer = needsFallbackPoll
+      ? window.setTimeout(() => {
+          void refreshBackgroundJobs().catch(() => undefined)
+        }, 0)
+      : null
     try {
       await onInstallFromDirectory(
         preview.path,
@@ -875,9 +868,9 @@ export function PhiPluginCatalogDialog({
         pluginId
       )
     } finally {
-      window.clearTimeout(jobPollTimer)
+      if (jobPollTimer !== null) window.clearTimeout(jobPollTimer)
       endLocalBusy(pluginId)
-      void refreshBackgroundJobs().catch(() => undefined)
+      if (needsFallbackPoll) void refreshBackgroundJobs().catch(() => undefined)
     }
   }
 

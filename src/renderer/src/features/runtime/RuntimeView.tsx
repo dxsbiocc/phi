@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { memo, useMemo, useRef } from 'react'
 import { runtimeUi } from './lib/runtimeUi'
 import { groupRuntimeStatuses } from './lib/runtimeGroups'
 import { RuntimeServerBadge } from './components/RuntimeServerBadge'
@@ -52,6 +52,10 @@ export interface RuntimeSidebarProps {
   onStopJupyter: (cwd: string, options?: { abandonUnconfirmed?: boolean }) => void
   onStopNotebookKernel: (notebookPath: string) => void
 }
+
+type RuntimeNotebookSession = NonNullable<
+  AnalysisJupyterRuntimeStatus['notebooks']
+>['sessions'][number]
 
 const RefreshIcon = GoSync
 const RunIcon = PhiIcons.action.run
@@ -123,9 +127,7 @@ function normalizedKernelIconKind(value: string | null | undefined): 'python' | 
   return null
 }
 
-function runtimeKernelIconKind(
-  session: NonNullable<AnalysisJupyterRuntimeStatus['notebooks']>['sessions'][number]
-): 'python' | 'r' | 'jupyter' {
+function runtimeKernelIconKind(session: RuntimeNotebookSession): 'python' | 'r' | 'jupyter' {
   for (const candidate of [session.kernelName, session.kernelDisplayName]) {
     const iconKind = normalizedKernelIconKind(candidate)
     if (iconKind) return iconKind
@@ -144,7 +146,135 @@ function RuntimeKernelIcon({
   return <NotebookIcon sx={{ fontSize: 22 }} />
 }
 
-function RuntimeSidebarSection({
+const RuntimeNotebookSessionRow = memo(function RuntimeNotebookSessionRow({
+  session,
+  sessionIsCurrent,
+  closing,
+  onOpenNotebook,
+  onStopNotebookKernel
+}: {
+  session: RuntimeNotebookSession
+  sessionIsCurrent: boolean
+  closing: boolean
+  onOpenNotebook?: (notebookPath: string) => void
+  onStopNotebookKernel: (notebookPath: string) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const notebookName = fileName(session.notebookPath)
+  const kernelIconKind = runtimeKernelIconKind(session)
+  return (
+    <ListItemButton
+      data-phi-animated-row="true"
+      data-phi-runtime-sidebar-kernel="true"
+      disabled={!sessionIsCurrent}
+      onClick={sessionIsCurrent ? () => onOpenNotebook?.(session.notebookPath) : undefined}
+      sx={{
+        alignItems: 'flex-start',
+        mx: 0.75,
+        pl: 0.25,
+        pr: 1.25,
+        py: 1,
+        borderRadius: 1.5,
+        backgroundColor: 'transparent !important',
+        '&:hover': {
+          backgroundColor: (theme) => `${alpha(theme.palette.primary.main, 0.06)} !important`
+        },
+        '&.Mui-disabled': {
+          opacity: 1
+        },
+        '&:hover .runtime-sidebar-row-actions, &:focus-within .runtime-sidebar-row-actions, &.Mui-focusVisible .runtime-sidebar-row-actions':
+          {
+            opacity: 1,
+            pointerEvents: 'auto',
+            visibility: 'visible'
+          },
+        '&:hover .runtime-sidebar-row-actions .MuiIconButton-root, &:focus-within .runtime-sidebar-row-actions .MuiIconButton-root, &.Mui-focusVisible .runtime-sidebar-row-actions .MuiIconButton-root':
+          {
+            bgcolor: 'transparent'
+          },
+        '& .runtime-sidebar-row-actions .MuiIconButton-root:hover': {
+          bgcolor: 'action.hover'
+        }
+      }}
+    >
+      <Box
+        sx={{
+          width: 34,
+          height: 34,
+          mr: 1.25,
+          borderRadius: 1,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          bgcolor: (theme) =>
+            theme.palette.mode === 'dark'
+              ? alpha(theme.palette.common.white, 0.08)
+              : alpha(theme.palette.primary.main, 0.06),
+          flexShrink: 0
+        }}
+        data-phi-runtime-sidebar-kernel-icon={kernelIconKind}
+      >
+        <RuntimeKernelIcon kind={kernelIconKind} />
+      </Box>
+      <ListItemText
+        primary={notebookName}
+        secondary={[
+          session.projectCwd ? fileName(session.projectCwd) : '',
+          kernelLabel(session),
+          sessionIsCurrent ? '' : runtimeUi.switchProjectToOpenNotebook
+        ]
+          .filter(Boolean)
+          .join(' · ')}
+        slotProps={{
+          primary: {
+            noWrap: true,
+            sx: { fontSize: '0.9rem', fontWeight: 650 }
+          },
+          secondary: {
+            sx: {
+              fontSize: '0.8rem',
+              display: '-webkit-box',
+              WebkitLineClamp: 2,
+              WebkitBoxOrient: 'vertical',
+              overflow: 'hidden'
+            }
+          }
+        }}
+      />
+      {sessionIsCurrent ? (
+        <Stack
+          className="runtime-sidebar-row-actions"
+          direction="row"
+          spacing={0.25}
+          sx={{ ...runtimeSidebarHoverActionSx, ml: 0.75, flexShrink: 0 }}
+        >
+          <Tooltip title={runtimeUi.stopKernel}>
+            <span>
+              <IconButton
+                size="small"
+                aria-label={runtimeUi.stopValueKernel(notebookName)}
+                data-phi-runtime-sidebar-kernel-close="true"
+                data-phi-runtime-sidebar-kernel-close-state={closing ? 'closing' : 'ready'}
+                disabled={closing}
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onStopNotebookKernel(session.notebookPath)
+                }}
+                sx={{
+                  color: closing ? 'text.disabled' : 'error.main'
+                }}
+              >
+                <StopIcon fontSize="small" />
+              </IconButton>
+            </span>
+          </Tooltip>
+        </Stack>
+      ) : null}
+    </ListItemButton>
+  )
+})
+
+export const RuntimeSidebarSection = memo(function RuntimeSidebarSection({
   projectCwd,
   runtimeStatus,
   currentCanonicalCwd,
@@ -157,18 +287,25 @@ function RuntimeSidebarSection({
   onRefresh,
   onStartJupyter,
   onOpenStartLog,
-  startLogCwds,
+  hasStartLog = false,
   onStopJupyter,
   onStopNotebookKernel
-}: RuntimeSidebarProps & {
+}: Omit<
+  RuntimeSidebarProps,
+  'additionalRuntimeStatuses' | 'currentRuntimeKind' | 'currentServerLabel' | 'startLogCwds'
+> & {
   isCurrent?: boolean
   groupLabel: string
   groupKind: 'local' | 'ssh'
+  hasStartLog?: boolean
 }): React.JSX.Element {
   useUiLanguage()
   const server = runtimeStatus?.server ?? null
   const notebooks = runtimeStatus?.notebooks ?? null
-  const notebookSessions = (notebooks?.sessions ?? []).filter(isListedNotebookKernel)
+  const notebookSessions = useMemo(
+    () => (notebooks?.sessions ?? []).filter(isListedNotebookKernel),
+    [notebooks]
+  )
   const actionBusy = isLoading
   const showStopServerAction = Boolean(
     server &&
@@ -187,9 +324,7 @@ function RuntimeSidebarSection({
   const showAbandonCleanupAction = Boolean(server?.state === 'error' && server.canAbandonCleanup)
   const canStart = Boolean(projectCwd) && !showStopServerAction
   const canStop = Boolean(projectCwd) && showStopServerAction
-  const showStartLog = Boolean(
-    server?.runtimeKind === 'ssh' && onOpenStartLog && startLogCwds?.includes(server.projectCwd)
-  )
+  const showStartLog = Boolean(server?.runtimeKind === 'ssh' && onOpenStartLog && hasStartLog)
   const serverPort = groupKind === 'ssh' ? server?.remotePort : server?.port
   const title = serverPort !== undefined ? `${groupLabel} · ${serverPort}` : groupLabel
 
@@ -392,8 +527,6 @@ function RuntimeSidebarSection({
 
             {notebookSessions.length > 0 ? (
               notebookSessions.map((session) => {
-                const notebookName = fileName(session.notebookPath)
-                const kernelIconKind = runtimeKernelIconKind(session)
                 const sessionIsCurrent =
                   isCurrent &&
                   (groupKind !== 'ssh' ||
@@ -401,123 +534,14 @@ function RuntimeSidebarSection({
                     session.projectCwd === currentCanonicalCwd ||
                     session.projectCwd === projectCwd)
                 return (
-                  <ListItemButton
+                  <RuntimeNotebookSessionRow
                     key={`${session.projectCwd}:${session.notebookPath}`}
-                    data-phi-animated-row="true"
-                    data-phi-runtime-sidebar-kernel="true"
-                    disabled={!sessionIsCurrent}
-                    onClick={
-                      sessionIsCurrent ? () => onOpenNotebook?.(session.notebookPath) : undefined
-                    }
-                    sx={{
-                      alignItems: 'flex-start',
-                      mx: 0.75,
-                      pl: 0.25,
-                      pr: 1.25,
-                      py: 1,
-                      borderRadius: 1.5,
-                      backgroundColor: 'transparent !important',
-                      '&:hover': {
-                        backgroundColor: (theme) =>
-                          `${alpha(theme.palette.primary.main, 0.06)} !important`
-                      },
-                      '&.Mui-disabled': {
-                        opacity: 1
-                      },
-                      '&:hover .runtime-sidebar-row-actions, &:focus-within .runtime-sidebar-row-actions, &.Mui-focusVisible .runtime-sidebar-row-actions':
-                        {
-                          opacity: 1,
-                          pointerEvents: 'auto',
-                          visibility: 'visible'
-                        },
-                      '&:hover .runtime-sidebar-row-actions .MuiIconButton-root, &:focus-within .runtime-sidebar-row-actions .MuiIconButton-root, &.Mui-focusVisible .runtime-sidebar-row-actions .MuiIconButton-root':
-                        {
-                          bgcolor: 'transparent'
-                        },
-                      '& .runtime-sidebar-row-actions .MuiIconButton-root:hover': {
-                        bgcolor: 'action.hover'
-                      }
-                    }}
-                  >
-                    <Box
-                      sx={{
-                        width: 34,
-                        height: 34,
-                        mr: 1.25,
-                        borderRadius: 1,
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        bgcolor: (theme) =>
-                          theme.palette.mode === 'dark'
-                            ? alpha(theme.palette.common.white, 0.08)
-                            : alpha(theme.palette.primary.main, 0.06),
-                        flexShrink: 0
-                      }}
-                      data-phi-runtime-sidebar-kernel-icon={kernelIconKind}
-                    >
-                      <RuntimeKernelIcon kind={kernelIconKind} />
-                    </Box>
-                    <ListItemText
-                      primary={notebookName}
-                      secondary={[
-                        session.projectCwd ? fileName(session.projectCwd) : '',
-                        kernelLabel(session),
-                        sessionIsCurrent ? '' : runtimeUi.switchProjectToOpenNotebook
-                      ]
-                        .filter(Boolean)
-                        .join(' · ')}
-                      slotProps={{
-                        primary: {
-                          noWrap: true,
-                          sx: { fontSize: '0.9rem', fontWeight: 650 }
-                        },
-                        secondary: {
-                          sx: {
-                            fontSize: '0.8rem',
-                            display: '-webkit-box',
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden'
-                          }
-                        }
-                      }}
-                    />
-                    {sessionIsCurrent ? (
-                      <Stack
-                        className="runtime-sidebar-row-actions"
-                        direction="row"
-                        spacing={0.25}
-                        sx={{ ...runtimeSidebarHoverActionSx, ml: 0.75, flexShrink: 0 }}
-                      >
-                        <Tooltip title={runtimeUi.stopKernel}>
-                          <span>
-                            <IconButton
-                              size="small"
-                              aria-label={runtimeUi.stopValueKernel(notebookName)}
-                              data-phi-runtime-sidebar-kernel-close="true"
-                              data-phi-runtime-sidebar-kernel-close-state={
-                                closingNotebookPath === session.notebookPath ? 'closing' : 'ready'
-                              }
-                              disabled={closingNotebookPath === session.notebookPath}
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                onStopNotebookKernel(session.notebookPath)
-                              }}
-                              sx={{
-                                color:
-                                  closingNotebookPath === session.notebookPath
-                                    ? 'text.disabled'
-                                    : 'error.main'
-                              }}
-                            >
-                              <StopIcon fontSize="small" />
-                            </IconButton>
-                          </span>
-                        </Tooltip>
-                      </Stack>
-                    ) : null}
-                  </ListItemButton>
+                    session={session}
+                    sessionIsCurrent={sessionIsCurrent}
+                    closing={closingNotebookPath === session.notebookPath}
+                    onOpenNotebook={onOpenNotebook}
+                    onStopNotebookKernel={onStopNotebookKernel}
+                  />
                 )
               })
             ) : (
@@ -534,26 +558,43 @@ function RuntimeSidebarSection({
       </AccordionDetails>
     </Accordion>
   )
-}
+})
 
-export function RuntimeSidebar(props: RuntimeSidebarProps): React.JSX.Element {
-  useUiLanguage()
+export const RuntimeSidebar = memo(function RuntimeSidebar(
+  props: RuntimeSidebarProps
+): React.JSX.Element {
+  const uiLanguage = useUiLanguage()
   const listRef = useRef<HTMLDivElement | null>(null)
   const listTrackRef = useRef<HTMLDivElement | null>(null)
   useAnimatedList(listRef, {
     contentRef: listTrackRef,
     resetKey: props.projectCwd
   })
-  const groups = groupRuntimeStatuses({
-    projectCwd: props.projectCwd,
-    runtimeStatus: props.runtimeStatus,
-    currentRuntimeKind: props.currentRuntimeKind,
-    currentServerLabel: props.currentServerLabel,
-    currentCanonicalCwd: props.currentCanonicalCwd,
-    additionalRuntimeStatuses: props.additionalRuntimeStatuses,
-    localLabel: runtimeUi.local,
-    remoteFallbackLabel: runtimeUi.sSHServer
-  })
+  const startLogCwdSet = useMemo(
+    () => (props.startLogCwds?.length ? new Set(props.startLogCwds) : null),
+    [props.startLogCwds]
+  )
+  const groups = useMemo(() => {
+    void uiLanguage
+    return groupRuntimeStatuses({
+      projectCwd: props.projectCwd,
+      runtimeStatus: props.runtimeStatus,
+      currentRuntimeKind: props.currentRuntimeKind,
+      currentServerLabel: props.currentServerLabel,
+      currentCanonicalCwd: props.currentCanonicalCwd,
+      additionalRuntimeStatuses: props.additionalRuntimeStatuses,
+      localLabel: runtimeUi.local,
+      remoteFallbackLabel: runtimeUi.sSHServer
+    })
+  }, [
+    props.additionalRuntimeStatuses,
+    props.currentCanonicalCwd,
+    props.currentRuntimeKind,
+    props.currentServerLabel,
+    props.projectCwd,
+    props.runtimeStatus,
+    uiLanguage
+  ])
   return (
     <Box className="app-sidebar-surface" sx={runtimeSidebarSurfaceSx}>
       <Box
@@ -586,33 +627,42 @@ export function RuntimeSidebar(props: RuntimeSidebarProps): React.JSX.Element {
               data-phi-runtime-group-label={group.label}
               sx={{ flexShrink: 0 }}
             >
-              {group.entries.map((entry, entryIndex) => (
-                <Box key={entry.projectCwd}>
-                  <RuntimeSidebarSection
-                    {...props}
-                    projectCwd={entry.projectCwd}
-                    runtimeStatus={entry.runtimeStatus}
-                    groupLabel={group.label}
-                    groupKind={group.kind}
-                    isLoading={entry.current ? props.isLoading : false}
-                    isCurrent={entry.current}
-                    onOpenStartLog={props.onOpenStartLog}
-                  />
-                  {entryIndex < group.entries.length - 1 || groupIndex < groups.length - 1 ? (
-                    <Divider data-phi-runtime-service-divider sx={{ mx: 1.5, my: 1.25 }} />
-                  ) : null}
-                </Box>
-              ))}
+              {group.entries.map((entry, entryIndex) => {
+                const serverCwd = entry.runtimeStatus?.server.projectCwd
+                const hasStartLog = Boolean(serverCwd && startLogCwdSet?.has(serverCwd))
+                return (
+                  <Box key={entry.projectCwd}>
+                    <RuntimeSidebarSection
+                      projectCwd={entry.projectCwd}
+                      runtimeStatus={entry.runtimeStatus}
+                      currentCanonicalCwd={props.currentCanonicalCwd}
+                      groupLabel={group.label}
+                      groupKind={group.kind}
+                      isLoading={entry.current ? props.isLoading : false}
+                      isCurrent={entry.current}
+                      closingNotebookPath={props.closingNotebookPath}
+                      onOpenNotebook={props.onOpenNotebook}
+                      onRefresh={props.onRefresh}
+                      onStartJupyter={props.onStartJupyter}
+                      onOpenStartLog={props.onOpenStartLog}
+                      hasStartLog={hasStartLog}
+                      onStopJupyter={props.onStopJupyter}
+                      onStopNotebookKernel={props.onStopNotebookKernel}
+                    />
+                    {entryIndex < group.entries.length - 1 || groupIndex < groups.length - 1 ? (
+                      <Divider data-phi-runtime-service-divider sx={{ mx: 1.5, my: 1.25 }} />
+                    ) : null}
+                  </Box>
+                )
+              })}
             </Box>
           ))}
         </Box>
       </Box>
     </Box>
   )
-}
+})
 
-function kernelLabel(
-  session: NonNullable<AnalysisJupyterRuntimeStatus['notebooks']>['sessions'][number]
-): string {
+function kernelLabel(session: RuntimeNotebookSession): string {
   return session.kernelDisplayName ?? session.kernelName ?? 'Kernel'
 }

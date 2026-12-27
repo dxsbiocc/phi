@@ -258,11 +258,16 @@ function createSourcePartitioner<T>(
   project: (item: T) => LiveBackgroundJob | null
 ): (items: readonly T[]) => PartitionedSourceSlice<T> {
   const cache = new WeakMap<readonly T[], PartitionedSourceSlice<T>>()
+  let lastSlice: PartitionedSourceSlice<T> | undefined
   return (items: readonly T[]): PartitionedSourceSlice<T> => {
     if (items.length === 0) return EMPTY_PARTITION
     const hit = cache.get(items)
     if (hit && sameElementRefs(hit.snapshot, items)) {
       return hit
+    }
+    if (lastSlice && sameElementRefs(lastSlice.snapshot, items)) {
+      cache.set(items, lastSlice)
+      return lastSlice
     }
     const active: LiveBackgroundJob[] = []
     const recent: LiveBackgroundJob[] = []
@@ -278,6 +283,7 @@ function createSourcePartitioner<T>(
       recent: recent.length === 0 ? EMPTY_LIVE_JOBS : recent
     }
     cache.set(items, next)
+    lastSlice = next
     return next
   }
 }
