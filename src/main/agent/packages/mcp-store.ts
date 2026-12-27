@@ -1,5 +1,14 @@
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  unlinkSync,
+  writeFileSync,
+  type Stats
+} from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import semver from 'semver'
@@ -31,18 +40,62 @@ export function mcpVersionDir(id: string, version: string, agentDir = getPhiAgen
   return join(mcpPackagesDir(agentDir), id, version)
 }
 
+const mcpPackagesRegistryCache = new Map<
+  string,
+  {
+    dev: number
+    ino: number
+    size: number
+    mtimeMs: number
+    ctimeMs: number
+    registry: McpPackagesRegistry
+  }
+>()
+
 export function readMcpPackagesRegistry(agentDir = getPhiAgentDir()): McpPackagesRegistry {
   const file = mcpPackagesRegistryPath(agentDir)
+  let stat: Stats
+  try {
+    stat = lstatSync(file)
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      mcpPackagesRegistryCache.delete(file)
+      return { version: 1, packages: {} }
+    }
+    throw error
+  }
+  const cached = mcpPackagesRegistryCache.get(file)
+  if (
+    cached &&
+    cached.dev === stat.dev &&
+    cached.ino === stat.ino &&
+    cached.size === stat.size &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.ctimeMs === stat.ctimeMs
+  ) {
+    return structuredClone(cached.registry)
+  }
   let value: unknown
   try {
     value = JSON.parse(readFileSync(file, 'utf8')) as unknown
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') return { version: 1, packages: {} }
+    if (errorCode(error) === 'ENOENT') {
+      mcpPackagesRegistryCache.delete(file)
+      return { version: 1, packages: {} }
+    }
     if (error instanceof SyntaxError) throw new Error(`invalid MCP package registry JSON: ${file}`)
     throw error
   }
   if (!isMcpPackagesRegistry(value)) throw new Error(`invalid MCP package registry: ${file}`)
-  return value
+  mcpPackagesRegistryCache.set(file, {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    registry: value
+  })
+  return structuredClone(value)
 }
 
 export function writeMcpPackagesRegistry(
@@ -62,6 +115,7 @@ export function writeMcpPackagesRegistry(
   try {
     writeFileSync(temporary, `${JSON.stringify(registry, null, 2)}\n`, 'utf8')
     renameSync(temporary, target)
+    mcpPackagesRegistryCache.delete(target)
   } catch (error) {
     try {
       unlinkSync(temporary)

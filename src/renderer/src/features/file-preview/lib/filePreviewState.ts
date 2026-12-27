@@ -61,11 +61,6 @@ function previewRootPath(state: FilePreviewPanelState): string {
   return parentDirectory(state.path)
 }
 
-export function previewTreeRootPath(state: FilePreviewPanelState): string {
-  if (state.status === 'directory') return state.directory.path
-  return previewRootPath(state)
-}
-
 export function previewRootLabel(state: FilePreviewPanelState): string {
   if (state.status === 'ready') return state.file.rootLabel
   if (state.status === 'directory') return state.directory.rootLabel

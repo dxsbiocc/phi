@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 
 import semver from 'semver'
@@ -24,8 +24,31 @@ export interface ReadRegistryOptions {
   trustedKeys?: readonly TrustedRegistryKey[]
 }
 
+const MAX_CACHED_LOCAL_REGISTRIES = 32
+const localRegistryCache = new Map<string, { stamp: string; registry: LocalRegistry }>()
+
+function registryFileStamp(filePath: string): string {
+  try {
+    const st = statSync(filePath)
+    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeMs}:${st.ctimeMs}`
+  } catch {
+    return 'missing'
+  }
+}
+
 export function readRegistry(dir: string, options: ReadRegistryOptions = {}): LocalRegistry {
   const registryDir = resolve(dir)
+  const canCache = options.trustedKeys === undefined
+  const cacheKey = `${registryDir}\0${options.builtin ? '1' : '0'}`
+  const stamp = canCache
+    ? `${registryFileStamp(join(registryDir, 'index.json'))}|${registryFileStamp(join(registryDir, 'index.sig.json'))}`
+    : ''
+  if (canCache && !stamp.startsWith('missing|')) {
+    const hit = localRegistryCache.get(cacheKey)
+    if (hit && hit.stamp === stamp) {
+      return structuredClone(hit.registry)
+    }
+  }
   let indexBytes: Buffer
   let value: unknown
   try {
@@ -52,7 +75,7 @@ export function readRegistry(dir: string, options: ReadRegistryOptions = {}): Lo
     if (identities.has(key)) throw new Error(`注册表包含重复软件包: ${key}`)
     identities.add(key)
   }
-  return {
+  const built: LocalRegistry = {
     id: registryDir,
     dir: registryDir,
     trust,
@@ -61,6 +84,15 @@ export function readRegistry(dir: string, options: ReadRegistryOptions = {}): Lo
     packages,
     ...(skillGroups ? { skillGroups } : {})
   }
+  if (canCache) {
+    localRegistryCache.delete(cacheKey)
+    if (localRegistryCache.size >= MAX_CACHED_LOCAL_REGISTRIES) {
+      const oldest = localRegistryCache.keys().next().value
+      if (oldest !== undefined) localRegistryCache.delete(oldest)
+    }
+    localRegistryCache.set(cacheKey, { stamp, registry: built })
+  }
+  return structuredClone(built)
 }
 
 function readRegistryTrust(

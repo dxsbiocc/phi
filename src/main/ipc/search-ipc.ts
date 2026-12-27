@@ -9,8 +9,13 @@ import type {
   WorkspaceFileSearchRequest,
   WorkspaceFileSearchResponse
 } from '../../shared/searchTypes'
-import { listLocalProjectAllowRoots, listStoredProjectSummaries } from '../agent/projects'
+import {
+  listLocalProjectAllowRoots,
+  listProjects,
+  listStoredProjectSummaries
+} from '../agent/projects'
 import { isLocalFilePathAllowedByRoots, localFileAllowRoots } from '../agent/local-file-access'
+import { isRemoteProjectAnchorPath } from '../agent/remote-project-anchor'
 import { getPhiAgentDir } from '../agent/runtime-paths'
 import { registerSearchSessionHooks } from '../agent/search/search-hooks'
 import { createSearchService, type SearchService } from '../agent/search/search-service'
@@ -106,10 +111,27 @@ export function registerSearchIpc(options: SearchIpcOptions): SearchService {
         return { requestId: 0, hits: [], truncated: false }
       }
 
+      const agentDir = getAgentDir()
       const currentCwd = options.getCurrentCwd?.() ?? ''
+      const sshProjects = listProjects().filter((project) => project.location?.kind === 'ssh')
+      const matchesSshWorkspace = (candidatePath: string): boolean => {
+        if (!candidatePath) return false
+        if (isRemoteProjectAnchorPath(candidatePath, agentDir)) return true
+        return sshProjects.some(
+          (project) =>
+            project.workingDirectory === candidatePath ||
+            (project.location?.kind === 'ssh' &&
+              (project.location.canonicalRoot === candidatePath ||
+                project.location.remoteRoot === candidatePath))
+        )
+      }
+      if (matchesSshWorkspace(request.workingDirectory)) {
+        return { requestId: request.requestId ?? 0, hits: [], truncated: false }
+      }
+      const safeLocalSessionCwd = matchesSshWorkspace(currentCwd) ? '' : currentCwd
       const allowRoots = localFileAllowRoots({
-        agentDir: getAgentDir(),
-        sessionCwd: currentCwd,
+        agentDir,
+        sessionCwd: safeLocalSessionCwd,
         projectRoots: listLocalProjectAllowRoots()
       })
       if (!isLocalFilePathAllowedByRoots(request.workingDirectory, allowRoots)) {

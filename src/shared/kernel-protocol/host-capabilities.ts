@@ -648,11 +648,28 @@ const memoryRunSourceSchema = z
     journalPath: z.string().max(8192).optional()
   })
   .strict()
+const empiricalMemoryEntrySchema = z
+  .object({
+    id: nonEmptyStringSchema.max(256),
+    kind: z.enum(['finding', 'dataset_fact', 'hypothesis_verdict']),
+    statement: z.string().max(4000),
+    evidencePaths: z.array(nonEmptyStringSchema.max(2048)).max(64),
+    artifactSha256: z.record(z.string(), z.string()).optional(),
+    stalePaths: z.array(z.string()).optional(),
+    planRunId: z.string().max(256).optional(),
+    status: z.enum(['exploratory', 'verified', 'refuted']),
+    updatedAt: z.string()
+  })
+  .strict()
+
 const projectMemorySnapshotSchema = z
   .object({
     summary: z.string(),
     summaryUpdatedAt: z.string().nullable(),
-    lessons: z.array(z.object({ index: z.number().int().nonnegative(), text: z.string() }).strict())
+    lessons: z.array(
+      z.object({ index: z.number().int().nonnegative(), text: z.string() }).strict()
+    ),
+    empirical: z.array(empiricalMemoryEntrySchema).optional()
   })
   .strict()
 
@@ -938,12 +955,24 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   'memory.learn': {
     params: desktopServiceSessionSchema
       .extend({
-        input: z
-          .object({
-            content: nonEmptyStringSchema.max(2000),
-            context: z.string().max(400).optional()
-          })
-          .strict()
+        input: z.union([
+          z
+            .object({
+              content: nonEmptyStringSchema.max(2000),
+              context: z.string().max(400).optional()
+            })
+            .strict(),
+          z
+            .object({
+              category: z.literal('empirical'),
+              kind: z.enum(['finding', 'dataset_fact', 'hypothesis_verdict']),
+              statement: nonEmptyStringSchema.max(2000),
+              evidencePaths: z.array(nonEmptyStringSchema.max(2048)).min(1).max(32),
+              planRunId: nonEmptyStringSchema.max(256).optional(),
+              status: z.enum(['exploratory', 'verified', 'refuted']).optional()
+            })
+            .strict()
+        ])
       })
       .strict(),
     result: z.object({ stored: z.number().int().nonnegative() }).strict(),

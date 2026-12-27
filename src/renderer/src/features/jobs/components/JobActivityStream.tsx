@@ -1,17 +1,31 @@
 import { Box, Typography } from '@mui/material'
-import { useLayoutEffect, useRef } from 'react'
+import { memo, useLayoutEffect, useRef } from 'react'
 
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
 import { workspacePanelText } from '../../../layout'
 import { scrollJupyterLogToEnd } from '../lib/jupyterLogScroll'
 import type { JobActivityEntry, JobActivityEntryStatus } from '../lib/jobActivity'
 
+const entryTimeFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function getEntryTimeFormatter(locale: string): Intl.DateTimeFormat {
+  let formatter = entryTimeFormatters.get(locale)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale, {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit'
+    })
+    entryTimeFormatters.set(locale, formatter)
+  }
+  return formatter
+}
+
 function formatEntryTime(at: string | undefined): string {
   if (!at) return ''
   const date = new Date(at)
-  return Number.isNaN(date.getTime())
-    ? ''
-    : date.toLocaleTimeString(getUiLocale(), { hour12: false })
+  return Number.isNaN(date.getTime()) ? '' : getEntryTimeFormatter(getUiLocale()).format(date)
 }
 
 function StatusDot({ status }: { status?: JobActivityEntryStatus }): React.JSX.Element | null {
@@ -74,7 +88,11 @@ function StatusDot({ status }: { status?: JobActivityEntryStatus }): React.JSX.E
   )
 }
 
-function ActivityEntryRow({ entry }: { entry: JobActivityEntry }): React.JSX.Element {
+const ActivityEntryRow = memo(function ActivityEntryRow({
+  entry
+}: {
+  entry: JobActivityEntry
+}): React.JSX.Element {
   const stamp = formatEntryTime(entry.at)
   const isOutput = entry.kind === 'output'
   const isError = entry.kind === 'error' || entry.status === 'failed'
@@ -207,7 +225,7 @@ function ActivityEntryRow({ entry }: { entry: JobActivityEntry }): React.JSX.Ele
       </Box>
     </Box>
   )
-}
+})
 
 /**
  * Unified auto-following scrollable status/step/log stream shared by all background job detail views.
@@ -215,7 +233,12 @@ function ActivityEntryRow({ entry }: { entry: JobActivityEntry }): React.JSX.Ele
  */
 export const COMPACT_ACTIVITY_STREAM_MAX_HEIGHT = 176
 
-export function JobActivityStream({
+function buildActivityFollowKey(entries: readonly JobActivityEntry[]): string {
+  const lastEntry = entries[entries.length - 1]
+  return `${entries.length}:${lastEntry?.id ?? ''}:${lastEntry?.text ?? ''}:${lastEntry?.status ?? ''}`
+}
+
+export const JobActivityStream = memo(function JobActivityStream({
   title,
   entries,
   emptyText,
@@ -235,15 +258,13 @@ export function JobActivityStream({
   useUiLanguage()
   const viewportRef = useRef<HTMLDivElement | null>(null)
   const followRef = useRef(true)
-  const lastEntry = entries[entries.length - 1]
-  const followKey = `${entries.length}:${lastEntry?.id ?? ''}:${lastEntry?.text ?? ''}:${lastEntry?.status ?? ''}`
+  const followKey = buildActivityFollowKey(entries)
 
   useLayoutEffect(() => {
     if (followRef.current) scrollJupyterLogToEnd(viewportRef.current)
   }, [followKey])
 
-  const effectiveMaxHeight = compact ? COMPACT_ACTIVITY_STREAM_MAX_HEIGHT : maxHeight
-
+  const flexStyle = compact ? '0 1 auto' : 1
   return (
     <Box
       data-phi-job-activity-stream="true"
@@ -251,7 +272,7 @@ export function JobActivityStream({
       sx={{
         minWidth: 0,
         minHeight: compact ? 0 : 140,
-        flex: compact ? '0 1 auto' : 1,
+        flex: flexStyle,
         display: 'flex',
         flexDirection: 'column'
       }}
@@ -270,16 +291,15 @@ export function JobActivityStream({
         aria-live="polite"
         aria-relevant="additions text"
         onScroll={(event) => {
-          const viewport = event.currentTarget
-          followRef.current =
-            viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 24
+          const vp = event.currentTarget
+          followRef.current = vp.scrollHeight - vp.scrollTop - vp.clientHeight <= 24
         }}
         {...viewportAttributes}
         sx={{
           minWidth: 0,
           minHeight: 0,
-          maxHeight: effectiveMaxHeight,
-          flex: compact ? '0 1 auto' : 1,
+          maxHeight: compact ? COMPACT_ACTIVITY_STREAM_MAX_HEIGHT : maxHeight,
+          flex: flexStyle,
           overflowY: 'auto',
           overflowX: 'hidden',
           px: 1,
@@ -299,4 +319,4 @@ export function JobActivityStream({
       </Box>
     </Box>
   )
-}
+})

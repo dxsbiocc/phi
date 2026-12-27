@@ -690,41 +690,6 @@ export function useAnalysisNotebookRuntime({
     ]
   )
 
-  const onDeleteAnalysisNotebook = useCallback(
-    async (file: { path: string; relativePath: string }): Promise<void> => {
-      const cwd = getActiveCwd()
-      setAnalysisNotebookContentError(null)
-      setAnalysisNotebookSessionError(null)
-      try {
-        await rendererApi.deleteAnalysisNotebook(cwd, file.path)
-        analysisNotebookFileCacheRef.current = removeAnalysisNotebookFileCacheEntry(
-          analysisNotebookFileCacheRef.current,
-          file.path
-        )
-        if (activeAnalysisNotebook?.path === file.path) {
-          setActiveAnalysisNotebook(null)
-          setAnalysisNotebookSessionStatus(null)
-          setExecutingAnalysisCellId(null)
-          setAnalysisCellExecutionError(null)
-        }
-        await refreshAnalysisNotebooks()
-        showSnackbar(analysisCopy.deletedNamed(file.relativePath), 'success')
-      } catch (error) {
-        setAnalysisNotebookContentError(
-          formatUserFacingError(error, analysisCopy.deleteNotebookFailed)
-        )
-      }
-    },
-    [
-      activeAnalysisNotebook,
-      getActiveCwd,
-      refreshAnalysisNotebooks,
-      rendererApi,
-      setActiveAnalysisNotebook,
-      showSnackbar
-    ]
-  )
-
   const refreshAnalysisKernels = useCallback(async (): Promise<void> => {
     const request = ++analysisKernelsRequestRef.current
     const cwd = getActiveCwd()
@@ -1655,7 +1620,6 @@ export function useAnalysisNotebookRuntime({
     onSaveAnalysisNotebook,
     onSyncAnalysisNotebookDraft,
     onCreateAnalysisNotebook,
-    onDeleteAnalysisNotebook,
     refreshAnalysisKernels,
     refreshAnalysisJupyterStatus,
     onJumpToAnalysisNotebookCell,

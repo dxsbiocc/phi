@@ -114,7 +114,9 @@ function registerEnablementIpc(context: SkillsIpcOptions): void {
         : undefined
       const desired = value ?? inherited ?? true
       setEnabled(item, value, { agentDir: AGENT_DIR, ...options })
-      setMcpPackageEnabled(packageId, desired, AGENT_DIR)
+      if (!options.projectDir) {
+        setMcpPackageEnabled(packageId, desired, AGENT_DIR)
+      }
     } else {
       setEnabled(item, value, { agentDir: AGENT_DIR, ...options })
     }

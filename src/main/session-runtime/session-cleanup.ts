@@ -8,6 +8,7 @@ import {
 
 export interface CleanupSession {
   sessionFile?: string
+  runtimeSessionId?: string
   abort(options?: { preserveApprovals?: boolean }): Promise<void>
   dispose(): Promise<void>
 }
@@ -33,6 +34,7 @@ export interface SessionCleanupDeps<
   sessions: {
     abortSession(session: TSession): Promise<void>
     abortSessionWithoutCancellingApprovals(session: TSession): Promise<void>
+    onSessionDisposed?(session: TSession): void
   }
   errors: {
     isCleanupStarted(): boolean
@@ -72,6 +74,7 @@ export function createSessionCleanup<
       await deps.sessions.abortSessionWithoutCancellingApprovals(session)
     }
     await session.dispose()
+    deps.sessions.onSessionDisposed?.(session)
   }
 
   const cleanupSessionRecord = async (
@@ -102,6 +105,7 @@ export function createSessionCleanup<
           await abortAndDisposeSession(session, { cancelApprovals })
         } else {
           await session.dispose()
+          deps.sessions.onSessionDisposed?.(session)
         }
       } catch (error) {
         if (

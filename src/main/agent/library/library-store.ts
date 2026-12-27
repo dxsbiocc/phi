@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -43,7 +43,7 @@ function ensureDir(dir: string): void {
 }
 
 function writeJsonFile(path: string, value: unknown): void {
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`
+  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`
   writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
   renameSync(tmp, path)
 }
@@ -180,6 +180,16 @@ function mergeStrings(current: string[], next: string[]): string[] {
   return Array.from(new Set([...current, ...next]))
 }
 
+function mergeLinks(current: PaperLink[], next: PaperLink[]): PaperLink[] {
+  const seen = new Set<string>()
+  return [...current, ...next].filter((link) => {
+    const key = `${link.kind.trim().toLowerCase()}\0${link.url.trim()}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
 function mergeIdentifiers(current: PaperIdentifier[], next: PaperIdentifier[]): PaperIdentifier[] {
   const seen = new Set<string>()
   return [...current, ...next].filter((identifier) => {
@@ -303,7 +313,7 @@ function mergePaper(
     ...(optionalString(input.abstract) ? { abstract: optionalString(input.abstract) } : {}),
     ...(optionalString(input.doi) ? { doi: normalizeDoi(optionalString(input.doi) ?? '') } : {}),
     identifiers: mergeIdentifiers(existing.identifiers, identifiers),
-    links: [...existing.links, ...paperLinks(input)],
+    links: mergeLinks(existing.links, paperLinks(input)),
     priorityTier: enumValue(input.priorityTier, PRIORITY_TIERS, existing.priorityTier),
     processingStage: enumValue(input.processingStage, PROCESSING_STAGES, existing.processingStage),
     tags: input.tags !== undefined ? stringArray(input.tags) : existing.tags,

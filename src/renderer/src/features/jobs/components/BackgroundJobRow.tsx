@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { memo, useState } from 'react'
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { alpha, Box, IconButton, LinearProgress, Tooltip } from '@mui/material'
@@ -236,7 +236,7 @@ function JobRowProgressFooter({
   )
 }
 
-export function BackgroundJobRow({
+export const BackgroundJobRow = memo(function BackgroundJobRow({
   item,
   busy,
   compact = false,
@@ -364,4 +364,4 @@ export function BackgroundJobRow({
       <Box sx={{ minWidth: 0 }}>{card}</Box>
     </Tooltip>
   )
-}
+})

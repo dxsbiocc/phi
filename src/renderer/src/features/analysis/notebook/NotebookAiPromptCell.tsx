@@ -92,6 +92,10 @@ export type NotebookAiPromptReferenceAddOptions = {
   prompt?: string
 }
 
+import { DataframeColumnsTable } from './NotebookAiContextPreview'
+
+const EMPTY_RESOURCES: readonly [] = []
+
 function comparableAiErrorText(value: string): string {
   return value
     .replace(/请换一种更具体的描述后重试/g, '')
@@ -120,7 +124,6 @@ function NotebookContextPreviewField({
 }): React.JSX.Element | null {
   useUiLanguage()
   if (!value) return null
-
   return (
     <Box sx={{ mt: 1 }}>
       <Typography sx={{ mb: 0.45, color: 'text.secondary', fontSize: '0.72rem', fontWeight: 800 }}>
@@ -152,15 +155,70 @@ function NotebookContextPreviewField({
   )
 }
 
+function NotebookContextPreviewDetails({
+  reference
+}: {
+  reference: AnalysisNotebookContextReference
+}): React.JSX.Element | null {
+  const preview = reference.preview
+  if (reference.kind === 'cell_output') {
+    return (
+      <>
+        <NotebookContextPreviewField
+          label={analysisCopy.codeLabel}
+          value={preview?.code}
+          pre
+          dataAttribute="code"
+        />
+        <NotebookContextPreviewField
+          label={analysisCopy.outputPreviewLabel}
+          value={preview?.output}
+          pre
+          dataAttribute="output"
+        />
+      </>
+    )
+  }
+  if (reference.kind === 'dataframe') {
+    return (
+      <>
+        <NotebookContextPreviewField
+          label={analysisCopy.sourceLabel}
+          value={preview?.source ?? reference.detail}
+          pre
+        />
+        <NotebookContextPreviewField label={analysisCopy.shapeLabel} value={preview?.shape} />
+        {preview?.columns?.length ? <DataframeColumnsTable columns={preview.columns} /> : null}
+      </>
+    )
+  }
+  if (reference.kind === 'variable') {
+    return (
+      <>
+        <NotebookContextPreviewField label={analysisCopy.typeLabel} value={reference.detail} />
+        <NotebookContextPreviewField label={analysisCopy.valueLabel} value={preview?.value} pre />
+      </>
+    )
+  }
+  if (reference.kind === 'data_source') {
+    return (
+      <NotebookContextPreviewField
+        label={analysisCopy.pathLabel}
+        value={preview?.source ?? reference.name}
+        pre
+      />
+    )
+  }
+  return null
+}
+
 function NotebookContextPreview({
   reference
 }: {
   reference: AnalysisNotebookContextReference
 }): React.JSX.Element {
   useUiLanguage()
-  const preview = reference.preview
   const kindLabel = notebookContextKindLabel(reference.kind, reference.detail)
-
   return (
     <>
       <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
@@ -190,86 +248,7 @@ function NotebookContextPreview({
           }}
         />
       </Box>
-
-      {reference.kind === 'cell_output' ? (
-        <>
-          <NotebookContextPreviewField
-            label={analysisCopy.codeLabel}
-            value={preview?.code}
-            pre
-            dataAttribute="code"
-          />
-          <NotebookContextPreviewField
-            label={analysisCopy.outputPreviewLabel}
-            value={preview?.output}
-            pre
-            dataAttribute="output"
-          />
-        </>
-      ) : null}
-
-      {reference.kind === 'dataframe' ? (
-        <>
-          <NotebookContextPreviewField
-            label={analysisCopy.sourceLabel}
-            value={preview?.source ?? reference.detail}
-            pre
-          />
-          <NotebookContextPreviewField label={analysisCopy.shapeLabel} value={preview?.shape} />
-          {preview?.columns?.length ? (
-            <Box sx={{ mt: 1, overflow: 'hidden', border: 1, borderColor: 'divider' }}>
-              <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr' }}>
-                <Typography sx={{ px: 0.8, py: 0.55, fontWeight: 800 }}>
-                  {analysisCopy.column}
-                </Typography>
-                <Typography sx={{ px: 0.8, py: 0.55, fontWeight: 800 }}>
-                  {analysisCopy.type}
-                </Typography>
-              </Box>
-              {preview.columns.map((column) => (
-                <Box
-                  key={column.name}
-                  sx={{
-                    display: 'grid',
-                    gridTemplateColumns: '1fr 1fr',
-                    borderTop: 1,
-                    borderColor: 'divider'
-                  }}
-                >
-                  <Typography sx={{ px: 0.8, py: 0.55, fontFamily: 'var(--font-mono)' }}>
-                    {column.name}
-                  </Typography>
-                  <Typography
-                    sx={{
-                      px: 0.8,
-                      py: 0.55,
-                      color: 'text.secondary',
-                      fontFamily: 'var(--font-mono)'
-                    }}
-                  >
-                    {column.type ?? ''}
-                  </Typography>
-                </Box>
-              ))}
-            </Box>
-          ) : null}
-        </>
-      ) : null}
-
-      {reference.kind === 'variable' ? (
-        <>
-          <NotebookContextPreviewField label={analysisCopy.typeLabel} value={reference.detail} />
-          <NotebookContextPreviewField label={analysisCopy.valueLabel} value={preview?.value} pre />
-        </>
-      ) : null}
-
-      {reference.kind === 'data_source' ? (
-        <NotebookContextPreviewField
-          label={analysisCopy.pathLabel}
-          value={preview?.source ?? reference.name}
-          pre
-        />
-      ) : null}
+      <NotebookContextPreviewDetails reference={reference} />
     </>
   )
 }
@@ -342,24 +321,36 @@ export default function NotebookAiPromptCell({
   const [activeContextOptionId, setActiveContextOptionId] = useState<string | null>(null)
   const [dismissedContextMentionKey, setDismissedContextMentionKey] = useState<string | null>(null)
   const [promptCursorPosition, setPromptCursorPosition] = useState(prompt.length)
-  const activeContextMention = notebookAiContextMentionAtCursor(prompt, promptCursorPosition)
+  const activeContextMention = useMemo(
+    () => notebookAiContextMentionAtCursor(prompt, promptCursorPosition),
+    [prompt, promptCursorPosition]
+  )
   const activeContextMentionKey = activeContextMention
     ? `${activeContextMention.start}:${activeContextMention.end}:${activeContextMention.query}`
     : null
   const activeContextQuery = activeContextMention?.query ?? ''
-  const filteredContextOptions = filterNotebookAiContextOptions(contextOptions, activeContextQuery)
+  const filteredContextOptions = useMemo(
+    () => filterNotebookAiContextOptions(contextOptions, activeContextQuery),
+    [activeContextQuery, contextOptions]
+  )
   const showContextMenu =
     contextMenuOpen ||
     Boolean(activeContextMentionKey && activeContextMentionKey !== dismissedContextMentionKey)
-  const selectedReferenceIds = new Set(
-    resolvePromptReferences(prompt).map((reference) => reference.id)
+  const selectedReferenceIds = useMemo(
+    () => new Set(resolvePromptReferences(prompt).map((reference) => reference.id)),
+    [prompt, resolvePromptReferences]
   )
-  const groupedContextOptions = filteredContextOptions.reduce((groups, option) => {
-    const label = notebookContextKindLabel(option.kind, option.detail)
-    groups.set(label, [...(groups.get(label) ?? []), option])
-    return groups
-  }, new Map<string, AnalysisNotebookContextReference[]>())
-  const visibleContextOptions = Array.from(groupedContextOptions.values()).flat()
+  const { groupedContextOptions, visibleContextOptions } = useMemo(() => {
+    const groupedContextOptions = new Map<string, AnalysisNotebookContextReference[]>()
+    for (const option of filteredContextOptions) {
+      const label = notebookContextKindLabel(option.kind, option.detail)
+      const existing = groupedContextOptions.get(label)
+      if (existing) existing.push(option)
+      else groupedContextOptions.set(label, [option])
+    }
+    const visibleContextOptions = Array.from(groupedContextOptions.values()).flat()
+    return { groupedContextOptions, visibleContextOptions }
+  }, [filteredContextOptions])
   const activeContextOption =
     visibleContextOptions.find((option) => option.id === activeContextOptionId) ??
     visibleContextOptions[0] ??
@@ -538,7 +529,7 @@ export default function NotebookAiPromptCell({
             <ComposerTextEditor
               autoFocus
               value={prompt}
-              resources={[]}
+              resources={EMPTY_RESOURCES}
               resolveReferences={resolvePromptReferences}
               disabled={isGenerating}
               inputRef={promptInputRef}

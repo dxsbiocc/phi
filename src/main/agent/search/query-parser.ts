@@ -12,19 +12,15 @@ export interface ParsedSearchQuery {
 }
 
 // Strip NUL and non-whitespace ASCII control characters that can break FTS5 syntax.
+// eslint-disable-next-line no-control-regex
+const SEARCH_CONTROL_CHAR_TEST_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
+// eslint-disable-next-line no-control-regex
+const SEARCH_CONTROL_CHAR_REPLACE_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g
+
 function stripControlChars(value: string): string {
-  let out = ''
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    const isControl =
-      (code >= 0 && code <= 8) ||
-      code === 11 ||
-      code === 12 ||
-      (code >= 14 && code <= 31) ||
-      code === 127
-    out += isControl ? ' ' : value[i]
-  }
-  return out
+  return SEARCH_CONTROL_CHAR_TEST_RE.test(value)
+    ? value.replace(SEARCH_CONTROL_CHAR_REPLACE_RE, ' ')
+    : value
 }
 
 export function normalizeSearchText(value: string): string {

@@ -227,7 +227,14 @@ export const jobsCopy = defineCopy(
     olderKernelWaitPolled: (count: number) => `Polled ${count} time(s) in background`,
     olderKernelWaitDone: 'Lock released and task resumed automatically',
     olderKernelAutoResumeFailed: 'Failed to resume task automatically',
-    olderKernelPollFailed: 'Failed to poll older kernel status'
+    olderKernelPollFailed: 'Failed to poll older kernel status',
+    olderKernelWaitFallbackTitle: 'Waiting for older kernel exit',
+    olderKernelTakeoverSource: 'Kernel takeover',
+    operationWaitOlderKernelLock: 'Wait for older kernel to release session lock',
+    olderKernelPollingInBackground: 'Polling in background',
+    olderKernelResumingTask: 'Resuming task',
+    olderKernelAutoResumed: 'Automatically resumed',
+    olderKernelPolledTimes: (count: number) => `Polled ${count} times`
   },
   {
     unableToStopTask: '停止任务失败',
@@ -448,6 +455,13 @@ export const jobsCopy = defineCopy(
     olderKernelWaitPolled: (count: number) => `已后台轮询 ${count} 次`,
     olderKernelWaitDone: '锁已释放并已自动恢复任务',
     olderKernelAutoResumeFailed: '自动恢复任务失败',
-    olderKernelPollFailed: '轮询旧内核状态失败'
+    olderKernelPollFailed: '轮询旧内核状态失败',
+    olderKernelWaitFallbackTitle: '等待旧内核退出',
+    olderKernelTakeoverSource: '内核接管',
+    operationWaitOlderKernelLock: '等待旧内核释放会话锁',
+    olderKernelPollingInBackground: '后台轮询中',
+    olderKernelResumingTask: '正在恢复任务',
+    olderKernelAutoResumed: '已自动恢复',
+    olderKernelPolledTimes: (count: number) => `已轮询 ${count} 次`
   }
 )

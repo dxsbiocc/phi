@@ -78,6 +78,7 @@ const DETAIL_LABELS = new Set([
   'Version',
   'Action',
   'Older kernel PID',
+  'Poll attempts',
   'Polls',
   'Failure'
 ])

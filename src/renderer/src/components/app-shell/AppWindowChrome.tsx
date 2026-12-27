@@ -1,5 +1,5 @@
 import { Box } from '@mui/material'
-import { useLayoutEffect, useRef, type RefObject } from 'react'
+import { memo, useLayoutEffect, useRef, type RefObject } from 'react'
 import type { SxProps, Theme } from '@mui/material/styles'
 
 import {
@@ -89,7 +89,7 @@ function useTrailingChromeReserve(overlayWidth: number): RefObject<HTMLDivElemen
   return controlsRef
 }
 
-export function AppWindowChrome({
+export const AppWindowChrome = memo(function AppWindowChrome({
   isMac,
   chromeLayout,
   isSidebarOpen,
@@ -165,4 +165,4 @@ export function AppWindowChrome({
       )}
     </>
   )
-}
+})

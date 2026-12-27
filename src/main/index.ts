@@ -1010,7 +1010,15 @@ const planWorkActivity: { current?: WorkModeActivity } = {}
 const { getSessionControllerKey, abortAndDisposeSession, cleanupSessionRecord } =
   createSessionCleanup({
     lifecycles,
-    sessions: { abortSession, abortSessionWithoutCancellingApprovals },
+    sessions: {
+      abortSession,
+      abortSessionWithoutCancellingApprovals,
+      onSessionDisposed: (session) => {
+        if (typeof session.runtimeSessionId === 'string' && session.runtimeSessionId) {
+          remoteRuntimeController.forgetSession(session.runtimeSessionId)
+        }
+      }
+    },
     errors: {
       isCleanupStarted: () => runtime.window.cleanupStarted,
       reportUnexpectedCleanupError: (error) => {

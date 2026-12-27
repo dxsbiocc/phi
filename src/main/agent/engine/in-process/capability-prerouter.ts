@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { isEnabled } from '../../enablement'
 import { loadOrBuildCapabilityIndex, type WrapperKind } from '../../packages/capability-index-store'
+import { listWrapperCompositionCatalog } from '../../wrappers/composition/discovery'
 
 const silentLogger = { info: (): void => undefined, warn: (): void => undefined }
 
@@ -129,6 +132,30 @@ function appendSnapshotCatalogEntry(
   } as PrerouterCatalogPackage)
 }
 
+function collectActiveWrapperIds(agentDir: string, cwd?: string): Set<string> {
+  const activeWrapperIds = new Set<string>(
+    listWrapperCompositionCatalog({
+      agentDir,
+      ...(cwd ? { projectDir: cwd } : {})
+    }).map((entry) => entry.manifest.id)
+  )
+  if (cwd && existsSync(join(cwd, '.phi', 'wrappers'))) {
+    for (const entry of listWrapperCompositionCatalog({
+      sourceRoot: join(cwd, '.phi', 'wrappers')
+    })) {
+      activeWrapperIds.add(entry.manifest.id)
+    }
+  }
+  return activeWrapperIds
+}
+
+function isPluginEntryEnabled(id: string, agentDir: string, cwd?: string): boolean {
+  return isEnabled(
+    { key: `plugin:${id}`, source: 'plugin' },
+    { agentDir, ...(cwd ? { projectDir: cwd } : {}), logger: silentLogger }
+  )
+}
+
 export function buildCapabilityCatalogSnapshot(
   agentDir: string,
   cwd?: string
@@ -140,6 +167,7 @@ export function buildCapabilityCatalogSnapshot(
     }
   }
   const index = loadOrBuildCapabilityIndex(agentDir, cwd ? { cwd } : {})
+  const activeWrapperIds = collectActiveWrapperIds(agentDir, cwd)
 
   const installedWrappers: PrerouterInstalledWrapper[] = []
   const installedPluginIds: string[] = []
@@ -148,22 +176,19 @@ export function buildCapabilityCatalogSnapshot(
 
   for (const entry of index.entries) {
     if (entry.type === 'wrapper' && entry.installed) {
-      if (installedWrappers.length >= MAX_SNAPSHOT_WRAPPERS) continue
-      installedWrappers.push({
-        id: entry.id,
-        title: entry.name,
-        summary: entry.summary,
-        ...copySnapshotFields(entry as unknown as Record<string, unknown>, WRAPPER_SNAPSHOT_KEYS)
-      } as PrerouterInstalledWrapper)
+      if (activeWrapperIds.has(entry.id) && installedWrappers.length < MAX_SNAPSHOT_WRAPPERS) {
+        installedWrappers.push({
+          id: entry.id,
+          title: entry.name,
+          summary: entry.summary,
+          ...copySnapshotFields(entry as unknown as Record<string, unknown>, WRAPPER_SNAPSHOT_KEYS)
+        } as PrerouterInstalledWrapper)
+      }
       continue
     }
 
     if (entry.type === 'plugin' && entry.installed) {
-      const enabled = isEnabled(
-        { key: `plugin:${entry.id}`, source: 'plugin' },
-        { agentDir, ...(cwd ? { projectDir: cwd } : {}), logger: silentLogger }
-      )
-      if (enabled) installedPluginIds.push(entry.id)
+      if (isPluginEntryEnabled(entry.id, agentDir, cwd)) installedPluginIds.push(entry.id)
       continue
     }
 
@@ -173,9 +198,15 @@ export function buildCapabilityCatalogSnapshot(
   }
 
   installedPluginIds.sort()
+  const enabledWrapperDigest = installedWrappers
+    .map((item) => item.id)
+    .sort()
+    .join(',')
 
   const generation = createHash('sha256')
-    .update(`${index.metadata.indexGeneration}|ep:${installedPluginIds.join(',')}`)
+    .update(
+      `${index.metadata.indexGeneration}|ep:${installedPluginIds.join(',')}|ew:${enabledWrapperDigest}`
+    )
     .digest('hex')
     .slice(0, 16)
 

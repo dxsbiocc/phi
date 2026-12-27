@@ -68,21 +68,41 @@ export function formatWrapperRunLogTail(
   return trimmed.slice(-WRAPPER_RUN_LOG_TAIL_MAX_CHARS)
 }
 
+const MAX_TERMINAL_LOG_TAIL_CACHE = 2048
+const terminalLogTailCache = new Map<string, string | null>()
+
 export function resolveWrapperRunLogTail(run: WrapperRun, agentDir: string): string | undefined {
   if (isResearchQcGated(run)) return undefined
   const isActive = !TERMINAL_RUN_STATES.includes(run.state)
-  if (!isActive && run.logTail !== undefined) return formatWrapperRunLogTail(run, run.logTail)
-  const runDir = join(getWrapperRunsDir(agentDir), run.runId)
-  const nextflowTail = readTail(join(runDir, LOG_FILE), WRAPPER_RUN_LOG_TAIL_MAX_CHARS)
-  if (nextflowTail.trim()) return formatWrapperRunLogTail(run, nextflowTail)
-  const planLogs = [
-    readTail(join(runDir, 'logs', 'stdout.log'), WRAPPER_RUN_LOG_TAIL_MAX_CHARS),
-    readTail(join(runDir, 'logs', 'stderr.log'), WRAPPER_RUN_LOG_TAIL_MAX_CHARS)
-  ]
-    .filter((chunk) => chunk.trim().length > 0)
-    .join('\n')
-  if (planLogs.trim()) return formatWrapperRunLogTail(run, planLogs)
-  return run.logTail !== undefined ? formatWrapperRunLogTail(run, run.logTail) : undefined
+  const cacheKey = isActive
+    ? null
+    : `${agentDir}\0${run.runId}\0${run.state}\0${run.completedAt ?? run.startedAt ?? run.createdAt}\0${run.logTail ?? ''}`
+  if (cacheKey !== null && terminalLogTailCache.has(cacheKey)) {
+    return terminalLogTailCache.get(cacheKey) ?? undefined
+  }
+  const compute = (): string | undefined => {
+    if (!isActive && run.logTail !== undefined) return formatWrapperRunLogTail(run, run.logTail)
+    const runDir = join(getWrapperRunsDir(agentDir), run.runId)
+    const nextflowTail = readTail(join(runDir, LOG_FILE), WRAPPER_RUN_LOG_TAIL_MAX_CHARS)
+    if (nextflowTail.trim()) return formatWrapperRunLogTail(run, nextflowTail)
+    const planLogs = [
+      readTail(join(runDir, 'logs', 'stdout.log'), WRAPPER_RUN_LOG_TAIL_MAX_CHARS),
+      readTail(join(runDir, 'logs', 'stderr.log'), WRAPPER_RUN_LOG_TAIL_MAX_CHARS)
+    ]
+      .filter((chunk) => chunk.trim().length > 0)
+      .join('\n')
+    if (planLogs.trim()) return formatWrapperRunLogTail(run, planLogs)
+    return run.logTail !== undefined ? formatWrapperRunLogTail(run, run.logTail) : undefined
+  }
+  const resolved = compute()
+  if (cacheKey !== null) {
+    if (terminalLogTailCache.size >= MAX_TERMINAL_LOG_TAIL_CACHE) {
+      const oldest = terminalLogTailCache.keys().next().value
+      if (oldest !== undefined) terminalLogTailCache.delete(oldest)
+    }
+    terminalLogTailCache.set(cacheKey, resolved ?? null)
+  }
+  return resolved
 }
 
 function readSummary(runsDir: string, runId: string): { missingOutputs?: string[] } {

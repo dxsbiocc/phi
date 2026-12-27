@@ -39,7 +39,11 @@ export function useInputFileReferenceMenu({
 }: UseInputFileReferenceMenuOptions): UseInputFileReferenceMenuResult {
   const [inputCursor, setInputCursor] = useState(() => input.length)
   const [dismissedReferenceKey, setDismissedReferenceKey] = useState<string | null>(null)
-  const [loadedMenuState, setLoadedMenuState] = useState<InputFileReferenceMenuState | null>(null)
+  const [loadedDirectoryState, setLoadedDirectoryState] = useState<
+    | { status: 'ready'; directoryPath: string; entries: FileTreeEntry[] }
+    | { status: 'error'; directoryPath: string; message: string }
+    | null
+  >(null)
   const [highlightedIndex, setHighlightedIndex] = useState(0)
   const effectiveInputCursor = Math.min(inputCursor, input.length)
   const activeQuery = useMemo(
@@ -50,48 +54,56 @@ export function useInputFileReferenceMenu({
     ? `${activeQuery.start}:${activeQuery.end}:${activeQuery.query}`
     : null
   const visibleQuery = activeKey && activeKey !== dismissedReferenceKey ? activeQuery : null
+  const isMenuOpen = Boolean(visibleQuery)
   const directoryPath = visibleQuery
     ? inputFileReferenceDirectoryPath(cwd, visibleQuery.query)
     : null
   const leafQuery = visibleQuery ? inputFileReferenceLeafQuery(visibleQuery.query) : ''
   const menuState = useMemo<InputFileReferenceMenuState | null>(() => {
     if (!visibleQuery || !directoryPath || !onListInputDirectory) return null
-    if (
-      loadedMenuState?.query === visibleQuery.query &&
-      loadedMenuState.directoryPath === directoryPath
-    ) {
-      return loadedMenuState
+    if (loadedDirectoryState?.directoryPath === directoryPath) {
+      if (loadedDirectoryState.status === 'error') {
+        return {
+          status: 'error',
+          query: visibleQuery.query,
+          directoryPath,
+          message: loadedDirectoryState.message
+        }
+      }
+      return {
+        status: 'ready',
+        query: visibleQuery.query,
+        directoryPath,
+        entries: filterInputFileReferenceCandidates(loadedDirectoryState.entries, leafQuery)
+      }
     }
     return {
       status: 'loading',
       query: visibleQuery.query,
       directoryPath
     }
-  }, [directoryPath, loadedMenuState, onListInputDirectory, visibleQuery])
+  }, [directoryPath, leafQuery, loadedDirectoryState, onListInputDirectory, visibleQuery])
 
   useEffect(() => {
-    if (!visibleQuery || !directoryPath || !onListInputDirectory) {
+    if (!isMenuOpen || !directoryPath || !onListInputDirectory) {
       return undefined
     }
 
     let cancelled = false
-    const query = visibleQuery.query
 
     void onListInputDirectory(directoryPath)
       .then((listing) => {
         if (cancelled) return
-        setLoadedMenuState({
+        setLoadedDirectoryState({
           status: 'ready',
-          query,
           directoryPath,
-          entries: filterInputFileReferenceCandidates(listing.entries, leafQuery)
+          entries: listing.entries
         })
       })
       .catch((error) => {
         if (cancelled) return
-        setLoadedMenuState({
+        setLoadedDirectoryState({
           status: 'error',
-          query,
           directoryPath,
           message: formatUserFacingError(error, chatCopy.unableToReadDirectory)
         })
@@ -100,7 +112,7 @@ export function useInputFileReferenceMenu({
     return () => {
       cancelled = true
     }
-  }, [directoryPath, leafQuery, onListInputDirectory, visibleQuery])
+  }, [directoryPath, isMenuOpen, onListInputDirectory])
 
   const updateInputCursor = useCallback(
     (inputElement: InputReferenceCursor | null): void => {
@@ -127,7 +139,7 @@ export function useInputFileReferenceMenu({
         activeQuery,
         formatInputFileReferenceTarget(entry)
       )
-      setLoadedMenuState(null)
+      setLoadedDirectoryState(null)
       setDismissedReferenceKey(null)
       setHighlightedIndex(0)
       setInputCursor(replacement.cursor)
@@ -148,7 +160,7 @@ export function useInputFileReferenceMenu({
         if (activeKey) {
           setDismissedReferenceKey(activeKey)
         }
-        setLoadedMenuState(null)
+        setLoadedDirectoryState(null)
         return true
       }
 

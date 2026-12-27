@@ -56,11 +56,38 @@ function anchorAt(view: EditorView, position: number): DOMRect {
   return new DOMRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top)
 }
 
+function computeMinimalDocChange(
+  source: string,
+  target: string
+): { from: number; to: number; insert: string } | undefined {
+  if (source === target) return undefined
+  let prefix = 0
+  const minLen = Math.min(source.length, target.length)
+  while (prefix < minLen && source.charCodeAt(prefix) === target.charCodeAt(prefix)) {
+    prefix += 1
+  }
+  let sourceEnd = source.length
+  let targetEnd = target.length
+  while (
+    sourceEnd > prefix &&
+    targetEnd > prefix &&
+    source.charCodeAt(sourceEnd - 1) === target.charCodeAt(targetEnd - 1)
+  ) {
+    sourceEnd -= 1
+    targetEnd -= 1
+  }
+  return {
+    from: prefix,
+    to: sourceEnd,
+    insert: target.slice(prefix, targetEnd)
+  }
+}
+
 function applyResult(view: EditorView, result: MarkdownInsertResult): void {
   const source = view.state.doc.toString()
+  const change = computeMinimalDocChange(source, result.value)
   view.dispatch({
-    changes:
-      source === result.value ? undefined : { from: 0, to: source.length, insert: result.value },
+    changes: change,
     selection: { anchor: result.selectionStart, head: result.selectionEnd },
     scrollIntoView: true
   })

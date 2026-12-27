@@ -120,14 +120,14 @@ function probeChildDirectorySig(dirPath: string, subName: string, depth: number)
     if (!childStat.isDirectory()) {
       return `${subName}:f:${Math.trunc(childStat.mtimeMs)}:${childStat.size}`
     }
+    if (depth + 1 < MAX_DIR_FINGERPRINT_DEPTH) {
+      const nestedSig = statDirFingerprint(childPath, depth + 1)
+      return `${subName}:d:${Math.trunc(childStat.mtimeMs)}${nestedSig ? `|sub=${nestedSig}` : ''}`
+    }
     let manifestSig = ''
     for (const fname of CHILD_MANIFEST_PROBE_FILES) {
       const sig = statFileFingerprint(join(childPath, fname))
       if (sig) manifestSig += `|${fname}=${sig}`
-    }
-    if (depth + 1 < MAX_DIR_FINGERPRINT_DEPTH) {
-      const nestedSig = statDirFingerprint(childPath, depth + 1)
-      if (nestedSig) manifestSig += `|sub=${nestedSig}`
     }
     return `${subName}:d:${Math.trunc(childStat.mtimeMs)}${manifestSig}`
   } catch {
@@ -300,11 +300,11 @@ export function computeGlobalSourceFingerprint(
     `pkgs:${[
       statFileFingerprint(join(resolved, 'packages', 'plugins.json')),
       statFileFingerprint(join(resolved, 'packages', 'skills.json')),
-      statFileFingerprint(join(resolved, 'packages', 'mcp.json'))
+      statFileFingerprint(join(resolved, 'packages', 'mcp-packages.json'))
     ].join(',')}`
   )
   // Intentionally exclude mcp.json (enable/disable state is dynamic per §3.4 and must not rewrite index.json).
-  for (const sub of ['plugins', 'skills', 'mcp']) {
+  for (const sub of ['plugins', 'skills']) {
     parts.push(`${sub}:${statDirFingerprint(join(resolved, sub))}`)
   }
   return createHash('sha256').update(parts.join('|')).digest('hex').slice(0, 32)

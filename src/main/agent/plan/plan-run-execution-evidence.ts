@@ -6,12 +6,10 @@
 import type { PlanRunState } from '../../../shared/planRunTypes'
 import {
   SubtaskRecoveryBudget,
-  planPartialRedo,
   type ArtifactEvidenceRecord,
   type ExecutionEvidenceRecord,
   type ExecutionEvidenceStore,
   type FailureCategory,
-  type PartialRedoNode,
   type ToolExecutionReceipt
 } from '../engine/phi-extension/lib/execution-evidence'
 import {
@@ -371,14 +369,6 @@ export class PlanRunExecutionEvidenceBridge {
         this.persistRecoveryBudget(runId, state.sessionId)
       }
     }
-  }
-
-  /** Computes minimal partial-redo step set when upstream inputs/artifacts drift (§3.2/§4.4). */
-  computePartialRedo(nodes: readonly PartialRedoNode[]): {
-    readonly redoStepIds: readonly string[]
-    readonly reusedStepIds: readonly string[]
-  } {
-    return planPartialRedo(nodes)
   }
 
   /**

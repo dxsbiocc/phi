@@ -112,6 +112,11 @@ export function evictProjectSessionFromCache(projectId: string, sessionPath: str
   }
 }
 
+export function evictProjectFromSessionCache(projectId: string): void {
+  projectSessionLoads.delete(projectId)
+  projectSessionEvictionListeners.delete(projectId)
+}
+
 export function resetProjectSessionLoadCacheForTesting(): void {
   projectSessionLoads.clear()
   projectSessionEvictionListeners.clear()

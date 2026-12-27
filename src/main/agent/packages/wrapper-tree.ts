@@ -11,7 +11,8 @@ import {
   rmSync,
   rmdirSync,
   unlinkSync,
-  writeFileSync
+  writeFileSync,
+  type Stats
 } from 'node:fs'
 import { basename, dirname, join, relative } from 'node:path'
 
@@ -70,13 +71,56 @@ export function getWrapperCustomDir(agentDir = getPhiAgentDir()): string {
 export const wrapperTreeDir = getWrapperTreeDir
 export const wrapperTreeRegistryPath = getWrapperTreeOwnershipPath
 
+const wrapperTreeStateCache = new Map<
+  string,
+  {
+    dev: number
+    ino: number
+    size: number
+    mtimeMs: number
+    ctimeMs: number
+    registry: WrapperTreeRegistry
+  }
+>()
+
+function readCachedWrapperTree(path: string, stat: Stats): WrapperTreeRegistry | undefined {
+  const cached = wrapperTreeStateCache.get(path)
+  if (
+    cached &&
+    cached.dev === stat.dev &&
+    cached.ino === stat.ino &&
+    cached.size === stat.size &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.ctimeMs === stat.ctimeMs
+  ) {
+    return structuredClone(cached.registry)
+  }
+  return undefined
+}
+
 export function readWrapperTreeState(agentDir = getPhiAgentDir()): WrapperTreeRegistry {
   const path = getWrapperTreeOwnershipPath(agentDir)
+  let stat: Stats
+  try {
+    stat = lstatSync(path)
+  } catch (error) {
+    if (errorCode(error) === 'ENOENT') {
+      wrapperTreeStateCache.delete(path)
+      return emptyRegistry()
+    }
+    throw error
+  }
+  const hit = readCachedWrapperTree(path, stat)
+  if (hit) return hit
+
   let value: unknown
   try {
     value = JSON.parse(readFileSync(path, 'utf8')) as unknown
   } catch (error) {
-    if (errorCode(error) === 'ENOENT') return emptyRegistry()
+    if (errorCode(error) === 'ENOENT') {
+      wrapperTreeStateCache.delete(path)
+      return emptyRegistry()
+    }
     if (error instanceof SyntaxError) throw new Error(`invalid wrapper tree registry JSON: ${path}`)
     throw error
   }
@@ -98,7 +142,16 @@ export function readWrapperTreeState(agentDir = getPhiAgentDir()): WrapperTreeRe
     packages[id] = state
   }
   assertNoNestedOwnership(owners)
-  return { version: TREE_REGISTRY_VERSION, packages }
+  const parsed: WrapperTreeRegistry = { version: TREE_REGISTRY_VERSION, packages }
+  wrapperTreeStateCache.set(path, {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    registry: parsed
+  })
+  return structuredClone(parsed)
 }
 
 /** A path owned inside another owned path conflicts; checks each path's ancestors, not every pair. */
@@ -539,6 +592,7 @@ function replaceTreeAndRegistry(
       renameSync(candidate, tree)
       try {
         renameSync(registryTemporary, registryTarget)
+        wrapperTreeStateCache.delete(registryTarget)
       } catch (error) {
         renameSync(tree, candidate)
         if (hadTree) renameSync(backup, tree)
@@ -562,6 +616,7 @@ function writeWrapperTreeRegistry(registry: WrapperTreeRegistry, agentDir: strin
   writeFileSync(temporary, serializeRegistry(registry), { encoding: 'utf8', flag: 'wx' })
   try {
     renameSync(temporary, target)
+    wrapperTreeStateCache.delete(target)
   } catch (error) {
     rmSync(temporary, { force: true })
     throw error

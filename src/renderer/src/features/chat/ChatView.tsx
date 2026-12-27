@@ -4,6 +4,7 @@ import { agentEventTranscript } from '../../lib/agentEventReducer'
 import type { ChatHistoryPagingControls } from './lib/historyPagingUi'
 import { Box } from '@mui/material'
 import {
+  memo,
   useMemo,
   useCallback,
   useLayoutEffect,
@@ -158,6 +159,11 @@ type ViewProps = {
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
 }
 
+const EMPTY_IMAGES: PromptImageInput[] = []
+const EMPTY_SKILLS: SkillSummary[] = []
+const EMPTY_PROMPT_AGENTS: PromptAgentSummary[] = []
+const EMPTY_QUEUED_PROMPTS: readonly PromptQueueItem[] = []
+
 function ActiveChatMessageList(
   props: Omit<React.ComponentProps<typeof ChatMessageList>, 'messages'> & {
     providedMessages?: ViewProps['messages']
@@ -179,7 +185,7 @@ function ChatView({
   onCreateSessionInProject,
   input: providedInput,
   draftKey,
-  images = [],
+  images = EMPTY_IMAGES,
   onImagesAdded,
   onRemoveImage,
   messagesContainerRef,
@@ -205,9 +211,9 @@ function ChatView({
   contextCompacting = false,
   compactDisabled = false,
   onCompactContext,
-  skills = [],
+  skills = EMPTY_SKILLS,
   resourceMentions,
-  promptAgents = [],
+  promptAgents = EMPTY_PROMPT_AGENTS,
   onSelectModel,
   thinkingLevel,
   onSelectThinkingLevel,
@@ -240,7 +246,7 @@ function ChatView({
   placement = 'tab',
   pendingApproval,
   pendingUserInteraction,
-  queuedPrompts = [],
+  queuedPrompts = EMPTY_QUEUED_PROMPTS,
   queuedPromptsPaused = false,
   sendQueuedPromptDisabled = false,
   onQueueDraggingChange,
@@ -454,4 +460,4 @@ function ChatView({
   )
 }
 
-export default ChatView
+export default memo(ChatView)

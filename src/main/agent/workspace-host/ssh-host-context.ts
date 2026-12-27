@@ -142,6 +142,7 @@ export class SshHostContext {
     if (this.disposed) return this.withPrivateSession(operation)
     await this.reserveChannel(options.signal)
     try {
+      if (this.disposed) return await this.withPrivateSession(operation)
       const pooled = await this.usable()
       pooled.refs += 1
       try {

@@ -29,8 +29,11 @@ function downloadCsv(headers: string[], rows: string[][]): void {
   link.href = blobUrl
   link.download = 'notebook-table.csv'
   link.click()
-  URL.revokeObjectURL(blobUrl)
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
 }
+
+const INITIAL_RENDERED_TABLE_ROWS = 200
+const TABLE_ROW_RENDER_BATCH = 400
 
 export default function NotebookHtmlTableOutput({
   html,
@@ -44,6 +47,7 @@ export default function NotebookHtmlTableOutput({
   const [query, setQuery] = useState('')
   const [columnsAnchor, setColumnsAnchor] = useState<HTMLElement | null>(null)
   const [hiddenColumns, setHiddenColumns] = useState<Set<number>>(() => new Set())
+  const [renderedRowLimit, setRenderedRowLimit] = useState(INITIAL_RENDERED_TABLE_ROWS)
 
   if (!parsedTable) {
     return <NotebookHtmlFrameOutput html={html} notebookPath={notebookPath} />
@@ -61,6 +65,8 @@ export default function NotebookHtmlTableOutput({
         )
       )
     : table.rows
+  const visibleRows =
+    filteredRows.length > renderedRowLimit ? filteredRows.slice(0, renderedRowLimit) : filteredRows
 
   function toggleColumn(columnIndex: number): void {
     setHiddenColumns((current) => {
@@ -136,7 +142,18 @@ export default function NotebookHtmlTableOutput({
           {analysisCopy.export}
         </Button>
       </Box>
-      <Box sx={{ maxHeight: 460, overflow: 'auto' }}>
+      <Box
+        sx={{ maxHeight: 460, overflow: 'auto' }}
+        onScroll={(event) => {
+          if (visibleRows.length >= filteredRows.length) return
+          const target = event.currentTarget
+          if (target.scrollTop + target.clientHeight >= target.scrollHeight - 160) {
+            setRenderedRowLimit((current) =>
+              Math.min(filteredRows.length, current + TABLE_ROW_RENDER_BATCH)
+            )
+          }
+        }}
+      >
         <Box
           component="table"
           sx={{
@@ -181,7 +198,7 @@ export default function NotebookHtmlTableOutput({
             </Box>
           </Box>
           <Box component="tbody">
-            {filteredRows.map((row, rowIndex) => (
+            {visibleRows.map((row, rowIndex) => (
               <Box key={rowIndex} component="tr">
                 {visibleColumnIndexes.map((columnIndex) => (
                   <Box

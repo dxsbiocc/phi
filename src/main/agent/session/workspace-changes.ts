@@ -89,8 +89,12 @@ function absoluteGitPath(root: string, scopeRoot: string, name: string): string 
   return insideRoot(root, path) && insideRoot(scopeRoot, path) ? path : null
 }
 
-async function changedTrackedPaths(root: string, head: string | null): Promise<string[]> {
-  if (!head) return names(await gitText(root, ['ls-files', '-z']))
+async function changedTrackedPaths(
+  root: string,
+  scopeRoot: string,
+  head: string | null
+): Promise<string[]> {
+  if (!head) return names(await gitText(root, ['ls-files', '-z', '--', scopeRoot]))
   return names(
     await gitText(root, [
       'diff',
@@ -100,13 +104,16 @@ async function changedTrackedPaths(root: string, head: string | null): Promise<s
       '--no-ext-diff',
       '--no-textconv',
       head,
-      '--'
+      '--',
+      scopeRoot
     ])
   )
 }
 
-async function untrackedPaths(root: string): Promise<string[]> {
-  return names(await gitText(root, ['ls-files', '--others', '--exclude-standard', '-z']))
+async function untrackedPaths(root: string, scopeRoot: string): Promise<string[]> {
+  return names(
+    await gitText(root, ['ls-files', '--others', '--exclude-standard', '-z', '--', scopeRoot])
+  )
 }
 
 async function readSnapshot(path: string, budget: { remaining: number }): Promise<FileSnapshot> {
@@ -178,32 +185,34 @@ function textBytes(snapshot: FileSnapshot): Buffer | null {
   }
 }
 
-async function lineCounts(
+function countPatchLines(fullPatch: string): { added: number; deleted: number } {
+  let added = 0
+  let deleted = 0
+  let inHunk = false
+  for (const line of fullPatch.split('\n')) {
+    if (line.startsWith('@@ ')) {
+      inHunk = true
+      continue
+    }
+    if (!inHunk || line.startsWith('\\ No newline at end of file')) continue
+    if (line.startsWith('+')) added += 1
+    else if (line.startsWith('-')) deleted += 1
+  }
+  return { added, deleted }
+}
+
+async function computeTextDiffAndCounts(
   root: string,
   before: FileSnapshot,
   after: FileSnapshot,
   scratch: string
-): Promise<{ added: number; deleted: number } | null> {
+): Promise<{ counts: { added: number; deleted: number }; patch: string | null } | null> {
   const oldBytes = textBytes(before)
   const newBytes = textBytes(after)
   if (!oldBytes || !newBytes) return null
   const beforePath = join(scratch, 'before')
   const afterPath = join(scratch, 'after')
   await Promise.all([writeFile(beforePath, oldBytes), writeFile(afterPath, newBytes)])
-  try {
-    const output = await gitText(
-      root,
-      ['diff', '--no-index', '--numstat', '--no-ext-diff', '--', beforePath, afterPath],
-      true
-    )
-    const match = /^(\d+)\t(\d+)\t/.exec(output)
-    return match ? { added: Number(match[1]), deleted: Number(match[2]) } : null
-  } catch {
-    return null
-  }
-}
-
-async function unifiedDiff(root: string, scratch: string): Promise<string | null> {
   try {
     const output = await gitText(
       root,
@@ -214,15 +223,18 @@ async function unifiedDiff(root: string, scratch: string): Promise<string | null
         '--no-ext-diff',
         '--unified=3',
         '--',
-        join(scratch, 'before'),
-        join(scratch, 'after')
+        beforePath,
+        afterPath
       ],
       true
     )
     const firstHunk = output.search(/^@@ /m)
-    if (firstHunk < 0) return null
-    const patch = output.slice(firstHunk)
-    return Buffer.byteLength(patch, 'utf8') <= MAX_WORKSPACE_DIFF_BYTES ? patch : null
+    if (firstHunk < 0) return { counts: { added: 0, deleted: 0 }, patch: null }
+    const fullPatch = output.slice(firstHunk)
+    const counts = countPatchLines(fullPatch)
+    const patch =
+      Buffer.byteLength(fullPatch, 'utf8') <= MAX_WORKSPACE_DIFF_BYTES ? fullPatch : null
+    return { counts, patch }
   } catch {
     return null
   }
@@ -240,8 +252,8 @@ export async function beginWorkspaceChangeCapture(
       () => null
     )
     const [tracked, untracked] = await Promise.all([
-      changedTrackedPaths(root, head),
-      untrackedPaths(root)
+      changedTrackedPaths(root, scopeRoot, head),
+      untrackedPaths(root, scopeRoot)
     ])
     const paths = [...new Set([...tracked, ...untracked])].filter((name) =>
       absoluteGitPath(root, scopeRoot, name)
@@ -269,12 +281,10 @@ function fileChangeStatus(
 }
 
 async function captureTextDiff(
-  root: string,
   name: string,
-  scratch: string,
+  patch: string | null,
   onTextDiff: (name: string, patch: string) => Promise<WorkspaceDiffReference | null>
 ): Promise<WorkspaceDiffReference | null> {
-  const patch = await unifiedDiff(root, scratch)
   if (!patch) return null
   try {
     return await onTextDiff(name, patch)
@@ -298,8 +308,10 @@ async function inspectWorkspaceFileChange(params: {
   const oldState = before.get(name) ?? (await readHeadSnapshot(root, head, name))
   const newState = await readSnapshot(path, budget)
   if (sameSnapshot(oldState, newState)) return null
-  const counts = await lineCounts(root, oldState, newState, scratch)
-  const diff = counts && onTextDiff ? await captureTextDiff(root, name, scratch, onTextDiff) : null
+  const textDiff = await computeTextDiffAndCounts(root, oldState, newState, scratch)
+  const counts = textDiff?.counts ?? null
+  const diff =
+    counts && onTextDiff ? await captureTextDiff(name, textDiff?.patch ?? null, onTextDiff) : null
   return {
     path,
     displayPath: name,
@@ -351,8 +363,8 @@ export async function finishWorkspaceChangeCapture(
     const startedAt = Date.now()
     const { root, scopeRoot, head, before } = baseline
     const [tracked, untracked] = await Promise.all([
-      changedTrackedPaths(root, head),
-      untrackedPaths(root)
+      changedTrackedPaths(root, scopeRoot, head),
+      untrackedPaths(root, scopeRoot)
     ])
     const candidateNames = [...new Set([...before.keys(), ...tracked, ...untracked])]
       .filter((name) => absoluteGitPath(root, scopeRoot, name))

@@ -25,6 +25,7 @@ import { prepareNextflowProfile } from './composition/conda-profile'
 import { buildContainerMirrorNextflowConfig } from './composition/mirror-config'
 import { missingPrimaryOutputs } from './composition/validate'
 import { readTail } from './composition/stored-job-status'
+import { readWrapperRun } from './store'
 import {
   nextflowLaunchRecord,
   resolveNextflowLaunch,
@@ -364,6 +365,8 @@ export async function runLocalWrapperExecution(
     env: preparedProfile.env
   })
   await weblog?.stop()
+  const latestStepStates = readWrapperRun(run.runId, agentDir)?.stepStates
+  const runningWithSteps = latestStepStates ? { ...running, stepStates: latestStepStates } : running
   if (exitCode !== 0) {
     const combinedLogs = [
       readTail(join(logsDir, 'stderr.log'), 8192),
@@ -376,13 +379,20 @@ export async function runLocalWrapperExecution(
       exitCode,
       agentDir
     })
-    return transition(running, agentDir, 'failed', {
+    return transition(runningWithSteps, agentDir, 'failed', {
       completedAt: new Date().toISOString(),
       exitCode,
       ...(classified ?? {})
     })
   }
-  return finalizeLocalRunOutputs(running, manifest, runDir, absoluteOutDir, agentDir, exitCode)
+  return finalizeLocalRunOutputs(
+    runningWithSteps,
+    manifest,
+    runDir,
+    absoluteOutDir,
+    agentDir,
+    exitCode
+  )
 }
 
 async function spawnAndCaptureNextflow(

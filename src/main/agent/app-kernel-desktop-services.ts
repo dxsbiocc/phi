@@ -1,8 +1,12 @@
 import { randomUUID } from 'node:crypto'
 
-import type { KernelHostCapabilityParams } from '../../shared/kernel-protocol'
+import type {
+  KernelHostCapabilityParams,
+  KernelHostCapabilityResult
+} from '../../shared/kernel-protocol'
 import { executeLibraryAction, localLibraryStore } from './library/library-tools'
-import { getPhiEngine, type PhiEngineBridge } from './engine/in-process-engine'
+import { createDecisionClient } from './engine/decision-client'
+import type { PhiEngineBridge } from './engine/in-process-engine'
 import type {
   KernelSessionClient,
   KernelSessionFactoryOptions
@@ -122,6 +126,15 @@ class KernelMemoryScopes {
     return scope
   }
 
+  async evict(kernelSessionId: string): Promise<void> {
+    const scope = this.scopes.get(kernelSessionId)
+    if (!scope) return
+    this.scopes.delete(kernelSessionId)
+    await this.bridge
+      .request('memory.desktopClose', { scopeId: scope.scopeId })
+      .catch(() => undefined)
+  }
+
   async close(): Promise<void> {
     await Promise.allSettled(
       [...this.scopes.values()].map((scope) =>
@@ -142,28 +155,27 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
   async read(
     binding: KernelDesktopServiceBinding,
     signal: AbortSignal
-  ): Promise<{
-    memoryBlock?: string
-    snapshot: {
-      summary: string
-      summaryUpdatedAt: string | null
-      lessons: Array<{ index: number; text: string }>
-    }
-  }> {
+  ): Promise<KernelHostCapabilityResult<'memory.read'>> {
     signal.throwIfAborted()
     const value = this.resolver.known(binding.kernelSessionId)
     const [scope, snapshot] = await Promise.all([
       this.scopes.ensure(this.resolver, binding.kernelSessionId),
-      getPhiEngine().memory.read({ agentDir: value.params.agentDir, cwd: value.params.cwd })
+      this.bridge.request('memory.read', {
+        agentDir: value.params.agentDir,
+        cwd: value.params.cwd
+      }) as Promise<Parameters<typeof buildProjectMemoryPromptBlock>[0]>
     ])
     signal.throwIfAborted()
-    const memoryBlock = scope.memoryBlock ?? buildProjectMemoryPromptBlock(snapshot)
+    const freshBlock = buildProjectMemoryPromptBlock(snapshot)
+    const memoryBlock = freshBlock || scope.memoryBlock
+    if (freshBlock) scope.memoryBlock = freshBlock
     return {
       ...(memoryBlock ? { memoryBlock } : {}),
       snapshot: {
         summary: snapshot.summary,
         summaryUpdatedAt: snapshot.summaryUpdatedAt,
-        lessons: snapshot.lessons
+        lessons: snapshot.lessons,
+        ...(snapshot.empirical ? { empirical: snapshot.empirical } : {})
       }
     }
   }
@@ -176,6 +188,25 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
     signal.throwIfAborted()
     const scope = await this.scopes.ensure(this.resolver, binding.kernelSessionId)
     signal.throwIfAborted()
+    if ('category' in input && input.category === 'empirical') {
+      const value = this.resolver.known(binding.kernelSessionId)
+      const empiricalInput = {
+        kind: input.kind,
+        statement: input.statement,
+        evidencePaths: input.evidencePaths,
+        ...(input.planRunId ? { planRunId: input.planRunId } : {}),
+        ...(input.status ? { status: input.status } : {})
+      }
+      const saved = (await this.bridge.request('memory.saveEmpirical', {
+        agentDir: value.params.agentDir,
+        cwd: value.params.cwd,
+        input: empiricalInput
+      })) as Parameters<typeof buildProjectMemoryPromptBlock>[0]
+      signal.throwIfAborted()
+      const freshBlock = buildProjectMemoryPromptBlock(saved)
+      if (freshBlock) scope.memoryBlock = freshBlock
+      return { stored: saved.empirical?.length ?? 1 }
+    }
     const requestId = randomUUID()
     const onAbort = (): void => {
       void this.bridge
@@ -259,7 +290,7 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
   }> {
     signal.throwIfAborted()
     const value = this.resolver.known(binding.kernelSessionId)
-    const snapshot = await getPhiEngine().memory.deleteLesson({
+    const snapshot = await this.bridge.request('memory.deleteLesson', {
       agentDir: value.params.agentDir,
       cwd: value.params.cwd,
       index: input.index,
@@ -282,7 +313,7 @@ class ConnectionMemoryService implements KernelDesktopMemoryService {
   async clear(binding: KernelDesktopServiceBinding, signal: AbortSignal): Promise<void> {
     signal.throwIfAborted()
     const value = this.resolver.known(binding.kernelSessionId)
-    await getPhiEngine().memory.clear({
+    await this.bridge.request('memory.clear', {
       agentDir: value.params.agentDir,
       cwd: value.params.cwd
     })
@@ -313,12 +344,13 @@ export class AppKernelDesktopServices {
   configureClient = (client: KernelSessionClient, context: ConfigureContext): (() => void) => {
     const resolver = new DesktopSessionResolver(context)
     const mcpRef: { current?: ReturnType<typeof registerDesktopMcpHostBroker> } = {}
+    const decisions = createDecisionClient(this.bridge)
     const broker = registerKernelDesktopServicesBroker(client as unknown as KernelProtocolClient, {
       services: this.bridge.hostServices,
       resolveSession: (kernelSessionId) => resolver.binding(kernelSessionId),
       evaluateDecision: (binding, model, request, signal) => {
         const value = resolver.known(binding.kernelSessionId)
-        return getPhiEngine().decisions.evaluate(
+        return decisions.evaluate(
           { agentDir: value.params.agentDir, sessionId: binding.runtimeSessionId, model, request },
           signal
         )
@@ -401,7 +433,10 @@ export class AppKernelDesktopServices {
       current.adapter.retire(new Error('Kernel session closed'))
       await current.adapter.close().catch(() => undefined)
     }
-    await this.evictDesktopMcpResources(kernelSessionId)
+    await Promise.allSettled([
+      this.evictDesktopMcpResources(kernelSessionId),
+      this.scopes.evict(kernelSessionId)
+    ])
   }
 
   private describeDesktopMcpSession(

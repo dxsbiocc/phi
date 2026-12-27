@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useLayoutEffect, useRef } from 'react'
 
 import { resourceUi } from '../../../lib/resourceUi'
 import {
@@ -284,15 +284,19 @@ export function useWorkspaceTabNavigation(
     [setWorkspaceTabs]
   )
 
+  const activeSessionPathRef = useRef(deps.activeSessionPath)
+  useLayoutEffect(() => {
+    activeSessionPathRef.current = deps.activeSessionPath
+  })
+
   // Callers pass a fresh deps object each render, so the memoized callbacks
   // list the individual fields they read instead of the object itself.
   const selectTab = useCallback(
     (tab: WorkspaceTab): void => {
-      applySelectTab(deps, tab)
+      applySelectTab({ ...deps, activeSessionPath: activeSessionPathRef.current }, tab)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
-      deps.activeSessionPath,
       deps.acknowledgeActiveSession,
       deps.navigateToView,
       deps.onSelectSession,

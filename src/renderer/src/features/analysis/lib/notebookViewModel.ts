@@ -177,6 +177,11 @@ export function dataframeColumnTypeLabel(type: string): string {
   return type
 }
 
+const cachedColumnsByOutputs = new WeakMap<
+  readonly unknown[],
+  NonNullable<AnalysisNotebookContextReference['preview']>['columns'] | null
+>()
+
 export function dataframeColumnsFromOutputs(
   outputs: NotebookOutput[]
 ): Array<{ name: string; type?: string }> | undefined {
@@ -196,8 +201,23 @@ export function dataframeColumnsFromOutputs(
   return undefined
 }
 
+function cachedDataframeColumnsFromOutputs(
+  outputs: CanvasCell['outputs']
+): NonNullable<AnalysisNotebookContextReference['preview']>['columns'] {
+  if (cachedColumnsByOutputs.has(outputs)) {
+    return cachedColumnsByOutputs.get(outputs) ?? undefined
+  }
+  const resolved = dataframeColumnsFromOutputs(outputs)
+  cachedColumnsByOutputs.set(outputs, resolved ?? null)
+  return resolved
+}
+
+function compileVariableMentionPattern(name: string): RegExp {
+  return new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`)
+}
+
 export function sourceMentionsVariable(source: string, name: string): boolean {
-  return new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(source)
+  return compileVariableMentionPattern(name).test(source)
 }
 
 export function dataframePreviewFromCells(
@@ -205,17 +225,20 @@ export function dataframePreviewFromCells(
   cells: CanvasCell[],
   startIndex: number
 ): Pick<NonNullable<AnalysisNotebookContextReference['preview']>, 'shape' | 'columns'> {
-  for (const cell of cells.slice(startIndex)) {
+  const mentionPattern = compileVariableMentionPattern(name)
+  for (let index = startIndex; index < cells.length; index += 1) {
+    const cell = cells[index]
     if (
+      !cell ||
       cell.type !== 'code' ||
       cell.outputs.length === 0 ||
-      !sourceMentionsVariable(cell.source, name)
+      !mentionPattern.test(cell.source)
     ) {
       continue
     }
 
     const shape = dataframeShapeFromOutputs(cell.outputs)
-    const columns = dataframeColumnsFromOutputs(cell.outputs)
+    const columns = cachedDataframeColumnsFromOutputs(cell.outputs)
     if (shape || columns?.length) {
       return { shape, columns }
     }

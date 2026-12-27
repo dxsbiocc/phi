@@ -6,7 +6,7 @@ import {
   memo,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ReactNode
@@ -132,9 +132,9 @@ function MarkdownContentImpl({
   const webLinkOpener = onOpenWebUrl ?? inheritedOpenWebUrl ?? undefined
   const remoteProject = useRemoteProjectFileContext()
   const onOpenLocalPathRef = useRef(onOpenLocalPath)
-  useEffect(() => {
+  useLayoutEffect(() => {
     onOpenLocalPathRef.current = onOpenLocalPath
-  }, [onOpenLocalPath])
+  })
   const hasOnOpenLocalPath = Boolean(onOpenLocalPath)
   const stableOnOpenLocalPath = useMemo(
     () =>
@@ -426,6 +426,7 @@ function markdownContentPropsEqual(
     prev.text === next.text &&
     prev.cwd === next.cwd &&
     prev.onOpenWebUrl === next.onOpenWebUrl &&
+    Boolean(prev.onOpenLocalPath) === Boolean(next.onOpenLocalPath) &&
     prev.enableMath === next.enableMath &&
     prev.allowCodeActions === next.allowCodeActions &&
     prev.showColorPalettes === next.showColorPalettes &&

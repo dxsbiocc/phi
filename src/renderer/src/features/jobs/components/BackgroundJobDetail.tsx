@@ -1,7 +1,7 @@
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { alpha, Box, IconButton, LinearProgress, Stack, Tooltip, Typography } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { BackgroundAgentJob } from '../../../../../shared/backgroundJobTypes'
 import { PhiIcons } from '../../../icons'
@@ -143,7 +143,10 @@ export function BackgroundJobDetail({
   const showHeaderConversationAction = canOpenConversation && !hasInlineConversationField
   const showHeaderWrapperAction = canOpenWrapperTarget && !hasInlineWrapperField
 
-  const activityEntries = item.kind === 'connector' ? [] : jobActivityEntries(item)
+  const activityEntries = useMemo(
+    () => (item.kind === 'connector' ? [] : jobActivityEntries(item)),
+    [item]
+  )
   const activityViewportAttrs =
     item.kind === 'jupyter'
       ? { 'data-phi-jupyter-start-log': true }

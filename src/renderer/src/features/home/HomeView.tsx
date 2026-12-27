@@ -1,6 +1,6 @@
 import { homeCopy } from './lib/homeCopy'
 import { useUiLanguage } from '../../lib/i18n'
-import { useEffect, useState } from 'react'
+import { memo, useEffect, useState } from 'react'
 import { Box, Button, IconButton, Stack, Typography, useMediaQuery } from '@mui/material'
 import { alpha, useTheme } from '@mui/material/styles'
 import { PhiIcons } from '../../icons'
@@ -59,7 +59,7 @@ interface HomeViewProps {
   onDismissPersonaSetup?: () => void
 }
 
-export function HomeView({
+export const HomeView = memo(function HomeView({
   sessions,
   sessionsLoading,
   projects,
@@ -328,4 +328,4 @@ export function HomeView({
       </Box>
     </Box>
   )
-}
+})

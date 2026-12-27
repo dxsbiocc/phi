@@ -48,6 +48,11 @@ interface IndexedPlanReceipt {
   settled: boolean
   // Only unsettled deliveries need to retain path identities.
   presented?: Set<string>
+  researchPauses?: Set<string>
+}
+
+function researchPauseKey(stepId: string, attempt: number): string {
+  return `${stepId}\0${attempt}`
 }
 
 type ReceiptIndex = Map<string, IndexedPlanReceipt>
@@ -62,12 +67,46 @@ function receiptFor(index: ReceiptIndex, runId: string): IndexedPlanReceipt {
   return receipt
 }
 
+function recordResearchPause(index: ReceiptIndex, candidate: unknown): void {
+  if (!isRecord(candidate)) return
+  if (
+    typeof candidate.runId === 'string' &&
+    candidate.runId &&
+    typeof candidate.stepId === 'string' &&
+    typeof candidate.attempt === 'number'
+  ) {
+    const receipt = receiptFor(index, candidate.runId)
+    ;(receipt.researchPauses ??= new Set()).add(
+      researchPauseKey(candidate.stepId, candidate.attempt)
+    )
+  }
+}
+
+function recordDeliveredFiles(index: ReceiptIndex, runId: string, files: readonly unknown[]): void {
+  const receipt = receiptFor(index, runId)
+  if (receipt.settled) return
+  const delivered = (receipt.presented ??= new Set())
+  for (const file of files) {
+    if (isRecord(file) && typeof file.displayPath === 'string' && file.displayPath) {
+      delivered.add(file.displayPath)
+    }
+  }
+}
+
 function indexPlanReceipts(events: readonly StoredSessionEvent[]): ReceiptIndex {
   const index: ReceiptIndex = new Map()
   for (const event of events) {
     const finishedId = eventRunId(event)
     if (finishedId) {
       receiptFor(index, finishedId).finished = true
+      continue
+    }
+    if (event.type === 'research_plan_paused') {
+      recordResearchPause(index, event)
+      continue
+    }
+    if (event.type === 'run_started' && Array.isArray(event.researchPauses)) {
+      for (const pause of event.researchPauses) recordResearchPause(index, pause)
       continue
     }
     if (typeof event.runId !== 'string' || !event.runId) continue
@@ -78,18 +117,11 @@ function indexPlanReceipts(events: readonly StoredSessionEvent[]): ReceiptIndex 
       continue
     }
     if (
-      event.type !== 'files_presented' ||
-      event.toolCallId !== 'plan-deliverables' ||
-      !Array.isArray(event.files)
-    )
-      continue
-    const receipt = receiptFor(index, event.runId)
-    if (receipt.settled) continue
-    const delivered = (receipt.presented ??= new Set())
-    for (const file of event.files) {
-      if (isRecord(file) && typeof file.displayPath === 'string' && file.displayPath) {
-        delivered.add(file.displayPath)
-      }
+      event.type === 'files_presented' &&
+      event.toolCallId === 'plan-deliverables' &&
+      Array.isArray(event.files)
+    ) {
+      recordDeliveredFiles(index, event.runId, event.files)
     }
   }
   return index
@@ -117,38 +149,34 @@ export function createPlanRunTimelineStore(deps: PlanRunTimelineStoreDeps): Plan
   // delivery callback; failures invalidate the index so a partial append is recovered.
   const cachedReceipts = new Map<string, ReceiptIndex>()
   function hasResearchPauseReceipt(sessionId: string, event: ResearchPlanPausedEvent): boolean {
-    function matches(value: unknown): boolean {
-      if (!value || typeof value !== 'object') return false
-      const identity = value as Partial<ResearchPlanPausedEvent>
-      return (
-        identity.runId === event.runId &&
-        identity.stepId === event.stepId &&
-        identity.attempt === event.attempt
-      )
-    }
-    return deps.timeline
-      .read(sessionId)
-      .some(
-        (stored) =>
-          eventRunId(stored) === event.runId ||
-          (stored.type === 'research_plan_paused' && matches(stored)) ||
-          (stored.type === 'run_started' &&
-            Array.isArray(stored.researchPauses) &&
-            stored.researchPauses.some(matches))
-      )
+    const receipt = receiptsForSession(deps, cachedReceipts, sessionId).get(event.runId)
+    if (!receipt) return false
+    if (receipt.finished) return true
+    return receipt.researchPauses?.has(researchPauseKey(event.stepId, event.attempt)) ?? false
   }
   return {
     hasResearchPauseReceipt,
     dismissResearchPause(sessionId, event) {
       const { runId, stepId, attempt } = event
       if (!hasResearchPauseReceipt(sessionId, event)) {
-        deps.timeline.append(sessionId, {
-          type: 'research_plan_paused',
-          runId,
-          stepId,
-          attempt,
-          dismissed: true
-        })
+        try {
+          deps.timeline.append(sessionId, {
+            type: 'research_plan_paused',
+            runId,
+            stepId,
+            attempt,
+            dismissed: true
+          })
+          const index = cachedReceipts.get(sessionId)
+          if (index) {
+            ;(receiptFor(index, runId).researchPauses ??= new Set()).add(
+              researchPauseKey(stepId, attempt)
+            )
+          }
+        } catch (error) {
+          cachedReceipts.delete(sessionId)
+          throw error
+        }
       }
     },
     appendFinished(sessionId, event) {

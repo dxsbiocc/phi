@@ -70,9 +70,12 @@ export function parseHtmlTable(html: string): ParsedHtmlTable | null {
   const tableHtml = html.match(/<table\b[\s\S]*?<\/table>/i)?.[0]
   if (!tableHtml) return null
 
-  const headRows = parseRows(tableSectionHtml(tableHtml, 'thead') ?? '')
-  const bodyRows = parseRows(tableSectionHtml(tableHtml, 'tbody') ?? '')
-  const parsedRows = parseRows(tableHtml)
+  const headHtml = tableSectionHtml(tableHtml, 'thead')
+  const bodyHtml = tableSectionHtml(tableHtml, 'tbody')
+  const headRows = headHtml ? parseRows(headHtml) : []
+  const bodyRows = bodyHtml ? parseRows(bodyHtml) : []
+  const parsedRows =
+    headRows.length > 0 || bodyRows.length > 0 ? [...headRows, ...bodyRows] : parseRows(tableHtml)
 
   if (parsedRows.length === 0) return null
 

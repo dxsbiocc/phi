@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { restoreResearchQc } from './composition/research-qc'
 import {
   appendFileSync,
@@ -6,7 +6,9 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
   statSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -73,7 +75,18 @@ function readJson<T>(path: string): T | undefined {
 
 function writeJson(path: string, value: unknown): void {
   ensureDir(dirname(path))
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
+  const tmpPath = `${path}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
+  try {
+    renameSync(tmpPath, path)
+  } catch (error) {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // Best-effort temp cleanup.
+    }
+    throw error
+  }
 }
 
 // --- Plans ---------------------------------------------------------------
@@ -134,7 +147,7 @@ export function listWrapperPlans(agentDir = getPhiAgentDir()): WrapperRunPlan[] 
 const MAX_CACHED_WRAPPER_RUNS = 2048
 const wrapperRunFileCache = new Map<
   string,
-  { ino: number; size: number; mtimeMs: number; ctimeMs: number; rawJson: string }
+  { ino: number; size: number; mtimeMs: number; ctimeMs: number; normalizedRun: WrapperRun }
 >()
 const wrapperRunDirIdsCache = new Map<
   string,
@@ -162,13 +175,11 @@ function normalizeLoadedWrapperRun(run: WrapperRun | undefined): WrapperRun | un
   return { ...run, researchQc, state }
 }
 
-export function writeWrapperRun(run: WrapperRun, agentDir = getPhiAgentDir()): WrapperRun {
-  const filePath = join(getRunDir(run.runId, agentDir), 'run.json')
-  ensureDir(dirname(filePath))
-  const rawJson = `${JSON.stringify(run, null, 2)}\n`
-  writeFileSync(filePath, rawJson, 'utf-8')
+function cacheNormalizedWrapperRun(filePath: string, run: WrapperRun): void {
   try {
     const st = statSync(filePath)
+    const normalizedRun = normalizeLoadedWrapperRun(structuredClone(run))
+    if (!normalizedRun) return
     if (wrapperRunFileCache.size >= MAX_CACHED_WRAPPER_RUNS) {
       const oldest = wrapperRunFileCache.keys().next().value
       if (oldest !== undefined) wrapperRunFileCache.delete(oldest)
@@ -178,11 +189,30 @@ export function writeWrapperRun(run: WrapperRun, agentDir = getPhiAgentDir()): W
       size: st.size,
       mtimeMs: st.mtimeMs,
       ctimeMs: st.ctimeMs,
-      rawJson
+      normalizedRun
     })
   } catch {
     wrapperRunFileCache.delete(filePath)
   }
+}
+
+export function writeWrapperRun(run: WrapperRun, agentDir = getPhiAgentDir()): WrapperRun {
+  const filePath = join(getRunDir(run.runId, agentDir), 'run.json')
+  ensureDir(dirname(filePath))
+  const rawJson = `${JSON.stringify(run, null, 2)}\n`
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmpPath, rawJson, 'utf-8')
+  try {
+    renameSync(tmpPath, filePath)
+  } catch (error) {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // Best-effort temp cleanup.
+    }
+    throw error
+  }
+  cacheNormalizedWrapperRun(filePath, run)
   wrapperRunDirIdsCache.delete(getWrapperRunsDir(agentDir))
   for (const listener of wrapperRunWriteListeners) {
     try {
@@ -211,16 +241,15 @@ export function readWrapperRun(runId: string, agentDir = getPhiAgentDir()): Wrap
     cached.mtimeMs === st.mtimeMs &&
     cached.ctimeMs === st.ctimeMs
   ) {
-    try {
-      return normalizeLoadedWrapperRun(JSON.parse(cached.rawJson) as WrapperRun)
-    } catch {
-      wrapperRunFileCache.delete(filePath)
-      return undefined
-    }
+    return structuredClone(cached.normalizedRun)
   }
   try {
     const rawJson = readFileSync(filePath, 'utf-8')
-    const parsed = JSON.parse(rawJson) as WrapperRun
+    const normalizedRun = normalizeLoadedWrapperRun(JSON.parse(rawJson) as WrapperRun)
+    if (!normalizedRun) {
+      wrapperRunFileCache.delete(filePath)
+      return undefined
+    }
     if (wrapperRunFileCache.size >= MAX_CACHED_WRAPPER_RUNS) {
       const oldest = wrapperRunFileCache.keys().next().value
       if (oldest !== undefined) wrapperRunFileCache.delete(oldest)
@@ -230,9 +259,9 @@ export function readWrapperRun(runId: string, agentDir = getPhiAgentDir()): Wrap
       size: st.size,
       mtimeMs: st.mtimeMs,
       ctimeMs: st.ctimeMs,
-      rawJson
+      normalizedRun
     })
-    return normalizeLoadedWrapperRun(parsed)
+    return structuredClone(normalizedRun)
   } catch {
     wrapperRunFileCache.delete(filePath)
     return undefined

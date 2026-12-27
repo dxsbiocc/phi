@@ -111,6 +111,7 @@ interface CachedCatalog {
   projectDir?: string
   revision?: string
   entries: WrapperCompositionEntry[]
+  statusItems?: WrapperCompositionCatalogItem[]
   packageEnabled: Map<string, boolean>
   packageSelected: Set<string>
   packageVersion: Map<string, string>
@@ -359,6 +360,13 @@ export function listWrapperCompositionCatalog(
   return catalogFor(options).entries.filter((entry) => !entry.hiddenReason)
 }
 
+/** All installed/custom wrapper entries regardless of volatile enablement (`hiddenReason`). */
+export function listInstalledWrapperCompositionEntries(
+  options: WrapperCompositionDiscoveryOptions = {}
+): WrapperCompositionEntry[] {
+  return catalogFor(options).entries
+}
+
 /**
  * A wrapper that ships no icon gets a stable generated one, but only once the user has it:
  * a package they chose, or a custom wrapper. One package shares one icon across its tools.
@@ -379,7 +387,8 @@ export function listWrapperCompositionCatalogStatus(
   options: WrapperCompositionDiscoveryOptions = {}
 ): WrapperCompositionCatalogItem[] {
   const catalog = catalogFor(options)
-  return catalog.entries.map((entry) => {
+  if (catalog.statusItems) return [...catalog.statusItems]
+  const items = catalog.entries.map((entry) => {
     const icon =
       findResourceIcon(entry.wrapperDir, [
         entry.componentDir,
@@ -402,6 +411,8 @@ export function listWrapperCompositionCatalogStatus(
       ...(entry.hiddenReason ? { hiddenReason: entry.hiddenReason } : {})
     }
   })
+  catalog.statusItems = items
+  return [...items]
 }
 
 /** A wrapper's `params.json` (the defaults every run starts from); {} when missing or unreadable. */
@@ -440,6 +451,14 @@ export function findWrapperCompositionEntry(
   return listWrapperCompositionCatalog(options).find((entry) => entry.manifest.id === id)
 }
 
+/** Finds an installed/custom wrapper even when currently disabled, for adopting in-flight runs or reading DAGs. */
+export function findInstalledWrapperCompositionEntry(
+  id: string,
+  options: WrapperCompositionDiscoveryOptions = {}
+): WrapperCompositionEntry | undefined {
+  return catalogFor(options).entries.find((entry) => entry.manifest.id === id)
+}
+
 /**
  * Reads the pre-generated Mermaid DAG next to a wrapper's own `wrapper.yaml`,
  * when one exists — see `scripts/generate-wrapper-dags.mjs` for how it's
@@ -452,7 +471,7 @@ export function readWrapperCompositionDag(
   id: string,
   options: WrapperCompositionDiscoveryOptions = {}
 ): string | undefined {
-  const entry = findWrapperCompositionEntry(id, options)
+  const entry = findInstalledWrapperCompositionEntry(id, options)
   return entry
     ? readWrapperDag(readFromDirectory(entry.wrapperDir), readFromDirectory(entry.componentDir))
     : undefined

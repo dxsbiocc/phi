@@ -81,6 +81,7 @@ function mapIndexedSessionRow(row: Record<string, unknown>): IndexedSessionRow {
 export class SearchDatabase {
   private db: DatabaseSync | null = null
   private corruptedFallback = false
+  private cachedSessions: IndexedSessionRow[] | null = null
 
   constructor(private readonly dbPath: string) {}
 
@@ -151,14 +152,7 @@ export class SearchDatabase {
         ON indexed_sessions(last_activity_at DESC);
       CREATE INDEX IF NOT EXISTS idx_indexed_sessions_project
         ON indexed_sessions(project_id);
-      CREATE VIRTUAL TABLE IF NOT EXISTS sessions_fts USING fts5(
-        session_id UNINDEXED,
-        title,
-        project_name,
-        first_message,
-        cwd,
-        tokenize = 'trigram'
-      );
+      DROP TABLE IF EXISTS sessions_fts;
       CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
         event_id UNINDEXED,
         session_id UNINDEXED,
@@ -193,6 +187,7 @@ export class SearchDatabase {
   }
 
   listAllSessions(): IndexedSessionRow[] {
+    if (this.cachedSessions) return [...this.cachedSessions]
     const db = this.ensureOpen()
     const rows = db
       .prepare(
@@ -203,10 +198,15 @@ export class SearchDatabase {
          ORDER BY last_activity_at DESC`
       )
       .all() as Record<string, unknown>[]
-    return rows.map(mapIndexedSessionRow)
+    const mapped = rows.map(mapIndexedSessionRow)
+    this.cachedSessions = mapped
+    return [...mapped]
   }
 
   listIndexedSessionIds(): string[] {
+    if (this.cachedSessions) {
+      return this.cachedSessions.map((row) => row.sessionId)
+    }
     const db = this.ensureOpen()
     const rows = db.prepare(`SELECT session_id FROM indexed_sessions`).all() as Array<{
       session_id: string
@@ -244,18 +244,6 @@ export class SearchDatabase {
         session.updatedAtMs
       )
 
-      db.prepare(`DELETE FROM sessions_fts WHERE session_id = ?`).run(session.sessionId)
-      db.prepare(
-        `INSERT INTO sessions_fts (session_id, title, project_name, first_message, cwd)
-         VALUES (?, ?, ?, ?, ?)`
-      ).run(
-        session.sessionId,
-        session.title,
-        session.projectName ?? '',
-        session.firstMessage,
-        session.cwd
-      )
-
       if (replaceAllMessages) {
         db.prepare(`DELETE FROM messages_fts WHERE session_id = ?`).run(session.sessionId)
       }
@@ -280,6 +268,7 @@ export class SearchDatabase {
       }
 
       db.exec('COMMIT')
+      this.cachedSessions = null
     } catch (error) {
       try {
         db.exec('ROLLBACK')
@@ -295,9 +284,9 @@ export class SearchDatabase {
     db.exec('BEGIN IMMEDIATE')
     try {
       db.prepare(`DELETE FROM indexed_sessions WHERE session_id = ?`).run(sessionId)
-      db.prepare(`DELETE FROM sessions_fts WHERE session_id = ?`).run(sessionId)
       db.prepare(`DELETE FROM messages_fts WHERE session_id = ?`).run(sessionId)
       db.exec('COMMIT')
+      this.cachedSessions = null
     } catch (error) {
       try {
         db.exec('ROLLBACK')
@@ -395,6 +384,7 @@ export class SearchDatabase {
   }
 
   close(): void {
+    this.cachedSessions = null
     if (this.db) {
       try {
         this.db.close()

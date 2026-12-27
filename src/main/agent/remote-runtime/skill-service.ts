@@ -64,6 +64,7 @@ const WRITE_PROBE_TIMEOUT_MS = 10_000
 const WRITE_PROBE_OUTPUT_BYTES = 8 * 1024
 const MAX_CANCELLED_REQUEST_IDS = 512
 const MAX_CACHED_VALIDATED_SKILLS = 256
+const MAX_REMEMBERED_RUNTIME_SESSIONS = 128
 const validatedRemoteSkillCache = new Map<string, ReturnType<typeof validateSkill>>()
 
 function snapshotSignature(files: readonly RemoteSkillBundleFile[]): string {
@@ -118,6 +119,7 @@ export interface RemoteSkillServiceOptions {
 
 export class RemoteSkillService {
   private readonly remembered = new Map<string, RememberedTool>()
+  private readonly rememberedSessionTools = new Map<string, Set<string>>()
   private readonly latestRemembered = new Map<string, RememberedTool>()
   private readonly runs = new Map<string, AbortController>()
   private readonly cancelled = new Set<string>()
@@ -183,12 +185,36 @@ export class RemoteSkillService {
           tool,
           source
         }
-        this.remembered.set(toolKey(runtimeSessionId, tool.name), remembered)
+        const key = toolKey(runtimeSessionId, tool.name)
+        this.remembered.set(key, remembered)
+        if (runtimeSessionId) this.trackRememberedSessionKey(runtimeSessionId, key)
         this.latestRemembered.set(tool.name, remembered)
         tools.push(descriptor(tool, prepared.skill.name))
       }
     }
     return { tools, problems }
+  }
+
+  forgetSession(runtimeSessionId: string): void {
+    const keys = this.rememberedSessionTools.get(runtimeSessionId)
+    if (!keys) return
+    for (const key of keys) this.remembered.delete(key)
+    this.rememberedSessionTools.delete(runtimeSessionId)
+  }
+
+  private trackRememberedSessionKey(runtimeSessionId: string, key: string): void {
+    let keys = this.rememberedSessionTools.get(runtimeSessionId)
+    if (keys) {
+      this.rememberedSessionTools.delete(runtimeSessionId)
+    } else {
+      if (this.rememberedSessionTools.size >= MAX_REMEMBERED_RUNTIME_SESSIONS) {
+        const oldestSessionId = this.rememberedSessionTools.keys().next().value
+        if (oldestSessionId !== undefined) this.forgetSession(oldestSessionId)
+      }
+      keys = new Set<string>()
+    }
+    keys.add(key)
+    this.rememberedSessionTools.set(runtimeSessionId, keys)
   }
 
   async run(

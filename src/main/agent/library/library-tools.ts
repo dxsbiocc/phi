@@ -242,7 +242,45 @@ function buildLibraryTools(executeAction: LibraryToolExecutor): PhiTool[] {
     tags: { type: 'array', items: { type: 'string' } },
     notes: { type: 'string' },
     collectionId: { type: 'string' },
-    fullTextStatus: { type: 'string', enum: ['available', 'unavailable', 'not_attempted'] }
+    fullTextStatus: { type: 'string', enum: ['available', 'unavailable', 'not_attempted'] },
+    identifiers: {
+      type: 'array',
+      description: 'Additional structured identifiers (e.g., PMID, PMCID, arXiv).',
+      items: {
+        type: 'object',
+        required: ['kind', 'value'],
+        properties: {
+          kind: { type: 'string' },
+          value: { type: 'string' }
+        }
+      }
+    },
+    links: {
+      type: 'array',
+      description: 'External or local reference URLs (e.g., pdf, publisher, dataset).',
+      items: {
+        type: 'object',
+        required: ['kind', 'url'],
+        properties: {
+          kind: { type: 'string' },
+          url: { type: 'string' },
+          label: { type: 'string' }
+        }
+      }
+    },
+    xrefs: {
+      type: 'array',
+      description: 'Cross-references to other saved papers or project entities.',
+      items: {
+        type: 'object',
+        required: ['targetId', 'relation'],
+        properties: {
+          targetId: { type: 'string' },
+          relation: { type: 'string' },
+          note: { type: 'string' }
+        }
+      }
+    }
   }
 
   const filterProperties = {
@@ -283,7 +321,8 @@ function buildLibraryTools(executeAction: LibraryToolExecutor): PhiTool[] {
           tags: paperProperties.tags,
           notes: paperProperties.notes,
           collectionId: paperProperties.collectionId,
-          fullTextStatus: paperProperties.fullTextStatus
+          fullTextStatus: paperProperties.fullTextStatus,
+          xrefs: paperProperties.xrefs
         }
       },
       approval: 'write'

@@ -4,29 +4,7 @@ import { useContext, useMemo, useState } from 'react'
 import { Box, Button, Typography } from '@mui/material'
 import { NotebookOutputWrapContext } from './notebookOutputContext'
 
-const maxVisibleLines = 48
-const maxVisibleChars = 5000
-
-type FoldedOutput = {
-  isFoldable: boolean
-  previewText: string
-  totalLines: number
-}
-
-function foldedOutput(text: string): FoldedOutput {
-  const lines = text.split(/\r?\n/)
-  const isFoldable = lines.length > maxVisibleLines || text.length > maxVisibleChars
-  if (!isFoldable) {
-    return { isFoldable: false, previewText: text, totalLines: lines.length }
-  }
-
-  const linePreview = lines.slice(0, maxVisibleLines).join('\n')
-  const previewText =
-    linePreview.length > maxVisibleChars
-      ? `${linePreview.slice(0, maxVisibleChars)}\n...`
-      : linePreview
-  return { isFoldable: true, previewText, totalLines: lines.length }
-}
+import { foldedOutput } from '../lib/notebookFoldedOutput'
 
 function outputKindLabel(kind: string): string {
   if (kind.startsWith('stream:')) return kind.replace('stream:', '')

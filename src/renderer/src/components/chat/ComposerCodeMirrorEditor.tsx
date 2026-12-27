@@ -558,9 +558,14 @@ export function ComposerCodeMirrorEditor({
   })
   useLayoutEffect(() => {
     viewRef.current?.dispatch({
-      effects: [appearance.current.reconfigure(visualExtensions), refreshReferences.of(null)]
+      effects: [appearance.current.reconfigure(visualExtensions)]
     })
-  }, [visualExtensions, props.resources, props.resolveReferences, props.onOpenWebUrl])
+  }, [visualExtensions])
+  useLayoutEffect(() => {
+    viewRef.current?.dispatch({
+      effects: [refreshReferences.of(null)]
+    })
+  }, [props.resources, props.resolveReferences, props.onOpenWebUrl])
 
   useEffect(() => {
     if (!hostRef.current) return undefined

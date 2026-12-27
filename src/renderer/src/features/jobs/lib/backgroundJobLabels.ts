@@ -319,7 +319,7 @@ const JOB_TITLE_BY_KIND: Record<
     (item as Extract<UnifiedBackgroundJob, { kind: 'uninstall' }>).uninstall.title,
   'older-kernel-wait': (item) =>
     (item as Extract<UnifiedBackgroundJob, { kind: 'older-kernel-wait' }>).wait.sessionTitle ||
-    '等待旧内核退出',
+    jobsCopy.olderKernelWaitFallbackTitle,
   agent: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>).run.agentName,
   shell: (item) => {
     const { run } = item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>
@@ -369,7 +369,7 @@ const JOB_SOURCE_BY_KIND: Record<
     uninstallTargetSource(
       (item as Extract<UnifiedBackgroundJob, { kind: 'uninstall' }>).uninstall.targetKind
     ),
-  'older-kernel-wait': () => '内核接管',
+  'older-kernel-wait': () => jobsCopy.olderKernelTakeoverSource,
   agent: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>).run.sessionTitle,
   shell: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>).run.sessionTitle
 }
@@ -390,7 +390,7 @@ const OPERATION_LABELS: Record<
   upload: () => jobsCopy.operationUploadFiles,
   jupyter: () => jobsCopy.operationStartJupyter,
   'notebook-ai': () => jobsCopy.operationGenerateNotebookCode,
-  'older-kernel-wait': () => '等待旧内核释放会话锁'
+  'older-kernel-wait': () => jobsCopy.operationWaitOlderKernelLock
 }
 
 /** Saved plugin jobs keep the action as a detail field ("操作: 升级"), in either UI language. */
@@ -537,15 +537,15 @@ function olderKernelWaitDetail(
   wait: Extract<UnifiedBackgroundJob, { kind: 'older-kernel-wait' }>['wait']
 ): string {
   const statusMap: Record<string, string> = {
-    waiting: '后台轮询中',
-    resuming: '正在恢复任务',
-    succeeded: '已自动恢复',
+    waiting: jobsCopy.olderKernelPollingInBackground,
+    resuming: jobsCopy.olderKernelResumingTask,
+    succeeded: jobsCopy.olderKernelAutoResumed,
     cancelled: jobsCopy.cancelled,
     failed: jobsCopy.failed
   }
   return [
     `PID ${wait.holderPid}`,
-    wait.pollCount > 0 ? `已轮询 ${wait.pollCount} 次` : undefined,
+    wait.pollCount > 0 ? jobsCopy.olderKernelPolledTimes(wait.pollCount) : undefined,
     statusMap[wait.state] ?? jobsCopy.failed,
     wait.state === 'failed' ? wait.error : undefined
   ]
@@ -767,10 +767,21 @@ export function stopAriaLabel(item: UnifiedBackgroundJob): string {
   return jobsCopy.stopValue(title)
 }
 
+const dateTimeFormatters = new Map<string, Intl.DateTimeFormat>()
+
+function getDateTimeFormatter(locale: string): Intl.DateTimeFormat {
+  let formatter = dateTimeFormatters.get(locale)
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat(locale)
+    dateTimeFormatters.set(locale, formatter)
+  }
+  return formatter
+}
+
 function timeLabel(value: string | number | undefined): string {
   if (value === undefined) return ''
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? '' : date.toLocaleString(getUiLocale())
+  return Number.isNaN(date.getTime()) ? '' : getDateTimeFormatter(getUiLocale()).format(date)
 }
 
 type MaybeField = JobDetailField | undefined

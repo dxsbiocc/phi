@@ -1,6 +1,6 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { analysisCopy } from '../lib/analysisUiCopy'
-import { useMemo, useState } from 'react'
+import { useCallback, useState } from 'react'
 import { Box, Button } from '@mui/material'
 import { alpha } from '@mui/material/styles'
 import MarkdownContent from '../../../components/MarkdownContent'
@@ -131,7 +131,7 @@ function NotebookMimeOutput({
         data-phi-notebook-output-kind={mime}
         data-phi-notebook-output-width={metadata?.width}
         data-phi-notebook-output-height={metadata?.height}
-        alt="Notebook image output"
+        alt={analysisCopy.imageOutput}
         src={dataUrl(mime, image)}
         loading="lazy"
         sx={mediaSx(metadata)}
@@ -151,7 +151,7 @@ function NotebookMimeOutput({
         data-phi-notebook-output-kind="image/svg+xml"
         data-phi-notebook-output-width={metadata?.width}
         data-phi-notebook-output-height={metadata?.height}
-        alt="Notebook SVG output"
+        alt={analysisCopy.svgOutput}
         src={src}
         loading="lazy"
         sx={mediaSx(metadata)}
@@ -410,6 +410,24 @@ function NotebookOutputItem({
   )
 }
 
+function hasCopyableNotebookOutput(outputs: readonly NotebookOutput[]): boolean {
+  return outputs.some(
+    (output) =>
+      (output.outputType === 'stream' && Boolean(output.text)) ||
+      (output.outputType === 'error' &&
+        Boolean(output.ename || output.evalue || output.traceback?.length)) ||
+      Object.entries(output.data).some(
+        ([candidate, val]) =>
+          val !== undefined &&
+          (candidate.startsWith('text/') ||
+            isJavaScriptMime(candidate) ||
+            isJsonObject(val) ||
+            candidate === 'application/json' ||
+            candidate.endsWith('+json'))
+      )
+  )
+}
+
 export default function NotebookOutputArea({
   notebookPath,
   outputs,
@@ -425,7 +443,8 @@ export default function NotebookOutputArea({
 }): React.JSX.Element | null {
   useUiLanguage()
   const [wrapText, setWrapText] = useState(false)
-  const copyText = useMemo(() => notebookOutputText(outputs), [outputs])
+  const canCopy = hasCopyableNotebookOutput(outputs)
+  const getCopyText = useCallback(() => notebookOutputText(outputs), [outputs])
   const completedAtLabel = formatNotebookExecutionCompletedAt(executionCompletedAt)
   if (outputs.length === 0 && !completedAtLabel && !isRunning) return null
 
@@ -458,7 +477,8 @@ export default function NotebookOutputArea({
       >
         <NotebookOutputHeader
           executionCompletedAt={executionCompletedAt}
-          copyText={copyText}
+          canCopy={canCopy}
+          getCopyText={getCopyText}
           hasOutputs={outputs.length > 0}
           wrapText={wrapText}
           onToggleWrap={() => setWrapText((current) => !current)}

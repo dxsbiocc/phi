@@ -13,7 +13,10 @@ import { useWorkspaceNotebookTabRouting } from './lib/app-shell/useWorkspaceNote
 import { registerAppSnackbarHandler } from './lib/appSnackbar'
 import { installRendererPerfDiagnostics, recordAppShellRender } from './lib/rendererPerfDiagnostics'
 import { lookupProjectIdForSession, unregisterSessionProject } from './lib/projectSessionRefresh'
-import { evictProjectSessionFromCache } from './components/session-sidebar/projectSessionLoading'
+import {
+  evictProjectFromSessionCache,
+  evictProjectSessionFromCache
+} from './components/session-sidebar/projectSessionLoading'
 import {
   browserPresentationSessionId,
   HUMAN_BROWSER_SESSION_GENERATION
@@ -552,11 +555,15 @@ function App(): React.JSX.Element {
     isSidebarOpen && workspaceSidebarMode === 'runtime'
   )
   const isWindowFullscreen = useWindowFullscreen(rendererApi, isMac)
-  const chromeLayout = windowChromeLayout({
-    isMac,
-    sidebarOpen: isSidebarOpen,
-    fullscreen: isWindowFullscreen
-  })
+  const chromeLayout = useMemo(
+    () =>
+      windowChromeLayout({
+        isMac,
+        sidebarOpen: isSidebarOpen,
+        fullscreen: isWindowFullscreen
+      }),
+    [isSidebarOpen, isWindowFullscreen]
+  )
   const getActiveCwd = useCallback(() => useSessionStore.getState().activeCwd, [])
   const getActiveProjectId = useCallback(() => useSessionStore.getState().activeProjectId, [])
 
@@ -1700,6 +1707,7 @@ function App(): React.JSX.Element {
   const onDeleteProjectEntry = useCallback(
     async (project: Project): Promise<void> => {
       await rendererApi.deleteProject(project.id)
+      evictProjectFromSessionCache(project.id)
       setProjectExpansionOverrides((previous) => {
         if (!(project.id in previous)) return previous
         const next = { ...previous }
@@ -3408,10 +3416,14 @@ function App(): React.JSX.Element {
     [onOpenAgentSession, onSelectSession]
   )
 
+  const activeWorkspaceTabRef = useRef(activeWorkspaceTab)
+  useLayoutEffect(() => {
+    activeWorkspaceTabRef.current = activeWorkspaceTab
+  })
   const onOpenSubagentPath = useCallback(
     (path: string, kind: LocalPathKind): void => {
-      if (activeWorkspaceTab?.kind !== 'subagent') return
-      const tab = activeWorkspaceTab
+      const tab = activeWorkspaceTabRef.current
+      if (tab?.kind !== 'subagent') return
       const open = async (): Promise<void> => {
         // Path routing uses the active workspace; restore the owning context first.
         const current = useSessionStore.getState()
@@ -3425,7 +3437,7 @@ function App(): React.JSX.Element {
       }
       void open().catch((error: unknown) => showSnackbarError(error, appCopy.readChatFailed))
     },
-    [activeWorkspaceTab, onSelectSession, onOpenLocalPath, showSnackbarError]
+    [onSelectSession, onOpenLocalPath, showSnackbarError]
   )
 
   const onSetSkillDisabled = useCallback(
