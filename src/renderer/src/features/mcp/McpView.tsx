@@ -1,8 +1,14 @@
 import { useUiLanguage } from '../../lib/i18n'
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from '../../lib/fastSubstringFilter'
 import { resourceUi } from '../../lib/resourceUi'
 import { resourceCategoryLabel, resourceCategorySearchTerms } from '../../lib/resourceUi'
 import { connectorCopy } from './lib/connectorCopy'
 import {
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -61,8 +67,10 @@ export type McpSidebarProps = {
 
 export type McpDetailProps = McpDetailPanelProps
 
+const MCP_CATEGORY_ORDER: readonly string[] = [...mcpConnectorCategories, '其他']
+
 function selectedServerFromList(
-  servers: McpServerSummary[],
+  servers: readonly McpServerSummary[],
   activeServerId: string | null
 ): McpServerSummary | null {
   return servers.find((server) => server.id === activeServerId) ?? null
@@ -72,7 +80,55 @@ function serverCategory(server: McpServerSummary): string {
   return server.category ?? '其他'
 }
 
-export function McpSidebar({
+interface CachedMcpServerCorpus {
+  readonly language: string
+  readonly snapshot: readonly McpServerSummary[]
+  readonly corpus: BigramPostingCorpus<McpServerSummary>
+}
+
+const MCP_SERVER_CORPUS_CACHE = new WeakMap<readonly McpServerSummary[], CachedMcpServerCorpus>()
+
+function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+function getMcpServerCorpus(
+  servers: readonly McpServerSummary[],
+  uiLanguage: string
+): BigramPostingCorpus<McpServerSummary> {
+  const hit = MCP_SERVER_CORPUS_CACHE.get(servers)
+  if (hit && hit.language === uiLanguage && sameElementRefs(hit.snapshot, servers)) {
+    return hit.corpus
+  }
+  const corpus = buildBigramPostingCorpus(servers, (server) =>
+    [
+      server.name,
+      server.title,
+      server.command,
+      server.url,
+      server.sourcePath,
+      server.category,
+      ...resourceCategorySearchTerms(serverCategory(server)),
+      ...(server.args ?? []),
+      ...(server.envKeys ?? [])
+    ]
+      .filter(Boolean)
+      .join('\n')
+      .toLowerCase()
+  )
+  MCP_SERVER_CORPUS_CACHE.set(servers, {
+    language: uiLanguage,
+    snapshot: servers.slice(),
+    corpus
+  })
+  return corpus
+}
+
+export const McpSidebar = memo(function McpSidebar({
   visible = true,
   servers,
   activeServerId,
@@ -134,34 +190,29 @@ export function McpSidebar({
   })
   const normalizedQuery = query.trim().toLowerCase()
   const filteredServers = useMemo(() => {
-    void uiLanguage // Invalidate labels and localized search without changing selection.
-
     if (!normalizedQuery) return servers
-    return servers.filter((server) =>
-      [
-        server.name,
-        server.title,
-        server.command,
-        server.url,
-        server.sourcePath,
-        server.category,
-        ...resourceCategorySearchTerms(serverCategory(server)),
-        ...(server.args ?? []),
-        ...(server.envKeys ?? [])
-      ]
-        .filter(Boolean)
-        .some((value) => value!.toLowerCase().includes(normalizedQuery))
-    )
+    return queryBigramPostingCorpus(getMcpServerCorpus(servers, uiLanguage), normalizedQuery)
   }, [normalizedQuery, servers, uiLanguage])
   const selectedServer = selectedServerFromList(filteredServers, activeServerId)
   const groups = useMemo(() => {
-    const categoryOrder: readonly string[] = [...mcpConnectorCategories, '其他']
-    return categoryOrder
-      .map((category) => ({
-        category,
-        entries: filteredServers.filter((server) => serverCategory(server) === category)
-      }))
-      .filter((group) => group.entries.length > 0)
+    if (filteredServers.length === 0) return []
+    const byCategory = new Map<string, McpServerSummary[]>()
+    for (let i = 0; i < filteredServers.length; i += 1) {
+      const server = filteredServers[i]!
+      const category = serverCategory(server)
+      const bucket = byCategory.get(category)
+      if (bucket) bucket.push(server)
+      else byCategory.set(category, [server])
+    }
+    const ordered: Array<{ category: string; entries: McpServerSummary[] }> = []
+    for (let i = 0; i < MCP_CATEGORY_ORDER.length; i += 1) {
+      const category = MCP_CATEGORY_ORDER[i]!
+      const entries = byCategory.get(category)
+      if (entries && entries.length > 0) {
+        ordered.push({ category, entries })
+      }
+    }
+    return ordered
   }, [filteredServers])
 
   async function setConnectorEnabled(server: McpServerSummary, enabled: boolean): Promise<void> {
@@ -315,7 +366,7 @@ export function McpSidebar({
       )}
     </CatalogSidebar>
   )
-}
+})
 
 export { McpDetail }
 
@@ -328,6 +379,12 @@ export default function McpView({
 }: McpViewProps): React.JSX.Element {
   useUiLanguage()
   const selectedServer = selectedServerFromList(servers, activeServerId)
+  const handleSelectServer = useCallback(
+    (server: McpServerSummary): void => {
+      onSelectServer(server.id)
+    },
+    [onSelectServer]
+  )
 
   return (
     <>
@@ -335,7 +392,7 @@ export default function McpView({
         servers={servers}
         activeServerId={activeServerId}
         sidebarWidth={sidebarWidth}
-        onSelectServer={(server) => onSelectServer(server.id)}
+        onSelectServer={handleSelectServer}
       />
       <AppResizeSeparator
         label={connectorCopy.resizeSidebar}

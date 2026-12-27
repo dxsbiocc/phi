@@ -235,6 +235,7 @@ export const IPC = {
     skip: 'persona:skip'
   },
   pluginInstallJobs: {
+    changed: 'pluginInstallJobs:changed',
     list: 'pluginInstallJobs:list'
   },
   phiPlugins: {

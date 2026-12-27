@@ -70,8 +70,10 @@ export function needsFastPoll(
       return typeof api.onRemoteProjectUploadsChanged !== 'function'
     case 'jupyterJobs':
       return typeof api.onRemoteJupyterJobsChanged !== 'function'
+    case 'pluginInstallJobs':
+      return typeof api.onPluginInstallJobsChanged !== 'function'
     default:
-      // Runtime shell jobs, plugin installs, and notebook AI jobs have no complete feed.
+      // Runtime shell jobs and notebook AI jobs have no complete push feed.
       return true
   }
 }

@@ -4,10 +4,11 @@ import { workspaceChromeDividerColor } from '../../../lib/workspaceAtmosphere'
 import { visualizationCopy, visualizationGroupLabel } from '../lib/visualizationCopy'
 import { ButtonBase, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
+import { memo } from 'react'
 
 import type { VisualizationTemplateGroup } from '../../../../../shared/visualizationTemplateTypes'
 
-export function VisualizationGroupPanel({
+export const VisualizationGroupPanel = memo(function VisualizationGroupPanel({
   groups,
   selectedGroupId,
   totalCount,
@@ -38,7 +39,8 @@ export function VisualizationGroupPanel({
         count={totalCount}
         selected={selectedGroupId === null}
         groupId="all"
-        onClick={() => onSelect(null)}
+        targetGroupId={null}
+        onSelect={onSelect}
       />
       {groups.map((group) => (
         <GroupButton
@@ -47,29 +49,32 @@ export function VisualizationGroupPanel({
           count={group.templates.length}
           selected={selectedGroupId === group.id}
           groupId={group.id}
-          onClick={() => onSelect(group.id)}
+          targetGroupId={group.id}
+          onSelect={onSelect}
         />
       ))}
     </OverlayScroll>
   )
-}
+})
 
-function GroupButton({
+const GroupButton = memo(function GroupButton({
   label,
   count,
   selected,
   groupId,
-  onClick
+  targetGroupId,
+  onSelect
 }: {
   label: string
   count: number
   selected: boolean
   groupId: string
-  onClick: () => void
+  targetGroupId: string | null
+  onSelect: (groupId: string | null) => void
 }): React.JSX.Element {
   return (
     <ButtonBase
-      onClick={onClick}
+      onClick={() => onSelect(targetGroupId)}
       aria-pressed={selected}
       data-phi-visualization-group={groupId}
       sx={{
@@ -100,4 +105,4 @@ function GroupButton({
       </Typography>
     </ButtonBase>
   )
-}
+})

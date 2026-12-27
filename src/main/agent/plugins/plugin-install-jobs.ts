@@ -38,11 +38,20 @@ const DEFAULT_MAX_FINISHED = 50
  * replaces the previous finished record for that plugin; durable history comes
  * from the renderer's background job history instead.
  */
+function cloneJob(job: PluginInstallJob): PluginInstallJob {
+  return {
+    ...job,
+    ...(job.entries ? { entries: job.entries.map((entry) => ({ ...entry })) } : {}),
+    ...(job.progress ? { progress: { ...job.progress } } : {})
+  }
+}
+
 export class PluginInstallJobs {
   private jobs: PluginInstallJob[] = []
   private sequence = 0
   private readonly now: () => Date
   private readonly maxFinished: number
+  private readonly listeners = new Set<(job: PluginInstallJob) => void>()
 
   constructor(options: PluginInstallJobsOptions = {}) {
     this.now = options.now ?? (() => new Date())
@@ -50,11 +59,22 @@ export class PluginInstallJobs {
   }
 
   list(): PluginInstallJob[] {
-    return this.jobs.map((job) => ({
-      ...job,
-      ...(job.entries ? { entries: job.entries.map((entry) => ({ ...entry })) } : {}),
-      ...(job.progress ? { progress: { ...job.progress } } : {})
-    }))
+    return this.jobs.map(cloneJob)
+  }
+
+  subscribe(listener: (job: PluginInstallJob) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+
+  private emit(job: PluginInstallJob): void {
+    if (this.listeners.size === 0) return
+    const snapshot = cloneJob(job)
+    for (const listener of this.listeners) {
+      listener(snapshot)
+    }
   }
 
   /** Returns `undefined` when the same package is already installing or upgrading. */
@@ -78,6 +98,7 @@ export class PluginInstallJobs {
       startedAt: this.now().toISOString()
     }
     this.jobs.unshift(job)
+    this.emit(job)
     return {
       job,
       step: (code, detail) => this.recordStep(job, code, detail),
@@ -90,13 +111,20 @@ export class PluginInstallJobs {
   private recordStep(job: PluginInstallJob, code: PluginInstallStepCode, detail?: string): void {
     if (job.state !== 'running') return
     const trimmed = detail?.trim() || undefined
-    if (code !== 'downloading') {
+    let progressCleared = false
+    if (code !== 'downloading' && job.progress !== undefined) {
       delete job.progress
+      progressCleared = true
     }
     const entries = (job.entries ??= [])
     const last = entries[entries.length - 1]
     if (last && last.code === code) {
-      if (trimmed !== undefined) last.detail = trimmed
+      if (trimmed !== undefined && last.detail !== trimmed) {
+        last.detail = trimmed
+        this.emit(job)
+      } else if (progressCleared) {
+        this.emit(job)
+      }
       return
     }
     entries.push({
@@ -104,15 +132,21 @@ export class PluginInstallJobs {
       at: this.now().toISOString(),
       ...(trimmed ? { detail: trimmed } : {})
     })
+    this.emit(job)
   }
 
   private recordProgress(job: PluginInstallJob, bytesDone: number, bytesTotal: number): void {
     if (job.state !== 'running') return
     if (!Number.isFinite(bytesDone) || !Number.isFinite(bytesTotal) || bytesTotal <= 0) return
+    const clampedDone = Math.max(0, Math.min(bytesTotal, bytesDone))
+    if (job.progress?.bytesDone === clampedDone && job.progress.bytesTotal === bytesTotal) {
+      return
+    }
     job.progress = {
-      bytesDone: Math.max(0, Math.min(bytesTotal, bytesDone)),
+      bytesDone: clampedDone,
       bytesTotal
     }
+    this.emit(job)
   }
 
   private finish(
@@ -129,6 +163,7 @@ export class PluginInstallJobs {
     for (const stale of finished.slice(this.maxFinished)) {
       this.jobs = this.jobs.filter((item) => item !== stale)
     }
+    this.emit(job)
   }
 }
 

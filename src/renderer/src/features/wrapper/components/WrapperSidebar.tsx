@@ -134,7 +134,7 @@ function LoadMoreSentinel({
   )
 }
 
-function WrapperTierGroupAccordion({
+const WrapperTierGroupAccordion = memo(function WrapperTierGroupAccordion({
   tier,
   packages,
   selectedId,
@@ -180,9 +180,13 @@ function WrapperTierGroupAccordion({
   // Pagination must never hide the currently selected wrapper — if it's
   // further down than the default page (e.g. its tab was reopened from
   // elsewhere), reveal up through it regardless of how much has loaded in.
-  const selectedIndex = packages.findIndex((group) =>
-    group.members.some((entry) => entry.id === selectedId)
-  )
+  const selectedIndex = selectedId
+    ? packages.findIndex((group) =>
+        group.hasMember
+          ? group.hasMember(selectedId)
+          : group.members.some((entry) => entry.id === selectedId)
+      )
+    : -1
   const effectiveVisibleCount = Math.max(visibleCount, selectedIndex + 1)
   const visiblePackages = packages.slice(0, effectiveVisibleCount)
   const remainingCount = packages.length - visiblePackages.length
@@ -233,7 +237,11 @@ function WrapperTierGroupAccordion({
             resource="wrappers"
             label={group.name}
             enabled={group.enabled}
-            selected={group.members.some((entry) => entry.id === selectedId)}
+            selected={
+              group.hasMember
+                ? group.hasMember(selectedId)
+                : group.members.some((entry) => entry.id === selectedId)
+            }
             busy={groupBusy}
             onSelect={() => onSelect(group.open(selectedId))}
             disabledReason={
@@ -315,7 +323,7 @@ function WrapperTierGroupAccordion({
       ) : null}
     </SidebarAccordionGroup>
   )
-}
+})
 
 export const WrapperSidebar = memo(function WrapperSidebar({
   visible = true,
@@ -384,19 +392,22 @@ export const WrapperSidebar = memo(function WrapperSidebar({
   }
   const chosenCatalog = useMemo(() => selectedWrappers(catalog), [catalog])
   const chosenPackages = useMemo(() => groupWrapperPackages(chosenCatalog), [chosenCatalog])
+  const hasActiveFilter = Boolean(deferredQuery.trim()) || showUpdatesOnly
   const filteredCatalog = useMemo(() => {
-    const byQuery = filterWrappers(chosenCatalog, deferredQuery)
+    if (!hasActiveFilter) return chosenCatalog
+    const byQuery = deferredQuery.trim()
+      ? filterWrappers(chosenCatalog, deferredQuery)
+      : chosenCatalog
     if (!showUpdatesOnly) return byQuery
     return byQuery.filter((entry) =>
       Boolean(entry.packageId && updatablePackageIds.has(entry.packageId))
     )
-  }, [chosenCatalog, deferredQuery, showUpdatesOnly, updatablePackageIds])
+  }, [chosenCatalog, deferredQuery, hasActiveFilter, showUpdatesOnly, updatablePackageIds])
   const groups = useMemo(() => {
-    const grouped = groupByTier(groupWrapperPackages(filteredCatalog))
-    return deferredQuery.trim() || showUpdatesOnly
-      ? grouped.filter((group) => group.packages.length > 0)
-      : grouped
-  }, [deferredQuery, filteredCatalog, showUpdatesOnly])
+    const targetPackages = hasActiveFilter ? groupWrapperPackages(filteredCatalog) : chosenPackages
+    const grouped = groupByTier(targetPackages)
+    return hasActiveFilter ? grouped.filter((group) => group.packages.length > 0) : grouped
+  }, [chosenPackages, filteredCatalog, hasActiveFilter])
   const [visibleCounts, setVisibleCounts] = useState<Record<string, number>>({})
   const listRef = useRef<HTMLUListElement | null>(null)
   const selectedTier = selectedId ? parseWrapperCompositionId(selectedId).tier : null

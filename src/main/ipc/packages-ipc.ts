@@ -291,21 +291,24 @@ function registerPackageInstallIpc(context: PackagesIpcContext): void {
         const entry = registry.packages.find(
           (candidate) => candidate.type === type && candidate.id === id
         )
-        if (type === 'plugin') {
-          const alreadyInstalled = listRegistryPackages({ agentDir: AGENT_DIR }).some(
-            (item) => item.type === 'plugin' && item.id === id
+        const alreadyInstalled = listRegistryPackages({ agentDir: AGENT_DIR }).some(
+          (item) => item.type === type && item.id === id
+        )
+        job = installJobs.begin({
+          pluginId: id,
+          ...(type !== 'plugin' ? { packageType: type } : {}),
+          title: entry?.title ?? id,
+          version: version ?? entry?.version ?? '',
+          action: alreadyInstalled ? 'upgrade' : 'install'
+        })
+        if (!job) {
+          throw new Error(
+            type === 'plugin'
+              ? 'This Plugin is already being installed or upgraded.'
+              : `This ${type} package is already being installed or upgraded.`
           )
-          job = installJobs.begin({
-            pluginId: id,
-            title: entry?.title ?? id,
-            version: version ?? entry?.version ?? '',
-            action: alreadyInstalled ? 'upgrade' : 'install'
-          })
-          if (!job) {
-            throw new Error('This Plugin is already being installed or upgraded.')
-          }
-          job.step?.('preparing', entry?.archive)
         }
+        job.step?.('preparing', entry?.archive)
         const request: PackageRequest = { type, id, ...(version ? { version } : {}) }
         // Fetch remote archives concurrently outside the registry write lock.
         await prepareContentPackageInstall(registry, request, {
@@ -591,17 +594,19 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
     })
     const preUpdate = preUpdates.find((candidate) => candidate.type === type && candidate.id === id)
     if (!preUpdate) throw new Error(`No update available: ${type}:${id}`)
-    const job =
-      type === 'plugin'
-        ? installJobs.begin({
-            pluginId: id,
-            title: preUpdate.title,
-            version: preUpdate.newVersion,
-            action: 'upgrade'
-          })
-        : undefined
-    if (type === 'plugin' && !job) {
-      throw new Error('This Plugin is already being installed or upgraded.')
+    const job = installJobs.begin({
+      pluginId: id,
+      ...(type !== 'plugin' ? { packageType: type } : {}),
+      title: preUpdate.title,
+      version: preUpdate.newVersion,
+      action: 'upgrade'
+    })
+    if (!job) {
+      throw new Error(
+        type === 'plugin'
+          ? 'This Plugin is already being installed or upgraded.'
+          : `This ${type} package is already being installed or upgraded.`
+      )
     }
     job?.step?.('preparing')
     try {

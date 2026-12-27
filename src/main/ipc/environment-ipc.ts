@@ -1,13 +1,29 @@
 import type { BrowserWindow, Dialog, IpcMain } from 'electron'
 
+import type { EnvironmentSnapshot } from '../../shared/environmentTypes'
 import { IPC } from '../../shared/ipcChannels'
 import type { readAppSettings } from '../agent/app-settings'
-import {
-  isEnvironmentServiceDisposedError,
-  type createBackgroundEnvironment
-} from '../agent/environment/background'
-import { readEnvironmentSnapshot } from '../agent/environment/store'
+import * as environmentStore from '../agent/environment'
+import type { createBackgroundEnvironment } from '../agent/environment/background'
 import { nativeUiCopy } from '../native-ui-copy'
+
+function isDisposedEnvironmentError(error: unknown): boolean {
+  return error instanceof Error && error.message === 'Environment service is disposed'
+}
+
+function readFallbackEnvironmentSnapshot(agentDir?: string): EnvironmentSnapshot {
+  if (typeof environmentStore.readEnvironmentSnapshot === 'function') {
+    return environmentStore.readEnvironmentSnapshot(agentDir)
+  }
+  return {
+    scannedAt: new Date(0).toISOString(),
+    firstScanCompleted: false,
+    summaryDismissed: true,
+    tools: [],
+    hostDependencies: [],
+    hostTools: []
+  }
+}
 
 export interface EnvironmentIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
@@ -34,9 +50,9 @@ export function registerEnvironmentIpc(registrationOptions: EnvironmentIpcOption
     try {
       return await backgroundEnvironment.get()
     } catch (error) {
-      if (isEnvironmentServiceDisposedError(error)) {
+      if (isDisposedEnvironmentError(error)) {
         return {
-          snapshot: readEnvironmentSnapshot(agentDir),
+          snapshot: readFallbackEnvironmentSnapshot(agentDir),
           showSummary: false
         }
       }
@@ -48,8 +64,8 @@ export function registerEnvironmentIpc(registrationOptions: EnvironmentIpcOption
     try {
       return await backgroundEnvironment.dismissSummary()
     } catch (error) {
-      if (isEnvironmentServiceDisposedError(error)) {
-        return readEnvironmentSnapshot(agentDir)
+      if (isDisposedEnvironmentError(error)) {
+        return readFallbackEnvironmentSnapshot(agentDir)
       }
       throw error
     }

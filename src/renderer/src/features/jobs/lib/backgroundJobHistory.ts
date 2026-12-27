@@ -203,9 +203,52 @@ function checkedSnapshot(value: unknown): JobHistorySnapshot | undefined {
   }
 }
 
+function payloadOf(item: LiveBackgroundJob): object {
+  switch (item.kind) {
+    case 'environment':
+      return item.build
+    case 'connector':
+      return item.setup
+    case 'upload':
+      return item.upload
+    case 'jupyter':
+    case 'notebook-ai':
+      return item.job
+    case 'plugin':
+      return item.install
+    case 'uninstall':
+      return item.uninstall
+    case 'older-kernel-wait':
+      return item.wait
+    default:
+      return item.run
+  }
+}
+
+const SNAPSHOT_CACHE = new WeakMap<
+  object,
+  {
+    key: string
+    timestamp: string
+    locale: string
+    snapshot: JobHistorySnapshot | undefined
+  }
+>()
+
 /** Only display metadata is retained: safe command summaries, never raw args, prompts, logs, errors or configs. */
 function snapshotOf(item: LiveBackgroundJob): JobHistorySnapshot | undefined {
   if (item.active) return undefined
+  const locale = getUiLocale()
+  const payload = payloadOf(item)
+  const cached = SNAPSHOT_CACHE.get(payload)
+  if (
+    cached &&
+    cached.key === item.key &&
+    cached.timestamp === item.timestamp &&
+    cached.locale === locale
+  ) {
+    return cached.snapshot
+  }
   const status = jobStatus(item)
   if (status.tone === 'running') return undefined
   const fields = jobDetailFields(item, Date.parse(item.timestamp)).filter((field) =>
@@ -216,10 +259,10 @@ function snapshotOf(item: LiveBackgroundJob): JobHistorySnapshot | undefined {
   if (!fields.some((field) => field.label === jobsCopy.finished)) {
     fields.push({
       label: jobsCopy.finished,
-      value: new Date(item.timestamp).toLocaleString(getUiLocale())
+      value: new Date(item.timestamp).toLocaleString(locale)
     })
   }
-  return checkedSnapshot({
+  const snapshot = checkedSnapshot({
     key: item.key,
     sourceKind: item.kind,
     timestamp: item.timestamp,
@@ -234,10 +277,43 @@ function snapshotOf(item: LiveBackgroundJob): JobHistorySnapshot | undefined {
         : {}),
     ...(item.kind === 'wrapper' ? { wrapperId: item.run.wrapper.canonicalId } : {})
   })
+  SNAPSHOT_CACHE.set(payload, {
+    key: item.key,
+    timestamp: item.timestamp,
+    locale,
+    snapshot
+  })
+  return snapshot
+}
+
+function sameSnapshot(left: JobHistorySnapshot, right: JobHistorySnapshot): boolean {
+  if (left === right) return true
+  if (
+    left.key !== right.key ||
+    left.sourceKind !== right.sourceKind ||
+    left.timestamp !== right.timestamp ||
+    left.title !== right.title ||
+    left.source !== right.source ||
+    left.sessionPath !== right.sessionPath ||
+    left.wrapperId !== right.wrapperId ||
+    left.status.label !== right.status.label ||
+    left.status.tone !== right.status.tone ||
+    left.fields.length !== right.fields.length
+  ) {
+    return false
+  }
+  for (let i = 0; i < left.fields.length; i += 1) {
+    const a = left.fields[i]!
+    const b = right.fields[i]!
+    if (a.label !== b.label || a.value !== b.value || Boolean(a.mono) !== Boolean(b.mono)) {
+      return false
+    }
+  }
+  return true
 }
 
 function newestFirst(left: { timestamp: string }, right: { timestamp: string }): number {
-  return right.timestamp.localeCompare(left.timestamp)
+  return right.timestamp > left.timestamp ? 1 : right.timestamp < left.timestamp ? -1 : 0
 }
 
 function readDismissedMap(value: unknown): Record<string, string> {
@@ -277,18 +353,66 @@ function readState(storage: StorageLike | undefined): HistoryState {
   }
 }
 
+function sameLiveRecentRefs(
+  left: readonly LiveBackgroundJob[],
+  right: readonly LiveBackgroundJob[]
+): boolean {
+  if (left === right) return true
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
 /** Local display history, independent from the authoritative runtime job registries. */
 export class BackgroundJobHistory {
   private state: HistoryState
+  private recordsByKey: Map<string, JobHistorySnapshot>
+  private retainedByKey: Map<string, RetainedBackgroundJob>
+  private historyRevision = 0
+  private lastObservedRecentRef: readonly LiveBackgroundJob[] | undefined
+  private cachedSelect:
+    | {
+        revision: number
+        liveRecentRef: readonly LiveBackgroundJob[]
+        liveRecent: readonly LiveBackgroundJob[]
+        activeOverlapSig: string
+        recent: UnifiedBackgroundJob[]
+      }
+    | undefined
   private saved: string
 
   constructor(private readonly storage?: StorageLike) {
     this.state = readState(storage)
+    this.recordsByKey = new Map(this.state.records.map((item) => [item.key, item]))
+    this.retainedByKey = new Map()
+    this.syncRetainedWrappers()
     this.saved = JSON.stringify(this.state)
   }
 
+  private syncRetainedWrappers(): void {
+    const nextRetained = new Map<string, RetainedBackgroundJob>()
+    for (let i = 0; i < this.state.records.length; i += 1) {
+      const snapshot = this.state.records[i]!
+      const prev = this.retainedByKey.get(snapshot.key)
+      if (prev && prev.snapshot === snapshot) {
+        nextRetained.set(snapshot.key, prev)
+      } else {
+        nextRetained.set(snapshot.key, {
+          kind: 'history',
+          key: snapshot.key,
+          active: false,
+          timestamp: snapshot.timestamp,
+          snapshot
+        })
+      }
+    }
+    this.retainedByKey = nextRetained
+  }
+
   serialize(): string {
-    return JSON.stringify(this.state)
+    return this.saved
   }
 
   mergeSerialized(serialized: string): void {
@@ -317,24 +441,100 @@ export class BackgroundJobHistory {
       )
     }
     this.state.records = this.state.records.filter((item) => this.visible(item))
+    this.recordsByKey = new Map(this.state.records.map((item) => [item.key, item]))
+    this.syncRetainedWrappers()
+    this.lastObservedRecentRef = undefined
+    this.historyRevision += 1
     this.save()
+  }
+
+  /**
+   * Fast O(|active|) incremental observation when the partitioned `live.recent`
+   * array reference is unchanged across active progress ticks.
+   */
+  observeLive(
+    live: { active: readonly LiveBackgroundJob[]; recent: readonly LiveBackgroundJob[] },
+    vanished?: readonly LiveBackgroundJob[]
+  ): string {
+    const hasVanished = Boolean(vanished && vanished.length > 0)
+    if (!hasVanished && this.lastObservedRecentRef === live.recent) {
+      let evicted = false
+      for (let i = 0; i < live.active.length; i += 1) {
+        if (this.recordsByKey.delete(live.active[i]!.key)) {
+          evicted = true
+        }
+      }
+      if (!evicted) return this.saved
+    }
+
+    const combined: LiveBackgroundJob[] = []
+    for (let i = 0; i < live.active.length; i += 1) combined.push(live.active[i]!)
+    for (let i = 0; i < live.recent.length; i += 1) combined.push(live.recent[i]!)
+    if (vanished) {
+      for (let i = 0; i < vanished.length; i += 1) combined.push(vanished[i]!)
+    }
+    const serialized = this.observe(combined)
+    if (!hasVanished) {
+      this.lastObservedRecentRef = live.recent
+    } else {
+      this.lastObservedRecentRef = undefined
+    }
+    return serialized
   }
 
   /** Return the same serialized snapshot that local storage receives. */
   observe(items: readonly LiveBackgroundJob[]): string {
-    const records = new Map(this.state.records.map((item) => [item.key, item]))
-    for (const item of items) {
-      // A new live attempt supersedes the old terminal snapshot for that source identity.
-      if (item.active) records.delete(item.key)
-      else {
-        const snapshot = snapshotOf(item)
-        if (snapshot && this.visible(snapshot)) records.set(item.key, snapshot)
+    let dirty = false
+    // Pass 1: evict terminal snapshots superseded by a newly active attempt first,
+    // so the 50-record floor timestamp below reflects the true remaining capacity.
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!
+      if (item.active && this.recordsByKey.delete(item.key)) {
+        dirty = true
       }
     }
-    this.state.records = [...records.values()]
-      .filter((item) => this.visible(item))
-      .sort(newestFirst)
-      .slice(0, MAX_RETAINED_BACKGROUND_JOBS)
+
+    let floorTimestamp =
+      !dirty &&
+      this.recordsByKey.size >= MAX_RETAINED_BACKGROUND_JOBS &&
+      this.state.records.length >= MAX_RETAINED_BACKGROUND_JOBS
+        ? this.state.records[MAX_RETAINED_BACKGROUND_JOBS - 1]!.timestamp
+        : undefined
+
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i]!
+      if (item.active) continue
+      const snapshot = snapshotOf(item)
+      if (!snapshot || !this.visible(snapshot)) continue
+      const prev = this.recordsByKey.get(item.key)
+      if (!prev) {
+        if (floorTimestamp !== undefined && snapshot.timestamp <= floorTimestamp) {
+          continue
+        }
+        this.recordsByKey.set(item.key, snapshot)
+        dirty = true
+      } else if (!sameSnapshot(prev, snapshot)) {
+        if (snapshot.timestamp < prev.timestamp) {
+          floorTimestamp = undefined
+        }
+        this.recordsByKey.set(item.key, snapshot)
+        dirty = true
+      }
+    }
+    if (!dirty) return this.saved
+
+    const sorted: JobHistorySnapshot[] = []
+    for (const snapshot of this.recordsByKey.values()) {
+      if (this.visible(snapshot)) sorted.push(snapshot)
+    }
+    sorted.sort(newestFirst)
+    if (sorted.length > MAX_RETAINED_BACKGROUND_JOBS) {
+      sorted.length = MAX_RETAINED_BACKGROUND_JOBS
+    }
+    this.state.records = sorted
+    this.recordsByKey = new Map(sorted.map((item) => [item.key, item]))
+    this.syncRetainedWrappers()
+    this.historyRevision += 1
     return this.save()
   }
 
@@ -342,21 +542,57 @@ export class BackgroundJobHistory {
     active: UnifiedBackgroundJob[]
     recent: UnifiedBackgroundJob[]
   } {
-    const liveKeys = new Set([...live.active, ...live.recent].map((item) => item.key))
-    const restored: RetainedBackgroundJob[] = this.state.records
-      .filter((item) => !liveKeys.has(item.key) && this.visible(item))
-      .map((snapshot) => ({
-        kind: 'history',
-        key: snapshot.key,
-        active: false,
-        timestamp: snapshot.timestamp,
-        snapshot
-      }))
+    let activeOverlapSig = ''
+    for (let i = 0; i < live.active.length; i += 1) {
+      const key = live.active[i]!.key
+      if (this.recordsByKey.has(key)) {
+        activeOverlapSig = activeOverlapSig ? `${activeOverlapSig}\n${key}` : key
+      }
+    }
+    if (
+      this.cachedSelect &&
+      this.cachedSelect.revision === this.historyRevision &&
+      this.cachedSelect.activeOverlapSig === activeOverlapSig &&
+      (this.cachedSelect.liveRecentRef === live.recent ||
+        sameLiveRecentRefs(this.cachedSelect.liveRecent, live.recent))
+    ) {
+      return {
+        active: [...live.active],
+        recent: this.cachedSelect.recent
+      }
+    }
+
+    const liveKeys = new Set<string>()
+    for (let i = 0; i < live.active.length; i += 1) liveKeys.add(live.active[i]!.key)
+    for (let i = 0; i < live.recent.length; i += 1) liveKeys.add(live.recent[i]!.key)
+
+    const mergedRecent: UnifiedBackgroundJob[] = []
+    for (let i = 0; i < live.recent.length; i += 1) {
+      const item = live.recent[i]!
+      if (this.visible(item)) mergedRecent.push(item)
+    }
+    for (let i = 0; i < this.state.records.length; i += 1) {
+      const snapshot = this.state.records[i]!
+      if (!liveKeys.has(snapshot.key) && this.visible(snapshot)) {
+        const retained = this.retainedByKey.get(snapshot.key)
+        if (retained) mergedRecent.push(retained)
+      }
+    }
+    if (mergedRecent.length > 1) mergedRecent.sort(newestFirst)
+    if (mergedRecent.length > MAX_RETAINED_BACKGROUND_JOBS) {
+      mergedRecent.length = MAX_RETAINED_BACKGROUND_JOBS
+    }
+
+    this.cachedSelect = {
+      revision: this.historyRevision,
+      liveRecentRef: live.recent,
+      liveRecent: live.recent.slice(),
+      activeOverlapSig,
+      recent: mergedRecent
+    }
     return {
       active: [...live.active],
-      recent: [...live.recent.filter((item) => this.visible(item)), ...restored]
-        .sort(newestFirst)
-        .slice(0, MAX_RETAINED_BACKGROUND_JOBS)
+      recent: mergedRecent
     }
   }
 
@@ -378,6 +614,10 @@ export class BackgroundJobHistory {
     for (const item of future) if (!dismissed.has(item.key)) dismissed.set(item.key, item.timestamp)
     this.state.dismissed = Object.fromEntries([...dismissed].slice(0, MAX_RETAINED_BACKGROUND_JOBS))
     this.state.records = []
+    this.recordsByKey.clear()
+    this.retainedByKey.clear()
+    this.lastObservedRecentRef = undefined
+    this.historyRevision += 1
     this.save()
   }
 
@@ -395,18 +635,25 @@ export class BackgroundJobHistory {
     if (serialized.length * 3 > MAX_STORAGE_BYTES) {
       let bytes = SHARED_UTF8_ENCODER.encode(serialized).byteLength
       while (bytes > MAX_STORAGE_BYTES && this.state.records.length > 0) {
-        this.state.records.pop()
+        const popped = this.state.records.pop()
+        if (popped) {
+          this.recordsByKey.delete(popped.key)
+          this.retainedByKey.delete(popped.key)
+        }
         serialized = JSON.stringify(this.state)
         bytes =
           serialized.length * 3 <= MAX_STORAGE_BYTES
             ? serialized.length
             : SHARED_UTF8_ENCODER.encode(serialized).byteLength
       }
-      if (serialized === this.saved || bytes > MAX_STORAGE_BYTES) return serialized
+      if (serialized === this.saved || bytes > MAX_STORAGE_BYTES) {
+        this.saved = serialized
+        return serialized
+      }
     }
+    this.saved = serialized
     try {
       this.storage?.setItem(BACKGROUND_JOB_HISTORY_KEY, serialized)
-      this.saved = serialized
     } catch {
       /* Storage may be disabled or full; current-window history still works. */
     }

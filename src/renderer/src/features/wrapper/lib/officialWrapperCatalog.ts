@@ -18,6 +18,12 @@ import {
 export { canonicalWrapperSlugKey }
 import type { WrapperCompositionManifest } from '../../../../../shared/wrapperCompositionManifestTypes'
 import type { CatalogBrowseGroup } from '../../../components/catalog/CatalogBrowseLayout'
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
+import { stripCaseInsensitiveSpacePrefix } from './wrapperFamily'
 import type { WrapperFlowGraph } from './wrapperFlow'
 import { buildWrapperParamsFlowGraph } from './wrapperFlow'
 import { parseWrapperNextflowDag } from './wrapperNextflowDag'
@@ -115,10 +121,28 @@ export function officialWrapperDefaultToolId(
 
 /** Short list labels drop the redundant suite prefix ("SAMtools sort" → "sort"). */
 export function officialWrapperToolShortName(suite: string, name: string): string {
-  const prefix = `${suite} `
-  return name.toLowerCase().startsWith(prefix.toLowerCase()) && name.length > prefix.length
-    ? name.slice(prefix.length)
-    : name
+  return stripCaseInsensitiveSpacePrefix(suite, name)
+}
+
+interface CachedOfficialToolCorpus {
+  readonly snapshot: readonly PhiWrapperCatalogTool[]
+  readonly corpus: BigramPostingCorpus<PhiWrapperCatalogTool>
+}
+
+const OFFICIAL_TOOL_CORPUS_CACHE = new WeakMap<
+  readonly PhiWrapperCatalogTool[],
+  CachedOfficialToolCorpus
+>()
+
+function sameOfficialToolRefs(
+  left: readonly PhiWrapperCatalogTool[],
+  right: readonly PhiWrapperCatalogTool[]
+): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
 }
 
 export function filterOfficialWrapperTools(
@@ -127,9 +151,20 @@ export function filterOfficialWrapperTools(
 ): PhiWrapperCatalogTool[] {
   const needle = query.trim().toLowerCase()
   if (!needle) return [...tools]
-  return tools.filter((tool) =>
-    [tool.name, tool.id, tool.summary ?? ''].some((value) => value.toLowerCase().includes(needle))
-  )
+  let corpus: BigramPostingCorpus<PhiWrapperCatalogTool>
+  const hit = OFFICIAL_TOOL_CORPUS_CACHE.get(tools)
+  if (hit && sameOfficialToolRefs(hit.snapshot, tools)) {
+    corpus = hit.corpus
+  } else {
+    corpus = buildBigramPostingCorpus(tools, (tool) =>
+      `${tool.name}\n${tool.id}\n${tool.summary ?? ''}`.toLowerCase()
+    )
+    OFFICIAL_TOOL_CORPUS_CACHE.set(tools, {
+      snapshot: tools.slice(),
+      corpus
+    })
+  }
+  return queryBigramPostingCorpus(corpus, needle)
 }
 
 export function officialWrapperGroupsQuery(

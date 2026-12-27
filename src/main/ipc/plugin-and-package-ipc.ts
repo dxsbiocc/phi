@@ -27,6 +27,7 @@ export interface RegisterPluginAndPackageIpcOptions {
       PhiPluginOptions['lifecycle']['notifyResourcesChanged']
     >
     readonly logUnexpectedError: PhiPluginOptions['lifecycle']['logUnexpectedError']
+    readonly sendToAllWindows?: PluginInstallJobsOptions['sendToAllWindows']
   }
   readonly workspace: PackageCatalogOptions['workspace']
   readonly windows: PackageCatalogOptions['windows']
@@ -45,7 +46,8 @@ export interface RegisterPluginAndPackageIpcOptions {
 export function registerPluginAndPackageIpc(options: RegisterPluginAndPackageIpcOptions): void {
   registerPluginInstallJobsIpc({
     ipcMain: options.ipcMain,
-    pluginInstallJobs: options.pluginInstallJobs
+    pluginInstallJobs: options.pluginInstallJobs,
+    sendToAllWindows: options.lifecycle.sendToAllWindows
   })
   registerPhiPluginIpc({
     ipcMain: options.ipcMain,

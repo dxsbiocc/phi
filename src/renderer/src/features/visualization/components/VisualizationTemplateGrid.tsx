@@ -7,7 +7,7 @@ import {
   workspacePanelCardBorderColor
 } from '../../../lib/workspaceAtmosphere'
 import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useEffect, useRef, useState } from 'react'
 import {
   Box,
   Dialog,
@@ -70,7 +70,7 @@ function useDisplayedPreview(path: string | null): string | null {
   return fallback?.url ?? null
 }
 
-export function VisualizationTemplateGrid({
+export const VisualizationTemplateGrid = memo(function VisualizationTemplateGrid({
   templates,
   emptyLabel,
   onOpen
@@ -104,22 +104,18 @@ export function VisualizationTemplateGrid({
       }}
     >
       {templates.map((template) => (
-        <TemplateCard
-          key={template.previewPath}
-          template={template}
-          onOpen={() => onOpen(template)}
-        />
+        <TemplateCard key={template.previewPath} template={template} onOpen={onOpen} />
       ))}
     </Box>
   )
-}
+})
 
-function TemplateCard({
+const TemplateCard = memo(function TemplateCard({
   template,
   onOpen
 }: {
   template: VisualizationTemplate
-  onOpen: () => void
+  onOpen: (template: VisualizationTemplate) => void
 }): React.JSX.Element {
   const ref = useRef<HTMLButtonElement>(null)
   const [visible, setVisible] = useState(() => typeof IntersectionObserver === 'undefined')
@@ -156,13 +152,13 @@ function TemplateCard({
       ref={ref}
       data-phi-template-id={template.id}
       aria-label={visualizationCopy.openPreview(template.title)}
-      onClick={onOpen}
+      onClick={() => onOpen(template)}
       sx={templateCardSx}
     >
       <TemplatePreview dataUrl={dataUrl} />
     </Box>
   )
-}
+})
 
 /**
  * Translucent atmospheric glass passe-partout frame around each scientific figure sheet.

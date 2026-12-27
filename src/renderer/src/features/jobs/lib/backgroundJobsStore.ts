@@ -597,11 +597,7 @@ export class BackgroundJobsStore {
       live,
       new Date(nowMs).toISOString()
     )
-    const observed =
-      vanished.length > 0
-        ? [...live.active, ...live.recent, ...vanished]
-        : [...live.active, ...live.recent]
-    this.persistHistory(this.history.observe(observed))
+    this.persistHistory(this.history.observeLive(live, vanished))
     this.state = {
       ...this.state,
       data,
@@ -775,6 +771,21 @@ export class BackgroundJobsStore {
             'jupyterJobs',
             upsertBy(this.state.data.jupyterJobs, job, (item) => item.id === job.id)
           )
+      }),
+      api.onPluginInstallJobsChanged?.((job) => {
+        if (!current()) return
+        const targetType = job.packageType ?? 'plugin'
+        const next = upsertBy(
+          this.state.data.pluginInstallJobs,
+          job,
+          (item) => item.pluginId === job.pluginId && (item.packageType ?? 'plugin') === targetType
+        )
+        const finished = next.filter((item) => item.state !== 'running')
+        const capped =
+          finished.length > 50
+            ? next.filter((item) => item.state === 'running' || !finished.slice(50).includes(item))
+            : next
+        this.patchSource('pluginInstallJobs', capped)
       })
     ]
   }

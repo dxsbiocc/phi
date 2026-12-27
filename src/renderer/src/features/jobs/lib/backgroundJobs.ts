@@ -233,6 +233,172 @@ export function resetBackgroundJobTray(startedAt = new Date().toISOString()): vo
   tray.dismissed = new Set()
 }
 
+interface PartitionedSourceSlice<T> {
+  readonly snapshot: readonly T[]
+  readonly active: readonly LiveBackgroundJob[]
+  readonly recent: readonly LiveBackgroundJob[]
+}
+
+const EMPTY_LIVE_JOBS: readonly LiveBackgroundJob[] = []
+const EMPTY_PARTITION: PartitionedSourceSlice<never> = {
+  snapshot: [],
+  active: EMPTY_LIVE_JOBS,
+  recent: EMPTY_LIVE_JOBS
+}
+
+function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+function createSourcePartitioner<T>(
+  project: (item: T) => LiveBackgroundJob | null
+): (items: readonly T[]) => PartitionedSourceSlice<T> {
+  const cache = new WeakMap<readonly T[], PartitionedSourceSlice<T>>()
+  return (items: readonly T[]): PartitionedSourceSlice<T> => {
+    if (items.length === 0) return EMPTY_PARTITION
+    const hit = cache.get(items)
+    if (hit && sameElementRefs(hit.snapshot, items)) {
+      return hit
+    }
+    const active: LiveBackgroundJob[] = []
+    const recent: LiveBackgroundJob[] = []
+    for (let i = 0; i < items.length; i += 1) {
+      const projected = project(items[i]!)
+      if (!projected) continue
+      if (projected.active) active.push(projected)
+      else recent.push(projected)
+    }
+    const next: PartitionedSourceSlice<T> = {
+      snapshot: items.slice(),
+      active: active.length === 0 ? EMPTY_LIVE_JOBS : active,
+      recent: recent.length === 0 ? EMPTY_LIVE_JOBS : recent
+    }
+    cache.set(items, next)
+    return next
+  }
+}
+
+const partitionAgents = createSourcePartitioner<BackgroundAgentJob>((run) => ({
+  kind: 'agent',
+  key:
+    run.canControl === false
+      ? `agent:cold:${run.sessionId}:${run.agentRunId}`
+      : `agent:${run.agentSessionId}:${run.agentRunId}`,
+  active: run.canControl !== false && (run.state === 'queued' || run.state === 'running'),
+  timestamp: run.completedAt ?? run.startedAt,
+  run
+}))
+
+const partitionShells = createSourcePartitioner<BackgroundShellJob>((run) => ({
+  kind: 'shell',
+  key: `shell:${run.agentSessionId}:${run.jobId}`,
+  active: run.state === 'queued' || run.state === 'running',
+  timestamp: run.completedAt ?? run.startedAt,
+  run
+}))
+
+const partitionWrappers = createSourcePartitioner<WrapperRun>((run) => ({
+  kind: 'wrapper',
+  key: `wrapper:${run.runId}`,
+  active: ACTIVE_WRAPPER_STATES.has(run.state),
+  timestamp: run.completedAt ?? run.updatedAt,
+  run
+}))
+
+const partitionEnvironments = createSourcePartitioner<EnvironmentBuild>((build) => ({
+  kind: 'environment',
+  key: `environment:${build.envId}`,
+  active: build.state === 'building',
+  timestamp: build.finishedAt ?? build.startedAt,
+  build
+}))
+
+const partitionConnectors = createSourcePartitioner<McpConnectorSetupProgress>((setup) => {
+  if (setup.kind !== 'local-stdio') return null
+  const active = setup.phase === 'starting'
+  return {
+    kind: 'connector',
+    key: `connector:${setup.id}`,
+    active,
+    timestamp: active ? (setup.startedAt ?? setup.updatedAt) : setup.updatedAt,
+    setup
+  }
+})
+
+const partitionUploads = createSourcePartitioner<RemoteProjectUploadJob>((upload) => ({
+  kind: 'upload',
+  key: `upload:${upload.id}`,
+  active:
+    upload.status === 'queued' || upload.status === 'uploading' || upload.status === 'verifying',
+  timestamp: new Date(upload.updatedAt).toISOString(),
+  upload
+}))
+
+const partitionJupyter = createSourcePartitioner<RemoteJupyterStartJob>((job) => ({
+  kind: 'jupyter',
+  key: `jupyter:${job.id}`,
+  active: job.state === 'running',
+  timestamp: job.finishedAt ?? job.startedAt,
+  job
+}))
+
+const partitionNotebookAi =
+  createSourcePartitioner<NotebookAiGenerationJob>(notebookAiBackgroundJob)
+
+const partitionPluginInstalls = createSourcePartitioner<PluginInstallJob>((install) => ({
+  kind: 'plugin',
+  key:
+    install.packageType && install.packageType !== 'plugin'
+      ? `plugin:${install.packageType}:${install.pluginId}`
+      : `plugin:${install.pluginId}`,
+  active: install.state === 'running',
+  timestamp: install.finishedAt ?? install.startedAt,
+  install
+}))
+
+const partitionResourceUninstalls = createSourcePartitioner<ResourceUninstallJob>((uninstall) => ({
+  kind: 'uninstall',
+  key: `uninstall:${uninstall.targetKind}:${uninstall.targetId}`,
+  active: uninstall.state === 'running',
+  timestamp: uninstall.finishedAt ?? uninstall.startedAt,
+  uninstall
+}))
+
+const partitionOlderKernelWaits = createSourcePartitioner<OlderKernelWaitJob>((wait) => ({
+  kind: 'older-kernel-wait',
+  key: `older-kernel-wait:${wait.sessionId}`,
+  active: wait.state === 'waiting' || wait.state === 'resuming',
+  timestamp: wait.finishedAt ?? wait.startedAt,
+  wait
+}))
+
+function newestFirst(left: UnifiedBackgroundJob, right: UnifiedBackgroundJob): number {
+  return right.timestamp > left.timestamp ? 1 : right.timestamp < left.timestamp ? -1 : 0
+}
+
+let lastUnfilteredRecentCache:
+  | {
+      maxRecent: number
+      sliceRecents: readonly (readonly LiveBackgroundJob[])[]
+      merged: LiveBackgroundJob[]
+    }
+  | undefined
+
+function sameSliceRecents(
+  cached: readonly (readonly LiveBackgroundJob[])[],
+  slices: readonly PartitionedSourceSlice<unknown>[]
+): boolean {
+  if (cached.length !== slices.length) return false
+  for (let i = 0; i < slices.length; i += 1) {
+    if (cached[i] !== slices[i]!.recent) return false
+  }
+  return true
+}
+
 export function selectBackgroundJobs(
   agents: readonly BackgroundAgentJob[],
   wrappers: readonly WrapperRun[],
@@ -248,99 +414,68 @@ export function selectBackgroundJobs(
   olderKernelWaits: readonly OlderKernelWaitJob[] = []
 ): { active: LiveBackgroundJob[]; recent: LiveBackgroundJob[] } {
   const maxRecent = query.maxRecent ?? 50
-  const items: LiveBackgroundJob[] = [
-    ...agents.map((run): LiveBackgroundJob => ({
-      kind: 'agent',
-      key:
-        run.canControl === false
-          ? `agent:cold:${run.sessionId}:${run.agentRunId}`
-          : `agent:${run.agentSessionId}:${run.agentRunId}`,
-      active: run.canControl !== false && (run.state === 'queued' || run.state === 'running'),
-      timestamp: run.completedAt ?? run.startedAt,
-      run
-    })),
-    ...shells.map((run): LiveBackgroundJob => ({
-      kind: 'shell',
-      key: `shell:${run.agentSessionId}:${run.jobId}`,
-      active: run.state === 'queued' || run.state === 'running',
-      timestamp: run.completedAt ?? run.startedAt,
-      run
-    })),
-    ...wrappers.map((run): LiveBackgroundJob => ({
-      kind: 'wrapper',
-      key: `wrapper:${run.runId}`,
-      active: ACTIVE_WRAPPER_STATES.has(run.state),
-      timestamp: run.completedAt ?? run.updatedAt,
-      run
-    })),
-    ...environments.map((build): LiveBackgroundJob => ({
-      kind: 'environment',
-      key: `environment:${build.envId}`,
-      active: build.state === 'building',
-      timestamp: build.finishedAt ?? build.startedAt,
-      build
-    })),
-    ...connectors
-      .filter((setup) => setup.kind === 'local-stdio')
-      .map((setup): LiveBackgroundJob => {
-        const active = setup.phase === 'starting'
-        return {
-          kind: 'connector',
-          key: `connector:${setup.id}`,
-          active,
-          timestamp: active ? (setup.startedAt ?? setup.updatedAt) : setup.updatedAt,
-          setup
-        }
-      }),
-    ...uploads.map((upload): LiveBackgroundJob => ({
-      kind: 'upload',
-      key: `upload:${upload.id}`,
-      active: ['queued', 'uploading', 'verifying'].includes(upload.status),
-      timestamp: new Date(upload.updatedAt).toISOString(),
-      upload
-    })),
-    ...jupyterJobs.map((job): LiveBackgroundJob => ({
-      kind: 'jupyter',
-      key: `jupyter:${job.id}`,
-      active: job.state === 'running',
-      timestamp: job.finishedAt ?? job.startedAt,
-      job
-    })),
-    ...notebookAiJobs.map(notebookAiBackgroundJob),
-    ...pluginInstalls.map((install): LiveBackgroundJob => ({
-      kind: 'plugin',
-      key:
-        install.packageType && install.packageType !== 'plugin'
-          ? `plugin:${install.packageType}:${install.pluginId}`
-          : `plugin:${install.pluginId}`,
-      active: install.state === 'running',
-      timestamp: install.finishedAt ?? install.startedAt,
-      install
-    })),
-    ...resourceUninstalls.map((uninstall): LiveBackgroundJob => ({
-      kind: 'uninstall',
-      key: `uninstall:${uninstall.targetKind}:${uninstall.targetId}`,
-      active: uninstall.state === 'running',
-      timestamp: uninstall.finishedAt ?? uninstall.startedAt,
-      uninstall
-    })),
-    ...olderKernelWaits.map((wait): LiveBackgroundJob => ({
-      kind: 'older-kernel-wait',
-      key: `older-kernel-wait:${wait.sessionId}`,
-      active: wait.state === 'waiting' || wait.state === 'resuming',
-      timestamp: wait.finishedAt ?? wait.startedAt,
-      wait
-    }))
+  const slices = [
+    partitionAgents(agents),
+    partitionShells(shells),
+    partitionWrappers(wrappers),
+    partitionEnvironments(environments),
+    partitionConnectors(connectors),
+    partitionUploads(uploads),
+    partitionJupyter(jupyterJobs),
+    partitionNotebookAi(notebookAiJobs),
+    partitionPluginInstalls(pluginInstalls),
+    partitionResourceUninstalls(resourceUninstalls),
+    partitionOlderKernelWaits(olderKernelWaits)
   ]
-  const newestFirst = (left: UnifiedBackgroundJob, right: UnifiedBackgroundJob): number =>
-    right.timestamp > left.timestamp ? 1 : right.timestamp < left.timestamp ? -1 : 0
-  return {
-    active: items.filter((item) => item.active).sort(newestFirst),
-    recent: items
-      .filter((item) => !item.active && belongsInFinishedTray(item, query))
-      .sort(newestFirst)
-      .slice(0, maxRecent)
+
+  const active: LiveBackgroundJob[] = []
+  for (let s = 0; s < slices.length; s += 1) {
+    const sliceActive = slices[s]!.active
+    for (let i = 0; i < sliceActive.length; i += 1) {
+      active.push(sliceActive[i]!)
+    }
   }
+  if (active.length > 1) active.sort(newestFirst)
+
+  const hasTrayFilter = Boolean(
+    query.finishedAfter || (query.dismissedKeys && query.dismissedKeys.size > 0)
+  )
+  if (!hasTrayFilter) {
+    if (
+      lastUnfilteredRecentCache &&
+      lastUnfilteredRecentCache.maxRecent === maxRecent &&
+      sameSliceRecents(lastUnfilteredRecentCache.sliceRecents, slices)
+    ) {
+      return { active, recent: lastUnfilteredRecentCache.merged }
+    }
+    const recent: LiveBackgroundJob[] = []
+    const sliceRecents: Array<readonly LiveBackgroundJob[]> = new Array(slices.length)
+    for (let s = 0; s < slices.length; s += 1) {
+      const sliceRecent = slices[s]!.recent
+      sliceRecents[s] = sliceRecent
+      for (let i = 0; i < sliceRecent.length; i += 1) {
+        recent.push(sliceRecent[i]!)
+      }
+    }
+    if (recent.length > 1) recent.sort(newestFirst)
+    if (recent.length > maxRecent) recent.length = maxRecent
+    lastUnfilteredRecentCache = { maxRecent, sliceRecents, merged: recent }
+    return { active, recent }
+  }
+
+  const recent: LiveBackgroundJob[] = []
+  for (let s = 0; s < slices.length; s += 1) {
+    const sliceRecent = slices[s]!.recent
+    for (let i = 0; i < sliceRecent.length; i += 1) {
+      const item = sliceRecent[i]!
+      if (belongsInFinishedTray(item, query)) {
+        recent.push(item)
+      }
+    }
+  }
+  if (recent.length > 1) recent.sort(newestFirst)
+  if (recent.length > maxRecent) recent.length = maxRecent
+  return { active, recent }
 }
 
 function belongsInFinishedTray(item: LiveBackgroundJob, query: BackgroundJobQuery): boolean {

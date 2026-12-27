@@ -1,7 +1,7 @@
 import { jobsCopy } from '../lib/jobsCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { alpha, Box, IconButton, LinearProgress, Stack, Tooltip, Typography } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 
 import type { BackgroundAgentJob } from '../../../../../shared/backgroundJobTypes'
 import { PhiIcons } from '../../../icons'
@@ -89,7 +89,7 @@ export function BackgroundJobDetail({
   onOpenSetupAgent?: (prompt: string) => void
   onOpenSetupTerminal?: (command: string) => void
 }): React.JSX.Element {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const [copiedKey, setCopiedKey] = useState<string | null>(null)
   const copied = copiedKey === item.key
   const copiedTimerRef = useRef<number | null>(null)
@@ -143,13 +143,19 @@ export function BackgroundJobDetail({
   const showHeaderConversationAction = canOpenConversation && !hasInlineConversationField
   const showHeaderWrapperAction = canOpenWrapperTarget && !hasInlineWrapperField
 
-  const activityEntries = item.kind === 'connector' ? [] : jobActivityEntries(item)
-  const activityViewportAttrs =
-    item.kind === 'jupyter'
-      ? { 'data-phi-jupyter-start-log': true }
-      : item.kind === 'notebook-ai'
-        ? { 'data-phi-notebook-job-activity': true }
-        : undefined
+  const activityEntries = useMemo(() => {
+    void uiLanguage
+    return item.kind === 'connector' ? [] : jobActivityEntries(item)
+  }, [item, uiLanguage])
+  const activityViewportAttrs = useMemo(
+    () =>
+      item.kind === 'jupyter'
+        ? { 'data-phi-jupyter-start-log': true }
+        : item.kind === 'notebook-ai'
+          ? { 'data-phi-notebook-job-activity': true }
+          : undefined,
+    [item.kind]
+  )
 
   const copy = async (): Promise<void> => {
     const targetKey = item.key

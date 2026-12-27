@@ -1356,6 +1356,7 @@ type RendererAuthApi = PreloadApiBase & {
   showPendingRequests: () => Promise<void>
   listPhiPlugins: () => Promise<PhiPluginListItem[]>
   listPluginInstallJobs: () => Promise<PluginInstallJob[]>
+  onPluginInstallJobsChanged: (cb: (job: PluginInstallJob) => void) => Unsubscribe
   getPhiPluginCatalogDetail: (id: string) => Promise<PhiPluginCatalogDetailResult>
   listOfficialWrapperGroups: (
     query?: PhiWrapperGroupsQuery
@@ -2454,6 +2455,11 @@ const api: RendererAuthApi = {
   listPhiPlugins: (): Promise<PhiPluginListItem[]> => ipcRenderer.invoke(IPC.phiPlugins.list),
   listPluginInstallJobs: (): Promise<PluginInstallJob[]> =>
     ipcRenderer.invoke(IPC.pluginInstallJobs.list),
+  onPluginInstallJobsChanged: (cb: (job: PluginInstallJob) => void): Unsubscribe => {
+    const handler = (_: unknown, job: PluginInstallJob): void => cb(job)
+    ipcRenderer.on(IPC.pluginInstallJobs.changed, handler)
+    return () => ipcRenderer.removeListener(IPC.pluginInstallJobs.changed, handler)
+  },
   getPhiPluginCatalogDetail: (id: string): Promise<PhiPluginCatalogDetailResult> =>
     ipcRenderer.invoke(IPC.phiPlugins.catalogDetail, id),
   listOfficialWrapperGroups: (

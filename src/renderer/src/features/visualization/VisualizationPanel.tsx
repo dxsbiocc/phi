@@ -1,20 +1,17 @@
 import { useUiLanguage } from '../../lib/i18n'
 import { visualizationCopy } from './lib/visualizationCopy'
-import {
-  filteredVisualizationGroups,
-  selectedVisualizationGroupId,
-  visibleVisualizationTemplates
-} from './lib/visualizationTemplates'
+import { projectVisualizationCatalog } from './lib/visualizationTemplates'
 import { OverlayScroll } from '../../components/OverlayScroll'
 import { PhiIcons } from '../../icons'
 import { workspaceChromeDividerColor } from '../../lib/workspaceAtmosphere'
 import { useVisualizationTemplates } from './hooks/useVisualizationTemplates'
-import { useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import { Alert, Box, CircularProgress, InputAdornment, TextField, Typography } from '@mui/material'
 
 import type {
   VisualizationTemplate,
-  VisualizationTemplateCatalog
+  VisualizationTemplateCatalog,
+  VisualizationTemplateGroup
 } from '../../../../shared/visualizationTemplateTypes'
 import { VisualizationGroupPanel } from './components/VisualizationGroupPanel'
 import {
@@ -22,7 +19,9 @@ import {
   VisualizationTemplateGrid
 } from './components/VisualizationTemplateGrid'
 
-function GalleryResults({
+const EMPTY_GROUPS: readonly VisualizationTemplateGroup[] = []
+
+const GalleryResults = memo(function GalleryResults({
   error,
   loading,
   templates,
@@ -60,7 +59,7 @@ function GalleryResults({
       <VisualizationTemplateGrid templates={templates} emptyLabel={emptyLabel} onOpen={onOpen} />
     </>
   )
-}
+})
 
 function useGroupScrollRequest(): {
   nonce: number
@@ -69,10 +68,10 @@ function useGroupScrollRequest(): {
 } {
   const [selectedGroupId, setSelectedGroupId] = useState<string | null>(null)
   const [nonce, setNonce] = useState(0)
-  const selectGroup = (groupId: string | null): void => {
+  const selectGroup = useCallback((groupId: string | null): void => {
     setSelectedGroupId(groupId)
     setNonce((current) => current + 1)
-  }
+  }, [])
   return { nonce, selectedGroupId, selectGroup }
 }
 
@@ -85,21 +84,47 @@ function GalleryPreviewDialog({
   openPath: string | null
   onOpenPath: (path: string | null) => void
 }): React.JSX.Element {
-  const openIndex = templates.findIndex((template) => template.previewPath === openPath)
-  const openAt = (index: number): void => {
-    const template = templates[index]
-    if (template) onOpenPath(template.previewPath)
-  }
+  const indexByPath = useMemo(() => {
+    const map = new Map<string, number>()
+    for (let i = 0; i < templates.length; i += 1) {
+      map.set(templates[i]!.previewPath, i)
+    }
+    return map
+  }, [templates])
+
+  const openIndex = openPath !== null ? (indexByPath.get(openPath) ?? -1) : -1
+  const handlePrevious = useCallback((): void => {
+    if (openIndex > 0) {
+      const prev = templates[openIndex - 1]
+      if (prev) onOpenPath(prev.previewPath)
+    }
+  }, [onOpenPath, openIndex, templates])
+
+  const handleNext = useCallback((): void => {
+    if (openIndex >= 0 && openIndex < templates.length - 1) {
+      const next = templates[openIndex + 1]
+      if (next) onOpenPath(next.previewPath)
+    }
+  }, [onOpenPath, openIndex, templates])
+
+  const handleClose = useCallback((): void => {
+    onOpenPath(null)
+  }, [onOpenPath])
+
   return (
     <VisualizationTemplateDialog
-      template={openIndex >= 0 ? templates[openIndex] : null}
+      template={openIndex >= 0 ? templates[openIndex]! : null}
       hasPrevious={openIndex > 0}
       hasNext={openIndex >= 0 && openIndex < templates.length - 1}
-      previousPath={templates[openIndex - 1]?.previewPath}
-      nextPath={templates[openIndex + 1]?.previewPath}
-      onPrevious={() => openAt(openIndex - 1)}
-      onNext={() => openAt(openIndex + 1)}
-      onClose={() => onOpenPath(null)}
+      previousPath={openIndex > 0 ? templates[openIndex - 1]?.previewPath : undefined}
+      nextPath={
+        openIndex >= 0 && openIndex < templates.length - 1
+          ? templates[openIndex + 1]?.previewPath
+          : undefined
+      }
+      onPrevious={handlePrevious}
+      onNext={handleNext}
+      onClose={handleClose}
     />
   )
 }
@@ -117,10 +142,16 @@ export function VisualizationPanel({
   const [query, setQuery] = useState('')
   const [openPreviewPath, setOpenPreviewPath] = useState<string | null>(null)
   const group = useGroupScrollRequest()
-  const groups = catalog?.groups ?? []
-  const filteredGroups = filteredVisualizationGroups(groups, query)
-  const activeGroupId = selectedVisualizationGroupId(filteredGroups, group.selectedGroupId)
-  const templates = visibleVisualizationTemplates(groups, query, group.selectedGroupId)
+  const groups = catalog?.groups ?? EMPTY_GROUPS
+
+  const { filteredGroups, activeGroupId, templates, totalCount } = useMemo(
+    () => projectVisualizationCatalog(groups, query, group.selectedGroupId),
+    [groups, query, group.selectedGroupId]
+  )
+
+  const handleOpenTemplate = useCallback((template: VisualizationTemplate): void => {
+    setOpenPreviewPath(template.previewPath)
+  }, [])
 
   return (
     <Box
@@ -169,7 +200,7 @@ export function VisualizationPanel({
         <VisualizationGroupPanel
           groups={filteredGroups}
           selectedGroupId={activeGroupId}
-          totalCount={filteredGroups.reduce((count, group) => count + group.templates.length, 0)}
+          totalCount={totalCount}
           onSelect={group.selectGroup}
         />
         <OverlayScroll scrollKey={group.nonce} sx={{ flex: 1 }}>
@@ -180,7 +211,7 @@ export function VisualizationPanel({
             emptyLabel={
               groups.length === 0 ? visualizationCopy.noTemplates : visualizationCopy.noMatches
             }
-            onOpen={(template) => setOpenPreviewPath(template.previewPath)}
+            onOpen={handleOpenTemplate}
           />
         </OverlayScroll>
       </Box>

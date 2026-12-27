@@ -1,5 +1,10 @@
 import { skillCopy } from './skillCopy'
-import { resourceUi } from '../../../lib/resourceUi'
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
+import { resourceSourceSearchTerms, resourceUi } from '../../../lib/resourceUi'
 import type {
   PackageRegistryEntryView,
   PackageRegistryView
@@ -57,4 +62,54 @@ export function skillDirectory(filePath: string): string {
   const normalizedPath = filePath.replaceAll('\\', '/')
   const separatorIndex = normalizedPath.lastIndexOf('/')
   return separatorIndex > 0 ? filePath.slice(0, separatorIndex) : ''
+}
+
+interface CachedSkillCorpus {
+  readonly language: string
+  readonly snapshot: readonly SkillSummary[]
+  readonly corpus: BigramPostingCorpus<SkillSummary>
+}
+
+const SKILL_CORPUS_CACHE = new WeakMap<readonly SkillSummary[], CachedSkillCorpus>()
+
+function sameElementRefs<T>(left: readonly T[], right: readonly T[]): boolean {
+  if (left.length !== right.length) return false
+  for (let i = 0; i < left.length; i += 1) {
+    if (left[i] !== right[i]) return false
+  }
+  return true
+}
+
+export function filterSkillSummaries(
+  skills: readonly SkillSummary[],
+  query: string,
+  uiLanguage: string
+): SkillSummary[] {
+  const normalizedQuery = query.trim().toLowerCase()
+  if (!normalizedQuery) return [...skills]
+  let corpus: BigramPostingCorpus<SkillSummary>
+  const hit = SKILL_CORPUS_CACHE.get(skills)
+  if (hit && hit.language === uiLanguage && sameElementRefs(hit.snapshot, skills)) {
+    corpus = hit.corpus
+  } else {
+    corpus = buildBigramPostingCorpus(skills, (skill) =>
+      [
+        skill.name,
+        skill.description,
+        skill.source,
+        skill.filePath,
+        ...resourceSourceSearchTerms(skill.sourceCategoryLabel),
+        ...resourceSourceSearchTerms(skillSourceLabel(skill))
+      ]
+        .filter(Boolean)
+        .join('\n')
+        .toLowerCase()
+    )
+    SKILL_CORPUS_CACHE.set(skills, {
+      language: uiLanguage,
+      snapshot: skills.slice(),
+      corpus
+    })
+  }
+  return queryBigramPostingCorpus(corpus, normalizedQuery)
 }

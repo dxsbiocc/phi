@@ -1508,6 +1508,7 @@ declare global {
       ) => Promise<void>
       listPhiPlugins: () => Promise<PhiPluginListItem[]>
       listPluginInstallJobs: () => Promise<PluginInstallJob[]>
+      onPluginInstallJobsChanged?: (cb: (job: PluginInstallJob) => void) => () => void
       getPhiPluginCatalogDetail: (id: string) => Promise<PhiPluginCatalogDetailResult>
       listOfficialWrapperGroups: (
         query?: PhiWrapperGroupsQuery

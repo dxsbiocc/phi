@@ -224,13 +224,22 @@ function JobRowProgressFooter({
   item: UnifiedBackgroundJob
   percent: number | undefined
 }): React.JSX.Element | null {
-  if ((item.kind !== 'environment' && item.kind !== 'upload') || !item.active) return null
+  if (
+    (item.kind !== 'environment' && item.kind !== 'upload' && item.kind !== 'plugin') ||
+    !item.active
+  ) {
+    return null
+  }
   return (
     <LinearProgress
       variant={percent === undefined ? 'indeterminate' : 'determinate'}
       value={percent ?? 0}
       aria-label={
-        item.kind === 'upload' ? jobsCopy.fileUploadProgress : jobsCopy.environmentBuildProgress
+        item.kind === 'upload'
+          ? jobsCopy.fileUploadProgress
+          : item.kind === 'plugin'
+            ? jobsCopy.pluginInstallProgress
+            : jobsCopy.environmentBuildProgress
       }
       sx={PROGRESS_FOOTER_SX}
     />

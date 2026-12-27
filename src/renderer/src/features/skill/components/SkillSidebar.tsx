@@ -1,6 +1,6 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { skillCopy } from '../lib/skillCopy'
-import { resourceUi, resourceSourceSearchTerms } from '../../../lib/resourceUi'
+import { resourceUi } from '../../../lib/resourceUi'
 import { memo, useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { Box, CircularProgress, List, Stack, Typography } from '@mui/material'
 import { PhiIcons } from '../../../icons'
@@ -13,6 +13,7 @@ import { SidebarAccordionGroup } from '../../../components/SidebarAccordionGroup
 import { useSidebarExpandedBodyMaxHeight } from '../../../lib/useSidebarExpandedBodyMaxHeight'
 import type { SkillSourceCategory, SkillSummary } from '../../../types'
 import {
+  filterSkillSummaries,
   skillIsEnabled,
   skillSourceCategoryLabels,
   skillSourceCategoryOrder,
@@ -49,7 +50,7 @@ type SkillSection = {
   skills: SkillSummary[]
 }
 
-function groupedSkills(skills: SkillSummary[]): SkillSection[] {
+function groupedSkills(skills: readonly SkillSummary[]): SkillSection[] {
   const byCategory = new Map<SkillSourceCategory, SkillSummary[]>()
   for (let i = 0; i < skills.length; i += 1) {
     const skill = skills[i]!
@@ -85,28 +86,18 @@ export const SkillSidebar = memo(function SkillSidebar({
   const deferredQuery = useDeferredValue(query)
   const normalizedQuery = deferredQuery.trim().toLowerCase()
   const filteredSkills = useMemo(() => {
-    void uiLanguage // Invalidate labels and localized search without changing selection.
-
     if (!normalizedQuery) return skills
-    return skills.filter((skill) =>
-      [
-        skill.name,
-        skill.description,
-        skill.source,
-        skill.filePath,
-        ...resourceSourceSearchTerms(skill.sourceCategoryLabel),
-        ...resourceSourceSearchTerms(skillSourceLabel(skill))
-      ]
-        .filter(Boolean)
-        .some((value) => value.toLowerCase().includes(normalizedQuery))
-    )
+    return filterSkillSummaries(skills, normalizedQuery, uiLanguage)
   }, [normalizedQuery, skills, uiLanguage])
   const sections = useMemo(() => {
     void uiLanguage // Invalidate localized presentation.
     return groupedSkills(filteredSkills)
   }, [filteredSkills, uiLanguage])
-  const selectedSkill = filteredSkills.find((skill) => skill.id === activeSkillId) ?? null
-  const enabledCount = skills.filter(skillIsEnabled).length
+  const selectedSkill = useMemo(
+    () => filteredSkills.find((skill) => skill.id === activeSkillId) ?? null,
+    [activeSkillId, filteredSkills]
+  )
+  const enabledCount = useMemo(() => skills.filter(skillIsEnabled).length, [skills])
   const listRef = useRef<HTMLUListElement | null>(null)
   const selectedCategory = selectedSkill?.sourceCategory ?? null
   const [manualExpandedCategory, setManualExpandedCategory] = useState<

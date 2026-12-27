@@ -1,6 +1,6 @@
 import { Box, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { useLayoutEffect, useRef } from 'react'
+import { memo, useLayoutEffect, useRef } from 'react'
 
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
 import { workspacePanelCardBorderColor } from '../../../lib/workspaceAtmosphere'
@@ -76,7 +76,11 @@ function StatusDot({ status }: { status?: JobActivityEntryStatus }): React.JSX.E
   )
 }
 
-function ActivityEntryRow({ entry }: { entry: JobActivityEntry }): React.JSX.Element {
+const ActivityEntryRow = memo(function ActivityEntryRow({
+  entry
+}: {
+  entry: JobActivityEntry
+}): React.JSX.Element {
   const stamp = formatEntryTime(entry.at)
   const isOutput = entry.kind === 'output'
   const isError = entry.kind === 'error' || entry.status === 'failed'
@@ -209,13 +213,13 @@ function ActivityEntryRow({ entry }: { entry: JobActivityEntry }): React.JSX.Ele
       </Box>
     </Box>
   )
-}
+})
 
 /**
  * Unified auto-following scrollable status/step/log stream shared by all background job detail views.
  * Follows new entries while the user stays near the bottom and pauses when scrolled up.
  */
-export function JobActivityStream({
+export const JobActivityStream = memo(function JobActivityStream({
   title,
   entries,
   emptyText,
@@ -293,4 +297,4 @@ export function JobActivityStream({
       </Box>
     </Box>
   )
-}
+})

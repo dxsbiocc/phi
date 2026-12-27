@@ -10,7 +10,7 @@ import { ConnectorCatalogCardFrame } from '../src/renderer/src/features/mcp/comp
 import { McpConnectorSourceBadges } from '../src/renderer/src/features/mcp/components/McpConnectorSourceBadges'
 import { McpFeaturedConnectorCard } from '../src/renderer/src/features/mcp/components/McpFeaturedConnectorCard'
 import { McpFeaturedConnectorDetails } from '../src/renderer/src/features/mcp/components/McpFeaturedConnectorDetails'
-import { componentTree } from './helpers/renderComponentTree'
+import { componentTree, shallowComponentTree } from './helpers/renderComponentTree'
 
 const importedConnector: FeaturedMcpConnector = {
   id: 'alpha',
@@ -139,17 +139,15 @@ test('the connector detail source chip sits in the title row', () => {
 
 test('the catalog card source chip sits in the title row and leaves the auth line alone', () => {
   setUiLanguage('en')
-  const tree = componentTree(() =>
-    McpFeaturedConnectorCard({
-      connector: importedConnector,
-      installed: false,
-      busy: false,
-      authStatus: 'authenticated',
-      onOpen: noop,
-      onAdd: noop,
-      onAuthorize: noop
-    })
-  )
+  const tree = shallowComponentTree(McpFeaturedConnectorCard, {
+    connector: importedConnector,
+    installed: false,
+    busy: false,
+    authStatus: 'authenticated',
+    onOpen: noop,
+    onAdd: noop,
+    onAuthorize: noop
+  })
   const frame = findElement(tree, (element) => element.type === ConnectorCatalogCardFrame)
   assert.ok(frame)
   const accessory = (frame.props as { titleAccessory?: ReactNode }).titleAccessory

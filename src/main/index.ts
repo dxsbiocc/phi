@@ -3776,7 +3776,8 @@ function registerPluginAndPackageIpc(): void {
       getAppVersion: () => app.getVersion(),
       invalidateAgentSession: invalidateResourceSessions,
       notifyResourcesChanged,
-      logUnexpectedError
+      logUnexpectedError,
+      sendToAllWindows
     },
     workspace: { agentDir: AGENT_DIR },
     windows: { getActiveWindow },

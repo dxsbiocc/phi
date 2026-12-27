@@ -1,10 +1,14 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
+import {
   workspaceChromeDividerColor,
   workspacePanelCardBorderColor
 } from '../../../lib/workspaceAtmosphere'
 import { wrapperCopy } from '../lib/wrapperCopy'
-import { useMemo, useState } from 'react'
+import { memo, useMemo, useState } from 'react'
 import { Box, Button, Chip, InputBase, Stack, Typography } from '@mui/material'
 import { alpha, type SxProps, type Theme, useTheme } from '@mui/material/styles'
 import { FiChevronDown, FiChevronUp, FiSearch } from 'react-icons/fi'
@@ -61,7 +65,7 @@ const OPTIONS_FILTER_SURFACE_SX: SxProps<Theme> = (theme) => {
 }
 
 /** The wrapper's identity block: icon, name, canonical id, summary and provider/tier chips. */
-export function WrapperIdentity({
+export const WrapperIdentity = memo(function WrapperIdentity({
   manifest,
   icon,
   hideIcon = false,
@@ -135,7 +139,7 @@ export function WrapperIdentity({
       </Box>
     </Stack>
   )
-}
+})
 
 function TypeBadge({ label }: { label: string }): React.JSX.Element {
   const theme = useTheme()
@@ -196,18 +200,18 @@ function AccentBadge({
   )
 }
 
-function ParamRow({
+const ParamRow = memo(function ParamRow({
   name,
   param,
   highlighted = false,
-  onMouseEnter,
-  onMouseLeave
+  hoverKey,
+  onHoverParamKey
 }: {
   name: string
   param: WrapperCompositionParam
   highlighted?: boolean
-  onMouseEnter?: () => void
-  onMouseLeave?: () => void
+  hoverKey?: string
+  onHoverParamKey?: (paramKey: string | null) => void
 }): React.JSX.Element {
   useUiLanguage()
   const theme = useTheme()
@@ -218,8 +222,8 @@ function ParamRow({
   return (
     <Box
       data-phi-wrapper-param-row={name}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
+      onMouseEnter={onHoverParamKey && hoverKey ? () => onHoverParamKey(hoverKey) : undefined}
+      onMouseLeave={onHoverParamKey && hoverKey ? () => onHoverParamKey(null) : undefined}
       sx={{
         px: 1.75,
         py: 1.15,
@@ -298,20 +302,20 @@ function ParamRow({
       </Box>
     </Box>
   )
-}
+})
 
-function OutputRow({
+const OutputRow = memo(function OutputRow({
   name,
   output,
   highlighted = false,
-  onMouseEnter,
-  onMouseLeave
+  hoverKey,
+  onHoverParamKey
 }: {
   name: string
   output: WrapperCompositionOutput
   highlighted?: boolean
-  onMouseEnter?: () => void
-  onMouseLeave?: () => void
+  hoverKey?: string
+  onHoverParamKey?: (paramKey: string | null) => void
 }): React.JSX.Element {
   useUiLanguage()
   const theme = useTheme()
@@ -321,8 +325,8 @@ function OutputRow({
   return (
     <Box
       data-phi-wrapper-output-row={name}
-      onMouseEnter={onMouseEnter}
-      onMouseLeave={onMouseLeave}
+      onMouseEnter={onHoverParamKey && hoverKey ? () => onHoverParamKey(hoverKey) : undefined}
+      onMouseLeave={onHoverParamKey && hoverKey ? () => onHoverParamKey(null) : undefined}
       sx={{
         px: 1.75,
         py: 1.15,
@@ -390,7 +394,7 @@ function OutputRow({
       </Typography>
     </Box>
   )
-}
+})
 
 function SectionHeading({
   title,
@@ -444,6 +448,106 @@ function SectionHeading({
   )
 }
 
+type OptionEntry = readonly [string, WrapperCompositionParam]
+
+/**
+ * Isolated options list with its own local filter query and expand/collapse toggle,
+ * so typing in options search or toggling expansion never re-renders Inputs or Outputs.
+ */
+const WrapperOptionsSection = memo(function WrapperOptionsSection({
+  options
+}: {
+  options: readonly OptionEntry[]
+}): React.JSX.Element | null {
+  useUiLanguage()
+  const [optionsQuery, setOptionsQuery] = useState('')
+  const [optionsExpanded, setOptionsExpanded] = useState(false)
+
+  const optionsCorpus = useMemo(
+    () =>
+      buildBigramPostingCorpus(options, ([key, param]) =>
+        `${key}\n${param.type}\n${param.description ?? ''}`.toLowerCase()
+      ),
+    [options]
+  )
+
+  const normalizedQuery = optionsQuery.trim().toLowerCase()
+  const filteredOptions = useMemo(() => {
+    if (!normalizedQuery) return options
+    return queryBigramPostingCorpus(optionsCorpus, normalizedQuery)
+  }, [normalizedQuery, options, optionsCorpus])
+
+  if (options.length === 0) return null
+
+  const canCollapseOptions = options.length > COLLAPSED_OPTIONS_LIMIT && !normalizedQuery
+  const visibleOptions =
+    canCollapseOptions && !optionsExpanded
+      ? filteredOptions.slice(0, COLLAPSED_OPTIONS_LIMIT)
+      : filteredOptions
+
+  return (
+    <Box sx={{ mt: 3.5 }}>
+      <SectionHeading
+        title={wrapperCopy.options}
+        count={options.length}
+        extra={
+          options.length > COLLAPSED_OPTIONS_LIMIT ? (
+            <Box data-phi-wrapper-options-filter="true" sx={OPTIONS_FILTER_SURFACE_SX}>
+              <FiSearch size={13} style={{ opacity: 0.55, flexShrink: 0 }} />
+              <InputBase
+                value={optionsQuery}
+                onChange={(event) => setOptionsQuery(event.target.value)}
+                placeholder={wrapperCopy.searchOptions}
+                inputProps={{ 'aria-label': wrapperCopy.searchOptions }}
+                sx={{ fontSize: '0.78rem', flex: 1, '& input': { p: 0 } }}
+              />
+            </Box>
+          ) : null
+        }
+      />
+      {visibleOptions.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">
+          {wrapperCopy.noMatchingOptions}
+        </Typography>
+      ) : (
+        <Box data-phi-wrapper-contract-list="options" sx={CONTRACT_LIST_SURFACE_SX}>
+          {visibleOptions.map(([key, param]) => (
+            <ParamRow key={key} name={key} param={param} />
+          ))}
+          {canCollapseOptions && (
+            <Box
+              sx={(theme) => ({
+                borderTop: '1px solid',
+                borderColor: workspaceChromeDividerColor(theme),
+                px: 1.5,
+                py: 0.5,
+                display: 'flex',
+                justifyContent: 'center',
+                bgcolor: alpha(
+                  theme.palette.text.primary,
+                  theme.palette.mode === 'dark' ? 0.03 : 0.018
+                )
+              })}
+            >
+              <Button
+                size="small"
+                variant="text"
+                onClick={() => setOptionsExpanded((prev) => !prev)}
+                endIcon={optionsExpanded ? <FiChevronUp size={14} /> : <FiChevronDown size={14} />}
+                sx={{ textTransform: 'none', fontSize: '0.78rem', fontWeight: 600 }}
+              >
+                {optionsExpanded
+                  ? wrapperCopy.collapseOptions
+                  : wrapperCopy.showAllOptions(options.length)}
+              </Button>
+            </Box>
+          )}
+        </Box>
+      )}
+    </Box>
+  )
+})
+
 /** The wrapper's declared contract: inputs, options and outputs. */
 export function WrapperContractSections({
   manifest,
@@ -455,30 +559,17 @@ export function WrapperContractSections({
   onHoverParamKey?: (paramKey: string | null) => void
 }): React.JSX.Element {
   useUiLanguage()
-  const [optionsQuery, setOptionsQuery] = useState('')
-  const [optionsExpanded, setOptionsExpanded] = useState(false)
 
-  const params = useMemo(() => Object.entries(manifest.params), [manifest.params])
-  const inputs = useMemo(() => params.filter(([, param]) => param.kind === 'input'), [params])
-  const options = useMemo(() => params.filter(([, param]) => param.kind === 'option'), [params])
+  const { inputs, options } = useMemo(() => {
+    const nextInputs: Array<readonly [string, WrapperCompositionParam]> = []
+    const nextOptions: Array<readonly [string, WrapperCompositionParam]> = []
+    for (const entry of Object.entries(manifest.params)) {
+      if (entry[1].kind === 'input') nextInputs.push(entry)
+      else if (entry[1].kind === 'option') nextOptions.push(entry)
+    }
+    return { inputs: nextInputs, options: nextOptions }
+  }, [manifest.params])
   const outputs = useMemo(() => Object.entries(manifest.outputs), [manifest.outputs])
-
-  const filteredOptions = useMemo(() => {
-    const q = optionsQuery.trim().toLowerCase()
-    if (!q) return options
-    return options.filter(
-      ([key, param]) =>
-        key.toLowerCase().includes(q) ||
-        param.type.toLowerCase().includes(q) ||
-        (param.description?.toLowerCase().includes(q) ?? false)
-    )
-  }, [options, optionsQuery])
-
-  const canCollapseOptions = options.length > COLLAPSED_OPTIONS_LIMIT && !optionsQuery.trim()
-  const visibleOptions =
-    canCollapseOptions && !optionsExpanded
-      ? filteredOptions.slice(0, COLLAPSED_OPTIONS_LIMIT)
-      : filteredOptions
 
   return (
     <>
@@ -497,77 +588,15 @@ export function WrapperContractSections({
                 name={key}
                 param={param}
                 highlighted={highlightedParamKey === scopedKey}
-                onMouseEnter={onHoverParamKey ? () => onHoverParamKey(scopedKey) : undefined}
-                onMouseLeave={onHoverParamKey ? () => onHoverParamKey(null) : undefined}
+                hoverKey={scopedKey}
+                onHoverParamKey={onHoverParamKey}
               />
             )
           })}
         </Box>
       )}
 
-      {options.length > 0 && (
-        <Box sx={{ mt: 3.5 }}>
-          <SectionHeading
-            title={wrapperCopy.options}
-            count={options.length}
-            extra={
-              options.length > COLLAPSED_OPTIONS_LIMIT ? (
-                <Box data-phi-wrapper-options-filter="true" sx={OPTIONS_FILTER_SURFACE_SX}>
-                  <FiSearch size={13} style={{ opacity: 0.55, flexShrink: 0 }} />
-                  <InputBase
-                    value={optionsQuery}
-                    onChange={(event) => setOptionsQuery(event.target.value)}
-                    placeholder={wrapperCopy.searchOptions}
-                    inputProps={{ 'aria-label': wrapperCopy.searchOptions }}
-                    sx={{ fontSize: '0.78rem', flex: 1, '& input': { p: 0 } }}
-                  />
-                </Box>
-              ) : null
-            }
-          />
-          {visibleOptions.length === 0 ? (
-            <Typography variant="body2" color="text.secondary">
-              {wrapperCopy.noMatchingOptions}
-            </Typography>
-          ) : (
-            <Box data-phi-wrapper-contract-list="options" sx={CONTRACT_LIST_SURFACE_SX}>
-              {visibleOptions.map(([key, param]) => (
-                <ParamRow key={key} name={key} param={param} />
-              ))}
-              {canCollapseOptions && (
-                <Box
-                  sx={(theme) => ({
-                    borderTop: '1px solid',
-                    borderColor: workspaceChromeDividerColor(theme),
-                    px: 1.5,
-                    py: 0.5,
-                    display: 'flex',
-                    justifyContent: 'center',
-                    bgcolor: alpha(
-                      theme.palette.text.primary,
-                      theme.palette.mode === 'dark' ? 0.03 : 0.018
-                    )
-                  })}
-                >
-                  <Button
-                    size="small"
-                    variant="text"
-                    onClick={() => setOptionsExpanded((prev) => !prev)}
-                    endIcon={
-                      optionsExpanded ? <FiChevronUp size={14} /> : <FiChevronDown size={14} />
-                    }
-                    sx={{ textTransform: 'none', fontSize: '0.78rem', fontWeight: 600 }}
-                  >
-                    {optionsExpanded
-                      ? wrapperCopy.collapseOptions
-                      : wrapperCopy.showAllOptions(options.length)}
-                  </Button>
-                </Box>
-              )}
-            </Box>
-          )}
-        </Box>
-      )}
+      <WrapperOptionsSection options={options} />
 
       <Box sx={{ mt: 3.5 }}>
         <SectionHeading title={wrapperCopy.outputs} count={outputs.length} />
@@ -585,8 +614,8 @@ export function WrapperContractSections({
                   name={key}
                   output={output}
                   highlighted={highlightedParamKey === scopedKey}
-                  onMouseEnter={onHoverParamKey ? () => onHoverParamKey(scopedKey) : undefined}
-                  onMouseLeave={onHoverParamKey ? () => onHoverParamKey(null) : undefined}
+                  hoverKey={scopedKey}
+                  onHoverParamKey={onHoverParamKey}
                 />
               )
             })}
