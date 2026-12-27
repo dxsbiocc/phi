@@ -1,5 +1,6 @@
 import { analysisCopy } from './analysisUiCopy'
 import { getUiLocale } from '../../../lib/i18n'
+import { fileNameFromPath } from '../../../lib/workspacePaths'
 import { notebookExecutionCompletedAt } from './notebookExecutionTime'
 import { type SyntaxLanguage } from '../../../lib/syntaxHighlight'
 import {
@@ -83,7 +84,7 @@ export function notebookContextKindLabel(
 }
 
 export function contextReferenceForFilePath(path: string): AnalysisNotebookContextReference {
-  const name = path.split(/[/\\]/).pop() || path
+  const name = fileNameFromPath(path) || path
   return {
     id: `data_source:${path}`,
     kind: 'data_source',

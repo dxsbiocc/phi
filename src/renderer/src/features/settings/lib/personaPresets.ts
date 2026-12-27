@@ -1,4 +1,7 @@
+import { utf8ByteLength } from '../../../../../shared/utf8Text'
 import type { UiLanguage } from '../../../lib/i18n'
+
+export { utf8ByteLength }
 
 export const MAX_PERSONA_BYTES = 64 * 1024
 export const RECOMMENDED_PERSONA_CHARS = 2000
@@ -129,25 +132,34 @@ export function getPersonaPresets(language: UiLanguage): readonly PersonaPreset[
   return language === 'en' ? EN_PRESETS : ZH_PRESETS
 }
 
-export function utf8ByteLength(text: string): number {
-  return new TextEncoder().encode(text).length
-}
+let lastPersonaText: string | null = null
+let lastPersonaTokens = 0
 
-/** Lightweight token estimate for mixed CJK / Latin Markdown prompts. */
+/** Lightweight zero-allocation token estimate for mixed CJK / Latin Markdown prompts. */
 export function estimatePersonaTokens(text: string): number {
-  const trimmed = text.trim()
-  if (!trimmed) return 0
+  if (text === lastPersonaText) return lastPersonaTokens
+  let start = 0
+  let end = text.length
+  while (start < end && text.charCodeAt(start) <= 0x20) start += 1
+  while (end > start && text.charCodeAt(end - 1) <= 0x20) end -= 1
+  const len = end - start
+  if (len <= 0) return 0
+
   let cjkCount = 0
-  for (const ch of trimmed) {
-    const code = ch.codePointAt(0) ?? 0
+  for (let i = start; i < end; i += 1) {
+    const code = text.charCodeAt(i)
     if (
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0x3400 && code <= 0x4dbf) ||
-      (code >= 0x3000 && code <= 0x303f)
+      code >= 0x3000 &&
+      ((code >= 0x4e00 && code <= 0x9fff) || (code >= 0x3400 && code <= 0x4dbf) || code <= 0x303f)
     ) {
       cjkCount += 1
     }
   }
-  const nonCjkCount = Math.max(0, trimmed.length - cjkCount)
-  return Math.max(1, Math.round(cjkCount * 0.7 + nonCjkCount * 0.28))
+  const nonCjkCount = len - cjkCount
+  const estimated = Math.max(1, Math.round(cjkCount * 0.7 + nonCjkCount * 0.28))
+  if (text.length <= 131_072) {
+    lastPersonaText = text
+    lastPersonaTokens = estimated
+  }
+  return estimated
 }

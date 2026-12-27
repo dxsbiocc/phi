@@ -8,19 +8,15 @@ import {
 import { stripAgentReportMetadata } from '../../../../../shared/agentReportText'
 import { isRecord } from '../../../../../shared/guards'
 import { completedAtField, createdAtField, durationBetween } from './agentEventTiming'
-
-function detailsFromToolResult(value: unknown): unknown {
-  if (!isRecord(value)) return undefined
-  return value.details
-}
+import { extractToolResultDetails } from '../../../lib/toolResultDetails'
 
 function agentResultDetails(value: unknown): Record<string, unknown> | null {
-  const details = detailsFromToolResult(value)
+  const details = extractToolResultDetails(value)
   return isRecord(details) && details.kind === 'agent_result' ? details : null
 }
 
 function agentStepDetails(value: unknown): Record<string, unknown> | null {
-  const details = detailsFromToolResult(value)
+  const details = extractToolResultDetails(value)
   if (!isRecord(details) || details.kind !== 'agent_step' || !isRecord(details.step)) return null
   return details.step
 }
@@ -143,7 +139,7 @@ function applyAgentExecutionBackground(edit: () => ChatItem[], event: AgentEvent
 /** Phi names a General run after its call starts: live as a tool update, restored as its own event. */
 function applyAgentExecutionNamed(edit: () => ChatItem[], event: AgentEventSummary): boolean {
   const live =
-    event.type === 'tool_execution_update' ? detailsFromToolResult(event.partialResult) : null
+    event.type === 'tool_execution_update' ? extractToolResultDetails(event.partialResult) : null
   const details = isRecord(live) && live.kind === 'agent_named' ? live : null
   if (event.type !== 'agent_execution_named' && !details) return false
   const agentName = event.agentName ?? (typeof details?.agent === 'string' ? details.agent : '')

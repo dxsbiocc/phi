@@ -9,7 +9,7 @@ import {
   TextField,
   Typography
 } from '@mui/material'
-import type { KeyboardEvent } from 'react'
+import { memo, useMemo, type KeyboardEvent } from 'react'
 
 import type { TerminalDraftState } from '../hooks/useTerminalDraft'
 import {
@@ -36,13 +36,18 @@ export interface TerminalAssistPanelProps {
   onClose(): void
 }
 
-export function TerminalAssistPanel(props: TerminalAssistPanelProps): React.JSX.Element {
+export const TerminalAssistPanel = memo(function TerminalAssistPanel(
+  props: TerminalAssistPanelProps
+): React.JSX.Element {
   useUiLanguage()
   const { state } = props
   const requiredInputs = state.draft?.requiredInputs ?? []
   const preview = substituteTerminalDraftInputs(state.command, requiredInputs, state.inputValues)
   const missingInputs = missingTerminalDraftInputs(requiredInputs, state.inputValues)
-  const selectionBoundary = state.selection ? terminalDraftSelectionBoundary(state.selection) : null
+  const selectionBoundary = useMemo(
+    () => (state.selection ? terminalDraftSelectionBoundary(state.selection) : null),
+    [state.selection]
+  )
   const generating = state.phase === 'generating'
   const sendDisabled =
     generating ||
@@ -312,4 +317,4 @@ export function TerminalAssistPanel(props: TerminalAssistPanelProps): React.JSX.
       ) : null}
     </Box>
   )
-}
+})

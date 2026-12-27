@@ -6,6 +6,7 @@ import {
   type BigramPostingCorpus
 } from '../../../lib/fastSubstringFilter'
 import { readableErrorMessage } from '../../../lib/sessionNotifications'
+import { fileNameFromPath } from '../../../lib/workspacePaths'
 import { filePreviewCopy } from './filePreviewUiCopy'
 
 const AUTH_ERROR_PATTERN =
@@ -54,14 +55,7 @@ export type FileTreeRowDescriptor =
   | { id: string; kind: 'empty'; path: string; depth: number; isEmpty: boolean }
   | { id: string; kind: 'truncated'; path: string }
 
-export function fileNameFromPath(path: string): string {
-  return (
-    path
-      .split(/[\\/]+/)
-      .filter(Boolean)
-      .pop() ?? path
-  )
-}
+export { fileNameFromPath }
 
 const DIR_STATE_NONE = 0
 const DIR_STATE_READY = 1

@@ -289,7 +289,7 @@ const SearchProviderTableRow = memo(function SearchProviderTableRow({
   )
 })
 
-export function SearchProviderList({
+export const SearchProviderList = memo(function SearchProviderList({
   providers,
   enabledIds,
   disabled,
@@ -624,4 +624,4 @@ export function SearchProviderList({
       ) : null}
     </>
   )
-}
+})

@@ -1,5 +1,6 @@
 import { Box } from '@mui/material'
 import { iconCopy } from './lib/iconCopy'
+import { fileNameFromPath } from './lib/workspacePaths'
 import {
   createBoundedDeferredIconCache,
   defaultMaterialIconAtlasStore,
@@ -1506,10 +1507,6 @@ const EXTENSION_FILE_ICON: Record<string, FileIconKind> = {
   zig: 'zig',
   zsh: 'shell',
   zip: 'archive'
-}
-
-function fileNameFromPath(path: string): string {
-  return path.split(/[\\/]/).filter(Boolean).pop() ?? path
 }
 
 function extensionFromFileName(fileName: string): string {

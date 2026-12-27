@@ -15,8 +15,8 @@ import {
   type RemoteEnvironmentToolPaths
 } from '../../shared/remoteEnvironmentTypes'
 import type { RemoteContainerRuntime } from '../../shared/wrapperRemoteTypes'
+import { assertValidHostProfileId, isValidHostProfileId } from './remote-host-profile-id'
 import { getPhiAgentDir } from './runtime-paths'
-
 import { isRecord } from '../../shared/guards'
 const STORE_FILE = 'remote-environment-paths.json'
 const STORE_VERSION = 1
@@ -34,13 +34,10 @@ interface RemoteEnvironmentStore {
   toolDiscoveryState: Readonly<Record<string, { probedAt: string }>>
 }
 
-function validHostProfileId(value: string): boolean {
-  return value.length > 0 && !/[\0\r\n]/.test(value)
-}
+const validHostProfileId = isValidHostProfileId
 
 function checkedHostProfileId(value: string): string {
-  if (!validHostProfileId(value)) throw new Error('远程主机档案 ID 无效')
-  return value
+  return assertValidHostProfileId(value, '远程主机档案 ID 无效')
 }
 
 function readStore(agentDir: string): RemoteEnvironmentStore {

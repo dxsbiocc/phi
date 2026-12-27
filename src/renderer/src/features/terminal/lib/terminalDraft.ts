@@ -1,3 +1,4 @@
+import { utf8SelectionBoundary } from '../../../../../shared/utf8Text'
 import { terminalUi } from './terminalUi'
 import type { TerminalCommandDraft } from '../../../../../shared/terminalTypes'
 
@@ -24,29 +25,27 @@ export const EMPTY_TERMINAL_LINE_INPUT: TerminalLineInputState = {
   printableCharacters: 0
 }
 
-function utf8ByteLength(value: string): number {
-  return new TextEncoder().encode(value).byteLength
-}
+let lastSelectionValue: string | null = null
+let lastSelectionResult: {
+  byteLength: number
+  includedCharacters: number
+  truncated: boolean
+} | null = null
 
 export function terminalDraftSelectionBoundary(value: string): {
   byteLength: number
   includedCharacters: number
   truncated: boolean
 } {
-  const byteLength = utf8ByteLength(value)
-  if (byteLength <= TERMINAL_DRAFT_SELECTION_MAX_BYTES) {
-    return { byteLength, includedCharacters: value.length, truncated: false }
+  if (value === lastSelectionValue && lastSelectionResult) {
+    return lastSelectionResult
   }
-
-  let bytes = 0
-  let includedCharacters = 0
-  for (const character of value) {
-    const nextBytes = utf8ByteLength(character)
-    if (bytes + nextBytes > TERMINAL_DRAFT_SELECTION_MAX_BYTES) break
-    bytes += nextBytes
-    includedCharacters += character.length
+  const computed = utf8SelectionBoundary(value, TERMINAL_DRAFT_SELECTION_MAX_BYTES)
+  if (value.length <= 524_288) {
+    lastSelectionValue = value
+    lastSelectionResult = computed
   }
-  return { byteLength, includedCharacters, truncated: true }
+  return computed
 }
 
 export function substituteTerminalDraftInputs(

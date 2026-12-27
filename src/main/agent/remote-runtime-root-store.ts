@@ -10,9 +10,9 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 
+import { assertValidHostProfileId, isValidHostProfileId } from './remote-host-profile-id'
 import { getPhiAgentDir } from './runtime-paths'
 import { normalizeRemoteRuntimeRoot } from './remote-runtime-root'
-
 import { isRecord } from '../../shared/guards'
 const STORE_FILE = 'remote-runtime-roots.json'
 const STORE_VERSION = 1
@@ -84,14 +84,8 @@ function writeStore(agentDir: string, store: RemoteRuntimeRootStore): void {
   }
 }
 
-function validHostProfileId(value: string): boolean {
-  return value.length > 0 && !/[\0\r\n]/.test(value)
-}
-
-function checkedHostProfileId(value: string): string {
-  if (!validHostProfileId(value)) throw new Error('Invalid remote host profile ID')
-  return value
-}
+const validHostProfileId = isValidHostProfileId
+const checkedHostProfileId = assertValidHostProfileId
 
 export function remoteRuntimeRootStorePath(agentDir = getPhiAgentDir()): string {
   return join(agentDir, STORE_FILE)

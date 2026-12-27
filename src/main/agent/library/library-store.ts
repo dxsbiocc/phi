@@ -2,6 +2,11 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingIndices,
+  type BigramPostingCorpus
+} from '../../../shared/fastSubstringFilter'
 import { PHI_PROJECT_CONFIG_DIR_NAME } from '../runtime-paths'
 import {
   LIBRARY_SCHEMA_VERSION,
@@ -33,6 +38,8 @@ const PRIORITY_TIERS: PriorityTier[] = ['must', 'weekly', 'radar', 'drop']
 const PROCESSING_STAGES: ProcessingStage[] = ['discovered', 'skimmed', 'deep_read', 'synthesized']
 const FULL_TEXT_STATUSES: FullTextStatus[] = ['available', 'unavailable', 'not_attempted']
 const PROVENANCE_VALUES: SavedPaperProvenance[] = ['manual', 'auto']
+const EMPTY_TAG_SET: ReadonlySet<string> = new Set()
+const MAX_TITLE_DEDUP_CACHE = 512
 
 function nowIso(): string {
   return new Date().toISOString()
@@ -84,8 +91,13 @@ function normalizeDoi(value: string): string {
     .toLowerCase()
 }
 
+const titleDedupCache = new Map<string, string>()
+const titleCanonicalIdCache = new Map<string, string>()
+
 export function normalizeTitleForDedup(title: string): string {
-  return title
+  const cached = titleDedupCache.get(title)
+  if (cached !== undefined) return cached
+  const normalized = title
     .normalize('NFKC')
     .replace(/&amp;/g, '&')
     .replace(/&lt;/g, '<')
@@ -97,13 +109,28 @@ export function normalizeTitleForDedup(title: string): string {
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .toLowerCase()
     .trim()
+  if (title.length <= 1024) {
+    if (titleDedupCache.size >= MAX_TITLE_DEDUP_CACHE) titleDedupCache.clear()
+    titleDedupCache.set(title, normalized)
+  }
+  return normalized
+}
+
+function canonicalTitleIdFromKey(titleKey: string): string {
+  let cached = titleCanonicalIdCache.get(titleKey)
+  if (!cached) {
+    if (titleCanonicalIdCache.size >= MAX_TITLE_DEDUP_CACHE) titleCanonicalIdCache.clear()
+    cached = `title:${sha(titleKey).slice(0, 16)}`
+    titleCanonicalIdCache.set(titleKey, cached)
+  }
+  return cached
 }
 
 function sourceIdFromInput(input: SavePaperInput): string | undefined {
   return optionalString(input.sourceId) ?? optionalString(input.id)
 }
 
-function canonicalIdFor(input: SavePaperInput): string {
+function canonicalIdFor(input: SavePaperInput, precomputedTitleKey?: string): string {
   const doi = optionalString(input.doi)
   if (doi) return `doi:${normalizeDoi(doi)}`
 
@@ -111,8 +138,9 @@ function canonicalIdFor(input: SavePaperInput): string {
   const sourceId = sourceIdFromInput(input)
   if (sourceId) return `${source.toLowerCase()}:${sourceId.toLowerCase()}`
 
+  if (precomputedTitleKey !== undefined) return canonicalTitleIdFromKey(precomputedTitleKey)
   const title = optionalString(input.title)
-  if (title) return `title:${sha(normalizeTitleForDedup(title)).slice(0, 16)}`
+  if (title) return canonicalTitleIdFromKey(normalizeTitleForDedup(title))
 
   throw new Error('Saving a paper requires a title or source id')
 }
@@ -181,13 +209,26 @@ function mergeStrings(current: string[], next: string[]): string[] {
 }
 
 function mergeIdentifiers(current: PaperIdentifier[], next: PaperIdentifier[]): PaperIdentifier[] {
+  if (next.length === 0) return current
   const seen = new Set<string>()
-  return [...current, ...next].filter((identifier) => {
+  const merged: PaperIdentifier[] = []
+  for (let i = 0; i < current.length; i += 1) {
+    const identifier = current[i]!
     const key = `${identifier.kind.toLowerCase()}\0${identifier.value.toLowerCase()}`
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(identifier)
+    }
+  }
+  for (let i = 0; i < next.length; i += 1) {
+    const identifier = next[i]!
+    const key = `${identifier.kind.toLowerCase()}\0${identifier.value.toLowerCase()}`
+    if (!seen.has(key)) {
+      seen.add(key)
+      merged.push(identifier)
+    }
+  }
+  return merged
 }
 
 export function createEmptyLibraryIndex(timestamp = nowIso()): LibraryIndex {
@@ -253,30 +294,172 @@ export function libraryNoteMarkdown(paper: SavedPaper): string {
   return `${lines.join('\n')}\n`
 }
 
+interface PreparedPaperMeta {
+  readonly normalizedDoi: string | undefined
+  readonly titleKey: string
+  readonly tagSet: ReadonlySet<string>
+  haystack: string | null
+}
+
+const preparedPaperMetaCache = new WeakMap<SavedPaper, PreparedPaperMeta>()
+
+function getPreparedPaperMeta(paper: SavedPaper): PreparedPaperMeta {
+  const cached = preparedPaperMetaCache.get(paper)
+  if (cached) return cached
+  const meta: PreparedPaperMeta = {
+    normalizedDoi: paper.doi ? normalizeDoi(paper.doi) : undefined,
+    titleKey: normalizeTitleForDedup(paper.title),
+    tagSet: paper.tags.length > 0 ? new Set(paper.tags) : EMPTY_TAG_SET,
+    haystack: null
+  }
+  preparedPaperMetaCache.set(paper, meta)
+  return meta
+}
+
+function getPaperSearchHaystack(paper: SavedPaper): string {
+  const meta = getPreparedPaperMeta(paper)
+  if (meta.haystack !== null) return meta.haystack
+  const parts: string[] = [paper.title]
+  for (let i = 0; i < paper.authors.length; i += 1) {
+    if (paper.authors[i]) parts.push(paper.authors[i]!)
+  }
+  if (paper.abstract) parts.push(paper.abstract)
+  if (paper.doi) parts.push(paper.doi)
+  if (paper.notes) parts.push(paper.notes)
+  if (paper.collectionId) parts.push(paper.collectionId)
+  for (let i = 0; i < paper.tags.length; i += 1) {
+    if (paper.tags[i]) parts.push(paper.tags[i]!)
+  }
+  for (let i = 0; i < paper.identifiers.length; i += 1) {
+    const id = paper.identifiers[i]!
+    parts.push(`${id.kind} ${id.value}`)
+  }
+  const haystack = parts.join(' ').toLowerCase()
+  meta.haystack = haystack
+  return haystack
+}
+
+interface PreparedLibraryPapersIndex {
+  readonly length: number
+  readonly first: SavedPaper | undefined
+  readonly last: SavedPaper | undefined
+  readonly metas: readonly PreparedPaperMeta[]
+  readonly byExactCanonicalOrAlias: ReadonlyMap<string, number>
+  readonly byIdLower: ReadonlyMap<string, number>
+  readonly byDoi: ReadonlyMap<string, number>
+  readonly byTitleKey: ReadonlyMap<string, number>
+  corpus: BigramPostingCorpus<SavedPaper> | null
+}
+
+const preparedLibraryCache = new WeakMap<readonly SavedPaper[], PreparedLibraryPapersIndex>()
+
+function rememberFirst(map: Map<string, number>, key: string, idx: number): void {
+  if (key && !map.has(key)) {
+    map.set(key, idx)
+  }
+}
+
+function getPreparedLibraryIndex(papers: readonly SavedPaper[]): PreparedLibraryPapersIndex {
+  const cached = preparedLibraryCache.get(papers)
+  if (
+    cached &&
+    cached.length === papers.length &&
+    cached.first === papers[0] &&
+    cached.last === papers[papers.length - 1]
+  ) {
+    return cached
+  }
+
+  const count = papers.length
+  const metas = new Array<PreparedPaperMeta>(count)
+  const byExactCanonicalOrAlias = new Map<string, number>()
+  const byIdLower = new Map<string, number>()
+  const byDoi = new Map<string, number>()
+  const byTitleKey = new Map<string, number>()
+
+  for (let idx = 0; idx < count; idx += 1) {
+    const paper = papers[idx]!
+    const meta = getPreparedPaperMeta(paper)
+    metas[idx] = meta
+
+    rememberFirst(byExactCanonicalOrAlias, paper.canonicalId, idx)
+    rememberFirst(byIdLower, paper.canonicalId.toLowerCase(), idx)
+
+    for (let a = 0; a < paper.aliases.length; a += 1) {
+      const alias = paper.aliases[a]!
+      rememberFirst(byExactCanonicalOrAlias, alias, idx)
+      rememberFirst(byIdLower, alias.toLowerCase(), idx)
+    }
+
+    if (meta.normalizedDoi) {
+      rememberFirst(byDoi, meta.normalizedDoi, idx)
+    }
+
+    for (let k = 0; k < paper.identifiers.length; k += 1) {
+      const identifier = paper.identifiers[k]!
+      const valueLower = identifier.value.toLowerCase()
+      rememberFirst(byIdLower, valueLower, idx)
+      if (identifier.kind.toLowerCase() === 'doi') {
+        rememberFirst(byDoi, valueLower, idx)
+      }
+    }
+
+    if (meta.titleKey) {
+      rememberFirst(byTitleKey, meta.titleKey, idx)
+    }
+  }
+
+  const prepared: PreparedLibraryPapersIndex = {
+    length: count,
+    first: papers[0],
+    last: papers[count - 1],
+    metas,
+    byExactCanonicalOrAlias,
+    byIdLower,
+    byDoi,
+    byTitleKey,
+    corpus: null
+  }
+  preparedLibraryCache.set(papers, prepared)
+  return prepared
+}
+
+function getLibrarySearchCorpus(
+  papers: readonly SavedPaper[],
+  prepared: PreparedLibraryPapersIndex
+): BigramPostingCorpus<SavedPaper> {
+  if (!prepared.corpus) {
+    prepared.corpus = buildBigramPostingCorpus(papers, getPaperSearchHaystack)
+  }
+  return prepared.corpus
+}
+
 function findExactDuplicate(
   index: LibraryIndex,
   input: SavePaperInput,
-  canonicalId: string
-): SavedPaper | undefined {
-  const titleKey = optionalString(input.title)
-    ? normalizeTitleForDedup(optionalString(input.title) ?? '')
-    : undefined
+  canonicalId: string,
+  titleKey: string | undefined
+): { paper: SavedPaper; index: number } | undefined {
+  if (index.papers.length === 0) return undefined
+  const prepared = getPreparedLibraryIndex(index.papers)
   const doi = optionalString(input.doi)
   const normalizedDoi = doi ? normalizeDoi(doi) : undefined
 
-  return index.papers.find((paper) => {
-    if (paper.canonicalId === canonicalId || paper.aliases.includes(canonicalId)) return true
-    if (normalizedDoi && paper.doi && normalizeDoi(paper.doi) === normalizedDoi) return true
-    if (normalizedDoi) {
-      const matchesDoi = paper.identifiers.some(
-        (identifier) =>
-          identifier.kind.toLowerCase() === 'doi' &&
-          identifier.value.toLowerCase() === normalizedDoi
-      )
-      if (matchesDoi) return true
-    }
-    return Boolean(titleKey && normalizeTitleForDedup(paper.title) === titleKey)
-  })
+  let bestIdx = Number.POSITIVE_INFINITY
+  const exactIdx = prepared.byExactCanonicalOrAlias.get(canonicalId)
+  if (exactIdx !== undefined && exactIdx < bestIdx) bestIdx = exactIdx
+
+  if (normalizedDoi) {
+    const doiIdx = prepared.byDoi.get(normalizedDoi)
+    if (doiIdx !== undefined && doiIdx < bestIdx) bestIdx = doiIdx
+  }
+
+  if (titleKey) {
+    const titleIdx = prepared.byTitleKey.get(titleKey)
+    if (titleIdx !== undefined && titleIdx < bestIdx) bestIdx = titleIdx
+  }
+
+  return Number.isFinite(bestIdx) ? { paper: index.papers[bestIdx]!, index: bestIdx } : undefined
 }
 
 function mergePaper(
@@ -285,13 +468,27 @@ function mergePaper(
   canonicalId: string,
   timestamp: string
 ): SavedPaper {
-  const source = optionalString(input.source) ?? existing.source
-  const sourceId = sourceIdFromInput(input) ?? existing.sourceId
-  const identifiers = paperIdentifiers(input, source, sourceId)
+  const inputSource = optionalString(input.source)
+  const source = inputSource ?? existing.source
+  const inputSourceId = sourceIdFromInput(input)
+  const sourceId = inputSourceId ?? existing.sourceId
+  const inputDoi = optionalString(input.doi)
+  const hasNewIdentifiers =
+    Boolean(inputDoi) ||
+    Boolean(inputSourceId) ||
+    (Array.isArray(input.identifiers) && input.identifiers.length > 0)
+  const identifiers = hasNewIdentifiers
+    ? mergeIdentifiers(existing.identifiers, paperIdentifiers(input, source, sourceId))
+    : existing.identifiers
+  const extraLinks = paperLinks(input)
+  const links = extraLinks.length > 0 ? [...existing.links, ...extraLinks] : existing.links
   const aliases =
-    existing.canonicalId === canonicalId
+    existing.canonicalId === canonicalId || existing.aliases.includes(canonicalId)
       ? existing.aliases
       : mergeStrings(existing.aliases, [canonicalId])
+  const inputAbstract = optionalString(input.abstract)
+  const inputNotes = optionalString(input.notes)
+  const inputCollectionId = optionalString(input.collectionId)
 
   return {
     ...existing,
@@ -300,15 +497,15 @@ function mergePaper(
     ...(sourceId ? { sourceId } : {}),
     title: optionalString(input.title) ?? existing.title,
     authors: input.authors !== undefined ? stringArray(input.authors) : existing.authors,
-    ...(optionalString(input.abstract) ? { abstract: optionalString(input.abstract) } : {}),
-    ...(optionalString(input.doi) ? { doi: normalizeDoi(optionalString(input.doi) ?? '') } : {}),
-    identifiers: mergeIdentifiers(existing.identifiers, identifiers),
-    links: [...existing.links, ...paperLinks(input)],
+    ...(inputAbstract ? { abstract: inputAbstract } : {}),
+    ...(inputDoi ? { doi: normalizeDoi(inputDoi) } : {}),
+    identifiers,
+    links,
     priorityTier: enumValue(input.priorityTier, PRIORITY_TIERS, existing.priorityTier),
     processingStage: enumValue(input.processingStage, PROCESSING_STAGES, existing.processingStage),
     tags: input.tags !== undefined ? stringArray(input.tags) : existing.tags,
-    notes: optionalString(input.notes) ?? existing.notes,
-    collectionId: optionalString(input.collectionId) ?? existing.collectionId,
+    notes: inputNotes ?? existing.notes,
+    collectionId: inputCollectionId ?? existing.collectionId,
     provenance: enumValue(input.provenance, PROVENANCE_VALUES, existing.provenance),
     xrefs: input.xrefs !== undefined ? paperXrefs(input.xrefs) : existing.xrefs,
     updatedAt: timestamp,
@@ -323,6 +520,11 @@ function createPaper(input: SavePaperInput, canonicalId: string, timestamp: stri
   const title = optionalString(input.title)
   if (!title) throw new Error('Saving a paper requires a title')
 
+  const abstract = optionalString(input.abstract)
+  const doi = optionalString(input.doi)
+  const notes = optionalString(input.notes)
+  const collectionId = optionalString(input.collectionId)
+
   return {
     canonicalId,
     storageKey: storageKeyFor(canonicalId),
@@ -331,17 +533,15 @@ function createPaper(input: SavePaperInput, canonicalId: string, timestamp: stri
     ...(sourceId ? { sourceId } : {}),
     title,
     authors: stringArray(input.authors),
-    ...(optionalString(input.abstract) ? { abstract: optionalString(input.abstract) } : {}),
-    ...(optionalString(input.doi) ? { doi: normalizeDoi(optionalString(input.doi) ?? '') } : {}),
+    ...(abstract ? { abstract } : {}),
+    ...(doi ? { doi: normalizeDoi(doi) } : {}),
     identifiers: paperIdentifiers(input, source, sourceId),
     links: paperLinks(input),
     priorityTier: enumValue(input.priorityTier, PRIORITY_TIERS, 'radar'),
     processingStage: enumValue(input.processingStage, PROCESSING_STAGES, 'discovered'),
     tags: stringArray(input.tags),
-    ...(optionalString(input.notes) ? { notes: optionalString(input.notes) } : {}),
-    ...(optionalString(input.collectionId)
-      ? { collectionId: optionalString(input.collectionId) }
-      : {}),
+    ...(notes ? { notes } : {}),
+    ...(collectionId ? { collectionId } : {}),
     provenance: enumValue(input.provenance, PROVENANCE_VALUES, 'manual'),
     xrefs: paperXrefs(input.xrefs),
     savedAt: timestamp,
@@ -351,40 +551,40 @@ function createPaper(input: SavePaperInput, canonicalId: string, timestamp: stri
   }
 }
 
-function matchesFilters(paper: SavedPaper, filters: LibraryListFilters): boolean {
+function hasActiveLibraryFilters(filters: LibraryListFilters): boolean {
+  return Boolean(
+    filters.collectionId ||
+    filters.processingStage ||
+    filters.priorityTier ||
+    (filters.tags && filters.tags.length > 0)
+  )
+}
+
+function matchesPreparedPaperFilters(
+  paper: SavedPaper,
+  meta: PreparedPaperMeta,
+  filters: LibraryListFilters
+): boolean {
   if (filters.collectionId && paper.collectionId !== filters.collectionId) return false
   if (filters.processingStage && paper.processingStage !== filters.processingStage) return false
   if (filters.priorityTier && paper.priorityTier !== filters.priorityTier) return false
-  if (filters.tags?.length) {
-    const tags = new Set(paper.tags)
-    if (!filters.tags.every((tag) => tags.has(tag))) return false
+  if (filters.tags && filters.tags.length > 0) {
+    for (let i = 0; i < filters.tags.length; i += 1) {
+      if (!meta.tagSet.has(filters.tags[i]!)) return false
+    }
   }
   return true
 }
 
-function matchesPaperId(paper: SavedPaper, id: string): boolean {
+function findPaperEntryByIdInIndex(
+  index: LibraryIndex,
+  id: string
+): { paper: SavedPaper; index: number } | undefined {
+  if (index.papers.length === 0) return undefined
   const normalized = id.trim().toLowerCase()
-  return (
-    paper.canonicalId.toLowerCase() === normalized ||
-    paper.aliases.some((alias) => alias.toLowerCase() === normalized) ||
-    paper.identifiers.some((identifier) => identifier.value.toLowerCase() === normalized)
-  )
-}
-
-function searchableText(paper: SavedPaper): string {
-  return [
-    paper.title,
-    ...paper.authors,
-    paper.abstract,
-    paper.doi,
-    paper.notes,
-    paper.collectionId,
-    ...paper.tags,
-    ...paper.identifiers.map((identifier) => `${identifier.kind} ${identifier.value}`)
-  ]
-    .filter(Boolean)
-    .join(' ')
-    .toLowerCase()
+  if (!normalized) return undefined
+  const idx = getPreparedLibraryIndex(index.papers).byIdLower.get(normalized)
+  return idx !== undefined ? { paper: index.papers[idx]!, index: idx } : undefined
 }
 
 export function getProjectLibraryDir(projectCwd: string): string {
@@ -407,7 +607,16 @@ export function listPapersInIndex(
   index: LibraryIndex,
   filters: LibraryListFilters = {}
 ): SavedPaper[] {
-  return index.papers.filter((paper) => matchesFilters(paper, filters))
+  if (!hasActiveLibraryFilters(filters)) return [...index.papers]
+  const prepared = getPreparedLibraryIndex(index.papers)
+  const matched: SavedPaper[] = []
+  for (let i = 0; i < index.papers.length; i += 1) {
+    const paper = index.papers[i]!
+    if (matchesPreparedPaperFilters(paper, prepared.metas[i]!, filters)) {
+      matched.push(paper)
+    }
+  }
+  return matched
 }
 
 export function findPapersInIndex(
@@ -416,10 +625,24 @@ export function findPapersInIndex(
   filters: LibraryListFilters = {}
 ): SavedPaper[] {
   const needle = query.trim().toLowerCase()
-  return listPapersInIndex(index, filters).filter((paper) => {
-    if (!needle) return true
-    return searchableText(paper).includes(needle)
-  })
+  if (!needle) return listPapersInIndex(index, filters)
+  if (index.papers.length === 0) return []
+
+  const prepared = getPreparedLibraryIndex(index.papers)
+  const corpus = getLibrarySearchCorpus(index.papers, prepared)
+  const hitIndices = queryBigramPostingIndices(corpus, needle)
+  if (hitIndices.length === 0) return []
+
+  const hasFilters = hasActiveLibraryFilters(filters)
+  const matched: SavedPaper[] = []
+  for (let k = 0; k < hitIndices.length; k += 1) {
+    const idx = hitIndices[k]!
+    const paper = index.papers[idx]!
+    if (!hasFilters || matchesPreparedPaperFilters(paper, prepared.metas[idx]!, filters)) {
+      matched.push(paper)
+    }
+  }
+  return matched
 }
 
 export function savePaper(projectCwd: string, input: SavePaperInput): SavePaperResult {
@@ -435,15 +658,21 @@ export function savePaperInIndex(
   input: SavePaperInput,
   timestamp = nowIso()
 ): { index: LibraryIndex; result: SavePaperResult } {
-  const canonicalId = canonicalIdFor(input)
-  const existing = findExactDuplicate(index, input, canonicalId)
-  const paper = existing
-    ? mergePaper(existing, input, canonicalId, timestamp)
+  const rawTitle = optionalString(input.title)
+  const titleKey = rawTitle ? normalizeTitleForDedup(rawTitle) : undefined
+  const canonicalId = canonicalIdFor(input, titleKey)
+  const duplicate = findExactDuplicate(index, input, canonicalId, titleKey)
+  const paper = duplicate
+    ? mergePaper(duplicate.paper, input, canonicalId, timestamp)
     : createPaper(input, canonicalId, timestamp)
-  const action: SavePaperResult['action'] = existing ? 'updated' : 'created'
-  const papers = existing
-    ? index.papers.map((item) => (item.canonicalId === existing.canonicalId ? paper : item))
-    : [...index.papers, paper]
+  const action: SavePaperResult['action'] = duplicate ? 'updated' : 'created'
+  let papers: SavedPaper[]
+  if (duplicate) {
+    papers = index.papers.slice()
+    papers[duplicate.index] = paper
+  } else {
+    papers = [...index.papers, paper]
+  }
 
   return { index: { ...index, updatedAt: timestamp, papers }, result: { action, paper } }
 }
@@ -462,8 +691,9 @@ export function updatePaperInIndex(
   patch: UpdatePaperInput,
   timestamp = nowIso()
 ): { index: LibraryIndex; result: SavedPaper } {
-  const existing = index.papers.find((paper) => matchesPaperId(paper, id))
-  if (!existing) throw new Error(`Paper not found: ${id}`)
+  const match = findPaperEntryByIdInIndex(index, id)
+  if (!match) throw new Error(`Paper not found: ${id}`)
+  const existing = match.paper
 
   const next: SavedPaper = {
     ...existing,
@@ -481,13 +711,13 @@ export function updatePaperInIndex(
     revision: existing.revision + 1
   }
 
+  const papers = index.papers.slice()
+  papers[match.index] = next
   return {
     index: {
       ...index,
       updatedAt: timestamp,
-      papers: index.papers.map((paper) =>
-        paper.canonicalId === existing.canonicalId ? next : paper
-      )
+      papers
     },
     result: next
   }
@@ -507,15 +737,15 @@ export function removePaperInIndex(
   id: string,
   timestamp = nowIso()
 ): { index: LibraryIndex; result: RemovePaperResult } {
-  const existing = index.papers.find((paper) => matchesPaperId(paper, id))
-  if (!existing) return { index, result: { removed: false } }
+  const match = findPaperEntryByIdInIndex(index, id)
+  if (!match) return { index, result: { removed: false } }
   return {
     index: {
       ...index,
       updatedAt: timestamp,
-      papers: index.papers.filter((paper) => paper.canonicalId !== existing.canonicalId)
+      papers: [...index.papers.slice(0, match.index), ...index.papers.slice(match.index + 1)]
     },
-    result: { removed: true, paper: existing }
+    result: { removed: true, paper: match.paper }
   }
 }
 
@@ -526,12 +756,11 @@ export function auditLibrary(projectCwd: string): LibraryAuditReport {
 export function auditLibraryIndex(index: LibraryIndex): LibraryAuditReport {
   const issues: LibraryAuditIssue[] = []
   const ids = new Map<string, number>()
-  const validIds = new Set<string>()
+  const validIds = getPreparedLibraryIndex(index.papers).byExactCanonicalOrAlias
 
-  for (const paper of index.papers) {
+  for (let i = 0; i < index.papers.length; i += 1) {
+    const paper = index.papers[i]!
     ids.set(paper.canonicalId, (ids.get(paper.canonicalId) ?? 0) + 1)
-    validIds.add(paper.canonicalId)
-    for (const alias of paper.aliases) validIds.add(alias)
   }
 
   for (const [id, count] of ids) {
@@ -545,7 +774,8 @@ export function auditLibraryIndex(index: LibraryIndex): LibraryAuditReport {
     }
   }
 
-  for (const paper of index.papers) {
+  for (let i = 0; i < index.papers.length; i += 1) {
+    const paper = index.papers[i]!
     if (!paper.title.trim()) {
       issues.push({
         code: 'missing_title',
@@ -562,7 +792,8 @@ export function auditLibraryIndex(index: LibraryIndex): LibraryAuditReport {
         message: `Paper has no source: ${paper.canonicalId}`
       })
     }
-    for (const xref of paper.xrefs) {
+    for (let x = 0; x < paper.xrefs.length; x += 1) {
+      const xref = paper.xrefs[x]!
       if (!validIds.has(xref.targetId)) {
         issues.push({
           code: 'orphan_xref',

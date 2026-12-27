@@ -419,22 +419,44 @@ const PROMPT_INJECTION_RE =
 const BIDI_AND_ZERO_WIDTH_RE = /[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/gu
 
 function stripControlAndBidiChars(input: string): string {
-  let out = ''
+  let hasControl = false
   for (let i = 0; i < input.length; i += 1) {
     const code = input.charCodeAt(i)
-    const isUnsafeAsciiControl =
+    if (
       (code >= 0x00 && code <= 0x08) ||
       code === 0x0b ||
       code === 0x0c ||
       (code >= 0x0e && code <= 0x1f) ||
       code === 0x7f
-    if (!isUnsafeAsciiControl) out += input[i]
+    ) {
+      hasControl = true
+      break
+    }
   }
-  return out.replace(BIDI_AND_ZERO_WIDTH_RE, '')
+  const withoutControl = hasControl
+    ? Array.from(input)
+        .filter((ch) => {
+          const code = ch.charCodeAt(0)
+          return !(
+            (code >= 0x00 && code <= 0x08) ||
+            code === 0x0b ||
+            code === 0x0c ||
+            (code >= 0x0e && code <= 0x1f) ||
+            code === 0x7f
+          )
+        })
+        .join('')
+    : input
+  return BIDI_AND_ZERO_WIDTH_RE.test(withoutControl)
+    ? withoutControl.replace(BIDI_AND_ZERO_WIDTH_RE, '')
+    : withoutControl
 }
+
+const SAFE_SINGLE_TOKEN_METADATA_RE = /^[a-zA-Z0-9_./:-]+$/
 
 export function sanitizeCapabilityMetadataText(text: string | undefined): string | undefined {
   if (!text) return undefined
+  if (SAFE_SINGLE_TOKEN_METADATA_RE.test(text)) return text
   const cleaned = stripControlAndBidiChars(text)
     .replace(PROMPT_INJECTION_RE, '[redacted-instruction]')
     .replace(

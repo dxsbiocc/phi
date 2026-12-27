@@ -18,6 +18,7 @@ import {
   type HostResourceStoreConfig,
   type ResourceSharingMode
 } from '../../../shared/sharedReferenceTypes'
+import { assertValidHostProfileId, isValidHostProfileId } from '../remote-host-profile-id'
 import { getPhiAgentDir } from '../runtime-paths'
 
 const STORE_FILE = 'resource-stores.json'
@@ -29,13 +30,10 @@ interface ResourceConfigStoreDocument {
   entries: Readonly<Record<string, HostResourceStoreConfig>>
 }
 
-function validHostProfileId(value: string): boolean {
-  return value.length > 0 && !/[\0\r\n]/.test(value)
-}
+const validHostProfileId = isValidHostProfileId
 
 function checkedHostProfileId(value: string): string {
-  if (!validHostProfileId(value)) throw new Error('Invalid host profile ID for resource store')
-  return value
+  return assertValidHostProfileId(value, 'Invalid host profile ID for resource store')
 }
 
 function stripTrailingSlashes(value: string): string {

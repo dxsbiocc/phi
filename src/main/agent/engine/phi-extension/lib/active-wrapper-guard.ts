@@ -271,12 +271,28 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+const MAX_OUTDIR_REGEX_CACHE = 256
+const outDirReferenceRegexCache = new Map<string, RegExp>()
+
+function getOutDirReferenceRegex(outDir: string): RegExp {
+  let cached = outDirReferenceRegexCache.get(outDir)
+  if (!cached) {
+    if (outDirReferenceRegexCache.size >= MAX_OUTDIR_REGEX_CACHE) {
+      outDirReferenceRegexCache.clear()
+    }
+    cached = new RegExp(
+      `(?:^|[\\s'"\`(=:/,><\\[{;])${escapeRegExp(outDir)}(?=$|[\\s'"\`),;/:&|\\]}])`
+    )
+    outDirReferenceRegexCache.set(outDir, cached)
+  }
+  return cached
+}
+
 export function textReferencesOutDir(text: string, outDir: string): boolean {
-  const normalizedText = text.replace(/\\/g, '/').toLowerCase()
-  const pattern = new RegExp(
-    `(?:^|[\\s'"\`(=:/,><\\[{;])${escapeRegExp(outDir)}(?=$|[\\s'"\`),;/:&|\\]}])`
-  )
-  return pattern.test(normalizedText)
+  if (!text || !outDir) return false
+  const normalizedText = (text.includes('\\') ? text.replace(/\\/g, '/') : text).toLowerCase()
+  if (!normalizedText.includes(outDir)) return false
+  return getOutDirReferenceRegex(outDir).test(normalizedText)
 }
 
 export function pathWritesIntoOutDir(candidate: string, outDir: string): boolean {

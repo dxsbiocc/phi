@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   alpha,
   Box,
@@ -19,7 +19,8 @@ import {
   getPersonaPresets,
   MAX_PERSONA_BYTES,
   RECOMMENDED_PERSONA_CHARS,
-  utf8ByteLength
+  utf8ByteLength,
+  type PersonaPreset
 } from '../lib/personaPresets'
 import { settingsUi } from '../lib/settingsUi'
 
@@ -30,7 +31,179 @@ export interface PersonaSettingsPanelProps {
   onPersonaMarkdownChange?: (markdown: string) => void
 }
 
-export function PersonaSettingsPanel({
+const SavedPersonaPresetsSection = memo(function SavedPersonaPresetsSection({
+  presets,
+  activePresetId,
+  disabled,
+  onActivate,
+  onDelete
+}: {
+  presets: readonly PersonaPresetItem[]
+  activePresetId: string | null
+  disabled: boolean
+  onActivate: (preset: PersonaPresetItem) => void
+  onDelete: (preset: PersonaPresetItem) => void
+}): React.JSX.Element | null {
+  if (presets.length === 0) return null
+  return (
+    <Stack spacing={0.75}>
+      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+        {settingsUi.personaMyPresetsLabel}
+      </Typography>
+      <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        {presets.map((preset) => {
+          const isActive = activePresetId === preset.id
+          return (
+            <Chip
+              key={preset.id}
+              size="small"
+              label={preset.name}
+              variant="outlined"
+              disabled={disabled}
+              onClick={() => onActivate(preset)}
+              onDelete={disabled ? undefined : () => onDelete(preset)}
+              sx={(theme) => ({
+                height: 26,
+                fontSize: '0.78rem',
+                ...(isActive
+                  ? {
+                      bgcolor: alpha(theme.palette.primary.main, 0.14),
+                      borderColor: theme.palette.primary.main,
+                      color: theme.palette.primary.dark,
+                      fontWeight: 600,
+                      '& .MuiChip-deleteIcon': {
+                        color: alpha(theme.palette.primary.dark, 0.7),
+                        '&:hover': { color: theme.palette.primary.dark }
+                      }
+                    }
+                  : {})
+              })}
+            />
+          )
+        })}
+      </Stack>
+    </Stack>
+  )
+})
+
+const BuiltInPersonaPresetsSection = memo(function BuiltInPersonaPresetsSection({
+  presets,
+  matchedPresetId,
+  disabled,
+  onSelect
+}: {
+  presets: readonly PersonaPreset[]
+  matchedPresetId: string | null
+  disabled: boolean
+  onSelect: (markdown: string) => void
+}): React.JSX.Element {
+  return (
+    <Stack spacing={0.75}>
+      <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+        {settingsUi.personaPresetsLabel}
+      </Typography>
+      <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        {presets.map((preset) => {
+          const isMatched = matchedPresetId === preset.id
+          return (
+            <Chip
+              key={preset.id}
+              size="small"
+              variant="outlined"
+              label={preset.label}
+              disabled={disabled}
+              onClick={() => onSelect(preset.markdown)}
+              sx={(theme) => ({
+                height: 26,
+                fontSize: '0.78rem',
+                ...(isMatched
+                  ? {
+                      bgcolor: alpha(theme.palette.primary.main, 0.14),
+                      borderColor: theme.palette.primary.main,
+                      color: theme.palette.primary.dark,
+                      fontWeight: 600
+                    }
+                  : {})
+              })}
+            />
+          )
+        })}
+      </Stack>
+    </Stack>
+  )
+})
+
+const PersonaAiDraftBar = memo(function PersonaAiDraftBar({
+  hasGenerateApi,
+  hasConfiguredProvider,
+  hasExistingDraft,
+  isGenerating,
+  isSaving,
+  onGenerate
+}: {
+  hasGenerateApi: boolean
+  hasConfiguredProvider: boolean
+  hasExistingDraft: boolean
+  isGenerating: boolean
+  isSaving: boolean
+  onGenerate: (description: string) => Promise<boolean>
+}): React.JSX.Element {
+  useUiLanguage()
+  const [aiPrompt, setAiPrompt] = useState('')
+  const trimmedPrompt = aiPrompt.trim()
+  const canGenerateDraft =
+    hasGenerateApi &&
+    hasConfiguredProvider &&
+    trimmedPrompt.length > 0 &&
+    !isGenerating &&
+    !isSaving
+
+  const submit = async (): Promise<void> => {
+    if (!canGenerateDraft) return
+    const ok = await onGenerate(trimmedPrompt)
+    if (ok) setAiPrompt('')
+  }
+
+  return (
+    <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: 'stretch' }}>
+      <TextField
+        size="small"
+        fullWidth
+        value={aiPrompt}
+        disabled={isGenerating || isSaving || !hasConfiguredProvider}
+        onChange={(event) => setAiPrompt(event.target.value)}
+        onKeyDown={(event) => {
+          if (event.key === 'Enter' && !event.nativeEvent.isComposing && canGenerateDraft) {
+            event.preventDefault()
+            void submit()
+          }
+        }}
+        placeholder={
+          hasConfiguredProvider
+            ? hasExistingDraft
+              ? settingsUi.personaAiRefinePlaceholder
+              : settingsUi.personaAiCreatePlaceholder
+            : settingsUi.personaAiNoProviderPlaceholder
+        }
+      />
+      <Button
+        variant="outlined"
+        disabled={!canGenerateDraft}
+        onClick={() => void submit()}
+        sx={{ minWidth: 112, flexShrink: 0, whiteSpace: 'nowrap' }}
+        startIcon={isGenerating ? <CircularProgress size={14} /> : undefined}
+      >
+        {isGenerating
+          ? settingsUi.personaAiGenerating
+          : hasExistingDraft
+            ? settingsUi.personaAiRefineButton
+            : settingsUi.personaAiGenerateButton}
+      </Button>
+    </Stack>
+  )
+})
+
+export const PersonaSettingsPanel = memo(function PersonaSettingsPanel({
   personaMarkdown,
   hasConfiguredProvider,
   onSavePersonaMarkdown,
@@ -42,7 +215,6 @@ export function PersonaSettingsPanel({
 
   const [markdown, setMarkdown] = useState(personaMarkdown ?? '')
   const [prevPersonaMarkdown, setPrevPersonaMarkdown] = useState(personaMarkdown)
-  const [aiPrompt, setAiPrompt] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [isGenerating, setIsGenerating] = useState(false)
 
@@ -53,6 +225,8 @@ export function PersonaSettingsPanel({
   const [isNamingPreset, setIsNamingPreset] = useState(false)
   const [presetNameDraft, setPresetNameDraft] = useState('')
   const mountedRef = useRef(true)
+  const markdownRef = useRef(markdown)
+  markdownRef.current = markdown
 
   useEffect(() => {
     mountedRef.current = true
@@ -86,6 +260,10 @@ export function PersonaSettingsPanel({
     [presetsState]
   )
   const trimmedMarkdown = markdown.trim()
+  const matchedBuiltInPresetId = useMemo(
+    () => builtInPresets.find((preset) => preset.markdown.trim() === trimmedMarkdown)?.id ?? null,
+    [builtInPresets, trimmedMarkdown]
+  )
   const isDirty = trimmedMarkdown !== savedNormalized
   const byteCount = useMemo(() => utf8ByteLength(trimmedMarkdown), [trimmedMarkdown])
   const estimatedTokens = useMemo(() => estimatePersonaTokens(trimmedMarkdown), [trimmedMarkdown])
@@ -95,12 +273,7 @@ export function PersonaSettingsPanel({
   const hasPresetApi =
     typeof rendererApi?.savePersonaPreset === 'function' &&
     typeof rendererApi?.activatePersonaPreset === 'function'
-  const canGenerateDraft =
-    typeof rendererApi?.generatePersonaDraft === 'function' &&
-    hasConfiguredProvider &&
-    aiPrompt.trim().length > 0 &&
-    !isGenerating &&
-    !isSaving
+  const hasGenerateApi = typeof rendererApi?.generatePersonaDraft === 'function'
 
   const syncPresets = async (): Promise<void> => {
     if (!rendererApi?.getPersonaPresets) return
@@ -153,41 +326,51 @@ export function PersonaSettingsPanel({
     }
   }
 
-  const handleActivateSavedPreset = async (preset: PersonaPresetItem): Promise<void> => {
-    const activate = rendererApi?.activatePersonaPreset
-    if (!activate) return
-    setIsSaving(true)
-    try {
-      const result = await activate(preset.id)
-      if (!mountedRef.current) return
-      setPresetsState(result.state)
-      setMarkdown(result.markdown)
-      onPersonaMarkdownChange?.(result.markdown)
-      setIsNamingPreset(false)
-      showAppSnackbar(settingsUi.personaPresetActivated(preset.name), 'success')
-    } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
-    } finally {
-      if (mountedRef.current) setIsSaving(false)
-    }
-  }
+  const handleActivateSavedPreset = useCallback(
+    (preset: PersonaPresetItem): void => {
+      const activate = rendererApi?.activatePersonaPreset
+      if (!activate) return
+      setIsSaving(true)
+      void activate(preset.id)
+        .then((result) => {
+          if (!mountedRef.current) return
+          setPresetsState(result.state)
+          setMarkdown(result.markdown)
+          onPersonaMarkdownChange?.(result.markdown)
+          setIsNamingPreset(false)
+          showAppSnackbar(settingsUi.personaPresetActivated(preset.name), 'success')
+        })
+        .catch((cause) => {
+          if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
+        })
+        .finally(() => {
+          if (mountedRef.current) setIsSaving(false)
+        })
+    },
+    [onPersonaMarkdownChange, rendererApi]
+  )
 
-  const handleDeleteSavedPreset = async (preset: PersonaPresetItem): Promise<void> => {
-    const remove = rendererApi?.deletePersonaPreset
-    if (!remove) return
-    setIsSaving(true)
-    try {
-      const result = await remove(preset.id)
-      if (!mountedRef.current) return
-      setPresetsState(result.state)
-      setIsNamingPreset(false)
-      showAppSnackbar(settingsUi.personaPresetDeleted(preset.name), 'success')
-    } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
-    } finally {
-      if (mountedRef.current) setIsSaving(false)
-    }
-  }
+  const handleDeleteSavedPreset = useCallback(
+    (preset: PersonaPresetItem): void => {
+      const remove = rendererApi?.deletePersonaPreset
+      if (!remove) return
+      setIsSaving(true)
+      void remove(preset.id)
+        .then((result) => {
+          if (!mountedRef.current) return
+          setPresetsState(result.state)
+          setIsNamingPreset(false)
+          showAppSnackbar(settingsUi.personaPresetDeleted(preset.name), 'success')
+        })
+        .catch((cause) => {
+          if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
+        })
+        .finally(() => {
+          if (mountedRef.current) setIsSaving(false)
+        })
+    },
+    [rendererApi]
+  )
 
   const handleConfirmSavePreset = async (existingId?: string): Promise<void> => {
     const savePreset = rendererApi?.savePersonaPreset
@@ -219,27 +402,35 @@ export function PersonaSettingsPanel({
     }
   }
 
-  const handleGenerateDraft = async (): Promise<void> => {
-    const generate = rendererApi?.generatePersonaDraft
-    if (!generate || !aiPrompt.trim()) return
-    setIsGenerating(true)
-    try {
-      const draft = await generate({
-        description: aiPrompt.trim(),
-        currentMarkdown: hasExistingDraft ? markdown : undefined,
-        mode: hasExistingDraft ? 'refine' : 'create',
-        language: uiLanguage === 'en' ? 'en' : 'zh-CN'
-      })
-      if (!mountedRef.current) return
-      setMarkdown(draft)
-      setAiPrompt('')
-      showAppSnackbar(settingsUi.personaDraftGenerated, 'success')
-    } catch (cause) {
-      if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
-    } finally {
-      if (mountedRef.current) setIsGenerating(false)
-    }
-  }
+  const handleGenerateDraft = useCallback(
+    async (description: string): Promise<boolean> => {
+      const generate = rendererApi?.generatePersonaDraft
+      if (!generate || !description) return false
+      const currentRaw = markdownRef.current
+      const hasDraft = currentRaw.trim().length > 0
+      setIsGenerating(true)
+      try {
+        const draft = await generate({
+          description,
+          currentMarkdown: hasDraft ? currentRaw : undefined,
+          mode: hasDraft ? 'refine' : 'create',
+          language: uiLanguage === 'en' ? 'en' : 'zh-CN'
+        })
+        if (!mountedRef.current) return false
+        setMarkdown(draft)
+        showAppSnackbar(settingsUi.personaDraftGenerated, 'success')
+        return true
+      } catch (cause) {
+        if (mountedRef.current) showAppSnackbar(formatUserFacingError(cause), 'error')
+        return false
+      } finally {
+        if (mountedRef.current) setIsGenerating(false)
+      }
+    },
+    [rendererApi, uiLanguage]
+  )
+
+  const presetsDisabled = isSaving || isGenerating
 
   return (
     <Stack spacing={2}>
@@ -261,121 +452,29 @@ export function PersonaSettingsPanel({
         </Typography>
       </Box>
 
-      {/* Saved custom presets */}
-      {presetsState.presets.length > 0 && (
-        <Stack spacing={0.75}>
-          <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-            {settingsUi.personaMyPresetsLabel}
-          </Typography>
-          <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            {presetsState.presets.map((preset) => {
-              const isActive = presetsState.activePresetId === preset.id
-              return (
-                <Chip
-                  key={preset.id}
-                  size="small"
-                  label={preset.name}
-                  variant="outlined"
-                  disabled={isSaving || isGenerating}
-                  onClick={() => void handleActivateSavedPreset(preset)}
-                  onDelete={
-                    isSaving || isGenerating
-                      ? undefined
-                      : () => void handleDeleteSavedPreset(preset)
-                  }
-                  sx={(theme) => ({
-                    height: 26,
-                    fontSize: '0.78rem',
-                    ...(isActive
-                      ? {
-                          bgcolor: alpha(theme.palette.primary.main, 0.14),
-                          borderColor: theme.palette.primary.main,
-                          color: theme.palette.primary.dark,
-                          fontWeight: 600,
-                          '& .MuiChip-deleteIcon': {
-                            color: alpha(theme.palette.primary.dark, 0.7),
-                            '&:hover': { color: theme.palette.primary.dark }
-                          }
-                        }
-                      : {})
-                  })}
-                />
-              )
-            })}
-          </Stack>
-        </Stack>
-      )}
+      <SavedPersonaPresetsSection
+        presets={presetsState.presets}
+        activePresetId={presetsState.activePresetId}
+        disabled={presetsDisabled}
+        onActivate={handleActivateSavedPreset}
+        onDelete={handleDeleteSavedPreset}
+      />
 
-      {/* Quick built-in templates */}
-      <Stack spacing={0.75}>
-        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
-          {settingsUi.personaPresetsLabel}
-        </Typography>
-        <Stack direction="row" spacing={0.75} useFlexGap sx={{ flexWrap: 'wrap' }}>
-          {builtInPresets.map((preset) => {
-            const isMatched = trimmedMarkdown === preset.markdown.trim()
-            return (
-              <Chip
-                key={preset.id}
-                size="small"
-                variant="outlined"
-                label={preset.label}
-                disabled={isSaving || isGenerating}
-                onClick={() => setMarkdown(preset.markdown)}
-                sx={(theme) => ({
-                  height: 26,
-                  fontSize: '0.78rem',
-                  ...(isMatched
-                    ? {
-                        bgcolor: alpha(theme.palette.primary.main, 0.14),
-                        borderColor: theme.palette.primary.main,
-                        color: theme.palette.primary.dark,
-                        fontWeight: 600
-                      }
-                    : {})
-                })}
-              />
-            )
-          })}
-        </Stack>
-      </Stack>
+      <BuiltInPersonaPresetsSection
+        presets={builtInPresets}
+        matchedPresetId={matchedBuiltInPresetId}
+        disabled={presetsDisabled}
+        onSelect={setMarkdown}
+      />
 
-      {/* AI draft generation / refinement bar */}
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1} sx={{ alignItems: 'stretch' }}>
-        <TextField
-          size="small"
-          fullWidth
-          value={aiPrompt}
-          disabled={isGenerating || isSaving || !hasConfiguredProvider}
-          onChange={(event) => setAiPrompt(event.target.value)}
-          onKeyDown={(event) => {
-            if (event.key === 'Enter' && !event.nativeEvent.isComposing && canGenerateDraft) {
-              event.preventDefault()
-              void handleGenerateDraft()
-            }
-          }}
-          placeholder={
-            hasConfiguredProvider
-              ? hasExistingDraft
-                ? settingsUi.personaAiRefinePlaceholder
-                : settingsUi.personaAiCreatePlaceholder
-              : settingsUi.personaAiNoProviderPlaceholder
-          }
-        />
-        <Button
-          variant="outlined"
-          disabled={!canGenerateDraft}
-          onClick={() => void handleGenerateDraft()}
-          sx={{ minWidth: 112, flexShrink: 0, whiteSpace: 'nowrap' }}
-          startIcon={isGenerating ? <CircularProgress size={14} /> : undefined}
-        >
-          {isGenerating
-            ? settingsUi.personaAiGenerating
-            : hasExistingDraft
-              ? settingsUi.personaAiRefineButton
-              : settingsUi.personaAiGenerateButton}
-        </Button>
-      </Stack>
+      <PersonaAiDraftBar
+        hasGenerateApi={hasGenerateApi}
+        hasConfiguredProvider={hasConfiguredProvider}
+        hasExistingDraft={hasExistingDraft}
+        isGenerating={isGenerating}
+        isSaving={isSaving}
+        onGenerate={handleGenerateDraft}
+      />
 
       {/* Main Markdown editor */}
       <TextField
@@ -531,4 +630,4 @@ export function PersonaSettingsPanel({
       </Stack>
     </Stack>
   )
-}
+})

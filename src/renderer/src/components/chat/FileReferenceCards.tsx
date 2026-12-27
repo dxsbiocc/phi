@@ -4,17 +4,9 @@ import { useUiLanguage } from '../../lib/i18n'
 import { Box, IconButton, Typography } from '@mui/material'
 import { PhiIcons, directoryIconForPath, fileIconForPath } from '../../icons'
 
-const RemoveIcon = PhiIcons.action.close
+import { fileNameFromPath } from '../../lib/workspacePaths'
 
-function fileNameFromPath(path: string): string {
-  return (
-    path
-      .replace(/[/\\]+$/, '')
-      .split(/[\\/]+/)
-      .filter(Boolean)
-      .pop() ?? path
-  )
-}
+const RemoveIcon = PhiIcons.action.close
 
 function iconMetaForPath(path: string): ReturnType<typeof fileIconForPath> {
   return path.endsWith('/') || path.endsWith('\\')

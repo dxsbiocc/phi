@@ -1,4 +1,7 @@
+import { utf8ByteLength } from '../../../shared/utf8Text'
 import { chatCopy } from '../features/chat/lib/chatCopy'
+
+export { utf8ByteLength }
 const SAVED_OUTPUT_MARKER = /\n?\.{3}（完整输出已保存到 .+）\s*$/s
 
 export const INLINE_OUTPUT_PREVIEW_CHARS = 12000
@@ -59,30 +62,6 @@ export function isOutputPreviewTruncated({
   const limit =
     outputTruncated && outputPath ? PERSISTED_OUTPUT_PREVIEW_CHARS : INLINE_OUTPUT_PREVIEW_CHARS
   return cleanOutput.length > limit
-}
-
-function isSurrogatePairAt(text: string, index: number, highCode: number): boolean {
-  if (highCode < 0xd800 || highCode > 0xdbff || index + 1 >= text.length) return false
-  const lowCode = text.charCodeAt(index + 1)
-  return lowCode >= 0xdc00 && lowCode <= 0xdfff
-}
-
-export function utf8ByteLength(text: string): number {
-  let bytes = 0
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i)
-    if (code <= 0x7f) {
-      bytes += 1
-    } else if (code <= 0x7ff) {
-      bytes += 2
-    } else if (isSurrogatePairAt(text, i, code)) {
-      bytes += 4
-      i += 1
-    } else {
-      bytes += 3
-    }
-  }
-  return bytes
 }
 
 export function toolArgsPreviewText(argsJson: string): string {

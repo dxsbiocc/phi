@@ -12,7 +12,7 @@ import {
   Tooltip,
   Typography
 } from '@mui/material'
-import { useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import {
   DEFAULT_CUSTOM_CONTEXT_WINDOW,
   DEFAULT_CUSTOM_MAX_TOKENS,
@@ -170,18 +170,62 @@ function toModelInputs(drafts: ModelDraft[]): CustomProviderModelInput[] {
     })
 }
 
-function ModelDraftCard({
+const CustomProviderPresetChips = memo(function CustomProviderPresetChips({
+  presets,
+  providerId,
+  api,
+  onApplyPreset
+}: {
+  presets: readonly CustomProviderPreset[]
+  providerId: string
+  api: CustomProviderApi
+  onApplyPreset: (preset: CustomProviderPreset) => void
+}): React.JSX.Element {
+  return (
+    <Box>
+      <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
+        {settingsUi.customPresetLabel}
+      </Typography>
+      <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
+        {presets.map((preset) => {
+          const selected = providerId === preset.providerId && api === preset.api
+          return (
+            <Chip
+              key={preset.id}
+              label={preset.label}
+              size="small"
+              clickable
+              color={selected ? 'primary' : 'default'}
+              variant={selected ? 'filled' : 'outlined'}
+              onClick={() => onApplyPreset(preset)}
+            />
+          )
+        })}
+      </Stack>
+    </Box>
+  )
+})
+
+const ModelDraftCard = memo(function ModelDraftCard({
   draft,
   index,
-  onChange,
-  onRemove
+  onChangeDraft,
+  onRemoveDraft
 }: {
   draft: ModelDraft
   index: number
-  onChange: (patch: Partial<Omit<ModelDraft, 'key'>>) => void
-  onRemove: () => void
+  onChangeDraft: (key: string, patch: Partial<Omit<ModelDraft, 'key'>>) => void
+  onRemoveDraft: (key: string) => void
 }): React.JSX.Element {
   const DeleteIcon = PhiIcons.action.delete
+  const draftKey = draft.key
+  const handleSamplingChange = useCallback(
+    (patch: Partial<SamplingDraft>) => {
+      onChangeDraft(draftKey, patch)
+    },
+    [draftKey, onChangeDraft]
+  )
+
   return (
     <Box
       sx={{
@@ -202,7 +246,7 @@ function ModelDraftCard({
               size="small"
               color="error"
               aria-label={settingsUi.customRemoveModelAria}
-              onClick={onRemove}
+              onClick={() => onRemoveDraft(draftKey)}
               sx={{ width: 28, height: 28 }}
             >
               <DeleteIcon size={15} aria-hidden />
@@ -223,7 +267,7 @@ function ModelDraftCard({
             required
             label={settingsUi.customModelIdLabel}
             value={draft.id}
-            onChange={(event) => onChange({ id: event.target.value })}
+            onChange={(event) => onChangeDraft(draftKey, { id: event.target.value })}
             placeholder={settingsUi.customModelIdPlaceholder}
             slotProps={{ input: { sx: { fontFamily: 'var(--font-mono)' } } }}
           />
@@ -232,7 +276,7 @@ function ModelDraftCard({
             fullWidth
             label={settingsUi.customModelNameLabel}
             value={draft.name}
-            onChange={(event) => onChange({ name: event.target.value })}
+            onChange={(event) => onChangeDraft(draftKey, { name: event.target.value })}
             placeholder={settingsUi.customModelNamePlaceholder}
           />
         </Box>
@@ -250,7 +294,7 @@ function ModelDraftCard({
             type="number"
             label={settingsUi.customContextWindowLabel}
             value={draft.contextWindow}
-            onChange={(event) => onChange({ contextWindow: event.target.value })}
+            onChange={(event) => onChangeDraft(draftKey, { contextWindow: event.target.value })}
             slotProps={{
               htmlInput: { min: 1, step: 1 },
               input: { sx: { fontFamily: 'var(--font-mono)' } }
@@ -262,7 +306,7 @@ function ModelDraftCard({
             type="number"
             label={settingsUi.customMaxTokensLabel}
             value={draft.maxTokens}
-            onChange={(event) => onChange({ maxTokens: event.target.value })}
+            onChange={(event) => onChangeDraft(draftKey, { maxTokens: event.target.value })}
             slotProps={{
               htmlInput: { min: 1, step: 1 },
               input: { sx: { fontFamily: 'var(--font-mono)' } }
@@ -277,7 +321,7 @@ function ModelDraftCard({
               <Switch
                 size="small"
                 checked={draft.reasoning}
-                onChange={(_, checked) => onChange({ reasoning: checked })}
+                onChange={(_, checked) => onChangeDraft(draftKey, { reasoning: checked })}
               />
             }
             label={
@@ -292,7 +336,7 @@ function ModelDraftCard({
               <Switch
                 size="small"
                 checked={draft.supportsImage}
-                onChange={(_, checked) => onChange({ supportsImage: checked })}
+                onChange={(_, checked) => onChangeDraft(draftKey, { supportsImage: checked })}
               />
             }
             label={
@@ -307,12 +351,12 @@ function ModelDraftCard({
           draft={draft}
           toggleLabel={settingsUi.customSamplingToggleLabel}
           hint={settingsUi.customSamplingHint}
-          onChange={(patch) => onChange(patch)}
+          onChange={handleSamplingChange}
         />
       </Stack>
     </Box>
   )
-}
+})
 
 export interface CustomProviderFormProps {
   editingCustomProvider: SavedCustomProviderConfig | null
@@ -322,14 +366,14 @@ export interface CustomProviderFormProps {
   onCanSubmitChange?: (canSubmit: boolean) => void
 }
 
-export function CustomProviderForm({
+export const CustomProviderForm = memo(function CustomProviderForm({
   editingCustomProvider,
   onStartSubmit,
   onSubmitFailed,
   onSaveCustomProvider,
   onCanSubmitChange
 }: CustomProviderFormProps): React.JSX.Element {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const [providerId, setProviderId] = useState(editingCustomProvider?.providerId ?? 'llama.cpp')
   const [displayName, setDisplayName] = useState(editingCustomProvider?.displayName ?? '')
   const [baseUrl, setBaseUrl] = useState(
@@ -349,27 +393,49 @@ export function CustomProviderForm({
     initialModelDrafts(editingCustomProvider)
   )
 
-  const presets = customProviderPresets()
+  const presets = useMemo(() => {
+    void uiLanguage
+    return customProviderPresets()
+  }, [uiLanguage])
   const AddIcon = PhiIcons.action.add
 
-  const syncCanSubmit = (nextProviderId: string, nextBaseUrl: string): void => {
-    onCanSubmitChange?.(Boolean(nextProviderId.trim() && nextBaseUrl.trim()))
-  }
+  const syncCanSubmit = useCallback(
+    (nextProviderId: string, nextBaseUrl: string): void => {
+      onCanSubmitChange?.(Boolean(nextProviderId.trim() && nextBaseUrl.trim()))
+    },
+    [onCanSubmitChange]
+  )
 
-  const updateModelDraft = (key: string, patch: Partial<Omit<ModelDraft, 'key'>>): void => {
-    setModelDrafts((prev) => prev.map((item) => (item.key === key ? { ...item, ...patch } : item)))
-  }
+  const updateModelDraft = useCallback(
+    (key: string, patch: Partial<Omit<ModelDraft, 'key'>>): void => {
+      setModelDrafts((prev) =>
+        prev.map((item) => (item.key === key ? { ...item, ...patch } : item))
+      )
+    },
+    []
+  )
 
-  const handleApplyPreset = (preset: CustomProviderPreset): void => {
-    setProviderId(preset.providerId)
-    setBaseUrl(preset.baseUrl)
-    setApi(preset.api)
-    setDiscoveryType(preset.discoveryType)
-    syncCanSubmit(preset.providerId, preset.baseUrl)
-    if (preset.seedEmptyModel && modelDrafts.length === 0) {
-      setModelDrafts([createModelDraft()])
-    }
-  }
+  const removeModelDraft = useCallback((key: string): void => {
+    setModelDrafts((prev) => prev.filter((item) => item.key !== key))
+  }, [])
+
+  const handleDefaultSamplingChange = useCallback((patch: Partial<SamplingDraft>) => {
+    setDefaultSampling((prev) => ({ ...prev, ...patch }))
+  }, [])
+
+  const handleApplyPreset = useCallback(
+    (preset: CustomProviderPreset): void => {
+      setProviderId(preset.providerId)
+      setBaseUrl(preset.baseUrl)
+      setApi(preset.api)
+      setDiscoveryType(preset.discoveryType)
+      syncCanSubmit(preset.providerId, preset.baseUrl)
+      if (preset.seedEmptyModel) {
+        setModelDrafts((prev) => (prev.length === 0 ? [createModelDraft()] : prev))
+      }
+    },
+    [syncCanSubmit]
+  )
 
   const modelsHint =
     api === 'anthropic-messages'
@@ -406,27 +472,12 @@ export function CustomProviderForm({
       }}
     >
       <Stack spacing={2.5} sx={{ pt: 0.5 }}>
-        <Box>
-          <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mb: 1 }}>
-            {settingsUi.customPresetLabel}
-          </Typography>
-          <Stack direction="row" spacing={1} useFlexGap sx={{ flexWrap: 'wrap' }}>
-            {presets.map((preset) => {
-              const selected = providerId === preset.providerId && api === preset.api
-              return (
-                <Chip
-                  key={preset.id}
-                  label={preset.label}
-                  size="small"
-                  clickable
-                  color={selected ? 'primary' : 'default'}
-                  variant={selected ? 'filled' : 'outlined'}
-                  onClick={() => handleApplyPreset(preset)}
-                />
-              )
-            })}
-          </Stack>
-        </Box>
+        <CustomProviderPresetChips
+          presets={presets}
+          providerId={providerId}
+          api={api}
+          onApplyPreset={handleApplyPreset}
+        />
 
         <Stack spacing={2}>
           <Box
@@ -489,8 +540,8 @@ export function CustomProviderForm({
               onChange={(event) => {
                 const nextApi = event.target.value as CustomProviderApi
                 setApi(nextApi)
-                if (nextApi === 'anthropic-messages' && modelDrafts.length === 0) {
-                  setModelDrafts([createModelDraft()])
+                if (nextApi === 'anthropic-messages') {
+                  setModelDrafts((prev) => (prev.length === 0 ? [createModelDraft()] : prev))
                 }
               }}
               slotProps={{ input: { sx: { fontFamily: 'var(--font-mono)' } } }}
@@ -520,7 +571,7 @@ export function CustomProviderForm({
             draft={defaultSampling}
             toggleLabel={settingsUi.customProviderSamplingToggleLabel}
             hint={settingsUi.customProviderSamplingHint}
-            onChange={(patch) => setDefaultSampling((prev) => ({ ...prev, ...patch }))}
+            onChange={handleDefaultSamplingChange}
           />
         </Stack>
 
@@ -559,10 +610,8 @@ export function CustomProviderForm({
                   key={draft.key}
                   draft={draft}
                   index={index}
-                  onChange={(patch) => updateModelDraft(draft.key, patch)}
-                  onRemove={() =>
-                    setModelDrafts((prev) => prev.filter((item) => item.key !== draft.key))
-                  }
+                  onChangeDraft={updateModelDraft}
+                  onRemoveDraft={removeModelDraft}
                 />
               ))}
             </Stack>
@@ -571,4 +620,4 @@ export function CustomProviderForm({
       </Stack>
     </form>
   )
-}
+})

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useState } from 'react'
 import {
   Button,
   Card,
@@ -32,11 +32,19 @@ import type {
 } from '../../../../../shared/homeSkillImportTypes'
 import { showAppSnackbar } from '../../../lib/appSnackbar'
 import { useUiLanguage } from '../../../lib/i18n'
+import {
+  EXTERNAL_SKILL_SOURCE_ORDER,
+  collectSelectedImportTargets,
+  countSelectedKeys,
+  externalSkillCandidateKey,
+  filterExternalSkillCandidates,
+  summarizeExternalSkillSourceCounts
+} from '../lib/externalSkillsImportFilter'
 import { settingsUi } from '../lib/settingsUi'
 import { TabLabel } from './TabCountBadge'
 
-const SOURCE_ORDER: HomeSkillSource[] = ['agents', 'claude', 'codex', 'cursor']
 const SETTINGS_DIALOG_MAX_HEIGHT = 'min(720px, calc(100vh - 96px))'
+const ROWS_PER_PAGE_OPTIONS = [8, 16, 32]
 
 function sourceLabel(source: HomeSkillSource): string {
   switch (source) {
@@ -51,11 +59,159 @@ function sourceLabel(source: HomeSkillSource): string {
   }
 }
 
-function candidateKey(candidate: Pick<HomeSkillCandidate, 'source' | 'id'>): string {
-  return `${candidate.source}:${candidate.id}`
-}
+const ExternalSkillsSourceTabs = memo(function ExternalSkillsSourceTabs({
+  source,
+  sourceCounts,
+  onSelectSource
+}: {
+  source: HomeSkillSource
+  sourceCounts: Readonly<Record<HomeSkillSource, number>>
+  onSelectSource: (next: HomeSkillSource) => void
+}): React.JSX.Element {
+  return (
+    <Tabs
+      value={source}
+      onChange={(_, value: HomeSkillSource) => onSelectSource(value)}
+      variant="scrollable"
+      scrollButtons="auto"
+      aria-label={settingsUi.importExternalSkillsSourceTabs}
+      sx={{ px: 2, borderBottom: 1, borderColor: 'divider', minHeight: 48 }}
+    >
+      {EXTERNAL_SKILL_SOURCE_ORDER.map((item) => (
+        <Tab
+          key={item}
+          value={item}
+          label={<TabLabel text={sourceLabel(item)} count={sourceCounts[item]} />}
+        />
+      ))}
+    </Tabs>
+  )
+})
 
-export function ExternalSkillsImportDialog({
+const ExternalSkillsSearchToolbar = memo(function ExternalSkillsSearchToolbar({
+  query,
+  disabled,
+  canSelectAll,
+  canClear,
+  onQueryChange,
+  onSelectAll,
+  onClear
+}: {
+  query: string
+  disabled: boolean
+  canSelectAll: boolean
+  canClear: boolean
+  onQueryChange: (value: string) => void
+  onSelectAll: () => void
+  onClear: () => void
+}): React.JSX.Element {
+  return (
+    <Stack
+      direction={{ xs: 'column', sm: 'row' }}
+      spacing={1.5}
+      sx={{
+        px: 2,
+        py: 1.5,
+        borderBottom: 1,
+        borderColor: 'divider',
+        alignItems: { sm: 'center' }
+      }}
+    >
+      <TextField
+        fullWidth
+        size="small"
+        value={query}
+        disabled={disabled}
+        placeholder={settingsUi.importExternalSkillsSearch}
+        onChange={(event) => onQueryChange(event.target.value)}
+        slotProps={{
+          input: {
+            startAdornment: (
+              <InputAdornment position="start">
+                <GoSearch size={17} />
+              </InputAdornment>
+            )
+          }
+        }}
+      />
+      <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
+        <Button size="small" onClick={onSelectAll} disabled={disabled || !canSelectAll}>
+          {settingsUi.importExternalSkillsSelectAll}
+        </Button>
+        <Button size="small" onClick={onClear} disabled={disabled || !canClear}>
+          {settingsUi.importExternalSkillsClear}
+        </Button>
+      </Stack>
+    </Stack>
+  )
+})
+
+const ExternalSkillCandidateRow = memo(function ExternalSkillCandidateRow({
+  candidate,
+  isSelected,
+  importing,
+  onToggle
+}: {
+  candidate: HomeSkillCandidate
+  isSelected: boolean
+  importing: boolean
+  onToggle: (candidate: HomeSkillCandidate, checked: boolean) => void
+}): React.JSX.Element {
+  return (
+    <TableRow hover selected={isSelected}>
+      <TableCell padding="checkbox">
+        <Checkbox
+          size="small"
+          checked={candidate.installed || isSelected}
+          disabled={candidate.installed || importing}
+          onChange={(event) => onToggle(candidate, event.target.checked)}
+          slotProps={{
+            input: { 'aria-label': candidate.title }
+          }}
+        />
+      </TableCell>
+      <TableCell>
+        <Typography variant="body2" sx={{ fontWeight: 600 }}>
+          {candidate.title}
+        </Typography>
+        <Typography
+          variant="caption"
+          color="text.secondary"
+          sx={{ fontFamily: 'var(--font-mono)' }}
+        >
+          {candidate.id}
+        </Typography>
+      </TableCell>
+      <TableCell>
+        <Typography
+          variant="body2"
+          color="text.secondary"
+          sx={{
+            display: '-webkit-box',
+            WebkitLineClamp: 2,
+            WebkitBoxOrient: 'vertical',
+            overflow: 'hidden'
+          }}
+        >
+          {candidate.summary || '—'}
+        </Typography>
+      </TableCell>
+      <TableCell>
+        <Chip
+          size="small"
+          color={candidate.installed ? 'default' : 'success'}
+          label={
+            candidate.installed
+              ? settingsUi.importExternalSkillsInstalled
+              : settingsUi.importExternalSkillsAvailable
+          }
+        />
+      </TableCell>
+    </TableRow>
+  )
+})
+
+export const ExternalSkillsImportDialog = memo(function ExternalSkillsImportDialog({
   open,
   onClose
 }: {
@@ -73,8 +229,6 @@ export function ExternalSkillsImportDialog({
   const [sources, setSources] = useState<HomeSkillSourceStatus[]>([])
   const [selected, setSelected] = useState<Set<string>>(new Set())
 
-  // Reset while rendering the open transition (React's "adjust state when a prop changes"),
-  // so the effect below only sets state from its async callbacks.
   const [openSeen, setOpenSeen] = useState(false)
   if (open !== openSeen) {
     setOpenSeen(open)
@@ -95,9 +249,8 @@ export function ExternalSkillsImportDialog({
         if (cancelled) return
         setCandidates(response.candidates)
         setSources(response.sources)
-        const first = SOURCE_ORDER.find((item) =>
-          response.candidates.some((candidate) => candidate.source === item)
-        )
+        const counts = summarizeExternalSkillSourceCounts(response.candidates, response.sources)
+        const first = EXTERNAL_SKILL_SOURCE_ORDER.find((item) => counts[item] > 0)
         setSource(first ?? 'agents')
       })
       .catch((cause) => {
@@ -114,64 +267,71 @@ export function ExternalSkillsImportDialog({
     }
   }, [open])
 
-  const sourceCandidates = useMemo(
-    () => candidates.filter((candidate) => candidate.source === source),
-    [candidates, source]
+  const sourceCounts = useMemo(
+    () => summarizeExternalSkillSourceCounts(candidates, sources),
+    [candidates, sources]
   )
 
-  const filtered = useMemo(() => {
-    const needle = query.trim().toLowerCase()
-    if (!needle) return sourceCandidates
-    return sourceCandidates.filter((candidate) => {
-      const haystack = `${candidate.id} ${candidate.title} ${candidate.summary}`.toLowerCase()
-      return haystack.includes(needle)
-    })
-  }, [query, sourceCandidates])
+  const { filtered, selectableKeys } = useMemo(
+    () => filterExternalSkillCandidates(candidates, source, query),
+    [candidates, query, source]
+  )
 
   const pageRows = useMemo(() => {
     const start = page * rowsPerPage
     return filtered.slice(start, start + rowsPerPage)
   }, [filtered, page, rowsPerPage])
 
-  const selectableKeys = useMemo(
-    () =>
-      filtered
-        .filter((candidate) => !candidate.installed)
-        .map((candidate) => candidateKey(candidate)),
-    [filtered]
-  )
-
   const selectedInSource = useMemo(
-    () => selectableKeys.filter((key) => selected.has(key)).length,
+    () => countSelectedKeys(selectableKeys, selected),
     [selectableKeys, selected]
   )
 
-  const toggle = (candidate: HomeSkillCandidate, checked: boolean): void => {
+  const handleSelectSource = useCallback((next: HomeSkillSource) => {
+    setSource(next)
+    setPage(0)
+  }, [])
+
+  const handleQueryChange = useCallback((value: string) => {
+    setQuery(value)
+    setPage(0)
+  }, [])
+
+  const toggle = useCallback((candidate: HomeSkillCandidate, checked: boolean): void => {
     if (candidate.installed) return
+    const key = externalSkillCandidateKey(candidate)
     setSelected((current) => {
+      if (checked ? current.has(key) : !current.has(key)) return current
       const next = new Set(current)
-      const key = candidateKey(candidate)
       if (checked) next.add(key)
       else next.delete(key)
       return next
     })
-  }
+  }, [])
 
-  const selectKeys = (keys: readonly string[], checked: boolean): void => {
+  const selectKeys = useCallback((keys: readonly string[], checked: boolean): void => {
+    if (keys.length === 0) return
     setSelected((current) => {
       const next = new Set(current)
-      for (const key of keys) {
+      for (let i = 0; i < keys.length; i += 1) {
+        const key = keys[i]!
         if (checked) next.add(key)
         else next.delete(key)
       }
       return next
     })
-  }
+  }, [])
+
+  const handleSelectAllInSource = useCallback(() => {
+    selectKeys(selectableKeys, true)
+  }, [selectKeys, selectableKeys])
+
+  const handleClearInSource = useCallback(() => {
+    selectKeys(selectableKeys, false)
+  }, [selectKeys, selectableKeys])
 
   const confirmImport = async (): Promise<void> => {
-    const selections = candidates
-      .filter((candidate) => selected.has(candidateKey(candidate)) && !candidate.installed)
-      .map((candidate) => ({ source: candidate.source, id: candidate.id }))
+    const selections = collectSelectedImportTargets(candidates, selected)
     if (selections.length === 0) {
       showAppSnackbar(settingsUi.importExternalSkillsNoneSelected, 'warning')
       return
@@ -200,9 +360,7 @@ export function ExternalSkillsImportDialog({
     }
   }
 
-  const sourceCount = (item: HomeSkillSource): number =>
-    sources.find((entry) => entry.source === item)?.count ??
-    candidates.filter((candidate) => candidate.source === item).length
+  const busy = loading || importing
 
   return (
     <Dialog
@@ -244,73 +402,20 @@ export function ExternalSkillsImportDialog({
             flex: 1
           }}
         >
-          <Tabs
-            value={source}
-            onChange={(_, value: HomeSkillSource) => {
-              setSource(value)
-              setPage(0)
-            }}
-            variant="scrollable"
-            scrollButtons="auto"
-            aria-label={settingsUi.importExternalSkillsSourceTabs}
-            sx={{ px: 2, borderBottom: 1, borderColor: 'divider', minHeight: 48 }}
-          >
-            {SOURCE_ORDER.map((item) => (
-              <Tab
-                key={item}
-                value={item}
-                label={<TabLabel text={sourceLabel(item)} count={sourceCount(item)} />}
-              />
-            ))}
-          </Tabs>
-          <Stack
-            direction={{ xs: 'column', sm: 'row' }}
-            spacing={1.5}
-            sx={{
-              px: 2,
-              py: 1.5,
-              borderBottom: 1,
-              borderColor: 'divider',
-              alignItems: { sm: 'center' }
-            }}
-          >
-            <TextField
-              fullWidth
-              size="small"
-              value={query}
-              disabled={loading || importing}
-              placeholder={settingsUi.importExternalSkillsSearch}
-              onChange={(event) => {
-                setQuery(event.target.value)
-                setPage(0)
-              }}
-              slotProps={{
-                input: {
-                  startAdornment: (
-                    <InputAdornment position="start">
-                      <GoSearch size={17} />
-                    </InputAdornment>
-                  )
-                }
-              }}
-            />
-            <Stack direction="row" spacing={1} sx={{ flexShrink: 0 }}>
-              <Button
-                size="small"
-                onClick={() => selectKeys(selectableKeys, true)}
-                disabled={loading || importing || selectableKeys.length === 0}
-              >
-                {settingsUi.importExternalSkillsSelectAll}
-              </Button>
-              <Button
-                size="small"
-                onClick={() => selectKeys(selectableKeys, false)}
-                disabled={loading || importing || selectedInSource === 0}
-              >
-                {settingsUi.importExternalSkillsClear}
-              </Button>
-            </Stack>
-          </Stack>
+          <ExternalSkillsSourceTabs
+            source={source}
+            sourceCounts={sourceCounts}
+            onSelectSource={handleSelectSource}
+          />
+          <ExternalSkillsSearchToolbar
+            query={query}
+            disabled={busy}
+            canSelectAll={selectableKeys.length > 0}
+            canClear={selectedInSource > 0}
+            onQueryChange={handleQueryChange}
+            onSelectAll={handleSelectAllInSource}
+            onClear={handleClearInSource}
+          />
           <TableContainer sx={{ flex: 1, minHeight: 0 }}>
             <Table
               size="small"
@@ -333,7 +438,7 @@ export function ExternalSkillsImportDialog({
                       checked={
                         selectableKeys.length > 0 && selectedInSource === selectableKeys.length
                       }
-                      disabled={loading || importing || selectableKeys.length === 0}
+                      disabled={busy || selectableKeys.length === 0}
                       onChange={(event) => selectKeys(selectableKeys, event.target.checked)}
                       slotProps={{
                         input: { 'aria-label': settingsUi.importExternalSkillsSelectAll }
@@ -369,58 +474,15 @@ export function ExternalSkillsImportDialog({
                   </TableRow>
                 ) : null}
                 {pageRows.map((candidate) => {
-                  const key = candidateKey(candidate)
+                  const key = externalSkillCandidateKey(candidate)
                   return (
-                    <TableRow key={key} hover selected={selected.has(key)}>
-                      <TableCell padding="checkbox">
-                        <Checkbox
-                          size="small"
-                          checked={candidate.installed || selected.has(key)}
-                          disabled={candidate.installed || importing}
-                          onChange={(event) => toggle(candidate, event.target.checked)}
-                          slotProps={{
-                            input: { 'aria-label': candidate.title }
-                          }}
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <Typography variant="body2" sx={{ fontWeight: 600 }}>
-                          {candidate.title}
-                        </Typography>
-                        <Typography
-                          variant="caption"
-                          color="text.secondary"
-                          sx={{ fontFamily: 'var(--font-mono)' }}
-                        >
-                          {candidate.id}
-                        </Typography>
-                      </TableCell>
-                      <TableCell>
-                        <Typography
-                          variant="body2"
-                          color="text.secondary"
-                          sx={{
-                            display: '-webkit-box',
-                            WebkitLineClamp: 2,
-                            WebkitBoxOrient: 'vertical',
-                            overflow: 'hidden'
-                          }}
-                        >
-                          {candidate.summary || '—'}
-                        </Typography>
-                      </TableCell>
-                      <TableCell>
-                        <Chip
-                          size="small"
-                          color={candidate.installed ? 'default' : 'success'}
-                          label={
-                            candidate.installed
-                              ? settingsUi.importExternalSkillsInstalled
-                              : settingsUi.importExternalSkillsAvailable
-                          }
-                        />
-                      </TableCell>
-                    </TableRow>
+                    <ExternalSkillCandidateRow
+                      key={key}
+                      candidate={candidate}
+                      isSelected={selected.has(key)}
+                      importing={importing}
+                      onToggle={toggle}
+                    />
                   )
                 })}
               </TableBody>
@@ -436,7 +498,7 @@ export function ExternalSkillsImportDialog({
               setRowsPerPage(Number.parseInt(event.target.value, 10))
               setPage(0)
             }}
-            rowsPerPageOptions={[8, 16, 32]}
+            rowsPerPageOptions={ROWS_PER_PAGE_OPTIONS}
             labelRowsPerPage={settingsUi.perPage}
           />
         </Card>
@@ -453,4 +515,4 @@ export function ExternalSkillsImportDialog({
       </DialogActions>
     </Dialog>
   )
-}
+})

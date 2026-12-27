@@ -1,5 +1,5 @@
 import { Box, Stack, Typography } from '@mui/material'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type {
   PlanRunState,
@@ -37,7 +37,7 @@ type PlanStepRowProps = {
   cwd: string
   loadDetails: (runId: string, updatedAt: string) => Promise<PlanRunState | null>
   onRetry: (step: PlanRunTimelineStepSnapshot) => void
-  onSkip: () => void
+  onSkip: (stepId: string) => void
   onReplan?: () => void
   onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
   isLast?: boolean
@@ -97,6 +97,11 @@ export function StepHeader({
   )
 }
 
+const safeMemo: typeof memo =
+  typeof memo === 'function' ? memo : (component) => component as unknown as ReturnType<typeof memo>
+
+const MemoStepHeader = safeMemo(StepHeader)
+
 function stepMarker(status: PlanStepStatus): React.JSX.Element | undefined {
   const icon =
     status === 'failed'
@@ -115,7 +120,7 @@ function stepMarker(status: PlanStepStatus): React.JSX.Element | undefined {
   return <Icon size={14} aria-hidden />
 }
 
-function StepReport({
+const StepReport = safeMemo(function StepReport({
   step,
   details,
   loading,
@@ -129,6 +134,10 @@ function StepReport({
   const full = details?.steps[step.id]
   const report = full?.report?.text
   const error = full?.error ?? step.error
+  const reportSegments = useMemo(
+    () => (report ? splitPhiProtocolSegments(report, { settled: true }) : []),
+    [report]
+  )
   if (step.status === 'unknown') {
     return (
       <Typography variant="body2" color="warning.main">
@@ -142,7 +151,6 @@ function StepReport({
         {planCopy.missingInputs(step.missingInputs.join(planCopy.listSeparator))}
       </Typography>
     ) : null
-  const reportSegments = report ? splitPhiProtocolSegments(report, { settled: true }) : []
   const body = loading ? (
     <Typography variant="body2">{planCopy.loading}</Typography>
   ) : reportSegments.length > 0 ? (
@@ -177,23 +185,24 @@ function StepReport({
       {planCopy.report}: —
     </Typography>
   )
-}
+})
 
-function StepActions({
+const StepActions = safeMemo(function StepActions({
   visible,
   disabled,
   onRetry,
   onSkip,
   onReplan
-}: Omit<Pick<PlanStepRowProps, 'disabled' | 'onRetry' | 'onSkip' | 'onReplan'>, 'onRetry'> & {
+}: Pick<PlanStepRowProps, 'disabled' | 'onReplan'> & {
   visible: boolean
   onRetry: () => void
+  onSkip: () => void
 }): React.JSX.Element | null {
   if (!visible) return null
   return (
     <PlanFailureActions disabled={disabled} onRetry={onRetry} onSkip={onSkip} onReplan={onReplan} />
   )
-}
+})
 
 /** The step a run is paused on (failed, needs input, interrupted), not a user pause. */
 function blocksRun(run: PlanRunTimelineSnapshot, stepId: string): boolean {
@@ -217,7 +226,7 @@ function usePlanStepExpansion({
 }): {
   expanded: boolean
   loading: boolean
-  toggle: (_event: React.SyntheticEvent, next: boolean) => void
+  toggleNext: () => void
 } {
   // The step that stopped the run opens on its own, so its error and actions are in view;
   // each new problem (another attempt) opens it again even if the user had closed it.
@@ -247,13 +256,17 @@ function usePlanStepExpansion({
     }
   }, [expanded, hasCurrentDetails, loadDetails, requestKey, run.id, run.updatedAt, step.status])
   const loading = expanded && !hasCurrentDetails && settledKey !== requestKey
+  const toggleNext = useCallback(() => {
+    if (!expandable) return
+    setState((prev) => {
+      const currentExpanded = prev.key === focusKey ? prev.expanded : blocking
+      return { key: focusKey, expanded: !currentExpanded }
+    })
+  }, [blocking, expandable, focusKey])
   return {
     expanded,
     loading,
-    toggle: (_event, next) => {
-      if (!expandable) return
-      setState({ key: focusKey, expanded: next })
-    }
+    toggleNext
   }
 }
 
@@ -285,7 +298,7 @@ function StepOpenSessionButton({
   )
 }
 
-export function PlanStepRow({
+export const PlanStepRow = safeMemo(function PlanStepRow({
   run,
   step,
   index,
@@ -305,6 +318,8 @@ export function PlanStepRow({
   const expansion = usePlanStepExpansion({ run, step, expandable, details, loadDetails, rowRef })
   const actions = planStepActions(run, step.id)
   const tone = stepTone(step.status)
+  const handleRetry = useCallback(() => onRetry(step), [onRetry, step])
+  const handleSkip = useCallback(() => onSkip(step.id), [onSkip, step.id])
   return (
     <Box ref={rowRef}>
       <PlanTimelineStep
@@ -317,7 +332,7 @@ export function PlanStepRow({
         mark={step.status}
         title={`${index + 1}. ${step.title}`}
         titleEnd={step.agent ? <PlanStepAgentBadge agent={step.agent} /> : undefined}
-        meta={<StepHeader step={step} />}
+        meta={<MemoStepHeader step={step} />}
         trailingAction={StepOpenSessionButton({ step, onOpenStepSession })}
         expanded={expandable && expansion.expanded}
         toggleLabel={
@@ -327,11 +342,7 @@ export function PlanStepRow({
               : planCopy.expandStep(step.title)
             : undefined
         }
-        onToggle={
-          expandable
-            ? () => expansion.toggle({} as React.SyntheticEvent, !expansion.expanded)
-            : undefined
-        }
+        onToggle={expandable ? expansion.toggleNext : undefined}
       >
         {expandable ? (
           <>
@@ -350,8 +361,8 @@ export function PlanStepRow({
             <StepActions
               visible={actions.length > 0}
               disabled={disabled}
-              onRetry={() => onRetry(step)}
-              onSkip={onSkip}
+              onRetry={handleRetry}
+              onSkip={handleSkip}
               onReplan={onReplan}
             />
           </>
@@ -359,4 +370,4 @@ export function PlanStepRow({
       </PlanTimelineStep>
     </Box>
   )
-}
+})

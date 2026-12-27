@@ -11,8 +11,8 @@ import {
 import { join } from 'node:path'
 
 import { normalizeRemoteMicromambaMirrorPrefix } from '../../shared/remoteMicromambaTypes'
+import { assertValidHostProfileId, isValidHostProfileId } from './remote-host-profile-id'
 import { getPhiAgentDir } from './runtime-paths'
-
 import { isRecord } from '../../shared/guards'
 const STORE_FILE = 'remote-micromamba-mirrors.json'
 const STORE_VERSION = 1
@@ -35,14 +35,8 @@ function normalizedEntry(value: unknown): string | undefined {
   }
 }
 
-function validHostProfileId(value: string): boolean {
-  return value.length > 0 && !/[\0\r\n]/.test(value)
-}
-
-function checkedHostProfileId(value: string): string {
-  if (!validHostProfileId(value)) throw new Error('Invalid remote host profile ID')
-  return value
-}
+const validHostProfileId = isValidHostProfileId
+const checkedHostProfileId = assertValidHostProfileId
 
 function readStore(agentDir: string): RemoteMicromambaMirrorStore {
   const path = remoteMicromambaMirrorStorePath(agentDir)

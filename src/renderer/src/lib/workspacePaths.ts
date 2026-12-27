@@ -9,12 +9,20 @@ export function isAbsoluteWorkspacePath(path: string): boolean {
 }
 
 export function fileNameFromPath(path: string): string {
-  return (
-    path
-      .split(/[\\/]+/)
-      .filter(Boolean)
-      .pop() ?? path
-  )
+  let end = path.length
+  while (end > 0) {
+    const ch = path.charCodeAt(end - 1)
+    if (ch !== 47 && ch !== 92) break
+    end -= 1
+  }
+  if (end === 0) return path
+  let start = end
+  while (start > 0) {
+    const ch = path.charCodeAt(start - 1)
+    if (ch === 47 || ch === 92) break
+    start -= 1
+  }
+  return start === 0 && end === path.length ? path : path.slice(start, end)
 }
 
 export function parentDirectoryFromPath(path: string): string {

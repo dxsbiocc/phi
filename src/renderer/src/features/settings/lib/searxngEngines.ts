@@ -1,4 +1,10 @@
 import type { SearxngEngineOption } from '../../../../../shared/webSearchSettingsTypes'
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  queryBigramPostingIndices,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
 import { SEARXNG_UPSTREAM_ENGINES } from './searxngUpstreamCatalog'
 
 export type SearxngDisplayEngine = SearxngEngineOption & {
@@ -24,50 +30,82 @@ export const SEARXNG_DEFAULT_ENGINES: SearxngDisplayEngine[] = orderedUpstream.m
   })
 )
 
+const SEARXNG_DEFAULT_LOWER_NAMES: readonly string[] = SEARXNG_DEFAULT_ENGINES.map((engine) =>
+  engine.name.toLowerCase()
+)
+const SEARXNG_UPSTREAM_LOWER_SET: ReadonlySet<string> = new Set(SEARXNG_DEFAULT_LOWER_NAMES)
+
 export function mergeSearxngEngines(instance: SearxngEngineOption[]): SearxngDisplayEngine[] {
-  const instanceByName = new Map(instance.map((engine) => [engine.name.toLowerCase(), engine]))
-  const upstreamNames = new Set(SEARXNG_DEFAULT_ENGINES.map((engine) => engine.name.toLowerCase()))
-  return [
-    ...SEARXNG_DEFAULT_ENGINES.map((engine) => {
-      const installed = instanceByName.get(engine.name.toLowerCase())
-      return installed
-        ? { ...installed, available: true, inactive: false }
-        : { ...engine, available: false }
-    }),
-    ...instance
-      .filter((engine) => !upstreamNames.has(engine.name.toLowerCase()))
-      .map((engine) => ({
+  const instanceByName = new Map<string, SearxngEngineOption>()
+  const extraInstanceEngines: SearxngDisplayEngine[] = []
+
+  for (let i = 0; i < instance.length; i += 1) {
+    const engine = instance[i]!
+    const lowerName = engine.name.toLowerCase()
+    instanceByName.set(lowerName, engine)
+    if (!SEARXNG_UPSTREAM_LOWER_SET.has(lowerName)) {
+      extraInstanceEngines.push({
         ...engine,
         available: true,
         inactive: false
-      }))
-  ]
+      })
+    }
+  }
+
+  const merged = new Array<SearxngDisplayEngine>(
+    SEARXNG_DEFAULT_ENGINES.length + extraInstanceEngines.length
+  )
+  for (let i = 0; i < SEARXNG_DEFAULT_ENGINES.length; i += 1) {
+    const engine = SEARXNG_DEFAULT_ENGINES[i]!
+    const installed = instanceByName.get(SEARXNG_DEFAULT_LOWER_NAMES[i]!)
+    merged[i] = installed
+      ? { ...installed, available: true, inactive: false }
+      : { ...engine, available: false }
+  }
+  for (let i = 0; i < extraInstanceEngines.length; i += 1) {
+    merged[SEARXNG_DEFAULT_ENGINES.length + i] = extraInstanceEngines[i]!
+  }
+  return merged
 }
 
 interface CachedEngineSearchMeta {
-  nameRaw: string
-  shortcutRaw: string | undefined
-  nameLower: string
-  shortcutLower: string
+  readonly nameRaw: string
+  readonly shortcutRaw: string | undefined
+  readonly haystack: string
 }
 
 interface PreparedDisplayEngine {
-  engine: SearxngDisplayEngine
-  nameLower: string
-  shortcutLower: string
-  unavailable: boolean
+  readonly engine: SearxngDisplayEngine
+  readonly haystack: string
+  readonly unavailable: boolean
+}
+
+interface OrderedEngineBucket {
+  readonly items: readonly PreparedDisplayEngine[]
+  corpus: BigramPostingCorpus<PreparedDisplayEngine> | null
 }
 
 interface PreparedDisplayCatalog {
-  length: number
-  first: SearxngDisplayEngine | undefined
-  last: SearxngDisplayEngine | undefined
-  original: PreparedDisplayEngine[]
-  asc: PreparedDisplayEngine[] | null
-  desc: PreparedDisplayEngine[] | null
+  readonly length: number
+  readonly first: SearxngDisplayEngine | undefined
+  readonly last: SearxngDisplayEngine | undefined
+  readonly original: OrderedEngineBucket
+  asc: OrderedEngineBucket | null
+  desc: OrderedEngineBucket | null
+}
+
+interface GenericEngineCorpusEntry {
+  readonly length: number
+  readonly first: SearxngEngineOption | undefined
+  readonly last: SearxngEngineOption | undefined
+  readonly corpus: BigramPostingCorpus<SearxngEngineOption>
 }
 
 const engineSearchMetaCache = new WeakMap<SearxngEngineOption, CachedEngineSearchMeta>()
+const genericEngineCorpusCache = new WeakMap<
+  readonly SearxngEngineOption[],
+  GenericEngineCorpusEntry
+>()
 const displayCatalogCache = new WeakMap<SearxngDisplayEngine[], PreparedDisplayCatalog>()
 const ENGINE_NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'variant' })
 
@@ -76,23 +114,15 @@ function getEngineSearchMeta(engine: SearxngEngineOption): CachedEngineSearchMet
   if (cached && cached.nameRaw === engine.name && cached.shortcutRaw === engine.shortcut) {
     return cached
   }
+  const nameLower = engine.name.toLowerCase()
+  const shortcutLower = engine.shortcut ? engine.shortcut.toLowerCase() : ''
   const next: CachedEngineSearchMeta = {
     nameRaw: engine.name,
     shortcutRaw: engine.shortcut,
-    nameLower: engine.name.toLowerCase(),
-    shortcutLower: engine.shortcut ? engine.shortcut.toLowerCase() : ''
+    haystack: shortcutLower ? `${nameLower}\n${shortcutLower}` : nameLower
   }
   engineSearchMetaCache.set(engine, next)
   return next
-}
-
-function matchesEngineTerm(engine: SearxngEngineOption, term: string): boolean {
-  if (!term) return true
-  const meta = getEngineSearchMeta(engine)
-  return (
-    meta.nameLower.includes(term) ||
-    (meta.shortcutLower.length > 0 && meta.shortcutLower.includes(term))
-  )
 }
 
 export function filterSearxngEngines<T extends SearxngEngineOption>(
@@ -101,12 +131,25 @@ export function filterSearxngEngines<T extends SearxngEngineOption>(
 ): T[] {
   const term = query.trim().toLowerCase()
   if (!term) return catalog
-  const matched: T[] = []
-  for (let i = 0; i < catalog.length; i += 1) {
-    const engine = catalog[i]!
-    if (matchesEngineTerm(engine, term)) matched.push(engine)
+  if (catalog.length === 0) return []
+
+  let cached = genericEngineCorpusCache.get(catalog)
+  if (
+    !cached ||
+    cached.length !== catalog.length ||
+    cached.first !== catalog[0] ||
+    cached.last !== catalog[catalog.length - 1]
+  ) {
+    cached = {
+      length: catalog.length,
+      first: catalog[0],
+      last: catalog[catalog.length - 1],
+      corpus: buildBigramPostingCorpus(catalog, (engine) => getEngineSearchMeta(engine).haystack)
+    }
+    genericEngineCorpusCache.set(catalog, cached)
   }
-  return matched
+
+  return queryBigramPostingCorpus(cached.corpus, term) as T[]
 }
 
 export type SearxngSelectionFilter = 'all' | 'selected' | 'unselected' | 'unavailable'
@@ -117,10 +160,10 @@ export function isSearxngEngineUnavailable(engine: SearxngDisplayEngine): boolea
   return Boolean(engine.inactive || engine.available === false)
 }
 
-function getOrderedPreparedCatalog(
+function getOrderedEngineBucket(
   catalog: SearxngDisplayEngine[],
   nameOrder: 'original' | 'asc' | 'desc'
-): PreparedDisplayEngine[] {
+): OrderedEngineBucket {
   let cached = displayCatalogCache.get(catalog)
   if (
     !cached ||
@@ -128,14 +171,13 @@ function getOrderedPreparedCatalog(
     cached.first !== catalog[0] ||
     cached.last !== catalog[catalog.length - 1]
   ) {
-    const original = new Array<PreparedDisplayEngine>(catalog.length)
+    const originalItems = new Array<PreparedDisplayEngine>(catalog.length)
     for (let i = 0; i < catalog.length; i += 1) {
       const engine = catalog[i]!
       const meta = getEngineSearchMeta(engine)
-      original[i] = {
+      originalItems[i] = {
         engine,
-        nameLower: meta.nameLower,
-        shortcutLower: meta.shortcutLower,
+        haystack: meta.haystack,
         unavailable: isSearxngEngineUnavailable(engine)
       }
     }
@@ -143,22 +185,28 @@ function getOrderedPreparedCatalog(
       length: catalog.length,
       first: catalog[0],
       last: catalog[catalog.length - 1],
-      original,
+      original: { items: originalItems, corpus: null },
       asc: null,
       desc: null
     }
     displayCatalogCache.set(catalog, cached)
   }
   if (nameOrder === 'asc') {
-    cached.asc ??= [...cached.original].sort((left, right) =>
-      ENGINE_NAME_COLLATOR.compare(left.engine.name, right.engine.name)
-    )
+    cached.asc ??= {
+      items: [...cached.original.items].sort((left, right) =>
+        ENGINE_NAME_COLLATOR.compare(left.engine.name, right.engine.name)
+      ),
+      corpus: null
+    }
     return cached.asc
   }
   if (nameOrder === 'desc') {
-    cached.desc ??= [...cached.original].sort((left, right) =>
-      ENGINE_NAME_COLLATOR.compare(right.engine.name, left.engine.name)
-    )
+    cached.desc ??= {
+      items: [...cached.original.items].sort((left, right) =>
+        ENGINE_NAME_COLLATOR.compare(right.engine.name, left.engine.name)
+      ),
+      corpus: null
+    }
     return cached.desc
   }
   return cached.original
@@ -206,22 +254,45 @@ export function listSearxngEnginePage(
   }
 ): { rows: SearxngDisplayEngine[]; total: number; page: number } {
   const term = options.query.trim().toLowerCase()
-  const ordered = getOrderedPreparedCatalog(catalog, options.nameOrder)
+  const bucket = getOrderedEngineBucket(catalog, options.nameOrder)
+  const { items } = bucket
   const filtered: SearxngDisplayEngine[] = []
-  for (let i = 0; i < ordered.length; i += 1) {
-    const item = ordered[i]!
-    if (
-      term &&
-      !item.nameLower.includes(term) &&
-      !(item.shortcutLower.length > 0 && item.shortcutLower.includes(term))
-    ) {
-      continue
+
+  if (!term) {
+    const noFacetFilters = options.selection === 'all' && options.status === 'all'
+    if (noFacetFilters) {
+      const total = items.length
+      const rowsPerPage = Math.max(1, options.rowsPerPage)
+      const page = Math.min(
+        Math.max(0, options.page),
+        Math.max(0, Math.ceil(total / rowsPerPage) - 1)
+      )
+      const start = page * rowsPerPage
+      const end = Math.min(total, start + rowsPerPage)
+      const rows = new Array<SearxngDisplayEngine>(Math.max(0, end - start))
+      for (let i = start; i < end; i += 1) {
+        rows[i - start] = items[i]!.engine
+      }
+      return { rows, total, page }
     }
-    const { engine, unavailable } = item
-    const selected = options.selectedNames.has(engine.name)
-    if (!matchesEngineSelection(options.selection, unavailable, selected)) continue
-    if (matchesEngineStatus(options.status, engine, unavailable)) filtered.push(engine)
+
+    for (let i = 0; i < items.length; i += 1) {
+      const { engine, unavailable } = items[i]!
+      const selected = options.selectedNames.has(engine.name)
+      if (!matchesEngineSelection(options.selection, unavailable, selected)) continue
+      if (matchesEngineStatus(options.status, engine, unavailable)) filtered.push(engine)
+    }
+  } else {
+    bucket.corpus ??= buildBigramPostingCorpus(items, (item) => item.haystack)
+    const hitIndices = queryBigramPostingIndices(bucket.corpus, term)
+    for (let k = 0; k < hitIndices.length; k += 1) {
+      const { engine, unavailable } = items[hitIndices[k]!]!
+      const selected = options.selectedNames.has(engine.name)
+      if (!matchesEngineSelection(options.selection, unavailable, selected)) continue
+      if (matchesEngineStatus(options.status, engine, unavailable)) filtered.push(engine)
+    }
   }
+
   const rowsPerPage = Math.max(1, options.rowsPerPage)
   const page = Math.min(
     Math.max(0, options.page),

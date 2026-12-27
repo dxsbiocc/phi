@@ -6,6 +6,7 @@
  * dependencies and obeys the kernel boundary contract.
  */
 
+import { utf8ByteLength } from '../../../../../shared/utf8Text'
 import { sanitizeCapabilityMetadataText } from './capability-discovery-types'
 import { stableCompare } from './capability-text-utils'
 import { isCapabilityCompatibleWithProfile, type ExecutionProfile } from './execution-profile'
@@ -18,19 +19,6 @@ export const MAX_GROUPED_SUMMARY_CHARS = 65
 /** Tight UTF-8 byte budget for grouped `<phi_capabilities>` before folding installable sections. */
 export const MAX_GROUPED_L0_CHARS = 4500
 
-function utf8ByteLength(text: string): number {
-  let bytes = 0
-  for (let i = 0; i < text.length; i += 1) {
-    const code = text.charCodeAt(i)
-    if (code < 0x80) bytes += 1
-    else if (code < 0x800) bytes += 2
-    else if (code >= 0xd800 && code <= 0xdbff) {
-      bytes += 4
-      i += 1
-    } else bytes += 3
-  }
-  return bytes
-}
 export const CAPABILITY_ACTIVATE_TOOL_NAME = 'capability_activate'
 
 export interface CapabilityMcpToolSummary {

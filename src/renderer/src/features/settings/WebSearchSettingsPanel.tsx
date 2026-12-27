@@ -1,7 +1,7 @@
 import { settingsUi } from './lib/settingsUi'
 import { showAppSnackbar, useAppSnackbarMessage } from '../../lib/appSnackbar'
 import { useUiLanguage } from '../../lib/i18n'
-import { useEffect, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Box,
   Button,
@@ -26,7 +26,81 @@ import { SearxngEnginePicker } from './components/SearxngEnginePicker'
 import { SearxngInstanceDialog } from './components/SearxngInstanceDialog'
 import { SearchProviderList } from './components/SearchProviderList'
 
-export function WebSearchSettingsEditor({
+const SearxngSectionHeader = memo(function SearxngSectionHeader({
+  searxngEndpoint,
+  instanceReachable,
+  searxngEnabled,
+  hasCustomEngines,
+  saving,
+  onEnableSearxng,
+  onResetEngines,
+  onOpenInstanceDialog
+}: {
+  searxngEndpoint: string
+  instanceReachable: boolean | null
+  searxngEnabled: boolean
+  hasCustomEngines: boolean
+  saving: boolean
+  onEnableSearxng: () => void
+  onResetEngines: () => void
+  onOpenInstanceDialog: () => void
+}): React.JSX.Element {
+  return (
+    <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+      <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', minWidth: 0 }}>
+        <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
+          SearXNG
+        </Typography>
+        <Chip
+          size="small"
+          label={
+            !searxngEndpoint
+              ? settingsUi.notConfigured
+              : instanceReachable === null
+                ? settingsUi.checking
+                : instanceReachable
+                  ? settingsUi.connected
+                  : settingsUi.connectionFailed
+          }
+          color={
+            searxngEndpoint && instanceReachable
+              ? 'success'
+              : searxngEndpoint && instanceReachable === false
+                ? 'warning'
+                : 'default'
+          }
+        />
+        {!searxngEnabled && (
+          <Button size="small" onClick={onEnableSearxng}>
+            {settingsUi.enableSource}
+          </Button>
+        )}
+      </Stack>
+      <Stack direction="row" spacing={1}>
+        {hasCustomEngines && (
+          <Button size="small" disabled={saving} onClick={onResetEngines}>
+            {settingsUi.useDefault}
+          </Button>
+        )}
+        <Tooltip title={searxngEndpoint ? settingsUi.editInstance : settingsUi.addInstance}>
+          <span>
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={searxngEndpoint ? undefined : <GoPlus size={16} />}
+              disabled={saving}
+              onClick={onOpenInstanceDialog}
+            >
+              {searxngEndpoint ? settingsUi.edit : settingsUi.add}
+            </Button>
+          </span>
+        </Tooltip>
+      </Stack>
+    </Stack>
+  )
+})
+
+export const WebSearchSettingsEditor = memo(function WebSearchSettingsEditor({
   settings,
   onSave,
   onDirty,
@@ -53,38 +127,80 @@ export function WebSearchSettingsEditor({
   )
   const [instanceDialogOpen, setInstanceDialogOpen] = useState(false)
   const [saving, setSaving] = useState(false)
-  const defaultIds = settings.providers.map((provider) => provider.id)
-  const hasChanges =
-    enabledIds.join('\0') !== settings.orderedEnabledIds.join('\0') ||
-    engines !== settings.searxngEngines
 
-  function toggleProvider(id: string): void {
+  const defaultIds = useMemo(
+    () => settings.providers.map((provider) => provider.id),
+    [settings.providers]
+  )
+  const enabledKey = useMemo(() => enabledIds.join('\0'), [enabledIds])
+  const defaultKey = useMemo(() => defaultIds.join('\0'), [defaultIds])
+  const savedEnabledKey = useMemo(
+    () => settings.orderedEnabledIds.join('\0'),
+    [settings.orderedEnabledIds]
+  )
+  const hasChanges = enabledKey !== savedEnabledKey || engines !== settings.searxngEngines
+
+  const toggleProvider = useCallback(
+    (id: string): void => {
+      onDirty?.()
+      setEnabledIds((current) =>
+        current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
+      )
+    },
+    [onDirty]
+  )
+
+  const moveProvider = useCallback(
+    (id: string, direction: -1 | 1): void => {
+      onDirty?.()
+      setEnabledIds((current) => {
+        const index = current.indexOf(id)
+        const nextIndex = index + direction
+        if (index < 0 || nextIndex < 0 || nextIndex >= current.length) return current
+        const next = [...current]
+        const selected = next[index]!
+        next[index] = next[nextIndex]!
+        next[nextIndex] = selected
+        return next
+      })
+    },
+    [onDirty]
+  )
+
+  const prioritizeProvider = useCallback(
+    (id: string): void => {
+      onDirty?.()
+      setEnabledIds((current) => [id, ...current.filter((item) => item !== id)])
+    },
+    [onDirty]
+  )
+
+  const handleEnableSearxng = useCallback(() => {
+    toggleProvider('searxng')
+  }, [toggleProvider])
+
+  const handleEnginesChange = useCallback(
+    (value: string) => {
+      onDirty?.()
+      setEngines(value)
+    },
+    [onDirty]
+  )
+
+  const handleResetEngines = useCallback(() => {
     onDirty?.()
-    setEnabledIds((current) =>
-      current.includes(id) ? current.filter((item) => item !== id) : [...current, id]
-    )
-  }
+    setEngines('')
+  }, [onDirty])
 
-  function moveProvider(id: string, direction: -1 | 1): void {
-    onDirty?.()
-    setEnabledIds((current) => {
-      const index = current.indexOf(id)
-      const nextIndex = index + direction
-      if (index < 0 || nextIndex < 0 || nextIndex >= current.length) return current
-      const next = [...current]
-      const selected = next[index]
-      next[index] = next[nextIndex]
-      next[nextIndex] = selected
-      return next
-    })
-  }
+  const handleOpenInstanceDialog = useCallback(() => {
+    setInstanceDialogOpen(true)
+  }, [])
 
-  function prioritizeProvider(id: string): void {
-    onDirty?.()
-    setEnabledIds((current) => [id, ...current.filter((item) => item !== id)])
-  }
+  const handleCloseInstanceDialog = useCallback(() => {
+    setInstanceDialogOpen(false)
+  }, [])
 
-  async function save(): Promise<void> {
+  const save = async (): Promise<void> => {
     setSaving(true)
     try {
       await onSave({
@@ -99,19 +215,22 @@ export function WebSearchSettingsEditor({
     }
   }
 
-  async function saveInstance(nextEndpoint: string): Promise<void> {
-    setSaving(true)
-    try {
-      await onSave({
-        orderedEnabledIds: enabledIds,
-        searxngEndpoint: nextEndpoint,
-        searxngEngines: nextEndpoint ? engines : ''
-      })
-      setInstanceDialogOpen(false)
-    } finally {
-      setSaving(false)
-    }
-  }
+  const saveInstance = useCallback(
+    async (nextEndpoint: string): Promise<void> => {
+      setSaving(true)
+      try {
+        await onSave({
+          orderedEnabledIds: enabledIds,
+          searxngEndpoint: nextEndpoint,
+          searxngEngines: nextEndpoint ? engines : ''
+        })
+        setInstanceDialogOpen(false)
+      } finally {
+        setSaving(false)
+      }
+    },
+    [enabledIds, engines, onSave]
+  )
 
   return (
     <Stack spacing={4}>
@@ -129,7 +248,7 @@ export function WebSearchSettingsEditor({
           )}
           <Button
             size="small"
-            disabled={saving || enabledIds.join('\0') === defaultIds.join('\0')}
+            disabled={saving || enabledKey === defaultKey}
             onClick={() => {
               onDirty?.()
               setEnabledIds(defaultIds)
@@ -149,76 +268,20 @@ export function WebSearchSettingsEditor({
       </Stack>
 
       <Stack spacing={2.5}>
-        <Stack
-          direction="row"
-          sx={{ alignItems: 'center', justifyContent: 'space-between', gap: 1 }}
-        >
-          <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', minWidth: 0 }}>
-            <Typography variant="subtitle1" sx={{ fontWeight: 700 }}>
-              SearXNG
-            </Typography>
-            <Chip
-              size="small"
-              label={
-                !settings.searxngEndpoint
-                  ? settingsUi.notConfigured
-                  : instanceReachable === null
-                    ? settingsUi.checking
-                    : instanceReachable
-                      ? settingsUi.connected
-                      : settingsUi.connectionFailed
-              }
-              color={
-                settings.searxngEndpoint && instanceReachable
-                  ? 'success'
-                  : settings.searxngEndpoint && instanceReachable === false
-                    ? 'warning'
-                    : 'default'
-              }
-            />
-            {!enabledIds.includes('searxng') && (
-              <Button size="small" onClick={() => toggleProvider('searxng')}>
-                {settingsUi.enableSource}
-              </Button>
-            )}
-          </Stack>
-          <Stack direction="row" spacing={1}>
-            {engines && (
-              <Button
-                size="small"
-                disabled={saving}
-                onClick={() => {
-                  onDirty?.()
-                  setEngines('')
-                }}
-              >
-                {settingsUi.useDefault}
-              </Button>
-            )}
-            <Tooltip
-              title={settings.searxngEndpoint ? settingsUi.editInstance : settingsUi.addInstance}
-            >
-              <span>
-                <Button
-                  size="small"
-                  variant="contained"
-                  startIcon={settings.searxngEndpoint ? undefined : <GoPlus size={16} />}
-                  disabled={saving}
-                  onClick={() => setInstanceDialogOpen(true)}
-                >
-                  {settings.searxngEndpoint ? settingsUi.edit : settingsUi.add}
-                </Button>
-              </span>
-            </Tooltip>
-          </Stack>
-        </Stack>
+        <SearxngSectionHeader
+          searxngEndpoint={settings.searxngEndpoint}
+          instanceReachable={instanceReachable}
+          searxngEnabled={enabledIds.includes('searxng')}
+          hasCustomEngines={Boolean(engines)}
+          saving={saving}
+          onEnableSearxng={handleEnableSearxng}
+          onResetEngines={handleResetEngines}
+          onOpenInstanceDialog={handleOpenInstanceDialog}
+        />
         <SearxngEnginePicker
           endpoint={settings.searxngEndpoint}
           engines={engines}
-          onChange={(value) => {
-            onDirty?.()
-            setEngines(value)
-          }}
+          onChange={handleEnginesChange}
           disabled={saving}
           catalog={searxngCatalog}
           onConnectionChange={setInstanceReachable}
@@ -251,15 +314,17 @@ export function WebSearchSettingsEditor({
       {instanceDialogOpen && (
         <SearxngInstanceDialog
           initialEndpoint={settings.searxngEndpoint}
-          onClose={() => setInstanceDialogOpen(false)}
+          onClose={handleCloseInstanceDialog}
           onSave={saveInstance}
         />
       )}
     </Stack>
   )
-}
+})
 
-export function WebSearchSettingsPanel({
+const NOOP_DIRTY = (): void => undefined
+
+export const WebSearchSettingsPanel = memo(function WebSearchSettingsPanel({
   onOpenProviderSettings
 }: {
   onOpenProviderSettings?: () => void
@@ -269,30 +334,40 @@ export function WebSearchSettingsPanel({
   const [revision, setRevision] = useState(0)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const hasLoadedSettingsRef = useRef(false)
 
-  async function load(): Promise<void> {
+  const load = useCallback(async (): Promise<void> => {
     setLoading(true)
     setError(null)
     try {
-      setSettings(await window.api.getWebSearchSettings())
+      const loaded = await window.api.getWebSearchSettings()
+      hasLoadedSettingsRef.current = true
+      setSettings(loaded)
       setRevision((current) => current + 1)
     } catch (cause) {
       const message = formatUserFacingError(cause)
       setError(message)
-      if (settings) {
+      if (hasLoadedSettingsRef.current) {
         showAppSnackbar(`${settingsUi.refreshFailed}${message}`, 'error')
       }
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
+
+  const handleRefresh = useCallback(() => {
+    void load()
+  }, [load])
 
   useEffect(() => {
     let active = true
     void window.api
       .getWebSearchSettings()
       .then((result) => {
-        if (active) setSettings(result)
+        if (active) {
+          hasLoadedSettingsRef.current = true
+          setSettings(result)
+        }
       })
       .catch((cause: unknown) => {
         if (active) setError(formatUserFacingError(cause))
@@ -305,12 +380,13 @@ export function WebSearchSettingsPanel({
     }
   }, [])
 
-  async function save(patch: WebSearchSettingsPatch): Promise<void> {
+  const save = useCallback(async (patch: WebSearchSettingsPatch): Promise<void> => {
     const next = await window.api.updateWebSearchSettings(patch)
+    hasLoadedSettingsRef.current = true
     setSettings(next)
     setRevision((current) => current + 1)
     showAppSnackbar(settingsUi.searchSettingsSavedTheyWillApplyToFuture, 'success')
-  }
+  }, [])
 
   useAppSnackbarMessage(!loading && !settings ? error : null, 'error')
 
@@ -334,7 +410,7 @@ export function WebSearchSettingsPanel({
         <Typography variant="body2" color="text.secondary">
           {settingsUi.unableToLoadWebSearchSettings}
         </Typography>
-        <LabeledIconButton label={settingsUi.retry} size="small" onClick={() => void load()}>
+        <LabeledIconButton label={settingsUi.retry} size="small" onClick={handleRefresh}>
           <PhiIcons.action.refresh size={16} aria-hidden />
         </LabeledIconButton>
       </Stack>
@@ -347,12 +423,12 @@ export function WebSearchSettingsPanel({
         key={revision}
         settings={settings}
         onSave={save}
-        onDirty={() => undefined}
-        onRefresh={() => void load()}
+        onDirty={NOOP_DIRTY}
+        onRefresh={handleRefresh}
         onSetApiKey={window.api.setWebSearchApiKey}
         onClearApiKey={window.api.clearWebSearchApiKey}
         onOpenProviderSettings={onOpenProviderSettings}
       />
     </Stack>
   )
-}
+})

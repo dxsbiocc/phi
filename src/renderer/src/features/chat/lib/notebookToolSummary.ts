@@ -1,10 +1,5 @@
 import type { NotebookToolSummary } from '../../../types'
-
-function detailsFromToolResult(result: unknown): unknown {
-  if (!result || typeof result !== 'object') return undefined
-  const record = result as { details?: unknown }
-  return record.details ?? result
-}
+import { extractToolResultDetails } from '../../../lib/toolResultDetails'
 
 function stringField(record: Record<string, unknown> | null, key: string): string | undefined {
   if (!record) return undefined
@@ -62,7 +57,7 @@ function notebookCellNumberFrom(
  * human summary string.
  */
 export function extractNotebookToolSummary(result: unknown): NotebookToolSummary | undefined {
-  const details = detailsFromToolResult(result)
+  const details = extractToolResultDetails(result, { fallbackToSelf: true })
   if (!details || typeof details !== 'object') return undefined
   const record = details as Record<string, unknown>
   const kind = stringField(record, 'kind')

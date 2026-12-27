@@ -5,6 +5,7 @@ import {
 } from '../../../shared/remoteWorkspacePath'
 import { fileIconForPath } from '../icons'
 import { collectLocalPathTokenPaths, resolveLocalPath } from './localPaths'
+import { fileNameFromPath } from './workspacePaths'
 
 export type LocalPathKind = 'file' | 'directory'
 
@@ -25,7 +26,7 @@ const INLINE_PREVIEW_IMAGE_EXTENSIONS = new Set(['gif', 'jpeg', 'jpg', 'png', 'w
 
 /** Raster images the local preview pipeline can show directly in message text. */
 export function isInlinePreviewImagePath(path: string): boolean {
-  const name = stripLineReference(path).split('/').pop() ?? path
+  const name = fileNameFromPath(stripLineReference(path))
   const dot = name.lastIndexOf('.')
   if (dot <= 0 || dot === name.length - 1) return false
   return INLINE_PREVIEW_IMAGE_EXTENSIONS.has(name.slice(dot + 1).toLowerCase())
@@ -36,10 +37,6 @@ const FILE_REFERENCE_NAME_PATTERN =
 const DOTFILE_REFERENCE_NAME_PATTERN = /^\.[A-Za-z0-9][A-Za-z0-9._-]*$/
 const BARE_FILE_REFERENCE_PATTERN =
   /(^|[^\w./-])(\.[A-Za-z0-9][A-Za-z0-9._-]*|[A-Za-z0-9_-][A-Za-z0-9._-]*\.[A-Za-z][A-Za-z0-9_-]{0,15}|[A-Z][A-Za-z0-9_-]*file)(?=$|[`\s,;:!?。，、；：（()）)\]}+.])/g
-
-function fileNameFromPath(path: string): string {
-  return path.split('/').filter(Boolean).pop() ?? path
-}
 
 export function localPathLabel(text: string, absolutePath: string): string {
   const trimmed = text.trim()

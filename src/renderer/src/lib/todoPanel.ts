@@ -1,5 +1,6 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import type { ChatItem } from '../types'
+import { extractToolResultDetails } from './toolResultDetails'
 import type { TodoPhaseSnapshot, TodoRunState, TodoSnapshot, TodoTaskSnapshot } from './todoTypes'
 
 const TODO_TASK_STATUSES = new Set<TodoTaskSnapshot['status']>([
@@ -61,11 +62,6 @@ function todoPhaseSnapshotFrom(value: unknown): TodoPhaseSnapshot | undefined {
   }
 }
 
-function detailsFromToolResult(result: unknown): unknown {
-  if (!result || typeof result !== 'object') return undefined
-  return (result as { details?: unknown }).details
-}
-
 /**
  * The `todo` tool (see @oh-my-pi/pi-coding-agent's TodoTool) returns
  * `{ content: [...], details: { op, phases, storage } }`. The chat timeline
@@ -73,7 +69,7 @@ function detailsFromToolResult(result: unknown): unknown {
  * already returns the *whole* list on every call, not a diff.
  */
 export function extractTodoSnapshot(result: unknown): TodoSnapshot | undefined {
-  const details = detailsFromToolResult(result)
+  const details = extractToolResultDetails(result)
   if (!details || typeof details !== 'object') return undefined
   const record = details as Record<string, unknown>
   if (!Array.isArray(record.phases)) return undefined

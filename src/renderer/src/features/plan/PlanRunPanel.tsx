@@ -10,7 +10,7 @@ import {
   Button,
   useMediaQuery
 } from '@mui/material'
-import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 
 import {
   PLAN_MAX_REPLANS,
@@ -83,7 +83,7 @@ function runIcon(run: PlanRunTimelineSnapshot): React.JSX.Element | undefined {
   return undefined
 }
 
-function PlanRunHeader({
+const PlanRunHeader = memo(function PlanRunHeader({
   run,
   expanded,
   disabled,
@@ -138,7 +138,7 @@ function PlanRunHeader({
       }
     />
   )
-}
+})
 
 function ConfirmationDialog({
   confirmation,
@@ -188,7 +188,7 @@ function ConfirmationDialog({
   )
 }
 
-function PlanRunBody({
+const PlanRunBody = memo(function PlanRunBody({
   controller,
   cwd,
   contained,
@@ -204,8 +204,19 @@ function PlanRunBody({
   onOpenStepSession?: (step: PlanRunTimelineStepSnapshot) => void
 }): React.JSX.Element | null {
   const run = controller.run
+  const controllerReplan = controller.replan
+  const handleReplan = useCallback(() => {
+    void controllerReplan?.()
+  }, [controllerReplan])
   if (!run) return null
   const replanning = Boolean(controller.replanPending)
+  const canReplan =
+    !isLegacyPlanRun(run) &&
+    run.replans < PLAN_MAX_REPLANS &&
+    !run.steps.some((candidate) => ['launching', 'unknown'].includes(candidate.status)) &&
+    !controller.rollbackPending &&
+    !controller.replanPending &&
+    Boolean(controllerReplan)
   return (
     <Box
       sx={{
@@ -235,24 +246,15 @@ function PlanRunBody({
             cwd={cwd}
             loadDetails={controller.loadDetails}
             onRetry={onRetry}
-            onSkip={() => onSkip(step.id)}
-            onReplan={
-              !isLegacyPlanRun(run) &&
-              run.replans < PLAN_MAX_REPLANS &&
-              !run.steps.some((candidate) => ['launching', 'unknown'].includes(candidate.status)) &&
-              !controller.rollbackPending &&
-              !controller.replanPending &&
-              controller.replan
-                ? () => void controller.replan?.()
-                : undefined
-            }
+            onSkip={onSkip}
+            onReplan={canReplan ? handleReplan : undefined}
             onOpenStepSession={onOpenStepSession}
           />
         ))}
       </Box>
     </Box>
   )
-}
+})
 
 function usePlanPanelState(
   run: PlanRunTimelineSnapshot | null,
@@ -269,31 +271,54 @@ function usePlanPanelState(
   const [expansion, setExpansion] = useState({ key: expansionKey, expanded: defaultExpanded })
   const expanded = expansion.key === expansionKey ? expansion.expanded : defaultExpanded
   const [confirmation, setConfirmation] = useState<Confirmation | null>(null)
-  const confirm = (): void => {
-    if (confirmation?.kind === 'stop') {
-      setConfirmation(null)
-      void stopPlan(controller)
-      return
-    }
-    if (
-      !run ||
-      isLegacyPlanRun(run) ||
-      controller.replanPending ||
-      run.steps.some((step) => step.status === 'unknown')
-    ) {
-      setConfirmation(null)
-      return
-    }
-    if (confirmation?.kind === 'skip') void controller.skipStep(confirmation.stepId)
-    if (confirmation?.kind === 'retry') void controller.retryStep(confirmation.stepId)
-    setConfirmation(null)
-  }
-  const toggleExpanded = (): void => setExpansion({ key: expansionKey, expanded: !expanded })
-  const retry = (step: PlanRunTimelineStepSnapshot): void => {
-    if (!run || isLegacyPlanRun(run) || controller.replanPending) return
+  const controllerRef = useRef(controller)
+  const runRef = useRef(run)
+  useLayoutEffect(() => {
+    controllerRef.current = controller
+    runRef.current = run
+  }, [controller, run])
+
+  const confirm = useCallback((): void => {
+    const currentController = controllerRef.current
+    const currentRun = runRef.current
+    setConfirmation((activeConfirmation) => {
+      if (activeConfirmation?.kind === 'stop') {
+        void stopPlan(currentController)
+        return null
+      }
+      if (
+        !currentRun ||
+        isLegacyPlanRun(currentRun) ||
+        currentController.replanPending ||
+        currentRun.steps.some((step) => step.status === 'unknown')
+      ) {
+        return null
+      }
+      if (activeConfirmation?.kind === 'skip') {
+        void currentController.skipStep(activeConfirmation.stepId)
+      }
+      if (activeConfirmation?.kind === 'retry') {
+        void currentController.retryStep(activeConfirmation.stepId)
+      }
+      return null
+    })
+  }, [])
+
+  const toggleExpanded = useCallback((): void => {
+    setExpansion((prev) => {
+      const currentExpanded = prev.key === expansionKey ? prev.expanded : defaultExpanded
+      return { key: expansionKey, expanded: !currentExpanded }
+    })
+  }, [defaultExpanded, expansionKey])
+
+  const retry = useCallback((step: PlanRunTimelineStepSnapshot): void => {
+    const currentRun = runRef.current
+    const currentController = controllerRef.current
+    if (!currentRun || isLegacyPlanRun(currentRun) || currentController.replanPending) return
     if (planStepRetryNeedsConfirmation(step)) setConfirmation({ kind: 'retry', stepId: step.id })
-    else void controller.retryStep(step.id)
-  }
+    else void currentController.retryStep(step.id)
+  }, [])
+
   return { reduceMotion, expanded, toggleExpanded, confirmation, setConfirmation, confirm, retry }
 }
 
@@ -340,7 +365,7 @@ function isConfirmationDisabled(
   )
 }
 
-export function PlanRunPanel({
+export const PlanRunPanel = memo(function PlanRunPanel({
   controller,
   cwd = '',
   archived = false,
@@ -355,6 +380,28 @@ export function PlanRunPanel({
   useUiLanguage()
   const run = controller.run
   const panel = usePlanPanelState(run, controller, archived, autoCollapsed)
+  const setConfirmation = panel.setConfirmation
+  const controllerPause = controller.pause
+  const controllerResume = controller.resume
+  const handlePause = useCallback(() => {
+    void controllerPause()
+  }, [controllerPause])
+  const handleResume = useCallback(() => {
+    void controllerResume()
+  }, [controllerResume])
+  const handleStop = useCallback(() => {
+    setConfirmation({ kind: 'stop' })
+  }, [setConfirmation])
+  const handleSkipStep = useCallback(
+    (stepId: string) => {
+      setConfirmation({ kind: 'skip', stepId })
+    },
+    [setConfirmation]
+  )
+  const handleCancelConfirmation = useCallback(() => {
+    setConfirmation(null)
+  }, [setConfirmation])
+
   if (isPlanPanelHidden(run, archived) || !run) return null
   const auditPlacement = planAuditBannerPlacement(run, Boolean(onAuditRun))
   const auditBanner = auditPlacement ? (
@@ -377,9 +424,9 @@ export function PlanRunPanel({
         }
         replanPending={Boolean(controller.replanPending)}
         onToggle={panel.toggleExpanded}
-        onPause={() => void controller.pause()}
-        onResume={() => void controller.resume()}
-        onStop={() => panel.setConfirmation({ kind: 'stop' })}
+        onPause={handlePause}
+        onResume={handleResume}
+        onStop={handleStop}
       />
       {auditPlacement === 'elevated' ? auditBanner : null}
       {isLegacyPlanRun(run) ? (
@@ -395,7 +442,7 @@ export function PlanRunPanel({
           cwd={cwd}
           contained={!archived}
           onRetry={panel.retry}
-          onSkip={(stepId) => panel.setConfirmation({ kind: 'skip', stepId })}
+          onSkip={handleSkipStep}
           onOpenStepSession={onOpenStepSession}
         />
         {auditPlacement === 'body' ? auditBanner : null}
@@ -416,12 +463,12 @@ export function PlanRunPanel({
       <ConfirmationDialog
         confirmation={panel.confirmation}
         disabled={confirmationDisabled}
-        onCancel={() => panel.setConfirmation(null)}
+        onCancel={handleCancelConfirmation}
         onConfirm={panel.confirm}
       />
     </Paper>
   )
-}
+})
 
 export function SessionPlanRunPanel({
   api,
@@ -449,6 +496,16 @@ export function SessionPlanRunPanel({
   onOpenStepSession?: (step: PlanRunTimelineStepSnapshot, details: PlanRunState | null) => void
 }): React.JSX.Element | null {
   const controller = usePlanRuns(api, sessionId, onReplanPrompt)
+  const detailsRef = useRef(controller.details)
+  useLayoutEffect(() => {
+    detailsRef.current = controller.details
+  }, [controller.details])
+  const handleOpenStepSession = useCallback(
+    (step: PlanRunTimelineStepSnapshot) => {
+      onOpenStepSession?.(step, detailsRef.current)
+    },
+    [onOpenStepSession]
+  )
   return (
     <PlanRunPanel
       key={controller.run?.id ?? 'no-plan-run'}
@@ -460,9 +517,7 @@ export function SessionPlanRunPanel({
       onSteerNextRound={onSteerNextRound}
       steerDisabled={steerDisabled}
       onArchiveFindings={onArchiveFindings}
-      onOpenStepSession={
-        onOpenStepSession ? (step) => onOpenStepSession(step, controller.details) : undefined
-      }
+      onOpenStepSession={onOpenStepSession ? handleOpenStepSession : undefined}
     />
   )
 }
@@ -484,7 +539,7 @@ function archivedController(run: PlanRunTimelineSnapshot): PlanRunsController {
 }
 
 /** The execution timeline kept in the conversation after the live panel closes. */
-export function PlanRunRecord({
+export const PlanRunRecord = memo(function PlanRunRecord({
   run,
   cwd = '',
   loadRun,
@@ -510,6 +565,10 @@ export function PlanRunRecord({
     loadRunRef.current = loadRun
   }, [loadRun])
   const [details, setDetails] = useState<PlanRunState | null>(null)
+  const detailsRef = useRef(details)
+  useLayoutEffect(() => {
+    detailsRef.current = details
+  }, [details])
   const loadDetails = useCallback(async (runId: string, updatedAt: string) => {
     const load = loadRunRef.current
     if (!load) return null
@@ -518,6 +577,12 @@ export function PlanRunRecord({
     setDetails(state)
     return state
   }, [])
+  const handleOpenStepSession = useCallback(
+    (step: PlanRunTimelineStepSnapshot) => {
+      onOpenStepSession?.(step, detailsRef.current)
+    },
+    [onOpenStepSession]
+  )
   const controller = useMemo(() => {
     const archived = archivedController(run)
     return { ...archived, details, loadDetails }
@@ -532,7 +597,7 @@ export function PlanRunRecord({
       onSteerNextRound={onSteerNextRound}
       steerDisabled={steerDisabled}
       onArchiveFindings={onArchiveFindings}
-      onOpenStepSession={onOpenStepSession ? (step) => onOpenStepSession(step, details) : undefined}
+      onOpenStepSession={onOpenStepSession ? handleOpenStepSession : undefined}
     />
   )
-}
+})
