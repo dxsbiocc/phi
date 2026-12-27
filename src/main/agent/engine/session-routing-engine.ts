@@ -25,6 +25,7 @@ import { writeAppLog } from '../app-logger'
 import {
   findPhiSessionById,
   listPhiSessions,
+  listPhiSessionsForCwd,
   updateSessionManifest
 } from '../session/session-store'
 import { phiSessionIdFromPath } from '../session/sessions'
@@ -702,7 +703,7 @@ export class SessionRoutingEngine implements PhiEngine {
     // A remote conversation in this project must not hide the project's other conversations:
     // drop only the local journals a remote locator claims, instead of refusing the whole list.
     list: async (params) => {
-      const remote = listPhiSessions().filter(
+      const remote = listPhiSessionsForCwd(params.cwd).filter(
         (manifest) => manifest.runtimeRef || manifest.runtimeRecoveryError
       )
       const infos = await this.legacy.history.list(params)

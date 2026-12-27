@@ -1,6 +1,11 @@
 {
   "extends": "./tsconfig.node.json",
-  "include": ["scripts/**/*.ts", "src/preload/*.d.ts"],
+  "include": [
+    "scripts/**/*.ts",
+    "src/preload/*.d.ts",
+    "src/renderer/src/env.d.ts",
+    "src/renderer/src/minimalTheme/index.ts"
+  ],
   "compilerOptions": {
     "composite": true,
     "types": ["electron-vite/node", "electron"]

@@ -90,7 +90,7 @@ export const AgentRunRow = memo(function AgentRunRow({
   nowMs,
   onOpenSession
 }: AgentRunRowProps): ReactNode {
-  useUiLanguage()
+  const uiLanguage = useUiLanguage()
   const markLost = useLostAgentRunsStore((state) => state.markLost)
   const [stopping, setStopping] = useState(false)
   const [error, setError] = useState('')
@@ -110,7 +110,7 @@ export const AgentRunRow = memo(function AgentRunRow({
   }
   const wrapperDetail = run.wrapperRunId
     ? [
-        `Nextflow：${run.wrapperRunId}`,
+        uiLanguage === 'en' ? `Nextflow: ${run.wrapperRunId}` : `Nextflow：${run.wrapperRunId}`,
         ...(wrapperRun ? [runStateLabel(wrapperRun.state)] : [chatCopy.checking]),
         ...(wrapperRun ? [runProgressLabel(wrapperRun)].filter(Boolean) : [])
       ].join(' · ')

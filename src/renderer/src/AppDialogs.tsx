@@ -5,8 +5,12 @@ import AppSnackbarCard, {
   type SnackbarNotice,
   type SnackbarSeverity
 } from './components/AppSnackbarCard'
-import { archiveSystemNoticeMessage } from './features/messages/hooks/useMessages'
 import { registerAppSnackbarHandler, showAppSnackbar } from './lib/appSnackbar'
+import {
+  dismissAppSnackbarNotice,
+  publishAppSnackbarNotice,
+  useAppSnackbarNotice
+} from './lib/appSnackbarStore'
 import type { SettingsCategory } from './components/SettingsDialog'
 import type {
   CustomProviderConfigInput,
@@ -48,9 +52,9 @@ import {
 export type { SnackbarNotice, SnackbarSeverity } from './components/AppSnackbarCard'
 
 const emptySnackbarNotice: SnackbarNotice = { id: 0, severity: 'info', message: '' }
-let nextSnackbarSeq = 0
-
 const AppSnackbarHost = memo(function AppSnackbarHost({
+  snackbarNoticeProp,
+  onDismissSnackbar,
   hasModalOpen,
   isChatWorkspaceView,
   isSidebarOpen,
@@ -58,6 +62,8 @@ const AppSnackbarHost = memo(function AppSnackbarHost({
   sidebarWidth,
   macTitlebarHeight
 }: {
+  snackbarNoticeProp?: SnackbarNotice | null
+  onDismissSnackbar?: () => void
   hasModalOpen: boolean
   isChatWorkspaceView: boolean
   isSidebarOpen: boolean
@@ -65,40 +71,11 @@ const AppSnackbarHost = memo(function AppSnackbarHost({
   sidebarWidth: number
   macTitlebarHeight: number
 }): React.JSX.Element {
-  const [snackbarNotice, setSnackbarNotice] = useState<SnackbarNotice | null>(null)
+  const storeNotice = useAppSnackbarNotice()
+  const snackbarNotice = snackbarNoticeProp !== undefined ? snackbarNoticeProp : storeNotice
+  const handleDismiss = onDismissSnackbar ?? dismissAppSnackbarNotice
 
-  const handleShow = useCallback(
-    (
-      message: string,
-      severity: SnackbarNotice['severity'] = 'error',
-      options?: Pick<SnackbarNotice, 'persistent' | 'action'>
-    ): void => {
-      nextSnackbarSeq += 1
-      const next: SnackbarNotice = {
-        id: nextSnackbarSeq,
-        message,
-        severity,
-        persistent: options?.persistent,
-        action: options?.action
-      }
-      if (next.message) {
-        archiveSystemNoticeMessage({
-          id: `toast:${next.id}`,
-          severity: next.severity,
-          message: next.message,
-          markAsRead: next.severity !== 'error' && next.severity !== 'warning'
-        })
-      }
-      setSnackbarNotice(next)
-    },
-    []
-  )
-
-  const handleDismiss = useCallback((): void => {
-    setSnackbarNotice(null)
-  }, [])
-
-  useLayoutEffect(() => registerAppSnackbarHandler(handleShow), [handleShow])
+  useLayoutEffect(() => registerAppSnackbarHandler(publishAppSnackbarNotice), [])
 
   return (
     <Snackbar
@@ -209,6 +186,7 @@ export type AppDialogsProps = {
   submitProviderApiKey: (providerId: string, key: string) => Promise<void>
   saveCustomProvider: (input: CustomProviderConfigInput) => Promise<void>
   submitProviderOAuth: (providerId: string) => Promise<void>
+  cancelProviderOAuth?: () => void
   onSubmitAuthPrompt: (requestId: string, value: string) => Promise<void>
   onUpdatePromptValue: (requestId: string, value: string) => void
 
@@ -222,6 +200,9 @@ export type AppDialogsProps = {
   ) => Promise<void>
   onCreateRemoteProject: (input: RemoteProjectCreateInput) => Promise<void>
 
+  snackbarNotice?: SnackbarNotice | null
+  onShowSnackbar?: (message: string, severity?: SnackbarSeverity) => void
+  onDismissSnackbar?: () => void
   isChatWorkspaceView: boolean
   isSidebarOpen: boolean
   activityBarWidth: number
@@ -299,12 +280,15 @@ const AppDialogs = memo(function AppDialogs({
   submitProviderApiKey,
   saveCustomProvider,
   submitProviderOAuth,
+  cancelProviderOAuth,
   onSubmitAuthPrompt,
   onUpdatePromptValue,
   isNewProjectDialogOpen,
   setIsNewProjectDialogOpen,
   onCreateProject,
   onCreateRemoteProject,
+  snackbarNotice,
+  onDismissSnackbar,
   isChatWorkspaceView,
   isSidebarOpen,
   activityBarWidth,
@@ -484,6 +468,7 @@ const AppDialogs = memo(function AppDialogs({
           onSubmitApiKey={submitProviderApiKey}
           onSaveCustomProvider={saveCustomProvider}
           onStartOAuth={submitProviderOAuth}
+          onCancelOAuth={cancelProviderOAuth}
           onSubmitPrompt={onSubmitAuthPrompt}
           onUpdatePromptValue={onUpdatePromptValue}
         />
@@ -503,6 +488,8 @@ const AppDialogs = memo(function AppDialogs({
       ) : null}
 
       <AppSnackbarHost
+        snackbarNoticeProp={snackbarNotice}
+        onDismissSnackbar={onDismissSnackbar}
         hasModalOpen={
           isSettingsOpen ||
           showEnvironmentSummary ||

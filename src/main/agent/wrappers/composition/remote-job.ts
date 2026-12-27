@@ -670,11 +670,38 @@ async function writeLaunchFilesAndStart(
       ? [overridesRoot]
       : []
     const singularityBundleMount = options.profile === 'singularity' ? [layout.bundleDir] : []
-    const effectiveReadOnlyMounts = [
+    const candidateReadOnlyMounts = [
       ...(options.readOnlyBindMounts ?? []),
       ...singularityBundleMount,
       ...overrideMount
     ]
+    let effectiveReadOnlyMounts = candidateReadOnlyMounts
+    if (
+      (options.profile === 'singularity' || options.profile === 'docker') &&
+      candidateReadOnlyMounts.length > 0
+    ) {
+      const checkScript = candidateReadOnlyMounts
+        .map((dir, i) => {
+          const parentDir = dir.endsWith('/assets') ? dir.slice(0, -'/assets'.length) : ''
+          const ensureAssets = parentDir
+            ? `if [ ! -e ${shellQuote(dir)} ] && [ -d ${shellQuote(parentDir)} ]; then mkdir -p ${shellQuote(dir)} 2>/dev/null || true; fi; `
+            : ''
+          return `${ensureAssets}if [ -e ${shellQuote(dir)} ]; then printf '%s\\n' ${i}; fi`
+        })
+        .join('; ')
+      const checkResult = await state.session
+        .exec(`sh -c ${shellQuote(checkScript)}`)
+        .catch(() => undefined)
+      if (checkResult && checkResult.code === 0) {
+        const present = new Set(
+          checkResult.stdout
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean)
+        )
+        effectiveReadOnlyMounts = candidateReadOnlyMounts.filter((_, i) => present.has(String(i)))
+      }
+    }
     const configuredCacheRoot = target.hpc?.remoteCacheRoot?.trim()
     const safeRemoteCacheRoot =
       configuredCacheRoot &&
@@ -731,7 +758,8 @@ async function writeLaunchFilesAndStart(
         profile: options.profile,
         hpc: target.hpc,
         mambaRcFile,
-        condaRcFile
+        condaRcFile,
+        ...(safeRemoteCacheRoot ? { remoteCacheRoot: safeRemoteCacheRoot } : {})
       })
     )
     const started = await controller.start(state.session, {
@@ -878,8 +906,21 @@ export function attachRemoteWrapperComposition(options: AttachRemoteOptions): Wr
   const connect = target.connectImpl ?? connectRemoteSshSession
   const layout = { runDir: snapshot.remoteRunDir }
   const done = (async () => {
-    const session = await connect(target.connection)
+    if (control.detached) return failure('', { detached: true })
+    const connectPromise = connect(target.connection)
+    let session: RemoteSshSession
     try {
+      session = await raceWithAbort(connectPromise, control.detachSignal)
+    } catch (error) {
+      void connectPromise.then(
+        (late) => late.close().catch(() => undefined),
+        () => undefined
+      )
+      if (control.detached) return failure('', { detached: true })
+      throw error
+    }
+    try {
+      if (control.detached) return failure('', { detached: true })
       let current = snapshot
       if (snapshot.launchUnknown || (snapshot.pid === undefined && snapshot.jobId === undefined)) {
         const kind = snapshot.launchKind ?? launchKind(target)

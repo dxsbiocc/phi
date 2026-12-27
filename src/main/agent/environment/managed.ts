@@ -508,6 +508,39 @@ function unavailableCatalogEntry(
   }
 }
 
+const MAX_READY_PREFIX_SIZE_CACHE = 256
+const readyPrefixSizeCache = new Map<
+  string,
+  { updatedAt: string | undefined; mtimeMs: number; sizeBytes: number }
+>()
+
+async function cachedReadyPrefixSize(
+  prefix: string,
+  updatedAt: string | undefined,
+  sizeOf: (target: string) => Promise<number>
+): Promise<number> {
+  if (sizeOf !== directorySize) return sizeOf(prefix)
+  let mtimeMs = -1
+  try {
+    const st = await stat(prefix)
+    mtimeMs = st.mtimeMs
+    const cached = readyPrefixSizeCache.get(prefix)
+    if (cached && cached.updatedAt === updatedAt && cached.mtimeMs === mtimeMs) {
+      return cached.sizeBytes
+    }
+  } catch {
+    readyPrefixSizeCache.delete(prefix)
+    return sizeOf(prefix)
+  }
+  const computed = await sizeOf(prefix)
+  if (readyPrefixSizeCache.size >= MAX_READY_PREFIX_SIZE_CACHE) {
+    const oldest = readyPrefixSizeCache.keys().next().value
+    if (oldest !== undefined) readyPrefixSizeCache.delete(oldest)
+  }
+  readyPrefixSizeCache.set(prefix, { updatedAt, mtimeMs, sizeBytes: computed })
+  return computed
+}
+
 async function indexedEnvironmentSize(
   root: string,
   entry: ManagedEnvironmentEntry,
@@ -515,7 +548,10 @@ async function indexedEnvironmentSize(
   sizeOf: (prefix: string) => Promise<number>
 ): Promise<void> {
   if (entry.runtime !== 'wsl2') {
-    entry.sizeBytes = await sizeOf(indexEntry.prefix)
+    entry.sizeBytes =
+      entry.state === 'ready'
+        ? await cachedReadyPrefixSize(indexEntry.prefix, indexEntry.updatedAt, sizeOf)
+        : await sizeOf(indexEntry.prefix)
     return
   }
   try {

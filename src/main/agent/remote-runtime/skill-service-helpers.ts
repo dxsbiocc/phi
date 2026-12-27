@@ -89,7 +89,17 @@ export function checkedScript(bundle: RemoteSkillBundle, script: string): string
   ) {
     throw new Error(`script path must stay inside scripts/: '${script}'`)
   }
-  const relativePath = posix.join('scripts', script)
+  const withoutDotSlash = script.startsWith('./') ? script.slice(2) : script
+  const stripped = withoutDotSlash.startsWith('scripts/')
+    ? withoutDotSlash.slice('scripts/'.length)
+    : withoutDotSlash
+  const directPath = posix.join('scripts', script)
+  const strippedPath = posix.join('scripts', stripped)
+  const relativePath = bundle.files.has(directPath)
+    ? directPath
+    : bundle.files.has(strippedPath)
+      ? strippedPath
+      : directPath
   if (!bundle.files.has(relativePath)) throw new Error(`script '${script}' does not exist`)
   return posix.join(bundle.absoluteDir, relativePath)
 }
@@ -104,7 +114,7 @@ export function checkedRawArgs(
     if (
       posix.isAbsolute(arg) &&
       !inside(workspace.projectRoot, arg) &&
-      !inside(bundle.absoluteDir, arg)
+      !inside(bundle.rootDir ?? bundle.absoluteDir, arg)
     ) {
       throw new Error(
         `Unable to safely route the local input path to the remote project: ${arg}. ${REMOTE_PATH_GUIDANCE}`
@@ -204,7 +214,7 @@ export function scriptToolResult(
   if (result.code !== 0) {
     return {
       ok: false,
-      error: result.stderr.trim() || `exit code ${result.code}`,
+      error: failureMessage(result.stdout, result.stderr, result.code),
       envId: env.envId,
       warnings
     }
@@ -306,4 +316,26 @@ function requireText(record: Record<string, unknown>, key: string): string {
 
 function optionalText(value: unknown): string | undefined {
   return typeof value === 'string' ? value : undefined
+}
+
+const STDERR_TAIL = 2000
+
+function failureMessage(stdout: string, stderr: string, exitCode: number | null): string {
+  const reported = stdoutError(stdout)
+  if (reported !== undefined) return reported
+  const trimmedStderr = stderr.trim()
+  if (trimmedStderr.length > 0) return trimmedStderr.slice(-STDERR_TAIL)
+  return `exit code ${exitCode}`
+}
+
+function stdoutError(stdout: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(stdout)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined
+    const error = (parsed as Record<string, unknown>).error
+    if (typeof error !== 'string' || error.length === 0) return undefined
+    return error
+  } catch {
+    return undefined
+  }
 }

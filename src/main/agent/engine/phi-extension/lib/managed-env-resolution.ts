@@ -174,13 +174,15 @@ function prefixExecutablePath(
   platform: NodeJS.Platform
 ): string | undefined {
   if (platform !== 'win32') {
-    const candidate = join(prefix, 'bin', command)
-    return isExecutableFile(candidate, platform) ? candidate : undefined
+    const posixCandidates = [join(prefix, 'bin', command), join(prefix, 'venv', 'bin', command)]
+    return posixCandidates.find((c) => isExecutableFile(c, platform))
   }
   const fileName = /\.[A-Za-z0-9]+$/u.test(command) ? command : `${command}.exe`
   const candidates = [
     join(prefix, fileName),
     join(prefix, 'Scripts', fileName),
+    join(prefix, 'venv', 'Scripts', fileName),
+    join(prefix, 'venv', fileName),
     join(prefix, 'Library', 'bin', fileName),
     join(prefix, 'bin', 'x64', fileName),
     join(prefix, 'bin', fileName),

@@ -364,6 +364,8 @@ export interface WrapperRun {
   continueWhenDone?: boolean
   /** Latest known progress of a run in flight; the final value is kept once it ends. */
   progress?: WrapperRunProgress
+  /** Bounded redacted console tail (`nextflow.log` / stdout+stderr), omitted on QC-gated runs. */
+  logTail?: string
   /** Set at launch when the wrapper declares a `research_qc` output: this run is QC-gated. */
   researchQcExpected?: true
   /** Host-verified research QC verdict (local runs only); a small sanitized summary, never rows. */
@@ -380,6 +382,8 @@ export interface WrapperRun {
   /** Keyed by manifest `steps[].id`. Absent/empty when the wrapper declared no steps or nothing has run yet. */
   stepStates?: Record<string, WrapperStepState>
 }
+
+export const WRAPPER_RUN_LOG_TAIL_MAX_CHARS = 2_400
 
 export interface WrapperContainerImageProvenance {
   /** Declared container image reference (Docker image or Singularity URL/path). */

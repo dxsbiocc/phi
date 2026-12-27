@@ -7,6 +7,7 @@ import {
   readdirSync,
   renameSync,
   rmSync,
+  statSync,
   unlinkSync,
   writeFileSync
 } from 'node:fs'
@@ -77,12 +78,36 @@ export function pluginVersionDir(id: string, version: string, agentDir = getPhiA
   return join(pluginPackagesDir(agentDir), id, version)
 }
 
+const pluginRegistryCache = new Map<
+  string,
+  { ino: number; size: number; mtimeMs: number; ctimeMs: number; rawJson: string }
+>()
+
 export function readPluginRegistry(agentDir = getPhiAgentDir()): PluginRegistry {
   const file = pluginRegistryPath(agentDir)
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(file)
+  } catch (error) {
+    pluginRegistryCache.delete(file)
+    if (errorCode(error) === 'ENOENT') return emptyRegistry()
+    throw error
+  }
+  const cached = pluginRegistryCache.get(file)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs
+  ) {
+    return JSON.parse(cached.rawJson) as PluginRegistry
+  }
   let text: string
   try {
     text = readFileSync(file, 'utf8')
   } catch (error) {
+    pluginRegistryCache.delete(file)
     if (errorCode(error) === 'ENOENT') return emptyRegistry()
     throw error
   }
@@ -91,9 +116,21 @@ export function readPluginRegistry(agentDir = getPhiAgentDir()): PluginRegistry 
   try {
     value = JSON.parse(text) as unknown
   } catch {
+    pluginRegistryCache.delete(file)
     throw new Error(`invalid plugin registry JSON: ${file}`)
   }
-  if (!isRegistry(value)) throw new Error(`invalid plugin registry: ${file}`)
+  if (!isRegistry(value)) {
+    pluginRegistryCache.delete(file)
+    throw new Error(`invalid plugin registry: ${file}`)
+  }
+  if (pluginRegistryCache.size > 32) pluginRegistryCache.clear()
+  pluginRegistryCache.set(file, {
+    ino: st.ino,
+    size: st.size,
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    rawJson: text
+  })
   return value
 }
 
@@ -104,10 +141,24 @@ export function writePluginRegistry(registry: PluginRegistry, agentDir = getPhiA
   const parent = dirname(target)
   mkdirSync(parent, { recursive: true })
   const temporary = join(parent, `.plugins.${process.pid}.${randomBytes(6).toString('hex')}.tmp`)
+  const rawJson = `${JSON.stringify(registry, null, 2)}\n`
   try {
-    writeFileSync(temporary, `${JSON.stringify(registry, null, 2)}\n`, 'utf8')
+    writeFileSync(temporary, rawJson, 'utf8')
     renameSync(temporary, target)
+    try {
+      const st = statSync(target)
+      pluginRegistryCache.set(target, {
+        ino: st.ino,
+        size: st.size,
+        mtimeMs: st.mtimeMs,
+        ctimeMs: st.ctimeMs,
+        rawJson
+      })
+    } catch {
+      pluginRegistryCache.delete(target)
+    }
   } catch (error) {
+    pluginRegistryCache.delete(target)
     try {
       unlinkSync(temporary)
     } catch {

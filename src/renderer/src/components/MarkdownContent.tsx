@@ -2,13 +2,11 @@ import { useUiLanguage } from '../lib/i18n'
 import { Box, Divider, Typography } from '@mui/material'
 import {
   cloneElement,
-  createContext,
-  Fragment,
   isValidElement,
   memo,
   useCallback,
   useContext,
-  useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   type ReactNode
@@ -20,66 +18,34 @@ import {
   type StreamingMarkdownBlocksState
 } from '../lib/markdownStreamingBlocks'
 import { MemoizedMarkdownBlock } from './markdown/MemoizedMarkdownBlock'
-import {
-  remotePathWithinProjectUri,
-  tokenizeRemoteWorkspaceUris
-} from '../../../shared/remoteWorkspacePath'
-import {
-  useRemoteProjectFileContext,
-  type RemoteProjectFileContextValue
-} from '../lib/remoteProjectFileContext'
-import { tokenizeLocalPaths } from '../lib/localPaths'
+import { remotePathWithinProjectUri } from '../../../shared/remoteWorkspacePath'
+import { useRemoteProjectFileContext } from '../lib/remoteProjectFileContext'
 import {
   resolveStreamingMarkdownPathReferences,
   type StreamingMarkdownPathCacheState
 } from '../lib/markdownBlockPathCache'
-import { smilesExpressionFromInlineCode } from '../lib/moleculeExpressions'
-import {
-  inlineCodeBareFilePath,
-  inlineCodeFilePath,
-  isInlinePreviewImagePath,
-  isLocalPathHref,
-  localHrefToPath,
-  matchedBareFileReference,
-  matchedRemoteProjectPathReference,
-  stripLineReference,
-  tokenizeBareFileReferences,
-  tokenizeRemoteProjectBareFileReferences,
-  type LocalPathKind
-} from '../lib/markdownLocalPathReferences'
-import {
-  normalizeHexColor,
-  paletteColorsFromText,
-  tokenizeMarkdownColors
-} from '../lib/markdownColors'
-import {
-  ColorCode,
-  ColorPalette,
-  InlineCodeShell,
-  MarkdownColorTokenView
-} from './markdown/MarkdownColorToken'
-import { LocalPathButton } from './markdown/LocalPathButton'
-import { MarkdownImage, renderableLocalPath } from './markdown/MarkdownImage'
-import { MarkdownSmilesTokenView } from './markdown/MarkdownSmilesToken'
+import type { LocalPathKind } from '../lib/markdownLocalPathReferences'
+import { normalizeHexColor, paletteColorsFromText } from '../lib/markdownColors'
+import { ColorPalette } from './markdown/MarkdownColorToken'
 import { WebLinkOpenContext } from './markdown/WebLinkOpenContext'
 import { useLocalPathKinds, useRemotePathKinds } from '../lib/markdownLocalPathPreview'
-import { MarkdownWebLink } from './markdown/MarkdownWebLink'
 import { MarkdownCodeBlock } from './markdown/MarkdownCodeBlock'
 import { rehypeClosedCodeFences } from '../lib/markdownCodeLanguage'
-import { ResourceMention } from './ResourceMention'
 import { useChatResourceMatcher } from '../lib/chatResourceMentionContext'
 import { createResourceMentionRemarkPlugin } from '../lib/markdownResourceMentions'
 import { textFromNode } from '../lib/markdownText'
+import {
+  InlineCode,
+  MarkdownAnchor,
+  MarkdownInlineChildren
+} from './markdown/MarkdownInlinePathComponents'
+import { MarkdownImage } from './markdown/MarkdownImage'
+import {
+  MarkdownBlockTextContext,
+  MarkdownLocalPathKindsContext
+} from './markdown/markdownPathContexts'
 
 export type { LocalPathKind } from '../lib/markdownLocalPathReferences'
-
-/**
- * Visible text of the paragraph or list item currently being rendered. A local image path is only
- * expanded into a block preview when it is the whole content of that block; a path mentioned inside
- * a sentence stays an inline file chip so its name and the surrounding text remain readable.
- * `null` means there is no owning block (headings, table cells, inline fragments): keep chips inline.
- */
-const MarkdownBlockTextContext = createContext<string | null>(null)
 
 const MARKDOWN_ROOT_BASE_SX = {
   fontSize: '0.95rem',
@@ -99,23 +65,6 @@ const MARKDOWN_INLINE_ROOT_SX = {
   ...MARKDOWN_ROOT_BASE_SX,
   display: 'inline'
 } as const
-
-const STANDALONE_PUNCTUATION_EDGE = /^[\s\p{P}]+/u
-const STANDALONE_PUNCTUATION_END = /[\s\p{P}]+$/u
-
-function stripStandalonePunctuation(value: string): string {
-  return value
-    .trim()
-    .replace(STANDALONE_PUNCTUATION_EDGE, '')
-    .replace(STANDALONE_PUNCTUATION_END, '')
-    .trim()
-}
-
-function isStandalonePathReference(blockText: string | null, referenceText: string): boolean {
-  if (blockText === null) return false
-  const reference = stripStandalonePunctuation(referenceText)
-  return reference.length > 0 && stripStandalonePunctuation(blockText) === reference
-}
 
 function omitHexColorNodes(node: ReactNode): ReactNode {
   if (typeof node === 'string') {
@@ -153,263 +102,6 @@ function listPaletteColors(children: ReactNode): string[] {
   return paletteColorsFromText(leftover.join('\n'))
 }
 
-function LocalPathReference({
-  text,
-  absolutePath,
-  pathKind,
-  cwd,
-  localPathKinds,
-  onOpenLocalPath
-}: {
-  text: string
-  absolutePath: string
-  pathKind: LocalPathKind
-  cwd: string
-  localPathKinds: ReadonlyMap<string, LocalPathKind>
-  onOpenLocalPath?: (absolutePath: string, pathKind: LocalPathKind) => void
-}): React.JSX.Element {
-  const remoteProject = useRemoteProjectFileContext()
-  const blockText = useContext(MarkdownBlockTextContext)
-  const isStandalone = isStandalonePathReference(blockText, text)
-  if (
-    !remoteProject &&
-    pathKind === 'file' &&
-    isStandalone &&
-    isInlinePreviewImagePath(absolutePath)
-  ) {
-    return (
-      <MarkdownImage
-        src={absolutePath}
-        alt={text}
-        cwd={cwd}
-        localPathKinds={localPathKinds}
-        onOpenLocalPath={onOpenLocalPath}
-      />
-    )
-  }
-  return (
-    <LocalPathButton
-      text={text}
-      absolutePath={absolutePath}
-      pathKind={pathKind}
-      onOpenLocalPath={onOpenLocalPath}
-    />
-  )
-}
-
-function renderDecoratedText(
-  text: string,
-  cwd: string,
-  keyPrefix: string,
-  localPathKinds: ReadonlyMap<string, LocalPathKind>,
-  onOpenLocalPath?: (absolutePath: string, pathKind: LocalPathKind) => void,
-  remoteProject?: RemoteProjectFileContextValue | null
-): ReactNode[] {
-  const nodes: ReactNode[] = []
-  const remoteTokens = remoteProject
-    ? tokenizeRemoteWorkspaceUris(text, remoteProject.hostAlias, remoteProject.canonicalRoot)
-    : [{ kind: 'text' as const, text }]
-  remoteTokens.forEach((remoteToken, remoteIndex) => {
-    if (remoteToken.kind === 'path') {
-      const renderablePath = renderableLocalPath(
-        remoteToken.text,
-        remoteToken.path,
-        cwd,
-        localPathKinds,
-        remoteProject
-      )
-      nodes.push(
-        renderablePath ? (
-          <LocalPathButton
-            key={`${keyPrefix}-remote-${remoteIndex}`}
-            text={remoteToken.text}
-            absolutePath={renderablePath.absolutePath}
-            pathKind={renderablePath.pathKind}
-            onOpenLocalPath={onOpenLocalPath}
-          />
-        ) : (
-          remoteToken.text
-        )
-      )
-      return
-    }
-    tokenizeLocalPaths(remoteToken.text, cwd).forEach((token, pathIndex) => {
-      if (token.kind === 'path') {
-        const renderablePath = renderableLocalPath(
-          token.text,
-          token.absolutePath,
-          cwd,
-          localPathKinds,
-          remoteProject
-        )
-        nodes.push(
-          renderablePath ? (
-            <LocalPathReference
-              key={`${keyPrefix}-path-${remoteIndex}-${pathIndex}-${token.absolutePath}`}
-              text={token.text}
-              absolutePath={renderablePath.absolutePath}
-              pathKind={renderablePath.pathKind}
-              cwd={cwd}
-              localPathKinds={localPathKinds}
-              onOpenLocalPath={onOpenLocalPath}
-            />
-          ) : (
-            token.text
-          )
-        )
-        return
-      }
-      ;(remoteProject
-        ? tokenizeRemoteProjectBareFileReferences(token.text, cwd, remoteProject, localPathKinds)
-        : tokenizeBareFileReferences(token.text, cwd, localPathKinds)
-      ).forEach((fileToken, fileIndex) => {
-        if (fileToken.kind === 'path') {
-          nodes.push(
-            <LocalPathReference
-              key={`${keyPrefix}-file-${remoteIndex}-${pathIndex}-${fileIndex}-${fileToken.absolutePath}`}
-              text={fileToken.text}
-              absolutePath={fileToken.absolutePath}
-              pathKind={fileToken.pathKind}
-              cwd={cwd}
-              localPathKinds={localPathKinds}
-              onOpenLocalPath={onOpenLocalPath}
-            />
-          )
-          return
-        }
-        if (!fileToken.text.includes('#')) {
-          nodes.push(fileToken.text)
-          return
-        }
-        nodes.push(
-          ...tokenizeMarkdownColors(fileToken.text).map((colorToken, colorIndex) =>
-            colorToken.kind === 'text' ? (
-              colorToken.text
-            ) : (
-              <MarkdownColorTokenView
-                key={`${keyPrefix}-color-${remoteIndex}-${pathIndex}-${fileIndex}-${colorIndex}`}
-                token={colorToken}
-              />
-            )
-          )
-        )
-      })
-    })
-  })
-
-  return nodes
-}
-
-function renderInlineChildren(
-  children: ReactNode,
-  cwd: string,
-  localPathKinds: ReadonlyMap<string, LocalPathKind>,
-  onOpenLocalPath?: (absolutePath: string, pathKind: LocalPathKind) => void,
-  remoteProject?: RemoteProjectFileContextValue | null
-): ReactNode {
-  if (typeof children === 'string') {
-    if (
-      !children ||
-      (!children.includes('/') &&
-        !children.includes('#') &&
-        (localPathKinds.size === 0 ||
-          (!cwd && !remoteProject) ||
-          (!children.includes('.') && !children.includes('file'))))
-    )
-      return children
-    return renderDecoratedText(
-      children,
-      cwd,
-      'inline',
-      localPathKinds,
-      onOpenLocalPath,
-      remoteProject
-    )
-  }
-  if (Array.isArray(children)) {
-    return children.map((child, index) => (
-      <Fragment key={index}>
-        {renderInlineChildren(child, cwd, localPathKinds, onOpenLocalPath, remoteProject)}
-      </Fragment>
-    ))
-  }
-  return children
-}
-
-function InlineCode({
-  children,
-  cwd,
-  localPathKinds,
-  onOpenLocalPath,
-  remoteProject
-}: {
-  children?: ReactNode
-  cwd: string
-  localPathKinds: ReadonlyMap<string, LocalPathKind>
-  onOpenLocalPath?: (absolutePath: string, pathKind: LocalPathKind) => void
-  remoteProject?: RemoteProjectFileContextValue | null
-}): React.JSX.Element {
-  useUiLanguage()
-  const codeText = textFromNode(children)
-  const color = normalizeHexColor(codeText)
-  if (color) return <ColorCode color={color} />
-  const explicitRemotePath = remoteProject
-    ? remotePathWithinProjectUri(codeText, remoteProject.hostAlias, remoteProject.canonicalRoot)
-    : null
-  const localPath = explicitRemotePath ?? inlineCodeFilePath(codeText, cwd)
-  if (localPath) {
-    const renderablePath = renderableLocalPath(
-      codeText,
-      localPath,
-      cwd,
-      localPathKinds,
-      remoteProject
-    )
-    if (renderablePath) {
-      return (
-        <LocalPathReference
-          text={codeText}
-          absolutePath={renderablePath.absolutePath}
-          pathKind={renderablePath.pathKind}
-          cwd={cwd}
-          localPathKinds={localPathKinds}
-          onOpenLocalPath={onOpenLocalPath}
-        />
-      )
-    }
-  }
-
-  const bareLocalPath = inlineCodeBareFilePath(codeText, cwd)
-  const bareReference = bareLocalPath
-    ? remoteProject
-      ? matchedRemoteProjectPathReference(
-          stripLineReference(codeText.trim()),
-          bareLocalPath,
-          cwd,
-          remoteProject,
-          localPathKinds
-        )
-      : matchedBareFileReference(stripLineReference(codeText.trim()), cwd, localPathKinds)
-    : null
-  if (bareReference) {
-    return (
-      <LocalPathReference
-        text={codeText}
-        absolutePath={bareReference.absolutePath}
-        pathKind={bareReference.pathKind}
-        cwd={cwd}
-        localPathKinds={localPathKinds}
-        onOpenLocalPath={onOpenLocalPath}
-      />
-    )
-  }
-
-  const smiles = smilesExpressionFromInlineCode(codeText)
-  if (smiles) return <MarkdownSmilesTokenView smiles={smiles} />
-
-  return <InlineCodeShell>{children}</InlineCodeShell>
-}
-
 type MarkdownContentProps = {
   text: string
   cwd?: string
@@ -440,9 +132,9 @@ function MarkdownContentImpl({
   const webLinkOpener = onOpenWebUrl ?? inheritedOpenWebUrl ?? undefined
   const remoteProject = useRemoteProjectFileContext()
   const onOpenLocalPathRef = useRef(onOpenLocalPath)
-  useEffect(() => {
+  useLayoutEffect(() => {
     onOpenLocalPathRef.current = onOpenLocalPath
-  }, [onOpenLocalPath])
+  })
   const hasOnOpenLocalPath = Boolean(onOpenLocalPath)
   const stableOnOpenLocalPath = useMemo(
     () =>
@@ -471,11 +163,12 @@ function MarkdownContentImpl({
       frozenBlocks: blockState.frozenBlocks,
       cwd,
       remoteProject,
-      previousState: pathCacheRef.current
+      previousState: pathCacheRef.current,
+      isStreaming
     })
     pathCacheRef.current = nextPathState
     return nextPathState.paths
-  }, [blockState, cwd, remoteProject])
+  }, [blockState, cwd, isStreaming, remoteProject])
   /* eslint-enable react-hooks/refs */
   const localStatPathKinds = useLocalPathKinds(cwd, pathReferencePaths, !remoteProject)
   const remoteStatPathKinds = useRemotePathKinds(remoteProject, pathReferencePaths)
@@ -503,8 +196,15 @@ function MarkdownContentImpl({
   )
 
   const components = useMemo<Components>(() => {
-    const renderInline = (children: ReactNode): ReactNode =>
-      renderInlineChildren(children, cwd, localPathKinds, stableOnOpenLocalPath, remoteProject)
+    const renderInline = (children: ReactNode): ReactNode => (
+      <MarkdownInlineChildren
+        cwd={cwd}
+        onOpenLocalPath={stableOnOpenLocalPath}
+        remoteProject={remoteProject}
+      >
+        {children}
+      </MarkdownInlineChildren>
+    )
     return {
       p: ({ children }) => {
         const needBlockText = !remoteProject
@@ -607,76 +307,21 @@ function MarkdownContentImpl({
           {renderInline(children)}
         </Box>
       ),
-      a: ({ href, children }) => {
-        const resource = resourceMentions.resolveHref(href)
-        if (resource) return <ResourceMention resource={resource} />
-        if (remoteProject && !href) return <InlineCodeShell>{children}</InlineCodeShell>
-        if (remoteProject && typeof href === 'string') {
-          const remotePath = remotePathWithinProjectUri(
-            href,
-            remoteProject.hostAlias,
-            remoteProject.canonicalRoot
-          )
-          if (remotePath) {
-            const renderablePath = renderableLocalPath(
-              href,
-              remotePath,
-              cwd,
-              localPathKinds,
-              remoteProject
-            )
-            if (!renderablePath) return <>{children}</>
-            return (
-              <LocalPathButton
-                text={textFromNode(children) || href}
-                absolutePath={renderablePath.absolutePath}
-                pathKind={renderablePath.pathKind}
-              />
-            )
-          }
-          if (href.startsWith('ssh://')) return <InlineCodeShell>{children}</InlineCodeShell>
-        }
-        const localPath = localHrefToPath(href, cwd)
-        if (localPath) {
-          const label = textFromNode(children)
-          const renderablePath = renderableLocalPath(
-            href ?? label,
-            localPath,
-            cwd,
-            localPathKinds,
-            remoteProject
-          )
-          if (renderablePath) {
-            return (
-              <LocalPathReference
-                text={label}
-                absolutePath={renderablePath.absolutePath}
-                pathKind={renderablePath.pathKind}
-                cwd={cwd}
-                localPathKinds={localPathKinds}
-                onOpenLocalPath={stableOnOpenLocalPath}
-              />
-            )
-          }
-          return <>{renderInline(children)}</>
-        }
-        if (isLocalPathHref(href)) return <>{renderInline(children)}</>
-        if (!href) return <>{renderInline(children)}</>
-
-        return (
-          <MarkdownWebLink href={href} onOpenWebUrl={webLinkOpener}>
-            {children}
-          </MarkdownWebLink>
-        )
-      },
-      img: ({ src, alt }) => (
-        <MarkdownImage
-          src={src}
-          alt={alt}
+      a: ({ href, children }) => (
+        <MarkdownAnchor
+          href={href}
           cwd={cwd}
-          localPathKinds={localPathKinds}
-          onOpenLocalPath={stableOnOpenLocalPath}
-        />
+          remoteProject={remoteProject}
+          resourceMentions={resourceMentions}
+          stableOnOpenLocalPath={stableOnOpenLocalPath}
+          webLinkOpener={webLinkOpener}
+          renderInline={renderInline}
+        >
+          {children}
+        </MarkdownAnchor>
+      ),
+      img: ({ src, alt }) => (
+        <MarkdownImage src={src} alt={alt} cwd={cwd} onOpenLocalPath={stableOnOpenLocalPath} />
       ),
       hr: () => <Divider sx={{ my: 1.5 }} />,
       pre: ({ children, node }) => (
@@ -692,7 +337,6 @@ function MarkdownContentImpl({
         ) : (
           <InlineCode
             cwd={cwd}
-            localPathKinds={localPathKinds}
             onOpenLocalPath={stableOnOpenLocalPath}
             remoteProject={remoteProject}
           >
@@ -759,7 +403,6 @@ function MarkdownContentImpl({
     }
   }, [
     cwd,
-    localPathKinds,
     stableOnOpenLocalPath,
     webLinkOpener,
     remoteProject,
@@ -769,22 +412,24 @@ function MarkdownContentImpl({
   ])
 
   return (
-    <Box
-      component={inline ? 'span' : 'div'}
-      sx={inline ? MARKDOWN_INLINE_ROOT_SX : MARKDOWN_BLOCK_ROOT_SX}
-    >
-      {blocks.map((block, index) => (
-        <MemoizedMarkdownBlock
-          key={index}
-          content={block}
-          urlTransform={urlTransform}
-          remarkPlugins={plugins}
-          rehypePlugins={htmlPlugins}
-          components={components}
-          language={uiLanguage}
-        />
-      ))}
-    </Box>
+    <MarkdownLocalPathKindsContext.Provider value={localPathKinds}>
+      <Box
+        component={inline ? 'span' : 'div'}
+        sx={inline ? MARKDOWN_INLINE_ROOT_SX : MARKDOWN_BLOCK_ROOT_SX}
+      >
+        {blocks.map((block, index) => (
+          <MemoizedMarkdownBlock
+            key={index}
+            content={block}
+            urlTransform={urlTransform}
+            remarkPlugins={plugins}
+            rehypePlugins={htmlPlugins}
+            components={components}
+            language={uiLanguage}
+          />
+        ))}
+      </Box>
+    </MarkdownLocalPathKindsContext.Provider>
   )
 }
 
@@ -796,6 +441,7 @@ function markdownContentPropsEqual(
     prev.text === next.text &&
     prev.cwd === next.cwd &&
     prev.onOpenWebUrl === next.onOpenWebUrl &&
+    Boolean(prev.onOpenLocalPath) === Boolean(next.onOpenLocalPath) &&
     prev.enableMath === next.enableMath &&
     prev.allowCodeActions === next.allowCodeActions &&
     prev.showColorPalettes === next.showColorPalettes &&

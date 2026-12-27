@@ -20,6 +20,7 @@ import { listNotebooksWithFind } from './notebook-fast-list'
 
 import { errorMessage } from '../../../shared/errorCodes'
 export const MAX_NOTEBOOK_FILE_BYTES = 1024 * 1024
+export const LOCAL_MAX_NOTEBOOK_FILE_BYTES = 64 * 1024 * 1024
 const [READ_CHUNK_BYTES, DEFAULT_POLL_INTERVAL_MS] = [256 * 1024, 2_000]
 
 export type NotebookWorkspaceList = {
@@ -152,13 +153,24 @@ async function pathExists(host: WorkspaceHost, path: string): Promise<boolean> {
   }
 }
 
-async function readNotebookBytes(host: WorkspaceHost, path: string): Promise<Uint8Array> {
+function maxNotebookLimitLabel(maxBytes: number): string {
+  return maxBytes === MAX_NOTEBOOK_FILE_BYTES
+    ? '1 MiB'
+    : `${Math.round(maxBytes / (1024 * 1024))} MiB`
+}
+
+async function readNotebookBytes(
+  host: WorkspaceHost,
+  path: string,
+  maxBytes = MAX_NOTEBOOK_FILE_BYTES
+): Promise<Uint8Array> {
+  const limitLabel = maxNotebookLimitLabel(maxBytes)
   const stat = await host.fs.stat(path)
   if (stat.kind !== 'file') throw new Error('Notebook 文件不可用')
-  if (stat.size > MAX_NOTEBOOK_FILE_BYTES) throw new Error('Notebook 文件超过 1 MiB 上限')
+  if (stat.size > maxBytes) throw new Error(`Notebook 文件超过 ${limitLabel} 上限`)
   const chunks: Uint8Array[] = []
   let offset = 0
-  while (offset <= MAX_NOTEBOOK_FILE_BYTES) {
+  while (offset <= maxBytes) {
     const result = await host.fs.readRange(path, { offset, length: READ_CHUNK_BYTES })
     if (result.bytesRead !== result.content.byteLength) {
       throw new Error('Notebook 文件读取结果无效')
@@ -166,12 +178,12 @@ async function readNotebookBytes(host: WorkspaceHost, path: string): Promise<Uin
     chunks.push(result.content)
     offset += result.bytesRead
     if (result.eof) break
-    if (result.bytesRead === 0 || offset > MAX_NOTEBOOK_FILE_BYTES) {
-      throw new Error('Notebook 文件超过 1 MiB 上限')
+    if (result.bytesRead === 0 || offset > maxBytes) {
+      throw new Error(`Notebook 文件超过 ${limitLabel} 上限`)
     }
   }
   const bytes = Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)))
-  if (bytes.byteLength > MAX_NOTEBOOK_FILE_BYTES) throw new Error('Notebook 文件超过 1 MiB 上限')
+  if (bytes.byteLength > maxBytes) throw new Error(`Notebook 文件超过 ${limitLabel} 上限`)
   return bytes
 }
 
@@ -180,10 +192,15 @@ function parseNotebookBytes(bytes: Uint8Array): NotebookDocument {
   return parseNotebook(JSON.parse(text))
 }
 
-function serializeNotebookBytes(document: NotebookDocument): Uint8Array {
+function serializeNotebookBytes(
+  document: NotebookDocument,
+  maxBytes = MAX_NOTEBOOK_FILE_BYTES
+): Uint8Array {
   const text = `${JSON.stringify(serializeNotebook(document), null, 2)}\n`
   const bytes = Buffer.from(text, 'utf-8')
-  if (bytes.byteLength > MAX_NOTEBOOK_FILE_BYTES) throw new Error('Notebook 文件超过 1 MiB 上限')
+  if (bytes.byteLength > maxBytes) {
+    throw new Error(`Notebook 文件超过 ${maxNotebookLimitLabel(maxBytes)} 上限`)
+  }
   return bytes
 }
 
@@ -211,11 +228,15 @@ function notebookSortKey(notebook: AnalysisNotebookSummary): string {
 }
 class HostNotebookWorkspace implements NotebookWorkspace {
   private createTail = Promise.resolve()
+  private readonly maxFileBytes: number
 
   constructor(
     readonly projectCwd: string,
-    private readonly host: WorkspaceHost
-  ) {}
+    private readonly host: WorkspaceHost,
+    maxFileBytes = MAX_NOTEBOOK_FILE_BYTES
+  ) {
+    this.maxFileBytes = maxFileBytes
+  }
 
   async list(options: NotebookDiscoveryOptions = {}): Promise<NotebookWorkspaceList> {
     const maxDepth = options.maxDepth ?? 8
@@ -248,7 +269,7 @@ class HostNotebookWorkspace implements NotebookWorkspace {
 
   async open(path: string): Promise<AnalysisNotebookFile> {
     const target = workspacePath(this.projectCwd, path)
-    const bytes = await readNotebookBytes(this.host, target.relativePath)
+    const bytes = await readNotebookBytes(this.host, target.relativePath, this.maxFileBytes)
     const stat = await this.host.fs.stat(target.relativePath, { includeModifiedAt: true })
     return notebookFile(target, bytes, stat)
   }
@@ -267,7 +288,10 @@ class HostNotebookWorkspace implements NotebookWorkspace {
     relativePath?: string,
     initialCode?: string
   ): Promise<AnalysisNotebookFile> {
-    const bytes = serializeNotebookBytes(createInitialNotebookDocument(initialCode))
+    const bytes = serializeNotebookBytes(
+      createInitialNotebookDocument(initialCode),
+      this.maxFileBytes
+    )
     if (relativePath) {
       const file = await this.tryCreateNotebook(relativePath, bytes)
       if (!file) throw new Error('Notebook 已存在')
@@ -297,8 +321,9 @@ class HostNotebookWorkspace implements NotebookWorkspace {
       throw notebookConflict()
     }
     await this.host.fs.mkdirp(posix.dirname(target.relativePath))
+    let bytes: Uint8Array
     try {
-      const bytes = serializeNotebookBytes(input.document)
+      bytes = serializeNotebookBytes(input.document, this.maxFileBytes)
       await this.host.fs.writeAtomic(
         target.relativePath,
         bytes,
@@ -310,17 +335,23 @@ class HostNotebookWorkspace implements NotebookWorkspace {
       }
       throw error
     }
-    return this.open(target.relativePath)
+    const savedStat = await this.host.fs.stat(target.relativePath, { includeModifiedAt: true })
+    return notebookFile(target, bytes, savedStat)
   }
 
   async close(path: string): Promise<{ path: string }> {
-    return { path: (await this.open(path)).path }
+    const target = workspacePath(this.projectCwd, path)
+    const stat = await this.host.fs.stat(target.relativePath)
+    if (stat.kind !== 'file') throw new Error('Notebook 文件不可用')
+    return { path: target.path }
   }
 
   async delete(path: string): Promise<DeleteProjectNotebookResult> {
-    const file = await this.open(path)
-    await this.host.fs.remove(file.relativePath)
-    return { path: file.path, relativePath: file.relativePath }
+    const target = workspacePath(this.projectCwd, path)
+    const stat = await this.host.fs.stat(target.relativePath)
+    if (stat.kind !== 'file') throw new Error('Notebook 文件不可用')
+    await this.host.fs.remove(target.relativePath)
+    return { path: target.path, relativePath: target.relativePath }
   }
 
   async watch(
@@ -443,10 +474,15 @@ const IGNORED_DIRECTORIES = new Set([
 export function createNotebookWorkspace(input: {
   projectCwd: string
   host: WorkspaceHost
+  maxFileBytes?: number
 }): NotebookWorkspace {
-  return new HostNotebookWorkspace(input.projectCwd, input.host)
+  return new HostNotebookWorkspace(input.projectCwd, input.host, input.maxFileBytes)
 }
 
 export function createLocalNotebookWorkspace(projectCwd: string): NotebookWorkspace {
-  return createNotebookWorkspace({ projectCwd, host: new LocalHost(projectCwd) })
+  return createNotebookWorkspace({
+    projectCwd,
+    host: new LocalHost(projectCwd),
+    maxFileBytes: LOCAL_MAX_NOTEBOOK_FILE_BYTES
+  })
 }

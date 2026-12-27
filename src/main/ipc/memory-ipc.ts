@@ -19,36 +19,37 @@ export interface MemoryIpcOptions {
 export function registerMemoryIpc(options: MemoryIpcOptions): void {
   const ipcMain = options.ipcMain
   const requireProject = options.projects.requireProject
-  const { projectMemoryTarget, projectMemorySnapshot } = createProjectMemoryAccess({
-    agentDir: options.workspace.agentDir,
-    requireProject
-  })
+  const { projectMemoryTarget, projectMemorySnapshot, projectMemorySnapshotFromFiles } =
+    createProjectMemoryAccess({
+      agentDir: options.workspace.agentDir,
+      requireProject
+    })
 
   ipcMain.handle(IPC.memory.snapshot, async (_, id: string) => projectMemorySnapshot(id))
   ipcMain.handle(IPC.memory.deleteLesson, async (_, id: string, index: unknown, text: unknown) => {
     const project = requireProject(id)
-    await getPhiEngine().memory.deleteLesson({
+    const files = await getPhiEngine().memory.deleteLesson({
       ...projectMemoryTarget(project),
       index,
       text
     })
-    return projectMemorySnapshot(id)
+    return files ? projectMemorySnapshotFromFiles(project, files) : projectMemorySnapshot(id)
   })
   ipcMain.handle(IPC.memory.saveEmpirical, async (_, id: string, input: unknown) => {
     const project = requireProject(id)
-    await getPhiEngine().memory.saveEmpirical({
+    const files = await getPhiEngine().memory.saveEmpirical({
       ...projectMemoryTarget(project),
       input
     })
-    return projectMemorySnapshot(id)
+    return files ? projectMemorySnapshotFromFiles(project, files) : projectMemorySnapshot(id)
   })
   ipcMain.handle(IPC.memory.deleteEmpirical, async (_, id: string, entryId: unknown) => {
     const project = requireProject(id)
-    await getPhiEngine().memory.deleteEmpirical({
+    const files = await getPhiEngine().memory.deleteEmpirical({
       ...projectMemoryTarget(project),
       id: entryId
     })
-    return projectMemorySnapshot(id)
+    return files ? projectMemorySnapshotFromFiles(project, files) : projectMemorySnapshot(id)
   })
   ipcMain.handle(IPC.memory.clear, async (_, id: string) => {
     const project = requireProject(id)

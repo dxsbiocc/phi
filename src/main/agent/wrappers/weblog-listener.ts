@@ -99,15 +99,27 @@ export function startWeblogListener(
   agentDir: string = getPhiAgentDir()
 ): Promise<WeblogListenerHandle> {
   return new Promise((resolve, reject) => {
+    const MAX_WEBLOG_BODY_BYTES = 2 * 1024 * 1024
     const server: Server = createServer((req, res) => {
       if (req.method !== 'POST') {
         res.writeHead(404).end()
         return
       }
       const chunks: Buffer[] = []
-      req.on('data', (chunk: Buffer) => chunks.push(chunk))
+      let totalBytes = 0
+      let oversized = false
+      req.on('data', (chunk: Buffer) => {
+        totalBytes += chunk.byteLength
+        if (totalBytes > MAX_WEBLOG_BODY_BYTES) {
+          oversized = true
+          chunks.length = 0
+          return
+        }
+        chunks.push(chunk)
+      })
       req.on('end', () => {
-        res.writeHead(200).end()
+        res.writeHead(oversized ? 413 : 200).end()
+        if (oversized) return
         try {
           const payload = JSON.parse(
             Buffer.concat(chunks).toString('utf-8')
@@ -123,7 +135,11 @@ export function startWeblogListener(
       const address = server.address() as AddressInfo
       resolve({
         url: `http://127.0.0.1:${address.port}/weblog`,
-        stop: () => new Promise<void>((res) => server.close(() => res()))
+        stop: () =>
+          new Promise<void>((res) => {
+            server.close(() => res())
+            server.closeAllConnections?.()
+          })
       })
     })
   })

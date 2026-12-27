@@ -1,5 +1,5 @@
 import { execFile, fork, type ChildProcess } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import type {
@@ -66,6 +66,7 @@ export function createBackgroundEnvironment({
   let queue = Promise.resolve()
   let pendingCount = 0
   let inFlightGet: Promise<EnvironmentGetResult> | null = null
+  let cachedGetResult: { mtimeMs: number; size: number; result: EnvironmentGetResult } | null = null
   let disposed = false
   let disposal: Promise<void> | undefined
   let active:
@@ -155,10 +156,34 @@ export function createBackgroundEnvironment({
   }
 
   const get = (): Promise<EnvironmentGetResult> => {
+    if (!disposed && pendingCount === 0 && cachedGetResult) {
+      try {
+        const st = statSync(getEnvironmentPath(agentDir))
+        if (st.mtimeMs === cachedGetResult.mtimeMs && st.size === cachedGetResult.size) {
+          return Promise.resolve(cachedGetResult.result)
+        }
+      } catch {
+        cachedGetResult = null
+      }
+    }
     if (inFlightGet) return inFlightGet
-    const task = enqueue<EnvironmentGetResult>({ operation: 'get' }).finally(() => {
-      if (inFlightGet === task) inFlightGet = null
-    })
+    const task = enqueue<EnvironmentGetResult>({ operation: 'get' })
+      .then((res) => {
+        try {
+          const st = statSync(getEnvironmentPath(agentDir))
+          cachedGetResult = {
+            mtimeMs: st.mtimeMs,
+            size: st.size,
+            result: { ...res, showSummary: false }
+          }
+        } catch {
+          cachedGetResult = null
+        }
+        return res
+      })
+      .finally(() => {
+        if (inFlightGet === task) inFlightGet = null
+      })
     inFlightGet = task
     return task
   }
@@ -182,6 +207,7 @@ export function createBackgroundEnvironment({
 
   const enqueueMutation = <T>(operation: EnvironmentOperation): Promise<T> => {
     inFlightGet = null
+    cachedGetResult = null
     return enqueue<T>(operation)
   }
 

@@ -1,10 +1,12 @@
 import { randomBytes } from 'node:crypto'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   realpathSync,
   renameSync,
+  statSync,
   unlinkSync,
   writeFileSync
 } from 'node:fs'
@@ -96,6 +98,28 @@ function agentDirFor(options?: EnablementOptions): string {
   return options?.agentDir ?? getPhiAgentDir()
 }
 
+const enablementStateCache = new Map<
+  string,
+  { ino: number; size: number; mtimeMs: number; ctimeMs: number; state: EnablementState }
+>()
+
+const resolvedProjectPathCache = new Map<
+  string,
+  { ino: number; mtimeMs: number; ctimeMs: number; realPath: string }
+>()
+
+function cloneEnablementState(state: EnablementState): EnablementState {
+  const projects: Record<string, Record<string, boolean>> = {}
+  for (const [projectPath, overrides] of Object.entries(state.projects)) {
+    projects[projectPath] = { ...overrides }
+  }
+  return {
+    version: 1,
+    global: { ...state.global },
+    projects
+  }
+}
+
 function resolveProjectPath(projectDir: string): string {
   return realpathSync(projectDir)
 }
@@ -107,8 +131,27 @@ function resolveProjectPath(projectDir: string): string {
  */
 function resolveProjectPathForRead(projectDir: string): string {
   try {
-    return realpathSync(projectDir)
+    const st = lstatSync(projectDir)
+    const cached = resolvedProjectPathCache.get(projectDir)
+    if (
+      cached &&
+      cached.ino === st.ino &&
+      cached.mtimeMs === st.mtimeMs &&
+      cached.ctimeMs === st.ctimeMs
+    ) {
+      return cached.realPath
+    }
+    const realPath = realpathSync(projectDir)
+    if (resolvedProjectPathCache.size > 256) resolvedProjectPathCache.clear()
+    resolvedProjectPathCache.set(projectDir, {
+      ino: st.ino,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      realPath
+    })
+    return realPath
   } catch (error) {
+    resolvedProjectPathCache.delete(projectDir)
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return resolve(projectDir)
     throw error
   }
@@ -139,25 +182,60 @@ export function getEnablementPath(agentDir = getPhiAgentDir()): string {
   return join(agentDir, 'state', 'enabled.json')
 }
 
-export function readEnablementState(options?: EnablementOptions): EnablementState {
+function readEnablementStateReadOnly(options?: EnablementOptions): EnablementState {
   const path = getEnablementPath(agentDirFor(options))
   const logger = loggerFor(options)
-  if (!existsSync(path)) {
-    logger.warn('Enablement state is missing; using defaults', { path })
-    return emptyState()
-  }
-
+  let st: ReturnType<typeof statSync>
   try {
-    const value = JSON.parse(readFileSync(path, 'utf8')) as unknown
-    if (!isEnablementState(value)) throw new Error('state does not match version 1')
-    return value
+    st = statSync(path)
   } catch (error) {
+    enablementStateCache.delete(path)
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT' || !existsSync(path)) {
+      logger.warn('Enablement state is missing; using defaults', { path })
+      return emptyState()
+    }
     logger.warn('Enablement state is invalid; using defaults', {
       path,
       error: errorMessage(error)
     })
     return emptyState()
   }
+
+  const cached = enablementStateCache.get(path)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs
+  ) {
+    return cached.state
+  }
+
+  try {
+    const value = JSON.parse(readFileSync(path, 'utf8')) as unknown
+    if (!isEnablementState(value)) throw new Error('state does not match version 1')
+    if (enablementStateCache.size > 32) enablementStateCache.clear()
+    enablementStateCache.set(path, {
+      ino: st.ino,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      state: value
+    })
+    return value
+  } catch (error) {
+    enablementStateCache.delete(path)
+    logger.warn('Enablement state is invalid; using defaults', {
+      path,
+      error: errorMessage(error)
+    })
+    return emptyState()
+  }
+}
+
+export function readEnablementState(options?: EnablementOptions): EnablementState {
+  return cloneEnablementState(readEnablementStateReadOnly(options))
 }
 
 export function writeEnablementState(state: EnablementState, options?: EnablementOptions): void {
@@ -169,6 +247,7 @@ export function writeEnablementState(state: EnablementState, options?: Enablemen
   try {
     writeFileSync(temporary, `${JSON.stringify(state, null, 2)}\n`, 'utf8')
     renameSync(temporary, target)
+    enablementStateCache.delete(target)
   } catch (error) {
     try {
       unlinkSync(temporary)
@@ -180,7 +259,7 @@ export function writeEnablementState(state: EnablementState, options?: Enablemen
 }
 
 export function getEnablementSnapshot(options?: EnablementResolutionOptions): EnablementSnapshot {
-  const state = readEnablementState(options)
+  const state = readEnablementStateReadOnly(options)
   const projectPath = options?.projectDir
     ? resolveProjectPathForRead(options.projectDir)
     : undefined
@@ -202,7 +281,7 @@ export function isEnabled(item: EnablementItem, options?: EnablementResolutionOp
   const [kind, id] = item.key.split(':', 2)
   if (kind === 'skill' && isCoreSkill(id)) return true
 
-  const state = readEnablementState(options)
+  const state = readEnablementStateReadOnly(options)
   if (options?.projectDir) {
     const projectPath = resolveProjectPathForRead(options.projectDir)
     const projectValue = configuredValue(state.projects[projectPath] ?? {}, item.key)

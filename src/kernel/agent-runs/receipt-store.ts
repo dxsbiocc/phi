@@ -12,6 +12,35 @@ const RECEIPT_FILE = 'agent-runs.jsonl'
 const MAX_RECEIPT_BYTES = 64 * 1024
 const MAX_REQUEST_ID_BYTES = 256
 const MAX_CANCEL_REASON_CHARS = 240
+const MAX_RECEIPT_TASK_BYTES = 16 * 1024
+const MAX_RECEIPT_REPORT_BYTES = 24 * 1024
+const MAX_RECEIPT_ERROR_BYTES = 8 * 1024
+const MAX_RECEIPT_LAST_STEP_BYTES = 4 * 1024
+
+function truncateUtf8Bytes(text: string, maxBytes: number): string {
+  if (Buffer.byteLength(text, 'utf8') <= maxBytes) return text
+  const suffix = '…'
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8')
+  const target = Math.max(0, maxBytes - suffixBytes)
+  const buf = Buffer.from(text, 'utf8')
+  let end = Math.min(buf.length, target)
+  while (end > 0 && (buf[end]! & 0xc0) === 0x80) end -= 1
+  if (end > 0) {
+    const lead = buf[end - 1]!
+    const seqLen =
+      (lead & 0x80) === 0
+        ? 1
+        : (lead & 0xe0) === 0xc0
+          ? 2
+          : (lead & 0xf0) === 0xe0
+            ? 3
+            : (lead & 0xf8) === 0xf0
+              ? 4
+              : 1
+    if (end - 1 + seqLen > target) end -= 1
+  }
+  return `${buf.subarray(0, end).toString('utf8')}${suffix}`
+}
 
 type AcceptedReceipt = {
   state: 'accepted'
@@ -325,20 +354,36 @@ async function repairTail(path: string): Promise<void> {
   }
 }
 
-function terminalReceipt(requestId: string, snapshot: AgentRunSnapshot): TerminalReceipt {
+function terminalReceipt(
+  requestId: string,
+  snapshot: AgentRunSnapshot,
+  includeRunId = true
+): TerminalReceipt {
   return {
     state: 'terminal',
     requestId,
-    runId: snapshot.id,
+    ...(includeRunId ? { runId: snapshot.id } : {}),
     status: snapshot.state as TerminalReceipt['status'],
     ...(snapshot.completedAt === undefined ? {} : { completedAt: snapshot.completedAt }),
     ...(snapshot.toolCalls === undefined ? {} : { toolCalls: snapshot.toolCalls }),
-    ...(snapshot.report ? { report: snapshot.report } : {}),
+    ...(snapshot.report
+      ? { report: truncateUtf8Bytes(snapshot.report, MAX_RECEIPT_REPORT_BYTES) }
+      : {}),
     ...(snapshot.reportStatus ? { reportStatus: snapshot.reportStatus } : {}),
-    ...(snapshot.missingInputs?.length ? { missingInputs: [...snapshot.missingInputs] } : {}),
-    ...(snapshot.error ? { error: snapshot.error } : {}),
+    ...(snapshot.missingInputs?.length
+      ? {
+          missingInputs: snapshot.missingInputs
+            .slice(0, 32)
+            .map((item) => truncateUtf8Bytes(item, 256))
+        }
+      : {}),
+    ...(snapshot.error
+      ? { error: truncateUtf8Bytes(snapshot.error, MAX_RECEIPT_ERROR_BYTES) }
+      : {}),
     ...cancelAttributionFields(snapshot.state, snapshot.cancelActor, snapshot.cancelReason),
-    ...(snapshot.lastStep ? { lastStep: snapshot.lastStep } : {}),
+    ...(snapshot.lastStep
+      ? { lastStep: truncateUtf8Bytes(snapshot.lastStep, MAX_RECEIPT_LAST_STEP_BYTES) }
+      : {}),
     ...(snapshot.reported ? { reported: true } : {}),
     at: new Date().toISOString()
   }
@@ -384,7 +429,7 @@ function resolvedCancelAttribution(
   )
 }
 
-function outcomeFields(
+function outcomeReportFields(
   live: AgentRunSnapshot | undefined,
   terminal: TerminalReceipt | undefined
 ): Record<string, unknown> {
@@ -393,14 +438,23 @@ function outcomeFields(
     ...optional('toolCalls', firstDefined(live?.toolCalls, terminal?.toolCalls)),
     ...optional('report', firstDefined(live?.report, terminal?.report)),
     ...optional('reportStatus', firstDefined(live?.reportStatus, terminal?.reportStatus)),
-    ...optional('missingInputs', missingInputs ? [...missingInputs] : undefined),
+    ...optional('missingInputs', missingInputs ? [...missingInputs] : undefined)
+  }
+}
+
+function outcomeFields(
+  live: AgentRunSnapshot | undefined,
+  terminal: TerminalReceipt | undefined
+): Record<string, unknown> {
+  const recentSteps = live?.recentSteps?.length
+    ? live.recentSteps.map((step) => ({ ...step }))
+    : undefined
+  return {
+    ...outcomeReportFields(live, terminal),
     ...optional('error', firstDefined(live?.error, terminal?.error)),
     ...resolvedCancelAttribution(live, terminal),
     ...optional('lastStep', firstDefined(live?.lastStep, terminal?.lastStep)),
-    ...optional(
-      'recentSteps',
-      live?.recentSteps?.length ? live.recentSteps.map((step) => ({ ...step })) : undefined
-    )
+    ...optional('recentSteps', recentSteps)
   }
 }
 
@@ -438,10 +492,25 @@ function view(state: ReceiptState, live?: AgentRunSnapshot): AgentRunSnapshotDto
 
 export class KernelAgentRunReceiptStore {
   private readonly sessions = new Map<string, SessionReceipts>()
+  private readonly opening = new Map<string, Promise<void>>()
 
   constructor(private readonly agentDir: string) {}
 
   async openSession(sessionId: string, directory?: string): Promise<void> {
+    if (this.sessions.has(sessionId)) return
+    const inflight = this.opening.get(sessionId)
+    if (inflight) {
+      await inflight
+      return
+    }
+    const task = this.openSessionOnce(sessionId, directory).finally(() => {
+      if (this.opening.get(sessionId) === task) this.opening.delete(sessionId)
+    })
+    this.opening.set(sessionId, task)
+    await task
+  }
+
+  private async openSessionOnce(sessionId: string, directory?: string): Promise<void> {
     if (this.sessions.has(sessionId)) return
     const path = directory ? join(directory, RECEIPT_FILE) : undefined
     if (path) {
@@ -510,8 +579,8 @@ export class KernelAgentRunReceiptStore {
     const receipt: AcceptedReceipt = {
       state: 'accepted',
       requestId,
-      agent: input.agent,
-      task: input.task,
+      agent: truncateUtf8Bytes(input.agent, MAX_REQUEST_ID_BYTES),
+      task: truncateUtf8Bytes(input.task, MAX_RECEIPT_TASK_BYTES),
       origin: input.origin ?? 'tool',
       background: input.background,
       at: new Date().toISOString()
@@ -553,7 +622,10 @@ export class KernelAgentRunReceiptStore {
       requestId,
       ...(state.started ? { runId } : {}),
       status: 'unknown',
-      error: error instanceof Error ? error.message : 'child registration failed',
+      error: truncateUtf8Bytes(
+        error instanceof Error ? error.message : 'child registration failed',
+        MAX_RECEIPT_ERROR_BYTES
+      ),
       at: new Date().toISOString()
     }
     await this.append(session, receipt)
@@ -562,14 +634,20 @@ export class KernelAgentRunReceiptStore {
 
   async finish(sessionId: string, snapshot: AgentRunSnapshot): Promise<AgentRunSnapshotDto | null> {
     const session = this.require(sessionId)
-    const state = session.runs.get(snapshot.id)
+    const assignedRequestId = session.assigned.get(snapshot.id)
+    const state =
+      session.runs.get(snapshot.id) ??
+      (assignedRequestId ? session.requests.get(assignedRequestId) : undefined)
     if (!state) return null
     state.finishing ??= (async () => {
       if (state.terminal) return
-      const receipt = terminalReceipt(state.accepted.requestId, snapshot)
+      const receipt = terminalReceipt(state.accepted.requestId, snapshot, Boolean(state.started))
       await this.append(session, receipt)
       state.terminal = receipt
-    })()
+    })().catch((error) => {
+      state.finishing = undefined
+      throw error
+    })
     await state.finishing
     return view(state, snapshot)
   }

@@ -104,6 +104,12 @@ function progressHarness(initialDraft: NotebookAiPromptDraft | null): {
     aiContextOptions: [],
     draftDocument: document,
     notebookFile: { path: '/project/analysis.ipynb', relativePath: 'analysis.ipynb' },
+    liveProgressStateRef: {
+      current: {
+        draftDocument: document,
+        notebookFile: { path: '/project/analysis.ipynb', relativePath: 'analysis.ipynb' }
+      }
+    },
     stageGeneratedNotebookCells,
     notebookAiGeneratedCellsFromResult,
     notebookAiEmptyGenerationMessage,

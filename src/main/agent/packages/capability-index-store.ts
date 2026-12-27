@@ -578,7 +578,7 @@ export function loadOrBuildCapabilityIndex(
 ): CapabilityIndexSnapshot {
   const resolvedAgentDir = resolve(agentDir)
   const catalogFingerprint = computeCatalogSourceFingerprint(resolvedAgentDir)
-  const sourceFingerprint = computeGlobalSourceFingerprint(resolvedAgentDir)
+  const sourceFingerprint = computeGlobalSourceFingerprint(resolvedAgentDir, catalogFingerprint)
 
   let bucket: MemoryCacheBucket | undefined
   let fromMemoryCache = false

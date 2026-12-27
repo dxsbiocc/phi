@@ -787,7 +787,7 @@ async function installDuringAsyncJob(context: HarnessContext): Promise<ScenarioO
   })
   try {
     await openProjectHome(context.page, project)
-    const prompt = `Use the bash tool with async: true to run \`sleep 35; echo ASYNC_DONE > "${asyncFile}"\`. Do not wait for completion; as soon as the async job starts, end your turn immediately and reply with only: ASYNC_STARTED`
+    const prompt = `Use the bash tool with timeout: 90 to run \`(sleep 35 && echo ASYNC_DONE > "${asyncFile}") &\`. Do not wait for completion; as soon as the background job starts, end your turn immediately and reply with only: ASYNC_STARTED`
     const runId = await startObservedRun(
       context,
       () => submitHomePrompt(context.page, prompt, context.model),

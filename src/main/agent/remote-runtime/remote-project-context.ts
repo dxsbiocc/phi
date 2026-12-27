@@ -2,15 +2,17 @@ import type { SessionState } from '../../app-state/session-state'
 import type { SessionResolution } from '../../session-runtime/session-resolution'
 import { isRemoteProjectAnchorPath } from '../remote-project-anchor'
 import type { RemoteProjectSkillContext } from '../content/remote-project-skill-service'
-import { getProject, type Project } from '../projects'
+import { findSshProjectByCwd, getProject, type Project } from '../projects'
 
 export interface RemoteProjectContextServices {
   getProject: typeof getProject
+  findSshProjectByCwd?: typeof findSshProjectByCwd
   isRemoteProjectAnchorPath: typeof isRemoteProjectAnchorPath
 }
 
 const defaultServices: RemoteProjectContextServices = {
   getProject,
+  findSshProjectByCwd,
   isRemoteProjectAnchorPath
 }
 
@@ -62,13 +64,27 @@ export function createRemoteProjectContext(deps: RemoteProjectContextDeps): Remo
     const target = cwd ?? deps.sessionState.cwd
     const remote =
       currentRemoteAnalysisProject(target) ?? currentRemoteAnalysisProject(deps.sessionState.cwd)
-    if (!remote) throw new Error('远程项目 Skill 请求缺少有效的当前项目会话')
-    return {
-      sessionId: remote.sessionId,
-      projectId: remote.project.id,
-      cwd: target,
-      agentDir: deps.agentDir
+    if (remote) {
+      return {
+        sessionId: remote.sessionId,
+        projectId: remote.project.id,
+        cwd: target,
+        agentDir: deps.agentDir
+      }
     }
+    // Brand-new SSH projects before their first chat session still need to list/trust skills
+    // on Project Home. Resolve by matching project workingDirectory / remoteRoot directly
+    // without triggering git-status I/O.
+    const matchedProject = (services.findSshProjectByCwd ?? findSshProjectByCwd)(target)
+    if (matchedProject) {
+      return {
+        sessionId: `project:${matchedProject.id}`,
+        projectId: matchedProject.id,
+        cwd: target,
+        agentDir: deps.agentDir
+      }
+    }
+    throw new Error('远程项目 Skill 请求缺少有效的当前项目会话')
   }
 
   return {

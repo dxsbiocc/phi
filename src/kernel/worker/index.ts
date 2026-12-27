@@ -478,6 +478,8 @@ export function createWorkerKernelAdapter(
       plans.closeSession(sessionId)
       await agentRuns.closeSession(sessionId)
     },
+    hasActiveSubagentsOrPlans: async (sessionId) =>
+      plans.hasActiveWork(sessionId) || (await agentRuns.hasActive(sessionId)),
     withAdmission,
     requireLoadedSession
   })

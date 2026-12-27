@@ -657,9 +657,17 @@ export interface PhiEngine {
       cwd: string
       index: unknown
       text: unknown
-    }): Promise<unknown>
-    saveEmpirical(params: { agentDir: string; cwd: string; input: unknown }): Promise<unknown>
-    deleteEmpirical(params: { agentDir: string; cwd: string; id: unknown }): Promise<unknown>
+    }): Promise<Omit<ProjectMemorySnapshot, 'projectId' | 'settings'> | undefined>
+    saveEmpirical(params: {
+      agentDir: string
+      cwd: string
+      input: unknown
+    }): Promise<Omit<ProjectMemorySnapshot, 'projectId' | 'settings'> | undefined>
+    deleteEmpirical(params: {
+      agentDir: string
+      cwd: string
+      id: unknown
+    }): Promise<Omit<ProjectMemorySnapshot, 'projectId' | 'settings'> | undefined>
     clear(params: { agentDir: string; cwd: string }): Promise<unknown>
   }
   settings: {

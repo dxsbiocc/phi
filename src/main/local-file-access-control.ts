@@ -306,11 +306,29 @@ class LocalFileAccessController {
       throw new Error('只能列出文件夹内容')
     }
 
+    const targetScope = this.getLocalPathScope(target, projectRoots)
+    const targetAllowed = this.isLocalFilePathAllowed(target, pathScope, projectRoots)
     const entries = readdirSync(target, { withFileTypes: true }).flatMap((entry) => {
       const entryPath = join(target, entry.name)
-      let realEntryPath = entryPath
+      if (typeof entry.isSymbolicLink === 'function' && !entry.isSymbolicLink()) {
+        if (!targetAllowed) return []
+        const isDir = entry.isDirectory()
+        const isRegular = entry.isFile()
+        if (!isDir && !isRegular) return []
+        const displayPath = targetScope?.displayPath
+          ? join(targetScope.displayPath, entry.name)
+          : entry.name
+        return [
+          {
+            path: entryPath,
+            name: entry.name,
+            displayPath,
+            kind: isDir ? ('directory' as const) : ('file' as const)
+          }
+        ]
+      }
       try {
-        realEntryPath = realpathSync(entryPath)
+        const realEntryPath = realpathSync(entryPath)
         if (!this.isLocalFilePathAllowed(realEntryPath, pathScope, projectRoots)) return []
         const entryStats = statSync(realEntryPath)
         if (!entryStats.isDirectory() && !entryStats.isFile()) return []
@@ -332,13 +350,12 @@ class LocalFileAccessController {
       return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })
     })
 
-    const scope = this.getLocalPathScope(target, projectRoots)
     return {
       path: target,
       name: basename(target) || target,
-      displayPath: scope?.displayPath ?? basename(target),
-      rootPath: scope?.rootPath ?? target,
-      rootLabel: scope?.rootLabel ?? basename(target),
+      displayPath: targetScope?.displayPath ?? basename(target),
+      rootPath: targetScope?.rootPath ?? target,
+      rootLabel: targetScope?.rootLabel ?? basename(target),
       entries: entries.slice(0, DIRECTORY_ENTRY_LIMIT),
       truncated: entries.length > DIRECTORY_ENTRY_LIMIT
     }

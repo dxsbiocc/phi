@@ -7,6 +7,7 @@ import {
 import { BrowserWindow, shell, type WebContents } from 'electron'
 import { randomUUID } from 'node:crypto'
 
+import { focusAuthWindow } from '../focus-auth-window'
 import { listSavedCustomProviderConfigs, saveCustomProviderConfig } from './custom-providers'
 import {
   createModelRuntime,
@@ -217,6 +218,7 @@ export class AuthManager {
         this.createInteraction(providerId, attemptId, window, controller)
       )
       controller.signal.throwIfAborted()
+      focusAuthWindow({ window })
       return await this.getProviderStatuses()
     } finally {
       this.oauthAttempts.delete(attemptId)

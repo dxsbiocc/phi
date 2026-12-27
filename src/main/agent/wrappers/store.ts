@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { restoreResearchQc } from './composition/research-qc'
 import {
   appendFileSync,
@@ -6,6 +6,9 @@ import {
   mkdirSync,
   readFileSync,
   readdirSync,
+  renameSync,
+  statSync,
+  unlinkSync,
   writeFileSync
 } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -72,7 +75,18 @@ function readJson<T>(path: string): T | undefined {
 
 function writeJson(path: string, value: unknown): void {
   ensureDir(dirname(path))
-  writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
+  const tmpPath = `${path}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmpPath, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
+  try {
+    renameSync(tmpPath, path)
+  } catch (error) {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // Best-effort temp cleanup.
+    }
+    throw error
+  }
 }
 
 // --- Plans ---------------------------------------------------------------
@@ -130,6 +144,16 @@ export function listWrapperPlans(agentDir = getPhiAgentDir()): WrapperRunPlan[] 
 
 // --- Runs ------------------------------------------------------------------
 
+const MAX_CACHED_WRAPPER_RUNS = 2048
+const wrapperRunFileCache = new Map<
+  string,
+  { ino: number; size: number; mtimeMs: number; ctimeMs: number; normalizedRun: WrapperRun }
+>()
+const wrapperRunDirIdsCache = new Map<
+  string,
+  { ino: number; mtimeMs: number; ctimeMs: number; ids: readonly string[] }
+>()
+
 const wrapperRunWriteListeners = new Set<(runId: string, agentDir: string) => void>()
 
 /** All desktop Wrapper executors persist here; notify only after a successful write. */
@@ -140,8 +164,56 @@ export function onWrapperRunWritten(
   return () => wrapperRunWriteListeners.delete(listener)
 }
 
+function normalizeLoadedWrapperRun(run: WrapperRun | undefined): WrapperRun | undefined {
+  if (!run || run.researchQc === undefined) return run
+  const researchQc = restoreResearchQc(run.researchQc)
+  const state =
+    run.state === 'completed' &&
+    (researchQc.disposition === 'invalid' || researchQc.disposition === 'needs_input')
+      ? 'failed'
+      : run.state
+  return { ...run, researchQc, state }
+}
+
+function cacheNormalizedWrapperRun(filePath: string, rawJson: string): void {
+  try {
+    const st = statSync(filePath)
+    const normalizedRun = normalizeLoadedWrapperRun(JSON.parse(rawJson) as WrapperRun)
+    if (!normalizedRun) return
+    if (wrapperRunFileCache.size >= MAX_CACHED_WRAPPER_RUNS) {
+      const oldest = wrapperRunFileCache.keys().next().value
+      if (oldest !== undefined) wrapperRunFileCache.delete(oldest)
+    }
+    wrapperRunFileCache.set(filePath, {
+      ino: st.ino,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      normalizedRun
+    })
+  } catch {
+    wrapperRunFileCache.delete(filePath)
+  }
+}
+
 export function writeWrapperRun(run: WrapperRun, agentDir = getPhiAgentDir()): WrapperRun {
-  writeJson(join(getRunDir(run.runId, agentDir), 'run.json'), run)
+  const filePath = join(getRunDir(run.runId, agentDir), 'run.json')
+  ensureDir(dirname(filePath))
+  const rawJson = `${JSON.stringify(run, null, 2)}\n`
+  const tmpPath = `${filePath}.${process.pid}.${randomUUID()}.tmp`
+  writeFileSync(tmpPath, rawJson, 'utf-8')
+  try {
+    renameSync(tmpPath, filePath)
+  } catch (error) {
+    try {
+      unlinkSync(tmpPath)
+    } catch {
+      // Best-effort temp cleanup.
+    }
+    throw error
+  }
+  cacheNormalizedWrapperRun(filePath, rawJson)
+  wrapperRunDirIdsCache.delete(getWrapperRunsDir(agentDir))
   for (const listener of wrapperRunWriteListeners) {
     try {
       listener(run.runId, agentDir)
@@ -153,23 +225,78 @@ export function writeWrapperRun(run: WrapperRun, agentDir = getPhiAgentDir()): W
 }
 
 export function readWrapperRun(runId: string, agentDir = getPhiAgentDir()): WrapperRun | undefined {
-  const run = readJson<WrapperRun>(join(getRunDir(runId, agentDir), 'run.json'))
-  if (!run || run.researchQc === undefined) return run
-  const researchQc = restoreResearchQc(run.researchQc)
-  const state =
-    run.state === 'completed' &&
-    (researchQc.disposition === 'invalid' || researchQc.disposition === 'needs_input')
-      ? 'failed'
-      : run.state
-  return { ...run, researchQc, state }
+  const filePath = join(getRunDir(runId, agentDir), 'run.json')
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(filePath)
+  } catch {
+    wrapperRunFileCache.delete(filePath)
+    return undefined
+  }
+  const cached = wrapperRunFileCache.get(filePath)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.size === st.size &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs
+  ) {
+    return structuredClone(cached.normalizedRun)
+  }
+  try {
+    const rawJson = readFileSync(filePath, 'utf-8')
+    const normalizedRun = normalizeLoadedWrapperRun(JSON.parse(rawJson) as WrapperRun)
+    if (!normalizedRun) {
+      wrapperRunFileCache.delete(filePath)
+      return undefined
+    }
+    if (wrapperRunFileCache.size >= MAX_CACHED_WRAPPER_RUNS) {
+      const oldest = wrapperRunFileCache.keys().next().value
+      if (oldest !== undefined) wrapperRunFileCache.delete(oldest)
+    }
+    wrapperRunFileCache.set(filePath, {
+      ino: st.ino,
+      size: st.size,
+      mtimeMs: st.mtimeMs,
+      ctimeMs: st.ctimeMs,
+      normalizedRun
+    })
+    return structuredClone(normalizedRun)
+  } catch {
+    wrapperRunFileCache.delete(filePath)
+    return undefined
+  }
 }
 
 export function listWrapperRunIds(agentDir = getPhiAgentDir()): string[] {
   const dir = getWrapperRunsDir(agentDir)
-  if (!existsSync(dir)) return []
-  return readdirSync(dir, { withFileTypes: true })
+  let st: ReturnType<typeof statSync>
+  try {
+    st = statSync(dir)
+  } catch {
+    wrapperRunDirIdsCache.delete(dir)
+    return []
+  }
+  const cached = wrapperRunDirIdsCache.get(dir)
+  if (
+    cached &&
+    cached.ino === st.ino &&
+    cached.mtimeMs === st.mtimeMs &&
+    cached.ctimeMs === st.ctimeMs
+  ) {
+    return [...cached.ids]
+  }
+  const ids = readdirSync(dir, { withFileTypes: true })
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
+  if (wrapperRunDirIdsCache.size > 32) wrapperRunDirIdsCache.clear()
+  wrapperRunDirIdsCache.set(dir, {
+    ino: st.ino,
+    mtimeMs: st.mtimeMs,
+    ctimeMs: st.ctimeMs,
+    ids
+  })
+  return [...ids]
 }
 
 export function listWrapperRuns(agentDir = getPhiAgentDir()): WrapperRun[] {

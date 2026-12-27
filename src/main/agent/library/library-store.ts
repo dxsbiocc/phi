@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -50,7 +50,7 @@ function ensureDir(dir: string): void {
 }
 
 function writeJsonFile(path: string, value: unknown): void {
-  const tmp = `${path}.tmp-${process.pid}-${Date.now()}`
+  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`
   writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, 'utf-8')
   renameSync(tmp, path)
 }
@@ -206,6 +206,16 @@ function paperXrefs(value: unknown): PaperXref[] {
 
 function mergeStrings(current: string[], next: string[]): string[] {
   return Array.from(new Set([...current, ...next]))
+}
+
+function mergeLinks(current: PaperLink[], next: PaperLink[]): PaperLink[] {
+  const seen = new Set<string>()
+  return [...current, ...next].filter((link) => {
+    const key = `${link.kind.trim().toLowerCase()}\0${link.url.trim()}`
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 function mergeIdentifiers(current: PaperIdentifier[], next: PaperIdentifier[]): PaperIdentifier[] {
@@ -481,7 +491,7 @@ function mergePaper(
     ? mergeIdentifiers(existing.identifiers, paperIdentifiers(input, source, sourceId))
     : existing.identifiers
   const extraLinks = paperLinks(input)
-  const links = extraLinks.length > 0 ? [...existing.links, ...extraLinks] : existing.links
+  const links = extraLinks.length > 0 ? mergeLinks(existing.links, extraLinks) : existing.links
   const aliases =
     existing.canonicalId === canonicalId || existing.aliases.includes(canonicalId)
       ? existing.aliases

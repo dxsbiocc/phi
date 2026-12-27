@@ -26,6 +26,7 @@ import {
   isVegaMime,
   isVideoMime,
   metadataForMime,
+  hasNotebookOutputText,
   normalizeLatexDelimiters,
   notebookOutputText,
   type NotebookMimeMetadata,
@@ -445,7 +446,8 @@ const NotebookOutputArea = safeMemo(function NotebookOutputArea({
   const handleToggleWrap = useCallback((): void => {
     setWrapText((current) => !current)
   }, [])
-  const copyText = useMemo(() => notebookOutputText(outputs), [outputs])
+  const canCopy = hasNotebookOutputText(outputs)
+  const getCopyText = useCallback(() => notebookOutputText(outputs), [outputs])
   const completedAtLabel = formatNotebookExecutionCompletedAt(executionCompletedAt)
   if (outputs.length === 0 && !completedAtLabel && !isRunning) return null
 
@@ -478,7 +480,8 @@ const NotebookOutputArea = safeMemo(function NotebookOutputArea({
       >
         <NotebookOutputHeader
           executionCompletedAt={executionCompletedAt}
-          copyText={copyText}
+          canCopy={canCopy}
+          getCopyText={getCopyText}
           hasOutputs={outputs.length > 0}
           wrapText={wrapText}
           onToggleWrap={handleToggleWrap}

@@ -15,17 +15,20 @@ export interface RemoteEnvironmentState {
   marker: string
 }
 
+export type RemoteEnvironmentAliasProbe =
+  ({ status: 'ready' } & RemoteEnvironmentState) | { status: 'missing' } | { status: 'broken' }
+
 interface ProbeReply {
-  status: 'ready' | 'missing'
+  status: 'ready' | 'missing' | 'broken'
   alias?: string
   marker?: string
 }
 
-export async function probeEnvironmentAlias(
+export async function probeEnvironmentAliasStatus(
   workspace: RemoteRuntimeWorkspace,
   relativeAlias: string,
   signal?: AbortSignal
-): Promise<RemoteEnvironmentState | undefined> {
+): Promise<RemoteEnvironmentAliasProbe> {
   const result = await workspace.execWithInput(aliasProbeScript(workspace, relativeAlias), {
     signal,
     timeoutMs: PROBE_TIMEOUT_MS,
@@ -33,8 +36,18 @@ export async function probeEnvironmentAlias(
   })
   signal?.throwIfAborted()
   const reply = probeReply(result.stdout, result.code)
-  if (reply.status === 'missing' || !reply.alias || !reply.marker) return undefined
-  return { alias: decode(reply.alias), marker: decode(reply.marker) }
+  if (reply.status === 'missing') return { status: 'missing' }
+  if (reply.status === 'broken' || !reply.alias || !reply.marker) return { status: 'broken' }
+  return { status: 'ready', alias: decode(reply.alias), marker: decode(reply.marker) }
+}
+
+export async function probeEnvironmentAlias(
+  workspace: RemoteRuntimeWorkspace,
+  relativeAlias: string,
+  signal?: AbortSignal
+): Promise<RemoteEnvironmentState | undefined> {
+  const probed = await probeEnvironmentAliasStatus(workspace, relativeAlias, signal)
+  return probed.status === 'ready' ? { alias: probed.alias, marker: probed.marker } : undefined
 }
 
 export async function probeEnvironmentMarker(
@@ -162,14 +175,16 @@ function aliasProbeScript(workspace: RemoteRuntimeWorkspace, relativeAlias: stri
     `phi_root=${shellQuote(workspace.runtimeRoot)}`,
     `phi_alias=${shellQuote(alias)}`,
     ...probeFunctions(),
-    'phi_regular "$phi_alias" || phi_missing',
-    'phi_small "$phi_alias" || phi_missing',
+    'phi_broken() { printf \'{"status":"broken"}\\n\'; exit 0; }',
+    'if [ ! -e "$phi_alias" ] && [ ! -L "$phi_alias" ]; then phi_missing; fi',
+    'phi_regular "$phi_alias" || phi_broken',
+    'phi_small "$phi_alias" || phi_broken',
     'phi_env_id=$(sed -n \'s/.*"envId":"\\([a-f0-9]\\{64\\}\\)".*/\\1/p\' "$phi_alias")',
-    'case "$phi_env_id" in [a-f0-9][a-f0-9]*) [ "${#phi_env_id}" = 64 ] || phi_missing ;; *) phi_missing ;; esac',
+    'case "$phi_env_id" in [a-f0-9][a-f0-9]*) [ "${#phi_env_id}" = 64 ] || phi_broken ;; *) phi_broken ;; esac',
     'phi_env_dir="$phi_root/envs/$phi_env_id"',
     'phi_marker="$phi_env_dir/.phi-remote-env.json"',
-    'phi_regular "$phi_marker" && phi_small "$phi_marker" || phi_missing',
-    'phi_check_witness "$phi_env_dir" "$phi_marker" || phi_missing',
+    'phi_regular "$phi_marker" && phi_small "$phi_marker" || phi_broken',
+    'phi_check_witness "$phi_env_dir" "$phi_marker" || phi_broken',
     'phi_alias_b64=$(phi_b64 < "$phi_alias") || exit 44',
     'phi_marker_b64=$(phi_b64 < "$phi_marker") || exit 44',
     'printf \'{"status":"ready","alias":"%s","marker":"%s"}\\n\' "$phi_alias_b64" "$phi_marker_b64"'
@@ -328,7 +343,7 @@ function contentHash(content: string): string {
 function probeReply(stdout: string, code: number | null): ProbeReply {
   if (code !== 0) throw new Error(`Remote environment verification failed: exit code ${code}`)
   const value = JSON.parse(stdout.trim()) as Partial<ProbeReply>
-  if (value.status !== 'ready' && value.status !== 'missing') {
+  if (value.status !== 'ready' && value.status !== 'missing' && value.status !== 'broken') {
     throw new Error('Remote environment verification returned an invalid status')
   }
   return value as ProbeReply

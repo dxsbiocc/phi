@@ -27,6 +27,7 @@ import type { WrapperRun } from '../types'
 import * as jobHelpers from './job-helpers'
 import * as jobRuntimeHelpers from './job-runtime-helpers'
 import {
+  findInstalledWrapperCompositionEntry,
   findWrapperCompositionEntry,
   readWrapperCompositionDag,
   type WrapperCompositionDiscoveryOptions
@@ -66,6 +67,7 @@ import {
   type RemoteJobSnapshot
 } from './remote-job'
 import * as runRecord from './run-record'
+import { WRAPPER_RUN_LOG_TAIL_MAX_CHARS } from '../../../../shared/wrapperTypes'
 import * as storedStatus from './stored-job-status'
 import { findFailedOutputAssertions, findMissingPrimaryOutputs } from './validate'
 import { parseWrapperWorkflow } from './workflow-identity'
@@ -510,7 +512,9 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     const logPath = join(wrapperStore.getWrapperRunsDir(agentDir), run.runId, storedStatus.LOG_FILE)
     writeFileSync(logPath, '')
     const tracker = createProgressTracker({
-      total: countDagProcesses(readWrapperCompositionDag(id, this.discovery))
+      total: countDagProcesses(
+        readWrapperCompositionDag(id, this.catalogDiscoveryForProject(projectContext))
+      )
     })
 
     const jobRef: { current?: LiveJob } = {}
@@ -530,6 +534,7 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         ? await jobHelpers.startRemoteCompositionWithTimeout({
             start: this.startRemoteComposition,
             timeoutMs: this.machinePhaseTimeouts.submitMs,
+            launchTimeoutMs: this.machinePhaseTimeouts.remoteLaunchHandshakeMs,
             options: {
               runId: run.runId,
               entry,
@@ -638,22 +643,19 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     try {
       runRecord.writeCompositionRemoteSnapshot(runId, snapshot, this.agentDir())
     } catch {
-      // The snapshot only matters for resuming after a restart; never disturb the run for it.
+      /* Snapshot persistence is best-effort for post-restart recovery. */
     }
   }
 
-  /**
-   * Startup: picks up every remote run an earlier session left going and watches it to the
-   * end. A run that cannot be reattached (connection removed, host unreachable at startup)
-   * is recorded `lost` — its outcome is unknown, not a failure. Returns how many were adopted.
-   */
+  /** Reattaches unfinished remote runs on startup; unreachable/removed targets are marked `lost`. */
   async adoptRemoteRuns(onlyRunId?: string): Promise<number> {
     const agentDir = this.agentDir()
     let adopted = 0
     for (const run of wrapperStore.listWrapperRuns(agentDir)) {
-      if (onlyRunId && run.runId !== onlyRunId) continue
-      if (this.live.has(run.runId) || !runRecord.isResumableRemoteRun(run, agentDir)) continue
-      const entry = findWrapperCompositionEntry(run.wrapper.canonicalId, this.discovery)
+      if ((onlyRunId && run.runId !== onlyRunId) || this.live.has(run.runId)) continue
+      if (!runRecord.isResumableRemoteRun(run, agentDir)) continue
+      const adoptionDiscovery = { ...this.discovery, agentDir }
+      const entry = findInstalledWrapperCompositionEntry(run.wrapper.canonicalId, adoptionDiscovery)
       const snapshot = runRecord.readCompositionRemoteSnapshot(run.runId, agentDir)
       const resolved = this.resolveRemote?.({
         projectId: run.remote?.projectId,
@@ -692,9 +694,8 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
         run.runId,
         storedStatus.LOG_FILE
       )
-      const tracker = createProgressTracker({
-        total: countDagProcesses(readWrapperCompositionDag(run.wrapper.canonicalId, this.discovery))
-      })
+      const dag = readWrapperCompositionDag(run.wrapper.canonicalId, adoptionDiscovery)
+      const tracker = createProgressTracker({ total: countDagProcesses(dag) })
       // The local log holds everything delivered before the restart; replay it so counts carry on.
       tracker.push(storedStatus.readTail(logPath, Number.MAX_SAFE_INTEGER))
       const proc = attachRemoteWrapperComposition({
@@ -736,9 +737,14 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
     if (job.finalized || now - job.lastPersistMs < this.progressThrottleMs) return
     job.lastPersistMs = now
     try {
+      const logTail = storedStatus.formatWrapperRunLogTail(
+        job.run,
+        storedStatus.readTail(job.logPath, WRAPPER_RUN_LOG_TAIL_MAX_CHARS)
+      )
       job.run = {
         ...job.run,
         progress: job.tracker.snapshot(),
+        ...(logTail ? { logTail } : {}),
         updatedAt: new Date(now).toISOString()
       }
       wrapperStore.writeWrapperRun(job.run, this.agentDir())
@@ -884,7 +890,8 @@ export class WrapperJobManager implements ScopedWrapperJobClient {
   }
 
   private noteReported(status: WrapperJobStatus | undefined): WrapperJobStatus | undefined {
-    if (status && TERMINAL_RUN_STATES.includes(status.state)) this.reported.add(status.runId)
+    if (status && TERMINAL_RUN_STATES.includes(status.state))
+      jobRuntimeHelpers.rememberReportedTerminalRun(this.reported, status.runId)
     return status
   }
 

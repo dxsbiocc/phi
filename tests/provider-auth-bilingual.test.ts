@@ -95,6 +95,7 @@ function harness(overrides: Partial<AuthApi> = {}): {
       ]
     },
     useCallback: <T>(callback: T): T => callback,
+    useMemo: <T>(factory: () => T): T => factory(),
     useRef<T>(initial: T): { current: T } {
       const index = cursor++
       slots[index] ??= { value: { current: initial } }
@@ -362,4 +363,49 @@ test('openai-codex-device routes hints and selection onto openai-codex without b
   assert.deepEqual(f.calls.cancel, [])
   response.resolve(statuses)
   await pending
+})
+
+test('cancelProviderOAuth cancels in-flight OAuth in place without closing dialog or firing error toast', async () => {
+  setUiLanguage('zh-CN')
+  const response = Promise.withResolvers<ProviderAuthStatus[]>()
+  const f = harness({ loginOAuth: () => response.promise })
+  f.read().openProviderDialog('provider-原值')
+  const pending = f.read().submitProviderOAuth('provider-原值')
+  assert.equal(f.busy.at(-1), true)
+
+  f.read().cancelProviderOAuth()
+  assert.deepEqual(f.calls.cancel, ['attempt-1'])
+  assert.equal(f.busy.at(-1), false)
+  assert.equal(f.read().isProviderDialogOpen, true)
+
+  response.reject(new Error('Auth interaction was cancelled'))
+  await pending
+  assert.deepEqual(f.notices, [])
+})
+
+test('OAuth timeout and browser access_denied surface localized user-friendly notices', async () => {
+  for (const [language, expectedTimeout, expectedCanceled] of [
+    ['zh-CN', '登录授权等待已超时，请重新发起登录', '已在浏览器中取消本次登录授权'],
+    ['en', 'Sign-in timed out. Start authorization again.', 'Sign-in was canceled in the browser.']
+  ] as const) {
+    setUiLanguage(language)
+    let callIndex = 0
+    const f = harness({
+      loginOAuth: async () => {
+        callIndex += 1
+        throw new Error(
+          callIndex === 1
+            ? 'OAuth callback cancelled: TimeoutError: The operation timed out.'
+            : 'Authorization failed: access_denied'
+        )
+      }
+    })
+    await f.read().submitProviderOAuth('provider')
+    await f.read().submitProviderOAuth('provider')
+    assert.deepEqual(
+      f.notices.map((n) => n.message),
+      [expectedTimeout, expectedCanceled]
+    )
+    assert.equal(f.busy.at(-1), false)
+  }
 })

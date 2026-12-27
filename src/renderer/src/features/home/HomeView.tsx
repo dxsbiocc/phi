@@ -35,6 +35,7 @@ interface HomeViewProps {
   lastClosedSessionPath: string | null
   models: ModelOption[]
   selectedModel: ModelOption | null
+  savedSelectedModel?: ModelOption | null
   thinkingLevel: ThinkingLevel
   busy: boolean
   onSelectModel: (model: ModelOption | null) => void
@@ -348,9 +349,11 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
     props.onFetchProjectSessions,
     props.lastClosedSessionPath
   )
+  const effectiveSelectedModel =
+    props.savedSelectedModel !== undefined ? props.savedSelectedModel : props.selectedModel
   const handleAskWeatherForecast = useAskWeatherForecast(
     props.models,
-    props.selectedModel,
+    effectiveSelectedModel,
     props.onStartPrompt
   )
   const handleSelectStarter = useCallback((promptText: string): void => {
@@ -389,7 +392,7 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
           <HomePrompt
             projects={props.projects}
             models={props.models}
-            selectedModel={props.selectedModel}
+            selectedModel={effectiveSelectedModel}
             thinkingLevel={props.thinkingLevel}
             busy={props.busy}
             onSelectModel={props.onSelectModel}

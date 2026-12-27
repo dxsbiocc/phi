@@ -234,6 +234,19 @@ export function matchesWrapperCancelScope(
   return sessionOk && (!agentRunId || run.originAgentRunId === agentRunId)
 }
 
+import { redactSensitiveText } from '../../redaction'
+
+const MAX_REPORTED_RUN_IDS = 2048
+
+export function rememberReportedTerminalRun(reported: Set<string>, runId: string): void {
+  reported.delete(runId)
+  reported.add(runId)
+  if (reported.size > MAX_REPORTED_RUN_IDS) {
+    const oldest = reported.values().next().value
+    if (oldest !== undefined) reported.delete(oldest)
+  }
+}
+
 export function buildLiveWrapperJobStatus<
   TRun extends {
     runId: string
@@ -267,7 +280,7 @@ export function buildLiveWrapperJobStatus<
     startedAt: job.run.startedAt,
     elapsedSeconds: Math.max(0, Math.round((Date.now() - job.startedMs) / 1000)),
     progress: job.tracker.snapshot(),
-    logTail: isQcGated(job.run) ? '' : job.tracker.tail(logTailChars),
+    logTail: isQcGated(job.run) ? '' : redactSensitiveText(job.tracker.tail(logTailChars)),
     ...(job.run.researchQc ? { researchQc: job.run.researchQc } : {}),
     ...(job.run.researchQcExpected ? { researchQcExpected: true } : {}),
     ...remoteField(job.run)

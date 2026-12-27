@@ -149,19 +149,26 @@ export function formatWrapperRunDuration(seconds: number, language: UiLanguage =
   return `${Math.floor(minutes / 60)} 小时 ${minutes % 60} 分`
 }
 
+function resolveFinishedRunRootCause(
+  run: WrapperRun,
+  hasMissingOutputs: boolean
+): string | undefined {
+  if (run.state !== 'failed') return undefined
+  return (
+    run.failureGuidance?.summary ??
+    extractWrapperFailureRootCause(run.environmentError) ??
+    (hasMissingOutputs ? undefined : extractWrapperFailureRootCause(run.launchDiagnostic))
+  )
+}
+
 /** `run.state` must already be an end state (see {@link isWrapperRunEndState}). */
 export function buildWrapperRunFinishedEvent(
   run: WrapperRun,
   status: { elapsedSeconds: number; missingOutputs?: string[] }
 ): WrapperRunFinishedEvent {
-  const rootCause =
-    run.state === 'failed'
-      ? (run.failureGuidance?.summary ??
-        extractWrapperFailureRootCause(run.environmentError) ??
-        (status.missingOutputs && status.missingOutputs.length > 0
-          ? undefined
-          : extractWrapperFailureRootCause(run.launchDiagnostic)))
-      : undefined
+  const hasMissingOutputs = Boolean(status.missingOutputs?.length)
+  const rootCause = resolveFinishedRunRootCause(run, hasMissingOutputs)
+  const failureSummary = run.state === 'failed' ? run.failureGuidance?.summary : undefined
   return {
     type: 'wrapper_run_finished',
     wrapperRunId: run.runId,
@@ -171,12 +178,8 @@ export function buildWrapperRunFinishedEvent(
     ...(run.exitCode !== undefined ? { exitCode: run.exitCode } : {}),
     outDir: run.outDir,
     elapsedSeconds: status.elapsedSeconds,
-    ...(status.missingOutputs && status.missingOutputs.length > 0
-      ? { missingOutputs: status.missingOutputs }
-      : {}),
-    ...(run.state === 'failed' && run.failureGuidance?.summary
-      ? { failureSummary: run.failureGuidance.summary }
-      : {}),
+    ...(hasMissingOutputs ? { missingOutputs: status.missingOutputs } : {}),
+    ...(failureSummary ? { failureSummary } : {}),
     ...(rootCause ? { rootCause } : {}),
     ...(run.researchQc ? { researchQc: run.researchQc } : {}),
     ...(run.researchQcExpected ? { researchQcExpected: true } : {})

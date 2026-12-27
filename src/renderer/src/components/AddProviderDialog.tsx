@@ -26,7 +26,7 @@ import {
   TextField,
   Typography
 } from '@mui/material'
-import { memo, useCallback, useMemo, useRef, useState, type RefObject } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import type {
   CustomProviderConfigInput,
   SavedCustomProviderConfig
@@ -79,6 +79,7 @@ type AddProviderDialogProps = {
   onSubmitApiKey: (providerId: string, key: string) => Promise<void>
   onSaveCustomProvider?: (input: CustomProviderConfigInput) => Promise<void>
   onStartOAuth: (providerId: string) => Promise<void>
+  onCancelOAuth?: () => void
   onSubmitPrompt: (requestId: string, value: string) => Promise<void>
   onUpdatePromptValue: (requestId: string, value: string) => void
 }
@@ -248,16 +249,70 @@ const ProviderApiKeyForm = memo(function ProviderApiKeyForm({
   )
 })
 
+const BROWSER_OAUTH_TIMEOUT_SECONDS = 120
+const DEVICE_CODE_TIMEOUT_SECONDS = 300
+
+function formatCountdownSeconds(seconds: number): string {
+  const clamped = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(clamped / 60)
+  const remainder = String(clamped % 60).padStart(2, '0')
+  return `${minutes}:${remainder}`
+}
+
+function OAuthWaitingNotice({ totalSeconds }: { totalSeconds: number }): React.JSX.Element {
+  useUiLanguage()
+  const [remaining, setRemaining] = useState(totalSeconds)
+  useEffect(() => {
+    const timer = globalThis.setInterval(() => {
+      setRemaining((prev) => (prev > 0 ? prev - 1 : 0))
+    }, 1000)
+    return () => globalThis.clearInterval(timer)
+  }, [])
+
+  return (
+    <Alert severity="info" variant="outlined" sx={{ py: 0.25 }}>
+      {settingsUi.waitingForOAuthWithCountdown(formatCountdownSeconds(remaining))}
+    </Alert>
+  )
+}
+
+function CodexDeviceCodeButton({
+  disabled,
+  loading,
+  onClick
+}: {
+  disabled: boolean
+  loading: boolean
+  onClick: () => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <Button
+      fullWidth
+      variant="outlined"
+      color="inherit"
+      aria-label={settingsUi.deviceCodeLogin}
+      onClick={onClick}
+      sx={{ ...actionButtonSx, borderColor: 'divider', color: 'text.primary' }}
+      disabled={disabled}
+    >
+      {loading ? <CircularProgress size={18} color="inherit" /> : settingsUi.deviceCodeLogin}
+    </Button>
+  )
+}
+
 const ProviderOAuthSection = memo(function ProviderOAuthSection({
   provider,
   isProcessing,
   activeAction,
-  onTriggerOAuth
+  onTriggerOAuth,
+  onCancelOAuth
 }: {
   provider: ProviderAuthStatus
   isProcessing: boolean
   activeAction: PendingAuthAction
   onTriggerOAuth: (providerId: string, kind: 'oauth' | 'device') => void
+  onCancelOAuth?: () => void
 }): React.JSX.Element {
   useUiLanguage()
   const isCodex = provider.providerId === 'openai-codex'
@@ -273,6 +328,8 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
   }
   const oauthLoading = isProcessing && (activeAction === 'oauth' || activeAction === null)
   const deviceLoading = isProcessing && activeAction === 'device'
+  const waitingOAuth = oauthLoading || deviceLoading
+  const timeoutSec = deviceLoading ? DEVICE_CODE_TIMEOUT_SECONDS : BROWSER_OAUTH_TIMEOUT_SECONDS
   return (
     <Stack spacing={1} sx={{ mt: 1 }}>
       <Stack direction="row" spacing={1}>
@@ -288,28 +345,34 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
         >
           {oauthLoading ? <CircularProgress size={18} color="inherit" /> : settingsUi.oAuthLogin}
         </Button>
-        {isCodex ? (
+        {isCodex && !waitingOAuth ? (
+          <CodexDeviceCodeButton
+            disabled={isProcessing}
+            loading={deviceLoading}
+            onClick={() => onTriggerOAuth('openai-codex-device', 'device')}
+          />
+        ) : null}
+        {waitingOAuth && onCancelOAuth ? (
           <Button
-            fullWidth
             variant="outlined"
             color="inherit"
-            aria-label={settingsUi.deviceCodeLogin}
-            onClick={() => onTriggerOAuth('openai-codex-device', 'device')}
+            aria-label={settingsUi.cancelOAuthLogin}
+            onClick={onCancelOAuth}
             sx={{
               ...actionButtonSx,
+              px: 2.5,
+              flexShrink: 0,
               borderColor: 'divider',
               color: 'text.primary'
             }}
-            disabled={isProcessing}
           >
-            {deviceLoading ? (
-              <CircularProgress size={18} color="inherit" />
-            ) : (
-              settingsUi.deviceCodeLogin
-            )}
+            {settingsUi.cancelOAuthLogin}
           </Button>
         ) : null}
       </Stack>
+      {waitingOAuth ? (
+        <OAuthWaitingNotice key={deviceLoading ? 'device' : 'oauth'} totalSeconds={timeoutSec} />
+      ) : null}
       {isCodex ? (
         <Typography variant="caption" color="text.secondary">
           {settingsUi.codexDeviceCodeHint}
@@ -413,6 +476,7 @@ const AddProviderDialog = memo(function AddProviderDialog({
   onSubmitApiKey,
   onSaveCustomProvider,
   onStartOAuth,
+  onCancelOAuth,
   onSubmitPrompt,
   onUpdatePromptValue
 }: AddProviderDialogProps): React.JSX.Element {
@@ -639,6 +703,14 @@ const AddProviderDialog = memo(function AddProviderDialog({
               isProcessing={isProcessing}
               activeAction={effectiveAction}
               onTriggerOAuth={handleTriggerOAuth}
+              onCancelOAuth={
+                onCancelOAuth
+                  ? () => {
+                      setPendingAction(null)
+                      onCancelOAuth()
+                    }
+                  : undefined
+              }
             />
 
             <Typography variant="subtitle2" sx={{ mt: 2 }}>

@@ -303,9 +303,17 @@ export function validateSkill(
       }
     }
     const scriptsSet = fm.phi.scripts !== undefined
-    const toolsPath = typeof fm.phi.tools === 'string' ? fm.phi.tools : undefined
+    const explicitToolsPath = typeof fm.phi.tools === 'string' ? fm.phi.tools : undefined
+    const inferredToolsPath =
+      !scriptsSet &&
+      explicitToolsPath === undefined &&
+      (insidePlugin || typeof fm.phi.toolPrefix === 'string') &&
+      isFile(join(skillDir, 'tools.yaml'))
+        ? './tools.yaml'
+        : undefined
+    const toolsPath = explicitToolsPath ?? inferredToolsPath
     const toolsSet = toolsPath !== undefined
-    if (scriptsSet && toolsSet) {
+    if (scriptsSet && explicitToolsPath !== undefined) {
       fail('phi.tools', 'phi.tools and phi.scripts cannot both be set')
     }
     const toolPrefix = fm.phi.toolPrefix
@@ -342,11 +350,14 @@ export function validateSkill(
 
     if (scriptsSet) validateScriptDeclarations(skillDir, fm.phi.scripts, fail)
     const parsedTools = toolsSet ? loadToolsYaml(skillDir, toolsPath, fail) : undefined
-    phi = toPhiBlock(fm.phi, parsedTools)
+    phi = toPhiBlock(fm.phi, parsedTools, inferredToolsPath)
   }
 
   const scriptsDeclared =
-    isRecord(fm.phi) && (fm.phi.scripts !== undefined || typeof fm.phi.tools === 'string')
+    isRecord(fm.phi) &&
+    (fm.phi.scripts !== undefined ||
+      typeof fm.phi.tools === 'string' ||
+      (phi?.scripts !== undefined && phi.scripts.length > 0))
   const skillHasScripts = hasScripts(skillDir) || scriptsDeclared
   const environmentDeclared = isRecord(fm.phi) && typeof fm.phi.environment === 'string'
   if (skillHasScripts && !environmentDeclared) {
@@ -804,7 +815,8 @@ function compileToolsYamlParams(
 
 function toPhiBlock(
   value: Record<string, unknown>,
-  compiledTools?: ScriptToolDeclaration[]
+  compiledTools?: ScriptToolDeclaration[],
+  inferredToolsPath?: string
 ): PhiSkillBlock {
   const block: PhiSkillBlock = {}
   if (typeof value.environment === 'string') block.environment = value.environment
@@ -824,6 +836,7 @@ function toPhiBlock(
     })
   }
   if (typeof value.tools === 'string') block.tools = value.tools
+  else if (inferredToolsPath) block.tools = inferredToolsPath
   if (compiledTools && compiledTools.length > 0) {
     block.scripts = compiledTools
   } else if (Array.isArray(value.scripts)) {

@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto'
-import { createReadStream, realpathSync, statSync } from 'node:fs'
+import { createReadStream, realpathSync, statSync, type Stats } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { isAbsolute, join, relative, sep } from 'node:path'
 
@@ -89,6 +89,50 @@ function resolveRealWorkspaceRoot(workspaceRoot?: string): string | null {
   }
 }
 
+const MAX_CACHED_ARTIFACT_DIGESTS = 1024
+const artifactSha256Cache = new Map<
+  string,
+  {
+    dev: number
+    ino: number
+    size: number
+    mtimeMs: number
+    ctimeMs: number
+    sha256: string
+  }
+>()
+
+function sameArtifactStat(
+  left: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number },
+  right: { dev: number; ino: number; size: number; mtimeMs: number; ctimeMs: number }
+): boolean {
+  return (
+    left.dev === right.dev &&
+    left.ino === right.ino &&
+    left.size === right.size &&
+    left.mtimeMs === right.mtimeMs &&
+    left.ctimeMs === right.ctimeMs
+  )
+}
+
+function cacheArtifactSha256(targetReal: string, info: Stats, sha256: string): void {
+  const after = statSync(targetReal)
+  if (!sameArtifactStat(after, info)) return
+  artifactSha256Cache.delete(targetReal)
+  if (artifactSha256Cache.size >= MAX_CACHED_ARTIFACT_DIGESTS) {
+    const oldest = artifactSha256Cache.keys().next().value
+    if (oldest !== undefined) artifactSha256Cache.delete(oldest)
+  }
+  artifactSha256Cache.set(targetReal, {
+    dev: info.dev,
+    ino: info.ino,
+    size: info.size,
+    mtimeMs: info.mtimeMs,
+    ctimeMs: info.ctimeMs,
+    sha256
+  })
+}
+
 async function hashWorkspaceArtifact(
   workspaceReal: string,
   normalizedRelativePath: string
@@ -103,18 +147,25 @@ async function hashWorkspaceArtifact(
   if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)) {
     return null
   }
+  let info: Stats
   try {
-    const info = statSync(targetReal)
+    info = statSync(targetReal)
     if (!info.isFile() || info.size > MAX_HASH_FILE_BYTES) return null
   } catch {
+    artifactSha256Cache.delete(targetReal)
     return null
   }
+  const cached = artifactSha256Cache.get(targetReal)
+  if (cached && sameArtifactStat(cached, info)) return cached.sha256
   try {
     const hash = createHash('sha256')
     for await (const chunk of createReadStream(targetReal)) {
       hash.update(chunk as Buffer)
     }
-    return hash.digest('hex')
+    const sha256 = hash.digest('hex')
+    // Re-stat after streaming so a concurrent write mid-stream is not cached under the old stamp.
+    cacheArtifactSha256(targetReal, info, sha256)
+    return sha256
   } catch {
     return null
   }
@@ -321,6 +372,16 @@ export async function readEmpiricalMemory(
   const workspaceReal = resolveRealWorkspaceRoot(workspaceRoot)
   if (!workspaceReal) return entries
 
+  const perPassHashMemo = new Map<string, Promise<string | null>>()
+  const getHash = (evidencePath: string): Promise<string | null> => {
+    let pending = perPassHashMemo.get(evidencePath)
+    if (!pending) {
+      pending = hashWorkspaceArtifact(workspaceReal, evidencePath)
+      perPassHashMemo.set(evidencePath, pending)
+    }
+    return pending
+  }
+
   const annotated: EmpiricalMemoryEntry[] = []
   for (const entry of entries) {
     if (!entry.artifactSha256) {
@@ -329,7 +390,7 @@ export async function readEmpiricalMemory(
     }
     const stalePaths: string[] = []
     for (const [evidencePath, expectedSha256] of Object.entries(entry.artifactSha256)) {
-      const currentSha256 = await hashWorkspaceArtifact(workspaceReal, evidencePath)
+      const currentSha256 = await getHash(evidencePath)
       if (!currentSha256 || currentSha256 !== expectedSha256) {
         stalePaths.push(evidencePath)
       }

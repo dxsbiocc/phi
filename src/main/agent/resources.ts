@@ -215,7 +215,10 @@ function discoverCatalogSkills(cwd: string): {
   }
 
   // 3. Installed enabled plugin skills
-  const installedPlugins = listInstalledPlugins({ agentDir: AGENT_DIR })
+  const installedPlugins = listInstalledPlugins({
+    agentDir: AGENT_DIR,
+    ...(existsSync(cwd) ? { projectDir: cwd } : {})
+  })
   const pluginDirectories = new Map(installedPlugins.map((plugin) => [plugin.id, plugin.dir]))
   for (const plugin of installedPlugins) {
     if (!plugin.enabled) continue
@@ -343,28 +346,6 @@ export function classifySkillSource(skill: {
   return skillEnablementSource(skill)
 }
 
-/** Read declared metadata once; unreadable or malformed fields are omitted. */
-function skillMetadata(
-  filePath: string
-): Pick<SkillSummary, 'deprecated' | 'environment' | 'version'> | undefined {
-  try {
-    const parsed = parseSkillFile(readFileSync(filePath, 'utf8'))
-    if (!parsed.ok) return undefined
-    const phi = isRecord(parsed.frontmatter.phi) ? parsed.frontmatter.phi : undefined
-    const metadata = isRecord(parsed.frontmatter.metadata) ? parsed.frontmatter.metadata : undefined
-    const deprecated = stringValue(phi?.deprecated)
-    const environment = stringValue(phi?.environment)
-    const version = stringValue(metadata?.version)
-    return {
-      ...(deprecated ? { deprecated } : {}),
-      ...(environment ? { environment } : {}),
-      ...(version ? { version } : {})
-    }
-  } catch {
-    return undefined
-  }
-}
-
 function toSkillSummary(
   skill: CatalogSkillEntry,
   snapshot: ReturnType<typeof getEnablementSnapshot>,
@@ -380,7 +361,7 @@ function toSkillSummary(
     : null
   const globalEnabled = core ? true : (globalOverride ?? sourceDefault)
   const enabled = core ? true : (projectOverride ?? globalEnabled)
-  const metadata = skill.metadata ?? skillMetadata(skill.filePath)
+  const metadata = skill.metadata
   const icon =
     findResourceIcon(
       dirname(skill.filePath),

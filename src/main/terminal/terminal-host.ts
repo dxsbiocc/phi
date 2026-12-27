@@ -30,8 +30,8 @@ export type {
 } from './terminal-host-types'
 
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 1_000
-const DEFAULT_HEARTBEAT_TIMEOUT_MS = 3_000
-const DEFAULT_HEARTBEAT_STARTUP_GRACE_MS = 10_000
+const DEFAULT_HEARTBEAT_TIMEOUT_MS = 15_000
+const DEFAULT_HEARTBEAT_STARTUP_GRACE_MS = 20_000
 const DEFAULT_REQUEST_TIMEOUT_MS = 5_000
 const START_TIMEOUT_MS = 10_000
 const MAX_QUEUED_INPUT_BYTES = 1024 * 1024
@@ -107,6 +107,7 @@ export class TerminalHost {
   private readonly spawnSupervisor: TerminalChildSpawner
   private readonly workerPath: string
   private readonly supervisorPath: string
+  private readonly heartbeatIntervalMs: number
   private readonly heartbeatTimeoutMs: number
   private readonly heartbeatStartupGraceMs: number
   private readonly faultCleanupTimeoutMs: number
@@ -121,6 +122,7 @@ export class TerminalHost {
   private disposePromise?: Promise<void>
   private closingAll = 0
   private workerRecovery: Promise<void> = Promise.resolve()
+  private lastHeartbeatTickAt = Date.now()
   private readonly heartbeatTimer: NodeJS.Timeout
 
   constructor(options: TerminalHostOptions = {}) {
@@ -136,16 +138,15 @@ export class TerminalHost {
       options.supervisorPath,
       'PHI_TERMINAL_SUPERVISOR_PATH'
     )
+    this.heartbeatIntervalMs = options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
     this.heartbeatTimeoutMs = options.heartbeatTimeoutMs ?? DEFAULT_HEARTBEAT_TIMEOUT_MS
     this.heartbeatStartupGraceMs =
       options.heartbeatStartupGraceMs ?? DEFAULT_HEARTBEAT_STARTUP_GRACE_MS
     this.faultCleanupTimeoutMs = options.faultCleanupTimeoutMs ?? USER_CLOSE_BUDGET_MS
     this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
     this.startTimeoutMs = options.startTimeoutMs ?? START_TIMEOUT_MS
-    this.heartbeatTimer = setInterval(
-      () => this.runHeartbeat(),
-      options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS
-    )
+    this.lastHeartbeatTickAt = Date.now()
+    this.heartbeatTimer = setInterval(() => this.runHeartbeat(), this.heartbeatIntervalMs)
     this.heartbeatTimer.unref()
   }
 
@@ -675,8 +676,16 @@ export class TerminalHost {
   private runHeartbeat(): void {
     if (this.disposed) return
     const now = Date.now()
+    const tickDelta = now - this.lastHeartbeatTickAt
+    this.lastHeartbeatTickAt = now
+    if (!this.worker && !this.supervisor) return
+    // A wall-clock jump (e.g. macOS/Windows sleep-wake) is not an unresponsive child.
+    const wokeFromSleep = tickDelta > Math.max(this.heartbeatIntervalMs * 4, 5_000)
     for (const channel of [this.worker, this.supervisor]) {
       if (!channel || channel.stopping) continue
+      if (wokeFromSleep) {
+        channel.lastPongAt = now
+      }
       const heartbeatAge = now - (channel.receivedPong ? channel.lastPongAt : channel.startedAt)
       const timeoutMs = channel.receivedPong
         ? this.heartbeatTimeoutMs

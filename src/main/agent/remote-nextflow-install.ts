@@ -1,7 +1,10 @@
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote-hosts'
 import type { RemoteNextflowInstallResult } from '../../shared/remoteDoctorTypes'
 import { readHostRemoteEnvironmentPaths } from './remote-environment-store'
-import { installRemoteMicromambaForHost } from './remote-micromamba-settings'
+import {
+  installRemoteMicromambaForHost,
+  installRemoteMicromambaWithAutoConfirm
+} from './remote-micromamba-settings'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import { resolveRemoteRuntimeRoot } from './remote-runtime-root'
 import { resolveRemoteMicromambaBin, shellPathExpr } from './remote-tool-resolution'
@@ -91,13 +94,15 @@ async function defaultRuntimeRoot(
 }
 
 function environmentReadyCommand(prefix: string): string {
-  const nextflow = `${prefix}/bin/nextflow`
-  const java = `${prefix}/bin/java`
+  const binDir = `${prefix}/bin`
+  const nextflow = `${binDir}/nextflow`
+  const java = `${binDir}/java`
   return `bash -lc ${shellQuote(
     [
       `test -x ${shellPathExpr(nextflow)}`,
       `test -x ${shellPathExpr(java)}`,
-      `NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false ${shellPathExpr(nextflow)} -version >/dev/null 2>&1`,
+      `unset JAVA_HOME JAVA_CMD`,
+      `JAVA_CMD=${shellPathExpr(java)} PATH=${shellPathExpr(binDir)}:"$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false ${shellPathExpr(nextflow)} -version >/dev/null 2>&1`,
       `${shellPathExpr(java)} -version >/dev/null 2>&1`
     ].join(' && ')
   )}`
@@ -120,10 +125,11 @@ async function ensureRemoteNextflowMicromamba(input: {
     `bash -lc ${shellQuote(`test -x ${shellPathExpr(input.micromambaPath)} || command -v ${shellPathExpr(input.micromambaPath)} >/dev/null 2>&1`)}`
   )
   if (probe.code === 0) return input.micromambaPath
-  const installed = await input.installMicromamba(
+  const installed = await installRemoteMicromambaWithAutoConfirm(
     input.hostProfileId,
     { runtimeRoot: input.runtimeRoot },
-    { agentDir: input.agentDir, connect: input.connect }
+    { agentDir: input.agentDir, connect: input.connect },
+    input.installMicromamba
   )
   if (
     (installed.status === 'installed' || installed.status === 'already-installed') &&

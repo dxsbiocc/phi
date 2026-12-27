@@ -10,7 +10,10 @@ import {
   agentEventMaterializesActiveFreshSession
 } from '../../../lib/agentEventRouting'
 import { shouldRefreshProjectGitStatusForAgentEvent } from '../../../lib/projectGitRefresh'
-import { resolveProjectIdsForSession } from '../../../lib/projectSessionRefresh'
+import {
+  lookupProjectIdForSession,
+  resolveProjectIdsForSession
+} from '../../../lib/projectSessionRefresh'
 import { recordAgentEventProcessing } from '../../../lib/rendererPerfDiagnostics'
 import {
   idleSessionRuntimeState,
@@ -585,6 +588,20 @@ export function handleToolApprovalRequest(
   })
 }
 
+function projectIdsFromStateKeys(affectedKeys: Iterable<string>): string[] {
+  const ids = new Set<string>()
+  for (const key of affectedKeys) {
+    if (!key.startsWith('phi:')) continue
+    const phiSessionId = key.slice('phi:'.length)
+    const projectId = lookupProjectIdForSession({
+      phiSessionId,
+      sessionPath: `phi-session:${phiSessionId}`
+    })
+    if (projectId) ids.add(projectId)
+  }
+  return [...ids]
+}
+
 export function handleToolApprovalCancelled(
   deps: SessionEventBridgeDeps,
   requestId?: string
@@ -607,7 +624,13 @@ export function handleToolApprovalCancelled(
     const activeKey = state.activeAgentEventStateKey
     state.setPendingApproval((activeKey && pendingApprovalsBySession.get(activeKey)) || null)
   }
-  state.scheduleSessionRefresh()
+  const projectIds = projectIdsFromStateKeys(affectedKeys)
+  if (projectIds.length > 0) {
+    bumpProjectRefresh(state, projectIds)
+    state.scheduleSessionRefresh(projectIds)
+  } else {
+    state.scheduleSessionRefresh()
+  }
 }
 
 export function handleAgentUserInteractionRequest(
@@ -687,7 +710,13 @@ export function handleAgentUserInteractionCancelled(
       (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
     )
   }
-  state.scheduleSessionRefresh()
+  const projectIds = projectIdsFromStateKeys(affectedKeys)
+  if (projectIds.length > 0) {
+    bumpProjectRefresh(state, projectIds)
+    state.scheduleSessionRefresh(projectIds)
+  } else {
+    state.scheduleSessionRefresh()
+  }
 }
 
 export function handleSessionChanged(deps: SessionEventBridgeDeps, session: CurrentSession): void {

@@ -188,17 +188,29 @@ const projectsFileCache = new Map<
     ctimeMs: number
     size: number
     projects: readonly Project[]
+    byId: ReadonlyMap<string, Project>
   }
 >()
 
-function readProjects(): Project[] {
+const GIT_STATUS_CACHE_TTL_MS = 2_500
+const MAX_GIT_STATUS_CACHE_ENTRIES = 128
+
+const projectGitStatusCache = new Map<
+  string,
+  { expiresAt: number; status: ProjectGitStatus | undefined }
+>()
+
+function readProjectsEntry(): {
+  projects: readonly Project[]
+  byId: ReadonlyMap<string, Project>
+} | null {
   const projectsPath = getProjectsPath()
   let st: ReturnType<typeof statSync>
   try {
     st = statSync(projectsPath)
   } catch {
     projectsFileCache.delete(projectsPath)
-    return []
+    return null
   }
   const cached = projectsFileCache.get(projectsPath)
   if (
@@ -208,25 +220,36 @@ function readProjects(): Project[] {
     cached.ctimeMs === st.ctimeMs &&
     cached.size === st.size
   ) {
-    return cached.projects.map((project) => ({ ...project }))
+    return cached
   }
   try {
     const raw = JSON.parse(readFileSync(projectsPath, 'utf-8'))
     const projects = Array.isArray(raw)
       ? raw.map((project) => withProjectLocation(project as Project))
       : []
-    projectsFileCache.set(projectsPath, {
+    const byId = new Map<string, Project>()
+    for (const project of projects) {
+      byId.set(project.id, project)
+    }
+    const entry = {
       ino: st.ino,
       mtimeMs: st.mtimeMs,
       ctimeMs: st.ctimeMs,
       size: st.size,
-      projects
-    })
-    return projects.map((project) => ({ ...project }))
+      projects,
+      byId
+    }
+    projectsFileCache.set(projectsPath, entry)
+    return entry
   } catch {
     projectsFileCache.delete(projectsPath)
-    return []
+    return null
   }
+}
+
+function readProjects(): Project[] {
+  const entry = readProjectsEntry()
+  return entry ? entry.projects.map((project) => ({ ...project })) : []
 }
 
 function writeProjects(projects: Project[]): void {
@@ -251,21 +274,50 @@ function gitOutput(cwd: string, args: string[]): string | null {
   }
 }
 
-export function readProjectGitStatus(workingDirectory: string): ProjectGitStatus | undefined {
-  if (gitOutput(workingDirectory, ['rev-parse', '--is-inside-work-tree']) !== 'true') {
-    return undefined
+export function readProjectGitStatus(
+  workingDirectory: string,
+  options?: { useCache?: boolean; bypassCache?: boolean }
+): ProjectGitStatus | undefined {
+  const now = Date.now()
+  if (options?.useCache && !options?.bypassCache) {
+    const cached = projectGitStatusCache.get(workingDirectory)
+    if (cached && cached.expiresAt > now) {
+      return cached.status ? { ...cached.status } : undefined
+    }
   }
 
-  const branch =
-    gitOutput(workingDirectory, ['branch', '--show-current']) ||
-    gitOutput(workingDirectory, ['rev-parse', '--short', 'HEAD']) ||
-    'detached'
-  const status = gitOutput(workingDirectory, ['status', '--porcelain'])
-
-  return {
-    branch,
-    dirty: Boolean(status)
+  // Single `git status --porcelain=v1 --branch` replaces 3-4 sequential `git` subprocess spawns.
+  const porcelain = gitOutput(workingDirectory, ['status', '--porcelain=v1', '--branch'])
+  let result: ProjectGitStatus | undefined
+  if (porcelain !== null) {
+    const lines = porcelain.split(/\r?\n/).filter((line) => line.length > 0)
+    const header = lines[0] ?? ''
+    const dirty = lines.length > 1
+    let branch = 'detached'
+    if (header.startsWith('## ')) {
+      const rest = header.slice(3).trim()
+      const unbornMatch = /^(?:No commits yet on|Initial commit on)\s+(.+)$/u.exec(rest)
+      if (unbornMatch) {
+        branch = unbornMatch[1].trim() || 'detached'
+      } else if (rest.startsWith('HEAD (no branch)')) {
+        branch = gitOutput(workingDirectory, ['rev-parse', '--short', 'HEAD']) || 'detached'
+      } else {
+        const dotIdx = rest.indexOf('...')
+        branch = (dotIdx >= 0 ? rest.slice(0, dotIdx) : rest).trim() || 'detached'
+      }
+    }
+    result = { branch, dirty }
   }
+
+  if (projectGitStatusCache.size >= MAX_GIT_STATUS_CACHE_ENTRIES) {
+    const oldest = projectGitStatusCache.keys().next().value
+    if (oldest !== undefined) projectGitStatusCache.delete(oldest)
+  }
+  projectGitStatusCache.set(workingDirectory, {
+    expiresAt: now + GIT_STATUS_CACHE_TTL_MS,
+    status: result
+  })
+  return result ? { ...result } : undefined
 }
 
 /** Local project directories the user already added. Does not read Git status. */
@@ -300,8 +352,21 @@ function sortStoredProjects(projects: readonly Project[]): Project[] {
     if (aOrder !== undefined || bOrder !== undefined) {
       return aOrder !== undefined ? -1 : 1
     }
-    return b.createdAt.localeCompare(a.createdAt)
+    return b.createdAt < a.createdAt ? -1 : b.createdAt > a.createdAt ? 1 : 0
   })
+}
+
+/** Fast O(1) stat-cached project metadata lookup without spawning `git status` or `realpathSync`. */
+export function listStoredProjectSummaries(): Array<{
+  id: string
+  name: string
+  workingDirectory: string
+}> {
+  return readProjects().map((project) => ({
+    id: project.id,
+    name: project.name,
+    workingDirectory: project.workingDirectory
+  }))
 }
 
 function nextPrependedSortOrder(projects: readonly Project[]): number | undefined {
@@ -327,7 +392,7 @@ export function listProjects(): Project[] {
       ...project,
       gitStatus:
         project.location.kind === 'local' && project.pathAvailable
-          ? readProjectGitStatus(project.workingDirectory)
+          ? readProjectGitStatus(project.workingDirectory, { useCache: true })
           : undefined
     }))
 }
@@ -359,7 +424,22 @@ export function reorderProjects(orderedIds: readonly string[]): Project[] {
 }
 
 export function getProject(id: string): Project | undefined {
-  return readProjects().find((project) => project.id === id)
+  const found = readProjectsEntry()?.byId.get(id)
+  return found ? { ...found } : undefined
+}
+
+/** Lightweight in-memory lookup for an SSH project by anchor/working/remote path without git I/O. */
+export function findSshProjectByCwd(cwd: string): Project | undefined {
+  const projects = readProjectsEntry()?.projects
+  if (!projects) return undefined
+  const found = projects.find(
+    (project) =>
+      project.location.kind === 'ssh' &&
+      (project.workingDirectory === cwd ||
+        project.location.remoteRoot === cwd ||
+        project.location.canonicalRoot === cwd)
+  )
+  return found ? { ...found } : undefined
 }
 
 export function requireProject(id: string): Project {

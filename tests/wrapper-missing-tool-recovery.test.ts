@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
+import { getCustomToolPath } from '../src/main/agent/environment'
 import { createMissingToolRuntime } from '../src/main/agent/missing-tool-runtime'
 import type { Project } from '../src/main/agent/projects'
 import { readHostRemoteEnvironmentPaths } from '../src/main/agent/remote-environment-store'
@@ -439,6 +440,143 @@ test('aborting checkRemoteWrapperEnvironment during remoteDoctor or installRemot
     await assert.rejects(installPromise, /aborted during micromamba create/)
     assert.equal(installClosed, true)
     assert.equal(readHostRemoteEnvironmentPaths(profile.id, agentDir).nextflow, undefined)
+  } finally {
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})
+
+test('confirmManagedToolBuild rejects an outdated local Nextflow before saving it to environment.json', async () => {
+  if (process.platform === 'win32') return
+  const workDir = mkdtempSync(join(tmpdir(), 'phi-missing-nf-old-'))
+  const agentDir = join(workDir, 'agent')
+  const oldNextflow = join(workDir, 'nextflow')
+  writeFileSync(oldNextflow, '#!/bin/sh\necho "version 23.10.0 build 5889"\n', { mode: 0o755 })
+  try {
+    const runtime = createMissingToolRuntime({
+      agentDir,
+      prompt: async () => ({ action: 'path', path: oldNextflow }),
+      confirmEnvironmentBuild: async () => false,
+      findActivePromptRun: () => ({ phiSessionId: 'phi-old-nf', cwd: workDir }),
+      getProject: () => undefined,
+      projectRemoteRuntimeRoot: () => ({ configured: '/tmp' }),
+      connectRemoteWorkspaceHost: async () => {
+        throw new Error('unused')
+      }
+    })
+    await assert.rejects(
+      runtime.confirmManagedToolBuild({
+        runtimeSessionId: 'rt-old-nf',
+        ref: 'phi:nextflow@1',
+        estimate: {}
+      } as never),
+      /23\.10\.0/
+    )
+    assert.equal(getCustomToolPath('nextflow', agentDir), undefined)
+  } finally {
+    rmSync(workDir, { recursive: true, force: true })
+  }
+})
+
+test('checkRemoteWrapperEnvironment flags outdated remote Nextflow and triggers missing-tool recovery before launch', async () => {
+  const workDir = mkdtempSync(join(tmpdir(), 'phi-remote-nf-old-'))
+  const agentDir = join(workDir, 'agent')
+  const profile = saveRemoteHostProfile(
+    {
+      label: 'Old Nextflow Cluster',
+      hostAlias: 'old-nf-cluster'
+    },
+    agentDir,
+    join(workDir, 'empty-ssh-config')
+  )
+  let promptedToolId: string | undefined
+  try {
+    const runtime = createMissingToolRuntime({
+      agentDir,
+      prompt: async (input) => {
+        promptedToolId = input.tool.id
+        return { action: 'cancel' }
+      },
+      confirmEnvironmentBuild: async () => false,
+      findActivePromptRun: () => ({ phiSessionId: 'phi-remote-old-nf', cwd: workDir }),
+      getProject: () => undefined,
+      projectRemoteRuntimeRoot: () => ({ configured: '/cluster/phi-runtime' }),
+      connectRemoteWorkspaceHost: async () => {
+        throw new Error('unused')
+      }
+    })
+
+    const result = await runtime.checkRemoteWrapperEnvironment({
+      project: {
+        id: 'proj-old-nf',
+        name: 'Old NF Project',
+        workingDirectory: workDir,
+        permissionMode: 'auto',
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        location: {
+          kind: 'ssh',
+          hostProfileId: profile.id,
+          remoteRoot: '/cluster/work/proj',
+          canonicalRoot: '/cluster/work/proj'
+        }
+      },
+      resolved: {
+        connectionId: 'conn-1',
+        name: 'old-nf-cluster',
+        target: {
+          connection: { host: 'old-nf-cluster', authMethod: 'agent' },
+          workspaceRoot: '/cluster/work/proj',
+          hpc: {
+            scheduler: 'slurm',
+            runtime: 'singularity',
+            nextflowBin: '/cluster/miniconda3/bin/nextflow'
+          },
+          connectImpl: async () => ({
+            exec: async (cmd: string) => {
+              if (cmd.includes('phi-remote-nextflow-compat')) {
+                return { stdout: 'version 22.10.6 build 5843\n', stderr: '', code: 0, signal: null }
+              }
+              if (cmd.includes('phi-doctor-ready')) {
+                return { stdout: 'phi-doctor-ready', stderr: '', code: 0, signal: null }
+              }
+              if (cmd.includes('phi-capability-probe')) {
+                return {
+                  stdout: [
+                    'host.platform=linux-x64',
+                    'host.os=linux',
+                    'host.arch=x64',
+                    'tool.nextflow.available=1',
+                    'tool.java.available=1',
+                    'tool.sbatch.available=1',
+                    'tool.singularity.available=1'
+                  ].join('\n'),
+                  stderr: '',
+                  code: 0,
+                  signal: null
+                }
+              }
+              return { stdout: '', stderr: '', code: 0, signal: null }
+            },
+            execWithInput: async () => ({ stdout: '', stderr: '', code: 0, signal: null }),
+            exists: async () => true,
+            mkdirp: async () => undefined,
+            readTextFile: async () => '',
+            writeTextFile: async () => undefined,
+            uploadFile: async () => undefined,
+            close: async () => undefined
+          })
+        }
+      },
+      profile: 'singularity',
+      profileExplicit: true,
+      runtimeSessionId: 'rt-remote-old-nf'
+    })
+
+    assert.equal(promptedToolId, 'nextflow')
+    assert.ok(
+      'blocked' in result,
+      'expected outdated remote Nextflow to trigger recovery and block on cancel'
+    )
   } finally {
     rmSync(workDir, { recursive: true, force: true })
   }

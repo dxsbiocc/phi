@@ -1,6 +1,6 @@
 import {
   findPhiSessionById,
-  listPhiSessions,
+  listPhiSessionsForCwd,
   readSessionEvents,
   type PhiSessionManifest
 } from './session-store'
@@ -17,16 +17,17 @@ export function readPhiTimelineMessages(
   // file. Only genuine runtime paths may associate more than one manifest.
   const pathSessionId = runtimeSessionPath ? phiSessionIdFromPath(runtimeSessionPath) : null
   if (runtimeSessionPath && !pathSessionId) {
-    // A legacy runtime can be associated with multiple Phi sessions. Resolve both
-    // identities in the same scan so that no historical timeline is omitted.
-    let selected: PhiSessionManifest | undefined
-    for (const manifest of listPhiSessions()) {
-      if (manifest.sessionId === phiSessionId) selected = manifest
-      if (manifest.cwd === cwd && manifest.runtimeSessionPath === runtimeSessionPath) {
+    // A legacy runtime can be associated with multiple Phi sessions in the same cwd.
+    // Query the cwd-indexed bucket instead of scanning every session across all projects.
+    for (const manifest of listPhiSessionsForCwd(cwd)) {
+      if (manifest.runtimeSessionPath === runtimeSessionPath) {
         manifestsById.set(manifest.sessionId, manifest)
       }
     }
-    if (selected) manifestsById.set(selected.sessionId, selected)
+    if (phiSessionId && !manifestsById.has(phiSessionId)) {
+      const selected = findPhiSessionById(phiSessionId, { requireRegistryDirectory: true })
+      if (selected) manifestsById.set(selected.sessionId, selected)
+    }
   } else {
     // The canonical Phi identity identifies its manifest directly, independent
     // of the number of sessions retained in the registry.
@@ -36,13 +37,29 @@ export function readPhiTimelineMessages(
       if (manifest) manifestsById.set(manifest.sessionId, manifest)
     }
   }
-  const manifests = [...manifestsById.values()].sort((left, right) =>
-    left.createdAt.localeCompare(right.createdAt)
-  )
+  const manifests =
+    manifestsById.size <= 1
+      ? [...manifestsById.values()]
+      : [...manifestsById.values()].sort((left, right) =>
+          left.createdAt < right.createdAt ? -1 : left.createdAt > right.createdAt ? 1 : 0
+        )
   if (manifests.length === 0) return []
-  const events = manifests
-    .flatMap((manifest) => readSessionEvents(manifest.sessionId))
-    .sort((left, right) => left.createdAt.localeCompare(right.createdAt))
+  const rawEvents =
+    manifests.length === 1
+      ? readSessionEvents(manifests[0].sessionId)
+      : manifests.flatMap((manifest) => readSessionEvents(manifest.sessionId))
+  let isMonotonic = true
+  for (let i = 1; i < rawEvents.length; i += 1) {
+    if (rawEvents[i].createdAt < rawEvents[i - 1].createdAt) {
+      isMonotonic = false
+      break
+    }
+  }
+  const events = isMonotonic
+    ? rawEvents
+    : [...rawEvents].sort((left, right) =>
+        left.createdAt < right.createdAt ? -1 : left.createdAt > right.createdAt ? 1 : 0
+      )
   const hasPhiText = events.some(
     (event) => event.type === 'user_message' || event.type === 'assistant_message_finalized'
   )

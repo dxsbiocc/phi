@@ -78,9 +78,9 @@ export function managedJupyterLaunch(
   })
   const args = launch.args ?? []
   const kernelArgs = managedKernelArgs(ctx.root)
-  if (platform === 'win32') {
-    // Own the actual server process. The jupyter.exe dispatcher can leave its server running
-    // after Windows terminates the dispatcher.
+  if (platform === 'win32' || handle.metadata.runtimeEngine === 'uv') {
+    // Own the actual server process on Windows (where jupyter.exe dispatcher can orphan its child)
+    // and bypass console-script shebang paths in relocated uv virtual environments across platforms.
     const serverArgs = args[0] === 'server' ? args.slice(1) : args
     return {
       port: launch.port,

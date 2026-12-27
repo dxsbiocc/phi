@@ -1,9 +1,10 @@
+import { useEffect, useState } from 'react'
 import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { resourceCategoryLabel } from '../../../lib/resourceUi'
 import MarkdownContent from '../../../components/MarkdownContent'
 import { connectorCopy, connectorSignInLabel } from '../lib/connectorCopy'
-import { Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
+import { Alert, Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
 import { workspaceChromeDividerColor } from '../../../lib/workspaceAtmosphere'
 import type { McpServerSummary } from '../../../types'
@@ -14,6 +15,32 @@ import { McpConnectorSetupStatus } from './McpConnectorSetupStatus'
 import { localConnectorToolsPrerequisite } from '../lib/connectorSetupPresentation'
 import { McpConnectorSourceBadges } from './McpConnectorSourceBadges'
 import { McpInlineNote } from './McpInlineNote'
+
+const MCP_OAUTH_TIMEOUT_SECONDS = 120
+
+function formatCountdownSeconds(seconds: number): string {
+  const clamped = Math.max(0, Math.floor(seconds))
+  const minutes = Math.floor(clamped / 60)
+  const remainder = String(clamped % 60).padStart(2, '0')
+  return `${minutes}:${remainder}`
+}
+
+function McpAuthorizingCountdownBanner(): React.JSX.Element {
+  useUiLanguage()
+  const [remaining, setRemaining] = useState(MCP_OAUTH_TIMEOUT_SECONDS)
+  useEffect(() => {
+    const timer = globalThis.setInterval(() => {
+      setRemaining((prev) => (prev > 0 ? prev - 1 : 0))
+    }, 1000)
+    return () => globalThis.clearInterval(timer)
+  }, [])
+
+  return (
+    <Alert severity="info" sx={{ mb: 3 }}>
+      {connectorCopy.waitingAuthorizationCountdown(formatCountdownSeconds(remaining))}
+    </Alert>
+  )
+}
 
 export function McpFeaturedConnectorDetails({
   connector,
@@ -224,6 +251,7 @@ export function McpFeaturedConnectorDetails({
           {actions}
         </Stack>
       </Stack>
+      {authorizing ? <McpAuthorizingCountdownBanner /> : null}
       {connector.signIn === '需要登录' && !connector.oauthAuthorizationOrigin && (
         <McpInlineNote variant="inset" tone="warning" sx={{ mb: 2.5 }}>
           {connectorCopy.oauthUnavailable}

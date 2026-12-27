@@ -23,6 +23,7 @@ export type SessionForkHandlerOptions = {
   cleanupTarget(sessionId: string): Promise<void>
   withAdmission<T>(operation: () => Promise<T>): Promise<T>
   requireLoadedSession(sessionId: string): SessionKind
+  hasActiveSubagentsOrPlans?(sessionId: string): Promise<boolean> | boolean
 }
 
 function requiredSessionId(sessionId: string | undefined): string {
@@ -43,12 +44,18 @@ function persistentCreateInput(source: PersistentSession): Record<string, unknow
   }
 }
 
-function sessionBusy(options: SessionForkHandlerOptions, sessionId: string): boolean {
-  return (
+async function sessionBusy(
+  options: SessionForkHandlerOptions,
+  sessionId: string
+): Promise<boolean> {
+  if (
     options.activeRuns.has(sessionId) ||
     options.admittingRuns.has(sessionId) ||
     options.forkingSessions.has(sessionId)
-  )
+  ) {
+    return true
+  }
+  return Boolean(await options.hasActiveSubagentsOrPlans?.(sessionId))
 }
 
 function optionalCut(params: SessionForkParams): Partial<Pick<SessionForkParams, 'cut'>> {
@@ -69,7 +76,7 @@ export function createSessionForkHandlers(
         const fork = params as SessionForkParams
         const sourceSessionId = requiredSessionId(request.sessionId)
         const kind = options.requireLoadedSession(sourceSessionId)
-        if (sessionBusy(options, sourceSessionId)) {
+        if (await sessionBusy(options, sourceSessionId)) {
           throw makeProtocolError(
             'SESSION_BUSY',
             'The session cannot be forked during an active run.'

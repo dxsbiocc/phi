@@ -263,7 +263,7 @@ function registerNotebookAndDecision(
 ): Unregister[] {
   return [
     client.registerHostCapability('notebookTool.execute', async (params, context) => {
-      const scope = await serviceContext(options, context)
+      const scope = await serviceContext(options, context, params.requestId)
       assertKernelIdentity(params.cwd, scope.binding.cwd, 'Notebook cwd')
       if (params.remoteProject !== undefined) {
         throw unavailable(

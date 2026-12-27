@@ -1,17 +1,14 @@
-import { chatCopy } from './lib/chatCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import { useSessionStore } from '../../stores/sessionStore'
 import { agentEventTranscript } from '../../lib/agentEventReducer'
 import type { ChatHistoryPagingControls } from './lib/historyPagingUi'
-import { Box, CircularProgress, Typography } from '@mui/material'
+import { Box } from '@mui/material'
 import {
   memo,
   useMemo,
   useCallback,
-  useEffect,
   useLayoutEffect,
   useRef,
-  useState,
   type FormEvent,
   type ReactNode
 } from 'react'
@@ -19,40 +16,20 @@ import type { PromptImageInput } from '../../../../shared/promptImageTypes'
 import type { PlanRunState } from '../../../../shared/planRunTypes'
 import type { SaveEmpiricalMemoryInput } from '../../../../shared/projectMemoryTypes'
 import type { SessionPermissionMode, WorkMode } from '../../../../shared/sessionMode'
-import { LegacyRemoteSessionNotice } from './components/LegacyRemoteSessionNotice'
-import { ContextUsageIndicator } from './components/ContextUsageIndicator'
 import { ChatCodeActions } from './components/ChatCodeActions'
-import { useContextUsage, type ContextUsageTarget } from './hooks/useContextUsage'
+import { ChatComposerDock } from './components/ChatComposerDock'
+import type { ContextUsageTarget } from './hooks/useContextUsage'
 import { useChatResourceCatalog } from './hooks/useChatResourceCatalog'
-import { ChatComposer } from '../../components/chat/ChatComposer'
-import { type ComposerTextEditorHandle } from '../../components/chat/ComposerTextEditor'
 import { type LocalPathKind } from '../../components/MarkdownContent'
-import ToolApprovalDialog from '../../components/ToolApprovalDialog'
-import UserInteractionPanel from '../../components/UserInteractionPanel'
 import ChatMessageList from '../../components/chat/ChatMessageList'
 import type { OlderKernelResumePromptParams } from './components/OlderKernelBusyCard'
 import type { TabViewStateStore } from '../../lib/tabViewState'
 import { ResourceMentionsProvider } from '../../components/ResourceMention'
 import type { ChatResourceMention } from '../../lib/chatResourceMentions'
 import type { UserMessageRetryTarget } from '../../components/chat/ChatUserMessage'
-import { chatComposerLayoutSx, chatLayoutVariables, type ChatPlacement } from './lib/chatLayout'
-import {
-  canNavigatePromptHistory,
-  nextPromptHistoryCursor,
-  type PromptHistoryDirection
-} from '../../lib/promptHistory'
-import { isTextInputAtHistoryBoundary } from './lib/promptHistoryBoundary'
-import { memoizedPromptHistory } from './lib/chatTranscriptProjection'
-import { parseInputFileReferences } from '../../lib/inputReferences'
-import {
-  suggestedNextActionPlaceholderFromMessages,
-  suggestedNextActionToAccept
-} from '../../lib/suggestedNextAction'
-import {
-  ChatComposerNotifications,
-  type RemoteConnectionBannerProps
-} from './components/ChatComposerNotifications'
-import { PromptQueuePanel, type PromptQueueItem } from './components/PromptQueuePanel'
+import { chatLayoutVariables, type ChatPlacement } from './lib/chatLayout'
+import type { RemoteConnectionBannerProps } from './components/ChatComposerNotifications'
+import type { PromptQueueItem } from './components/PromptQueuePanel'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import type {
   AgentExecutionItem,
@@ -80,7 +57,7 @@ type ViewProps = {
   onCreateSessionInProject?: () => void
   /** Direct composer value for child-run tabs or standalone tests; omit when `draftKey` subscribes to the store. */
   input?: string
-  /** Session draft key subscribed directly inside ChatView so App shell skips keystroke re-renders. */
+  /** Session draft key subscribed directly inside ChatComposerDock so App shell and transcript skip keystroke re-renders. */
   draftKey?: string
   images?: PromptImageInput[]
   onImagesAdded?: (images: PromptImageInput[]) => void
@@ -182,6 +159,23 @@ type ViewProps = {
   onArchiveFindings?: (entries: readonly SaveEmpiricalMemoryInput[]) => Promise<number>
 }
 
+const EMPTY_IMAGES: PromptImageInput[] = []
+const EMPTY_SKILLS: SkillSummary[] = []
+const EMPTY_PROMPT_AGENTS: PromptAgentSummary[] = []
+const EMPTY_QUEUED_PROMPTS: readonly PromptQueueItem[] = []
+
+function ActiveChatMessageList(
+  props: Omit<React.ComponentProps<typeof ChatMessageList>, 'messages'> & {
+    providedMessages?: ViewProps['messages']
+  }
+): React.JSX.Element {
+  const { providedMessages, ...rest } = props
+  const messages = useSessionStore(
+    (state) => providedMessages ?? agentEventTranscript(state.agentEventState)
+  )
+  return <ChatMessageList {...rest} messages={messages} />
+}
+
 function ChatView({
   sessionId,
   messages: providedMessages,
@@ -191,7 +185,7 @@ function ChatView({
   onCreateSessionInProject,
   input: providedInput,
   draftKey,
-  images = [],
+  images = EMPTY_IMAGES,
   onImagesAdded,
   onRemoveImage,
   messagesContainerRef,
@@ -217,9 +211,9 @@ function ChatView({
   contextCompacting = false,
   compactDisabled = false,
   onCompactContext,
-  skills = [],
+  skills = EMPTY_SKILLS,
   resourceMentions,
-  promptAgents = [],
+  promptAgents = EMPTY_PROMPT_AGENTS,
   onSelectModel,
   thinkingLevel,
   onSelectThinkingLevel,
@@ -252,7 +246,7 @@ function ChatView({
   placement = 'tab',
   pendingApproval,
   pendingUserInteraction,
-  queuedPrompts = [],
+  queuedPrompts = EMPTY_QUEUED_PROMPTS,
   queuedPromptsPaused = false,
   sendQueuedPromptDisabled = false,
   onQueueDraggingChange,
@@ -277,9 +271,6 @@ function ChatView({
   onArchiveFindings
 }: ViewProps): React.JSX.Element {
   useUiLanguage()
-  const messages = useSessionStore(
-    (state) => providedMessages ?? agentEventTranscript(state.agentEventState)
-  )
   const loadPlanRunRef = useRef(loadPlanRun)
   useLayoutEffect(() => {
     loadPlanRunRef.current = loadPlanRun
@@ -293,31 +284,12 @@ function ChatView({
     skills,
     agents: promptAgents
   })
-  const contextUsage = useContextUsage(
-    contextUsageTarget,
-    selectedModel ? `${selectedModel.providerId}/${selectedModel.modelId}` : null,
-    isGenerating ||
-      contextCompacting ||
-      Boolean(pendingApproval) ||
-      Boolean(pendingUserInteraction),
-    contextUsageRefreshKey
-  )
   const retryUserMessage = useCallback(
     async (message: UserMessageRetryTarget): Promise<void> => {
       await onRetryUserMessage?.(message)
     },
     [onRetryUserMessage]
   )
-  const [stoppingTargetKey, setStoppingTargetKey] = useState<string | null>(null)
-  const stopScopeKey = scrollResetKey ?? '__default__'
-  const effectiveShowStop = showStopControl ?? (isGenerating || contextCompacting)
-  const isStopping = effectiveShowStop && stoppingTargetKey === stopScopeKey
-  const handleStopGeneration = useCallback((): void => {
-    setStoppingTargetKey(stopScopeKey)
-    void Promise.resolve(onStopGeneration()).finally(() => {
-      setStoppingTargetKey((current) => (current === stopScopeKey ? null : current))
-    })
-  }, [onStopGeneration, stopScopeKey])
   const messageListQueuedRun = useMemo(
     () => (isQueued ? { position: queuePosition } : null),
     [isQueued, queuePosition]
@@ -360,8 +332,8 @@ function ChatView({
       <ResourceMentionsProvider resources={messageResources}>
         <Box sx={{ flex: 1, minHeight: 0, minWidth: 0, position: 'relative', display: 'flex' }}>
           <ChatCodeActions onRunBash={onRunBash} onCreateNotebook={onCreateCodeNotebook}>
-            <ChatMessageList
-              messages={messages}
+            <ActiveChatMessageList
+              providedMessages={providedMessages}
               messagesContainerRef={messagesContainerRef}
               scrollResetKey={scrollResetKey}
               scrollPositionStore={scrollPositionStore}
@@ -414,583 +386,78 @@ function ChatView({
           ) : null}
         </Box>
       </ResourceMentionsProvider>
-      <Box sx={chatComposerLayoutSx}>
-        {planRunPanel ? (
-          <Box sx={{ maxWidth: 'var(--phi-chat-content-max-width)', mx: 'auto' }}>
-            {planRunPanel}
-          </Box>
-        ) : null}
-        {legacyRemoteSession ? (
-          <Box sx={{ maxWidth: 'var(--phi-chat-content-max-width)', mx: 'auto' }}>
-            <LegacyRemoteSessionNotice onCreateSession={onCreateSessionInProject} />
-          </Box>
-        ) : (
-          <Box
-            component="form"
-            onSubmit={onChatSubmit}
-            sx={{ maxWidth: 'var(--phi-chat-content-max-width)', mx: 'auto' }}
-          >
-            <ToolApprovalDialog request={pendingApproval} onRespond={onRespondApproval} />
-            <UserInteractionPanel
-              request={pendingUserInteraction}
-              onRespond={onRespondUserInteraction}
-            />
-            {contextCompacting ? (
-              <Box
-                role="status"
-                aria-live="polite"
-                sx={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 0.75,
-                  px: 1,
-                  pb: 0.75,
-                  color: 'text.secondary'
-                }}
-              >
-                <CircularProgress size={14} aria-hidden />
-                <Typography component="span" variant="body2">
-                  {chatCopy.compacting}
-                </Typography>
-              </Box>
-            ) : null}
-            <ChatComposerSection
-              providedInput={providedInput}
-              draftKey={draftKey}
-              messages={messages}
-              remoteConnection={remoteConnection}
-              sessionId={sessionId}
-              scrollResetKey={scrollResetKey}
-              contextUsage={contextUsage}
-              contextUsageTarget={contextUsageTarget}
-              contextCompacting={contextCompacting}
-              compactDisabled={compactDisabled}
-              isQueued={isQueued}
-              currentRunId={currentRunId}
-              queuePosition={queuePosition}
-              maxConcurrentRuns={maxConcurrentRuns}
-              isGenerating={isGenerating}
-              canSend={canSend}
-              canQueue={canQueue}
-              inputDisabled={inputDisabled}
-              images={images}
-              onImagesAdded={onImagesAdded}
-              onRemoveImage={onRemoveImage}
-              messageResources={messageResources}
-              compactComposerControls={compactComposerControls}
-              queuedPrompts={queuedPrompts}
-              queuedPromptsPaused={queuedPromptsPaused}
-              sendQueuedPromptDisabled={sendQueuedPromptDisabled}
-              onQueueDraggingChange={onQueueDraggingChange}
-              onReorderQueuedPrompt={onReorderQueuedPrompt}
-              onSendQueuedPrompt={onSendQueuedPrompt}
-              onEditQueuedPrompt={onEditQueuedPrompt}
-              onRemoveQueuedPrompt={onRemoveQueuedPrompt}
-              onClearQueuedPrompts={onClearQueuedPrompts}
-              showStopControl={showStopControl}
-              isStopping={isStopping}
-              onStopGeneration={handleStopGeneration}
-              permissionMode={permissionMode}
-              onSelectPermissionMode={onSelectPermissionMode}
-              disablePermissionModeSelect={disablePermissionModeSelect}
-              workMode={workMode}
-              onSelectWorkMode={onSelectWorkMode}
-              disableWorkModeSelect={disableWorkModeSelect}
-              models={models}
-              selectedModel={selectedModel}
-              onSelectModel={onSelectModel}
-              disableModelControls={disableModelControls}
-              thinkingLevel={thinkingLevel}
-              onSelectThinkingLevel={onSelectThinkingLevel}
-              onInputChange={onInputChange}
-              historyPaging={historyPaging}
-              onCompactContext={onCompactContext}
-              onGoSettings={onGoSettings}
-              onOpenWebUrl={onOpenWebUrl}
-              skills={skills}
-              promptAgents={promptAgents}
-              cwd={cwd}
-              onPickInputFiles={onPickInputFiles}
-              onGetPathForInputFile={onGetPathForInputFile}
-              onInputFilesDropped={onInputFilesDropped}
-              onListInputDirectory={onListInputDirectory}
-              onRefreshPromptAgents={onRefreshPromptAgents}
-              onOpenInputAddMenu={onOpenInputAddMenu}
-            />
-          </Box>
-        )}
-      </Box>
-    </Box>
-  )
-}
-
-/** Leaf `draftInputs[draftKey]` subscriber isolating composer keystrokes from ChatMessageList. */
-const ChatComposerSection = memo(function ChatComposerSection({
-  providedInput,
-  draftKey,
-  messages,
-  remoteConnection,
-  sessionId,
-  scrollResetKey,
-  contextUsage,
-  contextUsageTarget,
-  contextCompacting,
-  compactDisabled,
-  isQueued,
-  currentRunId,
-  queuePosition,
-  maxConcurrentRuns,
-  isGenerating,
-  canSend,
-  canQueue,
-  inputDisabled,
-  images,
-  onImagesAdded,
-  onRemoveImage,
-  messageResources,
-  compactComposerControls,
-  queuedPrompts,
-  queuedPromptsPaused,
-  sendQueuedPromptDisabled,
-  onQueueDraggingChange,
-  onReorderQueuedPrompt,
-  onSendQueuedPrompt,
-  onEditQueuedPrompt,
-  onRemoveQueuedPrompt,
-  onClearQueuedPrompts,
-  showStopControl,
-  isStopping,
-  onStopGeneration,
-  permissionMode,
-  onSelectPermissionMode,
-  disablePermissionModeSelect,
-  workMode,
-  onSelectWorkMode,
-  disableWorkModeSelect,
-  models,
-  selectedModel,
-  onSelectModel,
-  disableModelControls,
-  thinkingLevel,
-  onSelectThinkingLevel,
-  onInputChange,
-  historyPaging,
-  onCompactContext,
-  onGoSettings,
-  onOpenWebUrl,
-  skills,
-  promptAgents,
-  cwd,
-  onPickInputFiles,
-  onGetPathForInputFile,
-  onInputFilesDropped,
-  onListInputDirectory,
-  onRefreshPromptAgents,
-  onOpenInputAddMenu
-}: {
-  providedInput?: string
-  draftKey?: string
-  messages: NonNullable<ViewProps['messages']>
-  remoteConnection: ViewProps['remoteConnection']
-  sessionId?: string | null
-  scrollResetKey?: string
-  contextUsage: ReturnType<typeof useContextUsage>
-  contextUsageTarget: ViewProps['contextUsageTarget']
-  contextCompacting: boolean
-  compactDisabled: boolean
-  isQueued: boolean
-  currentRunId: ViewProps['currentRunId']
-  queuePosition: ViewProps['queuePosition']
-  maxConcurrentRuns: ViewProps['maxConcurrentRuns']
-  isGenerating: boolean
-  canSend: boolean
-  canQueue: boolean
-  inputDisabled: boolean
-  images: NonNullable<ViewProps['images']>
-  onImagesAdded: ViewProps['onImagesAdded']
-  onRemoveImage: ViewProps['onRemoveImage']
-  messageResources: ReturnType<typeof useChatResourceCatalog>['resources']
-  compactComposerControls: boolean
-  queuedPrompts: NonNullable<ViewProps['queuedPrompts']>
-  queuedPromptsPaused: boolean
-  sendQueuedPromptDisabled: boolean
-  onQueueDraggingChange: ViewProps['onQueueDraggingChange']
-  onReorderQueuedPrompt: ViewProps['onReorderQueuedPrompt']
-  onSendQueuedPrompt: ViewProps['onSendQueuedPrompt']
-  onEditQueuedPrompt: ViewProps['onEditQueuedPrompt']
-  onRemoveQueuedPrompt: ViewProps['onRemoveQueuedPrompt']
-  onClearQueuedPrompts: ViewProps['onClearQueuedPrompts']
-  showStopControl: ViewProps['showStopControl']
-  isStopping: boolean
-  onStopGeneration: () => void
-  permissionMode: ViewProps['permissionMode']
-  onSelectPermissionMode: ViewProps['onSelectPermissionMode']
-  disablePermissionModeSelect: boolean
-  workMode: ViewProps['workMode']
-  onSelectWorkMode: ViewProps['onSelectWorkMode']
-  disableWorkModeSelect: boolean
-  models: ViewProps['models']
-  selectedModel: ViewProps['selectedModel']
-  onSelectModel: ViewProps['onSelectModel']
-  disableModelControls: boolean
-  thinkingLevel: ViewProps['thinkingLevel']
-  onSelectThinkingLevel: ViewProps['onSelectThinkingLevel']
-  onInputChange: ViewProps['onInputChange']
-  historyPaging: ViewProps['historyPaging']
-  onCompactContext: ViewProps['onCompactContext']
-  onGoSettings: ViewProps['onGoSettings']
-  onOpenWebUrl: ViewProps['onOpenWebUrl']
-  skills: ViewProps['skills']
-  promptAgents: ViewProps['promptAgents']
-  cwd: string
-  onPickInputFiles: ViewProps['onPickInputFiles']
-  onGetPathForInputFile: ViewProps['onGetPathForInputFile']
-  onInputFilesDropped: ViewProps['onInputFilesDropped']
-  onListInputDirectory: ViewProps['onListInputDirectory']
-  onRefreshPromptAgents: ViewProps['onRefreshPromptAgents']
-  onOpenInputAddMenu: ViewProps['onOpenInputAddMenu']
-}): React.JSX.Element {
-  const input = useSessionStore((state) =>
-    providedInput !== undefined
-      ? providedInput
-      : draftKey
-        ? (state.draftInputs[draftKey] ?? '')
-        : ''
-  )
-  const inputRef = useRef<ComposerTextEditorHandle | null>(null)
-  const latestInputRef = useRef(input)
-  useLayoutEffect(() => {
-    latestInputRef.current = input
-  }, [input])
-  const promptHistory = useMemo(() => memoizedPromptHistory(messages), [messages])
-  const promptHistoryKey = useMemo(() => promptHistory.join('\u0000'), [promptHistory])
-  const promptHistoryCursorRef = useRef<number | null>(null)
-  const promptHistoryDraftRef = useRef('')
-  const promptHistoryKeyRef = useRef(promptHistoryKey)
-  const suggestedNextAction = useMemo(
-    () => (!isGenerating ? suggestedNextActionPlaceholderFromMessages(messages) : null),
-    [isGenerating, messages]
-  )
-  const hasTrimmedInput = input.trim().length > 0
-  const hasAnyComposerDraft = input.length > 0 || images.length > 0
-  const showComposerNotifications =
-    !isGenerating && canSend && !hasTrimmedInput && images.length === 0 && !inputDisabled
-  const composerFocusRafRef = useRef<number | null>(null)
-  const scheduleComposerFocus = useCallback((cursor: number): void => {
-    if (composerFocusRafRef.current !== null) {
-      window.cancelAnimationFrame(composerFocusRafRef.current)
-    }
-    composerFocusRafRef.current = window.requestAnimationFrame(() => {
-      composerFocusRafRef.current = null
-      const inputElement = inputRef.current
-      inputElement?.focus({ preventScroll: true })
-      inputElement?.setSelectionRange(cursor, cursor)
-    })
-  }, [])
-  useEffect(
-    () => () => {
-      if (composerFocusRafRef.current !== null) {
-        window.cancelAnimationFrame(composerFocusRafRef.current)
-        composerFocusRafRef.current = null
-      }
-    },
-    []
-  )
-  const prefillComposerPrompt = useCallback(
-    (prompt: string): void => {
-      onInputChange(prompt)
-      scheduleComposerFocus(prompt.length)
-    },
-    [onInputChange, scheduleComposerFocus]
-  )
-  const defaultInputPlaceholder = compactComposerControls
-    ? chatCopy.message
-    : isGenerating && canQueue
-      ? chatCopy.messageEnterToQueueShiftEnterForANewLine
-      : chatCopy.messageEnterToSendShiftEnterForANewLine
-  const inputPlaceholder = suggestedNextAction ?? defaultInputPlaceholder
-  const editableComposerTextFromInput = useCallback(
-    (value: string): string => parseInputFileReferences(value).body,
-    []
-  )
-
-  const resetPromptHistoryNavigation = useCallback((): void => {
-    promptHistoryKeyRef.current = promptHistoryKey
-    promptHistoryCursorRef.current = null
-    promptHistoryDraftRef.current = ''
-  }, [promptHistoryKey])
-
-  const handleComposerInputChange = useCallback(
-    (nextValue: string): void => {
-      resetPromptHistoryNavigation()
-      promptHistoryDraftRef.current = nextValue
-      onInputChange(nextValue)
-    },
-    [onInputChange, resetPromptHistoryNavigation]
-  )
-
-  const syncPromptHistoryKey = useCallback((): void => {
-    if (promptHistoryKeyRef.current !== promptHistoryKey) {
-      resetPromptHistoryNavigation()
-    }
-  }, [promptHistoryKey, resetPromptHistoryNavigation])
-
-  const navigatePromptHistory = useCallback(
-    (direction: PromptHistoryDirection): boolean => {
-      syncPromptHistoryKey()
-      const currentInput = latestInputRef.current
-      const currentCursor = promptHistoryCursorRef.current
-      if (!canNavigatePromptHistory(currentInput, currentCursor, direction)) return false
-      // The keyboard history is a whole-conversation feature (up to 100 prompts),
-      // not just the visible page. Restore before starting recall, keeping the
-      // unedited composer draft intact while the authority read is pending.
-      if (
-        direction === 'previous' &&
-        historyPaging &&
-        currentCursor === null &&
-        !historyPaging.blocked
-      ) {
-        if (!historyPaging.loading) historyPaging.onLoadAll()
-        return true
-      }
-      if (promptHistory.length === 0) return false
-
-      const nextCursor = nextPromptHistoryCursor(promptHistory.length, currentCursor, direction)
-      if (currentCursor === null) {
-        promptHistoryDraftRef.current = currentInput
-      }
-
-      promptHistoryCursorRef.current = nextCursor
-      const nextValue =
-        nextCursor === null ? promptHistoryDraftRef.current : promptHistory[nextCursor]
-      onInputChange(nextValue)
-
-      scheduleComposerFocus(nextValue.length)
-
-      return true
-    },
-    [historyPaging, onInputChange, promptHistory, scheduleComposerFocus, syncPromptHistoryKey]
-  )
-  const editQueuedPrompt = useCallback(
-    (content: string): void => {
-      resetPromptHistoryNavigation()
-      promptHistoryDraftRef.current = content
-      onInputChange(content)
-
-      const nextComposerText = editableComposerTextFromInput(content)
-      scheduleComposerFocus(nextComposerText.length)
-    },
-    [
-      editableComposerTextFromInput,
-      onInputChange,
-      resetPromptHistoryNavigation,
-      scheduleComposerFocus
-    ]
-  )
-  const handleEditQueuedPromptItem = useCallback(
-    (id: string): void => {
-      if (!onEditQueuedPrompt) return
-      const content = onEditQueuedPrompt(id)
-      if (content !== undefined) editQueuedPrompt(content)
-    },
-    [editQueuedPrompt, onEditQueuedPrompt]
-  )
-  const queuedRunNotice = useMemo(
-    () => (isQueued ? { runId: currentRunId, position: queuePosition, maxConcurrentRuns } : null),
-    [currentRunId, isQueued, maxConcurrentRuns, queuePosition]
-  )
-  const composerHeader = useMemo(
-    () =>
-      queuedPrompts.length > 0 ? (
-        <PromptQueuePanel
-          items={queuedPrompts}
-          paused={queuedPromptsPaused}
-          compact={compactComposerControls}
-          editDisabled={hasAnyComposerDraft}
-          sendNowDisabled={sendQueuedPromptDisabled || contextCompacting || inputDisabled}
-          onDraggingChange={onQueueDraggingChange}
-          onReorder={onReorderQueuedPrompt}
-          onSendNow={onSendQueuedPrompt}
-          onEdit={onEditQueuedPrompt ? handleEditQueuedPromptItem : undefined}
-          onRemove={onRemoveQueuedPrompt}
-          onClear={onClearQueuedPrompts}
-        />
-      ) : undefined,
-    [
-      compactComposerControls,
-      contextCompacting,
-      handleEditQueuedPromptItem,
-      hasAnyComposerDraft,
-      inputDisabled,
-      onClearQueuedPrompts,
-      onEditQueuedPrompt,
-      onQueueDraggingChange,
-      onRemoveQueuedPrompt,
-      onReorderQueuedPrompt,
-      onSendQueuedPrompt,
-      queuedPrompts,
-      queuedPromptsPaused,
-      sendQueuedPromptDisabled
-    ]
-  )
-  const composerAccessory = useMemo(
-    () =>
-      contextUsageTarget ? (
-        <ContextUsageIndicator
-          usage={contextUsage.usage}
-          loading={contextUsage.loading}
-          compacting={contextCompacting}
-          compactDisabled={compactDisabled}
-          onCompact={onCompactContext}
-        />
-      ) : null,
-    [
-      compactDisabled,
-      contextCompacting,
-      contextUsage.loading,
-      contextUsage.usage,
-      contextUsageTarget,
-      onCompactContext
-    ]
-  )
-  const hasImages = images.length > 0
-  const handleComposerKeyDown = useCallback(
-    (
-      event: Parameters<NonNullable<React.ComponentProps<typeof ChatComposer>['onKeyDown']>>[0],
-      editor: ComposerTextEditorHandle
-    ): boolean => {
-      const currentInput = latestInputRef.current
-      const acceptedSuggestion = suggestedNextActionToAccept(
-        {
-          key: event.key,
-          shiftKey: event.shiftKey,
-          altKey: event.altKey,
-          metaKey: event.metaKey,
-          ctrlKey: event.ctrlKey,
-          isComposing: event.isComposing
-        },
-        currentInput,
-        suggestedNextAction
-      )
-      if (acceptedSuggestion) {
-        event.preventDefault()
-        onInputChange(acceptedSuggestion)
-        scheduleComposerFocus(acceptedSuggestion.length)
-        return true
-      }
-
-      const historyDirection =
-        event.key === 'ArrowUp' ? 'previous' : event.key === 'ArrowDown' ? 'next' : null
-      if (
-        historyDirection &&
-        !event.shiftKey &&
-        !event.altKey &&
-        !event.metaKey &&
-        !event.ctrlKey &&
-        !event.isComposing
-      ) {
-        const inputElement = editor
-        if (
-          inputElement &&
-          isTextInputAtHistoryBoundary(inputElement, historyDirection) &&
-          navigatePromptHistory(historyDirection)
-        ) {
-          event.preventDefault()
-          return true
-        }
-      }
-
-      if (
-        event.key === 'Enter' &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        (canSend || canQueue) &&
-        (currentInput.trim() || hasImages)
-      ) {
-        event.preventDefault()
-        const form = (event.target as HTMLElement).closest('form')
-        form?.requestSubmit()
-        return true
-      }
-      return false
-    },
-    [
-      canQueue,
-      canSend,
-      hasImages,
-      navigatePromptHistory,
-      onInputChange,
-      scheduleComposerFocus,
-      suggestedNextAction
-    ]
-  )
-
-  return (
-    <>
-      <ChatComposerNotifications
-        messages={messages}
-        sessionScopeKey={sessionId ?? scrollResetKey ?? ''}
-        contextUsage={contextUsage.usage}
-        contextCompacting={contextCompacting}
-        queuedRun={queuedRunNotice}
+      <ChatComposerDock
+        sessionId={sessionId}
+        providedMessages={providedMessages}
         remoteConnection={remoteConnection}
-        enabled={showComposerNotifications}
-        onPrefillPrompt={prefillComposerPrompt}
-        onCompactContext={onCompactContext}
-        onOpenSettings={onGoSettings}
-      />
-      <ChatComposer
-        header={composerHeader}
-        inputRef={inputRef}
-        editorKey={scrollResetKey}
-        value={input}
+        legacyRemoteSession={legacyRemoteSession}
+        onCreateSessionInProject={onCreateSessionInProject}
+        providedInput={providedInput}
+        draftKey={draftKey}
         images={images}
         onImagesAdded={onImagesAdded}
         onRemoveImage={onRemoveImage}
-        resources={messageResources}
-        placeholder={inputPlaceholder}
-        compactPlaceholder={suggestedNextAction ?? chatCopy.message}
-        placeholderKind={suggestedNextAction ? 'suggested-next-action' : 'default'}
-        ariaLabel={chatCopy.messageInput}
-        editorDisabled={inputDisabled}
-        compact={compactComposerControls}
-        fileDropTarget
-        sendDisabled={!canSend || (!hasTrimmedInput && images.length === 0)}
-        showStop={showStopControl ?? (isGenerating || contextCompacting)}
-        isStopping={isStopping}
-        stoppingLabel={chatCopy.stoppingGenerating}
-        onStop={onStopGeneration}
+        scrollResetKey={scrollResetKey}
+        historyPaging={historyPaging}
+        canSend={canSend}
+        inputDisabled={inputDisabled}
+        showStopControl={showStopControl}
+        canQueue={canQueue}
+        isGenerating={isGenerating}
+        isQueued={isQueued}
+        queuePosition={queuePosition}
+        currentRunId={currentRunId}
+        maxConcurrentRuns={maxConcurrentRuns}
+        models={models}
+        selectedModel={selectedModel}
+        contextUsageTarget={contextUsageTarget}
+        contextUsageRefreshKey={contextUsageRefreshKey}
+        contextCompacting={contextCompacting}
+        compactDisabled={compactDisabled}
+        onCompactContext={onCompactContext}
+        skills={skills}
+        messageResources={messageResources}
+        promptAgents={promptAgents}
+        onSelectModel={onSelectModel}
+        thinkingLevel={thinkingLevel}
+        onSelectThinkingLevel={onSelectThinkingLevel}
+        onInputChange={onInputChange}
+        onOpenInputAddMenu={onOpenInputAddMenu}
+        onRefreshPromptAgents={onRefreshPromptAgents}
+        onPickInputFiles={onPickInputFiles}
+        onGetPathForInputFile={onGetPathForInputFile}
+        onInputFilesDropped={onInputFilesDropped}
+        onListInputDirectory={onListInputDirectory}
+        onChatSubmit={onChatSubmit}
+        planRunPanel={planRunPanel}
+        onStopGeneration={onStopGeneration}
+        onGoSettings={onGoSettings}
         permissionMode={permissionMode}
         onSelectPermissionMode={onSelectPermissionMode}
         disablePermissionModeSelect={disablePermissionModeSelect}
         workMode={workMode}
         onSelectWorkMode={onSelectWorkMode}
         disableWorkModeSelect={disableWorkModeSelect}
-        models={models}
-        selectedModel={selectedModel}
-        onSelectModel={onSelectModel}
         disableModelControls={disableModelControls}
-        thinkingLevel={thinkingLevel}
-        onSelectThinkingLevel={onSelectThinkingLevel}
-        onChange={handleComposerInputChange}
-        onKeyDown={handleComposerKeyDown}
+        compactComposerControls={compactComposerControls}
+        pendingApproval={pendingApproval}
+        pendingUserInteraction={pendingUserInteraction}
+        queuedPrompts={queuedPrompts}
+        queuedPromptsPaused={queuedPromptsPaused}
+        sendQueuedPromptDisabled={sendQueuedPromptDisabled}
+        onQueueDraggingChange={onQueueDraggingChange}
+        onRespondApproval={onRespondApproval}
+        onRespondUserInteraction={onRespondUserInteraction}
+        onReorderQueuedPrompt={onReorderQueuedPrompt}
+        onSendQueuedPrompt={onSendQueuedPrompt}
+        onEditQueuedPrompt={onEditQueuedPrompt}
+        onRemoveQueuedPrompt={onRemoveQueuedPrompt}
+        onClearQueuedPrompts={onClearQueuedPrompts}
         onOpenWebUrl={onOpenWebUrl}
-        skills={skills}
-        promptAgents={promptAgents}
         cwd={cwd}
-        onPickFiles={onPickInputFiles}
-        onGetPathForInputFile={onGetPathForInputFile}
-        onInputFilesDropped={onInputFilesDropped}
-        onListInputDirectory={onListInputDirectory}
-        onRefreshPromptAgents={onRefreshPromptAgents}
-        onOpenAddMenu={onOpenInputAddMenu}
-        accessory={composerAccessory}
-        sendLabel={chatCopy.sendMessage}
-        stopLabel={chatCopy.stopGenerating}
-        stopTitle={chatCopy.runningClickToStopGenerating}
       />
-    </>
+    </Box>
   )
-})
+}
 
 export default memo(ChatView)

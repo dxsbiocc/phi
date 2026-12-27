@@ -1,3 +1,36 @@
+diff --git a/dist/types/registry/oauth/index.d.ts b/dist/types/registry/oauth/index.d.ts
+index 5a986685e6c4da0cf71a91acf3240e4d5c1b26cf..2a6ccec06dffabd9edd382a64ca029f11b93f6a4 100644
+--- a/dist/types/registry/oauth/index.d.ts
++++ b/dist/types/registry/oauth/index.d.ts
+@@ -2,6 +2,7 @@ import type { CredentialsApi, OAuthRefreshReason } from "../../auth/types.js";
+ import type { OAuthCredentials, OAuthProviderId, OAuthProviderInfo, OAuthProviderInterface } from "./types.js";
+ export * from "./anthropic.js";
+ export * from "./device-code.js";
++export { getOAuthCallbackRenderer, setOAuthCallbackRenderer, type OAuthCallbackRenderer, type OAuthCallbackRenderState } from "./types.js";
+ export type * from "./types.js";
+ /**
+  * Counter that moves whenever which providers are paused may have changed: the
+diff --git a/dist/types/registry/oauth/types.d.ts b/dist/types/registry/oauth/types.d.ts
+index 6a78aa9374bee1abef1a0fbecaf880cdcb5e106f..088a0cdd0051f1c1360f0ac29782a8e29fda054e 100644
+--- a/dist/types/registry/oauth/types.d.ts
++++ b/dist/types/registry/oauth/types.d.ts
+@@ -158,3 +158,16 @@ export interface OAuthProviderInterface {
+     /** Store resulting OAuth credentials under a different provider id. */
+     readonly storeCredentialsAs?: string;
+ }
++export type OAuthCallbackRenderState = {
++    ok: true;
++    code: string;
++    state: string;
++} | {
++    ok?: false;
++    error?: string;
++    canceled?: true;
++};
++export type OAuthCallbackRenderer = (state: OAuthCallbackRenderState, req: Request) => Response | string | undefined;
++/** Phi: register a host-owned HTML renderer for loopback OAuth callback responses. */
++export declare function setOAuthCallbackRenderer(renderer: OAuthCallbackRenderer | undefined): void;
++export declare function getOAuthCallbackRenderer(): OAuthCallbackRenderer | undefined;
 diff --git a/src/auth/sqlite-credential-store.ts b/src/auth/sqlite-credential-store.ts
 index 439d746dc..462aa14bc 100644
 --- a/src/auth/sqlite-credential-store.ts
@@ -226,6 +259,93 @@ index d3513db86d4bb4209f18c5a7f51365138bef695e..2471d8a9fd4ab9de4b4806da33147828
  		case "gitDiffRequest":
  			// `GetDiffResponse` has no error variant: any in-band answer claims a diff was computed.
  			return sendExecClientThrow(
+diff --git a/src/registry/oauth/callback-server.ts b/src/registry/oauth/callback-server.ts
+index 2a69a94be1841bc790f4a7b96ad4985e2b39192c..94c298b9c84a008fce6f0a55cfd276c9be9c89ad 100644
+--- a/src/registry/oauth/callback-server.ts
++++ b/src/registry/oauth/callback-server.ts
+@@ -17,7 +17,7 @@ import * as AIError from "../../error";
+ import * as nativeSchemeCallback from "./native-scheme-callback";
+ import type { NativeSchemeCallbackReceiver } from "./native-scheme-callback";
+ import templateHtml from "./oauth.html" with { type: "text" };
+-import type { OAuthController, OAuthCredentials } from "./types";
++import { getOAuthCallbackRenderer, type OAuthController, type OAuthCredentials } from "./types";
+ 
+ const DEFAULT_TIMEOUT = 300_000;
+ const DEFAULT_HOSTNAME = "localhost";
+@@ -675,10 +675,27 @@ export abstract class OAuthCallbackFlow {
+ 			});
+ 		}
+ 
++		const status = resultState.ok || canceled ? 200 : 500;
++		const customRenderer = getOAuthCallbackRenderer();
++		if (customRenderer) {
++			try {
++				const rendered = customRenderer(resultState, req);
++				if (rendered instanceof Response) return rendered;
++				if (typeof rendered === "string") {
++					return new Response(rendered, {
++						status,
++						headers: { "Content-Type": "text/html; charset=utf-8" },
++					});
++				}
++			} catch (error) {
++				logger.warn("Custom OAuth callback renderer failed; falling back to default template", { error });
++			}
++		}
++
+ 		return new Response(
+ 			(templateHtml as unknown as string).replaceAll("__OAUTH_STATE__", () => serializeCallbackState(resultState)),
+ 			{
+-				status: resultState.ok || canceled ? 200 : 500,
++				status,
+ 				headers: { "Content-Type": "text/html" },
+ 			},
+ 		);
+diff --git a/src/registry/oauth/index.ts b/src/registry/oauth/index.ts
+index 68c5b6a7d1c64e4d8329e5b7b3734e57c283658f..b7c9194300aa69eb5eefc78737ce27d2a2531e66 100644
+--- a/src/registry/oauth/index.ts
++++ b/src/registry/oauth/index.ts
+@@ -17,6 +17,12 @@ import type { OAuthCredentials, OAuthProviderId, OAuthProviderInfo, OAuthProvide
+ 
+ export * from "./anthropic";
+ export * from "./device-code";
++export {
++	getOAuthCallbackRenderer,
++	setOAuthCallbackRenderer,
++	type OAuthCallbackRenderer,
++	type OAuthCallbackRenderState,
++} from "./types";
+ export type * from "./types";
+ 
+ // A provider whose login carries an account risk (`login-warning`) says so in its label.
+diff --git a/src/registry/oauth/types.ts b/src/registry/oauth/types.ts
+index 4945bd1ca931792c307266ef144179396dfad7be..d62d08f2e9d023fddf47649988a2af42c1043f71 100644
+--- a/src/registry/oauth/types.ts
++++ b/src/registry/oauth/types.ts
+@@ -167,3 +167,23 @@ export interface OAuthProviderInterface {
+ 	/** Store resulting OAuth credentials under a different provider id. */
+ 	readonly storeCredentialsAs?: string;
+ }
++
++export type OAuthCallbackRenderState =
++	| { ok: true; code: string; state: string }
++	| { ok?: false; error?: string; canceled?: true };
++
++export type OAuthCallbackRenderer = (
++	state: OAuthCallbackRenderState,
++	req: Request,
++) => Response | string | undefined;
++
++let oauthCallbackRenderer: OAuthCallbackRenderer | undefined;
++
++/** Phi: register a host-owned HTML renderer for loopback OAuth callback responses. */
++export function setOAuthCallbackRenderer(renderer: OAuthCallbackRenderer | undefined): void {
++	oauthCallbackRenderer = renderer;
++}
++
++export function getOAuthCallbackRenderer(): OAuthCallbackRenderer | undefined {
++	return oauthCallbackRenderer;
++}
 diff --git a/src/types.ts b/src/types.ts
 index 17ec58f9f2754befb2ddb805224d80440f455df1..57e4864d91a0ce68a05a1b8a9083b89bf8559ac2 100644
 --- a/src/types.ts

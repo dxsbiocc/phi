@@ -48,19 +48,26 @@ function isRegularFile(path: string): boolean {
 
 function defaultRunner(command: string, args: string[]): string {
   const commandDirectory = dirname(command)
+  const childEnv: NodeJS.ProcessEnv = {
+    ...process.env,
+    PATH: [commandDirectory, ...(process.env.PATH ?? '').split(delimiter).filter(Boolean)].join(
+      delimiter
+    ),
+    NXF_ANSI_LOG: 'false',
+    NXF_DISABLE_CHECK_LATEST: 'true'
+  }
+  const siblingJava = findExecutable(commandDirectory, 'java')
+  if (siblingJava) {
+    delete childEnv.JAVA_HOME
+    delete childEnv.JAVA_CMD
+    childEnv.JAVA_CMD = siblingJava
+  }
   return execFileSync(command, args, {
     encoding: 'utf-8',
     stdio: ['ignore', 'pipe', 'pipe'],
     timeout: 8_000,
     ...(process.platform === 'win32' && /\.(cmd|bat)$/i.test(command) ? { shell: true } : {}),
-    env: {
-      ...process.env,
-      PATH: [commandDirectory, ...(process.env.PATH ?? '').split(delimiter).filter(Boolean)].join(
-        delimiter
-      ),
-      NXF_ANSI_LOG: 'false',
-      NXF_DISABLE_CHECK_LATEST: 'true'
-    }
+    env: childEnv
   })
 }
 

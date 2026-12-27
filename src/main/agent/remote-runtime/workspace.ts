@@ -101,6 +101,7 @@ export async function openRemoteRuntimeWorkspace(
       hostId: binding.hostProfileId
         ? `profile:${binding.hostProfileId}`
         : `alias:${binding.hostAlias}`,
+      ...(binding.hostProfileId ? { hostProfileId: binding.hostProfileId } : {}),
       projectRoot: binding.canonicalRoot,
       runtimeRoot,
       ...(target.micromambaPath ? { micromambaPath: target.micromambaPath } : {}),

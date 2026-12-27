@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import semver from 'semver'
@@ -167,6 +167,106 @@ function toLoadedPlugin(
   }
 }
 
+const validatedPluginDirCache = new Map<
+  string,
+  { fingerprint: string; result: ReturnType<typeof validatePlugin> }
+>()
+
+// Payload directories never read by `validatePlugin` (only root reserved-dir presence matters).
+const NON_CONTRACT_PLUGIN_SUBDIRS = new Set([
+  'data',
+  'assets',
+  'lib',
+  'references',
+  'templates',
+  '__pycache__',
+  'node_modules',
+  '.git',
+  '.pytest_cache',
+  '.mypy_cache'
+])
+
+function pluginDirStatFingerprint(rootDir: string): string | null {
+  const parts: string[] = []
+  const visitedDirs = new Set<string>()
+  function walk(dir: string, relPrefix: string, depth: number): boolean {
+    if (depth > 8) return false
+    let st: ReturnType<typeof statSync>
+    try {
+      st = statSync(dir)
+    } catch {
+      return false
+    }
+    const visitKey = `${st.dev}:${st.ino}`
+    if (visitedDirs.has(visitKey)) return false
+    visitedDirs.add(visitKey)
+    parts.push(`D:${relPrefix}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}`)
+    let names: string[]
+    try {
+      names = readdirSync(dir).sort()
+    } catch {
+      visitedDirs.delete(visitKey)
+      return false
+    }
+    for (const name of names) {
+      const full = join(dir, name)
+      const rel = relPrefix ? `${relPrefix}/${name}` : name
+      let linkStat: ReturnType<typeof lstatSync>
+      try {
+        linkStat = lstatSync(full)
+      } catch {
+        visitedDirs.delete(visitKey)
+        return false
+      }
+      const isSym = linkStat.isSymbolicLink()
+      let targetStat = linkStat
+      if (isSym) {
+        try {
+          targetStat = statSync(full)
+        } catch {
+          parts.push(`B:${rel}:${linkStat.ino}:${linkStat.mtimeMs}`)
+          continue
+        }
+      }
+      if (targetStat.isDirectory()) {
+        if (NON_CONTRACT_PLUGIN_SUBDIRS.has(name)) {
+          parts.push(`S:${rel}:${targetStat.ino}:${targetStat.mtimeMs}`)
+          continue
+        }
+        if (!walk(full, rel, depth + 1)) {
+          visitedDirs.delete(visitKey)
+          return false
+        }
+      } else {
+        parts.push(
+          `F:${rel}:${targetStat.ino}:${targetStat.size}:${targetStat.mtimeMs}:${targetStat.ctimeMs}`
+        )
+      }
+    }
+    visitedDirs.delete(visitKey)
+    return true
+  }
+  return walk(rootDir, '', 0) ? parts.join('|') : null
+}
+
+function validateInstalledPluginCached(dir: string): ReturnType<typeof validatePlugin> {
+  const fingerprint = pluginDirStatFingerprint(dir)
+  if (fingerprint !== null) {
+    const cached = validatedPluginDirCache.get(dir)
+    if (cached && cached.fingerprint === fingerprint) {
+      return cached.result
+    }
+  }
+  const result = validatePlugin(dir)
+  if (fingerprint !== null && result.ok && result.plugin) {
+    if (validatedPluginDirCache.size > 64) validatedPluginDirCache.clear()
+    validatedPluginDirCache.set(dir, { fingerprint, result })
+  } else {
+    validatedPluginDirCache.delete(dir)
+  }
+  return result
+}
+
 function installedPlugin(
   id: string,
   entry: PluginRegistryEntry,
@@ -175,8 +275,11 @@ function installedPlugin(
   const agentDir = resolvedAgentDir(options)
   if (entry.uninstalledBundled) return undefined
   const dir = pluginVersionDir(id, entry.version, agentDir)
-  if (!existsSync(dir)) return undefined
-  const result = validatePlugin(dir)
+  if (!existsSync(dir)) {
+    validatedPluginDirCache.delete(dir)
+    return undefined
+  }
+  const result = validateInstalledPluginCached(dir)
   if (!result.ok || !result.plugin) return undefined
   if (result.plugin.manifest.id !== id || result.plugin.manifest.version !== entry.version) {
     return undefined

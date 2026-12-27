@@ -7,6 +7,20 @@ import type { SkillHostRequest } from './skill-tools'
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
+const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base|r)(?:$|[-@:_/])/i
+
+function classifyBindingEcosystem(
+  ref: string | undefined,
+  variables: Readonly<Record<string, string>>
+): 'python' | 'r' {
+  const explicit = variables.PHI_ENV_RUNTIME?.trim().toLowerCase()
+  if (explicit === 'r') return 'r'
+  if (explicit === 'python') return 'python'
+  if (ref && R_REF_RE.test(ref)) return 'r'
+  if (variables.R_HOME) return 'r'
+  return 'python'
+}
+
 export const PHI_ENV_REQUEST_DESCRIPTION =
   'Ask the user to add conda packages to an environment in this project. On confirmation Phi solves a project environment, installs it, and (in a bound session) switches the session to it. Does not modify the original environment. Each call triggers a user approval prompt and a full conda solve, so plan ahead and bundle all packages needed for the task into a single call (up to 20 specs) instead of making incremental or channel-split calls. On Linux/macOS both conda-forge and bioconda are searched automatically. If a solve fails, identify the offending spec and retry once with the complete corrected package list. Before requesting standalone bioinformatics CLI tools (e.g. BLAST, FastQC, SAMtools, aligners, assemblers), check `capability_search` first for an official Phi Wrapper.'
 
@@ -23,6 +37,10 @@ export interface EnvRequestToolOptions {
   agentRunId?: string
   /** Bound specialist session. `environment` defaults to `binding.ref`. */
   binding?: EnvRequestBinding
+  /** Owning installed plugin ID for unbound plugin specialists (e.g. Clinical). */
+  pluginId?: string
+  /** Whether a successful request should mutate `options.binding` into a single bound ref (defaults to `Boolean(binding)`). */
+  lockSessionBinding?: boolean
   /** Agent name sent to `environments.bindSession` after a bound request succeeds. */
   agent?: string
   /** Called once a newly created or updated environment is bound to this session. */
@@ -106,6 +124,14 @@ async function runEnvRequest(
     const requestId = randomUUID()
     const scopedRequest: SkillHostRequest = (method, params) =>
       request(method, params, options.agentRunId ? { agentRunId: options.agentRunId } : undefined)
+    const candidatePluginId = options.binding?.pluginId ?? options.pluginId
+    const effectivePluginId =
+      candidatePluginId &&
+      (environment === options.binding?.ref ||
+        (environment.startsWith('plugin:') && !environment.slice('plugin:'.length).includes('/')))
+        ? candidatePluginId
+        : undefined
+    const shouldLockBinding = options.lockSessionBinding ?? Boolean(options.binding)
     const body = {
       runtimeSessionId: options.runtimeSessionId,
       cwd,
@@ -120,7 +146,7 @@ async function runEnvRequest(
             projectId: options.remoteProject.projectId
           }
         : {}),
-      ...(options.binding?.pluginId ? { pluginId: options.binding.pluginId } : {})
+      ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
     }
     const result = await callCancellable(
       scopedRequest,
@@ -139,7 +165,7 @@ async function runEnvRequest(
     if (isFailure(result)) return errorResult(result.error, result)
     if (!isSuccess(result)) return errorResult('environments.request returned an unexpected result')
     if (options.binding || options.onEnvironmentReady) {
-      const rebound = await rebind(scopedRequest, options, result.ref, cwd)
+      const rebound = await rebind(scopedRequest, options, result.ref, cwd, shouldLockBinding)
       if (rebound) return rebound
     }
     return {
@@ -160,11 +186,13 @@ async function rebind(
   request: SkillHostRequest,
   options: EnvRequestToolOptions,
   ref: string,
-  cwd: string
+  cwd: string,
+  shouldLockBinding: boolean
 ): Promise<ToolResult | undefined> {
   const binding = options.binding
   if (!binding && !options.onEnvironmentReady) return undefined
   if (!options.agent) return errorResult('environment binding requires an agent name')
+  const effectivePluginId = binding?.pluginId ?? options.pluginId
   const bound = await request('environments.bindSession', {
     runtimeSessionId: options.runtimeSessionId,
     ref,
@@ -176,7 +204,7 @@ async function rebind(
           projectId: options.remoteProject.projectId
         }
       : {}),
-    ...(binding?.pluginId ? { pluginId: binding.pluginId } : {})
+    ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
   })
   if (!isRecord(bound)) return errorResult('environments.bindSession returned an unexpected result')
   if (isRecord(bound.notReady)) {
@@ -189,12 +217,30 @@ async function rebind(
     return errorResult('environments.bindSession returned an unexpected result')
   }
   if (binding) {
-    binding.ref = bound.ref
-    binding.variables = variables
-    options.onEnvironmentReady?.(binding)
+    if (
+      !binding.ref ||
+      classifyBindingEcosystem(binding.ref, binding.variables) ===
+        classifyBindingEcosystem(bound.ref, variables)
+    ) {
+      binding.ref = bound.ref
+      binding.variables = variables
+      options.onEnvironmentReady?.(binding)
+    } else {
+      options.onEnvironmentReady?.({
+        ref: bound.ref,
+        variables,
+        ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
+      })
+    }
   } else {
-    const nextBinding: EnvRequestBinding = { ref: bound.ref, variables }
-    options.binding = nextBinding
+    const nextBinding: EnvRequestBinding = {
+      ref: bound.ref,
+      variables,
+      ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
+    }
+    if (shouldLockBinding) {
+      options.binding = nextBinding
+    }
     options.onEnvironmentReady?.(nextBinding)
   }
   return undefined

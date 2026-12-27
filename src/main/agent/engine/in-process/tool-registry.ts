@@ -13,7 +13,7 @@ import { normalizeProjectMemorySettings } from '../../../../shared/projectMemory
 import type { PresentedFilesBatchResult } from '../../../../shared/presentedFileTypes'
 import { buildHostLibraryCustomTools, buildLibraryCustomTools } from '../../library/library-tools'
 import { buildPaletteRecommendationTool } from '../../palettes/tools'
-import { buildProjectLearnTool } from '../../memory/learn-tool'
+import { buildDesktopProjectLearnTool } from './desktop-learn-tool'
 import { buildSessionNotebookTools } from './session-notebook-tools'
 import { buildAskUserFormCustomTool } from '../../a2ui-interaction-tool'
 import { buildAskUserQuestionCustomTools } from '../../user-interaction-tools'
@@ -24,7 +24,7 @@ import { type PhiAgentDefinition } from '../../agents/definition'
 import { type PhiTool } from '../types'
 import { AgentRunRegistry, type AgentRunFn } from '../../agents/registry'
 import { createAgentRunner } from '../../agents/runner'
-import { appendAgentUsageRecord, pruneAgentUsageLogs } from '../../agents/usage-log'
+import { appendAgentUsageRecord, maybePruneAgentUsageLogs } from '../../agents/usage-log'
 import { filterPersonaContextFile } from '../../main-system-prompt'
 import { buildEnvBuildTool, shouldRegisterEnvBuildTool } from '../../content/env-build-tool'
 import { buildEnvDiagnoseTool } from '../../content/env-diagnose-tool'
@@ -306,7 +306,7 @@ export async function createSessionToolRegistry(deps: {
   const mainSkillTools = skillTools
     ? filterMainScriptTools(skillTools, liveSkills.allowedSkills)
     : undefined
-  if (phiAgents.length > 0) pruneAgentUsageLogs(agentDir)
+  if (phiAgents.length > 0) maybePruneAgentUsageLogs(agentDir)
   const desktopServices = record.desktopServices === true
   const executionHost: 'local' | 'ssh' =
     record.executionHost === 'ssh' || record.remoteProject !== undefined ? 'ssh' : 'local'
@@ -573,21 +573,7 @@ export async function createSessionToolRegistry(deps: {
   )
   const memoryTools = memoryPolicy.learn
     ? desktopServices
-      ? [
-          buildProjectLearnTool(async (input, signal) => {
-            signal?.throwIfAborted()
-            const result = await requestHost(
-              'memory.learn',
-              { runtimeSessionId: sessionId, cwd, input },
-              { originSessionId: sessionId }
-            )
-            signal?.throwIfAborted()
-            if (!isRecord(result) || typeof result.stored !== 'number') {
-              throw new Error('Project memory host returned an invalid result')
-            }
-            return { stored: result.stored }
-          })
-        ]
+      ? [buildDesktopProjectLearnTool(sessionId, cwd)]
       : memoryTarget
         ? [
             (await import('../../memory/project-memory-worker')).buildWorkerProjectLearnTool(

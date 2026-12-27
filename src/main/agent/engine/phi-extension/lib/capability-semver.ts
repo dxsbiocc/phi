@@ -121,6 +121,68 @@ function versionConstraintMatches(
   return true
 }
 
+export function formatCapabilityRefLabel(target: PlanCapabilityRef): string {
+  if (target.kind === 'mcp') {
+    const tool = target.tool?.trim() ?? ''
+    if (tool && tool !== '*') return `${target.server}/${tool}`
+    return target.server || 'mcp'
+  }
+  return target.id ?? ''
+}
+
+function normalizeMcpWireSlug(value: string | undefined): string {
+  return (value ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+}
+
+export function isMcpServerWildcard(ref: PlanCapabilityRef): boolean {
+  const tool = ref.tool?.trim() ?? ''
+  if (tool === '*') return true
+  if (tool !== '') return false
+  return !(typeof ref.id === 'string' && ref.id.trim().startsWith('mcp__'))
+}
+
+export function mcpRefFullWireSlug(ref: PlanCapabilityRef): string {
+  if (typeof ref.id === 'string' && ref.id.trim().startsWith('mcp__')) {
+    return normalizeMcpWireSlug(ref.id.trim().slice('mcp__'.length))
+  }
+  const serverSlug = normalizeMcpWireSlug(ref.server)
+  const toolRaw = ref.tool?.trim() ?? ''
+  if (!toolRaw || toolRaw === '*') return serverSlug
+  const toolSlug = normalizeMcpWireSlug(toolRaw)
+  if (!serverSlug) return toolSlug
+  if (!toolSlug) return serverSlug
+  return `${serverSlug}_${toolSlug}`
+}
+
+function mcpCapabilityRefsMatch(expected: PlanCapabilityRef, actual: PlanCapabilityRef): boolean {
+  const expectedTool = expected.tool?.trim() ?? ''
+  const isServerWildcard = expectedTool === '' || expectedTool === '*'
+  if (!isServerWildcard && expected.server === actual.server && expected.tool === actual.tool) {
+    return true
+  }
+  const actualTool = actual.tool?.trim() ?? ''
+  const actualIsWildcard =
+    (actualTool === '' || actualTool === '*') &&
+    !(typeof actual.id === 'string' && actual.id.trim().startsWith('mcp__'))
+  const expectedServerSlug = normalizeMcpWireSlug(expected.server)
+  if (isServerWildcard) {
+    if (!expectedServerSlug) return false
+    if (actualIsWildcard) {
+      return expectedServerSlug === normalizeMcpWireSlug(actual.server)
+    }
+    const actualFull = mcpRefFullWireSlug(actual)
+    return actualFull === expectedServerSlug || actualFull.startsWith(`${expectedServerSlug}_`)
+  }
+  if (actualIsWildcard) return false
+  const expectedFull = mcpRefFullWireSlug(expected)
+  const actualFull = mcpRefFullWireSlug(actual)
+  return expectedFull.length > 0 && expectedFull === actualFull
+}
+
 function strictFieldsMatch(
   expected: PlanCapabilityRef,
   actual: PlanCapabilityRef,
@@ -174,7 +236,7 @@ export function capabilityRefsMatch(
 ): boolean {
   if (!actual || expected.kind !== actual.kind) return false
   if (expected.kind === 'mcp') {
-    return expected.server === actual.server && expected.tool === actual.tool
+    return mcpCapabilityRefsMatch(expected, actual)
   }
   if (expected.id && actual.id !== expected.id) return false
   const effectiveActualVersion = actualVersion ?? actual.versionConstraint

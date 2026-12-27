@@ -6,7 +6,7 @@ import { getPhiAgentDir } from '../runtime-paths'
 import { invalidateCapabilityIndex } from './capability-index-store'
 import type { LocalRegistry } from './installer-types'
 import { isRecord, sha256 } from './installer-utils'
-import { readRegistryManifestAsset } from './manifest-assets'
+import { parsePackageManifestText } from './manifest'
 import {
   OFFICIAL_CONNECTOR_ORIGIN,
   normalizeConnectorOverview,
@@ -18,11 +18,14 @@ import {
   parseRegistryAsset,
   readRegistryAsset,
   registryAssetPath,
-  safeRegistryDirectory
+  safeRegistryDirectory,
+  verifyRegistryAsset
 } from './registry-assets'
 
 const CACHE_REVISION = 2
 const MAX_INDEX_BYTES = 4 * 1024 * 1024
+const verifiedConnectorIndexRevisionCache = new Map<string, number>()
+const verifiedConnectorManifestCache = new Map<string, string>()
 
 export function officialConnectorRegistryDirectory(agentDir = getPhiAgentDir()): string {
   return join(resolve(agentDir), 'cache', 'registries', 'phi-connectors-api')
@@ -36,6 +39,63 @@ export function isOfficialConnectorRegistryDirectory(
     .split('\\')
     .join('/')
   return suffix === '' || /^generations\/[a-f0-9]{64}$/.test(suffix)
+}
+
+function validateOfficialConnectorEntry(
+  target: string,
+  entry: LocalRegistry['packages'][number]
+): void {
+  if (
+    entry.size > 512 * 1024 ||
+    !entry.manifestAsset ||
+    typeof entry.directoryAuthBlocked !== 'boolean' ||
+    (entry.overview !== undefined && normalizeConnectorOverview(entry.overview) !== entry.overview)
+  ) {
+    throw new Error('Invalid Connector API package metadata')
+  }
+  verifyRegistryAsset(target, { path: entry.archive, size: entry.size, sha256: entry.sha256 })
+  if (entry.iconAsset) verifyRegistryAsset(target, entry.iconAsset)
+  verifyRegistryAsset(target, entry.manifestAsset)
+  const manifestCacheKey = `${entry.id}@${entry.version}\0${entry.manifestAsset.path}\0${entry.manifestAsset.sha256}\0${entry.manifestAsset.size}`
+  let category = verifiedConnectorManifestCache.get(manifestCacheKey)
+  if (category === undefined) {
+    const text = readRegistryAsset(target, entry.manifestAsset).toString('utf8')
+    const manifest = parsePackageManifestText(text)
+    if (
+      manifest.type !== 'mcp' ||
+      entry.type !== 'mcp' ||
+      manifest.id !== entry.id ||
+      manifest.version !== entry.version
+    ) {
+      throw new Error(
+        `registry manifest identity mismatch: ${entry.type}:${entry.id}@${entry.version}`
+      )
+    }
+    parseCompleteOfficialConnectorManifest(text)
+    category = manifest.connector.category
+    verifiedConnectorManifestCache.set(manifestCacheKey, category)
+  }
+  if (category !== entry.category || entry.dependsOn.length) {
+    throw new Error('Connector API catalog metadata does not match the manifest')
+  }
+}
+
+function readCachedConnectorRevision(
+  target: string,
+  index: ReturnType<typeof parseRegistryAsset>
+): number {
+  const indexCacheKey = `${target}\0${index.sha256}\0${index.size}`
+  let cachedRevision = verifiedConnectorIndexRevisionCache.get(indexCacheKey)
+  if (cachedRevision === undefined) {
+    const indexBytes = readRegistryAsset(target, index)
+    const value: unknown = JSON.parse(indexBytes.toString('utf8'))
+    cachedRevision =
+      isRecord(value) && typeof value.connectorApiRevision === 'number'
+        ? value.connectorApiRevision
+        : -1
+    verifiedConnectorIndexRevisionCache.set(indexCacheKey, cachedRevision)
+  }
+  return cachedRevision
 }
 
 export function readOfficialConnectorRegistry(
@@ -71,9 +131,8 @@ export function readOfficialConnectorRegistry(
   const generation = relative(join(root, 'generations'), target)
   if (index.path !== 'index.json' || index.sha256 !== generation)
     throw new Error('Invalid Connector API cache index identity')
-  const indexBytes = readRegistryAsset(target, index)
-  const value: unknown = JSON.parse(indexBytes.toString('utf8'))
-  if (!isRecord(value) || value.connectorApiRevision !== CACHE_REVISION)
+  verifyRegistryAsset(target, index)
+  if (readCachedConnectorRevision(target, index) !== CACHE_REVISION)
     throw new Error('Invalid Connector API cache revision')
   const registry = readRegistry(target)
   if (
@@ -82,25 +141,7 @@ export function readOfficialConnectorRegistry(
     registry.packages.some((entry) => entry.type !== 'mcp')
   )
     throw new Error('The Connector API cache does not contain the complete MCP catalog')
-  for (const entry of registry.packages) {
-    if (
-      entry.size > 512 * 1024 ||
-      !entry.manifestAsset ||
-      typeof entry.directoryAuthBlocked !== 'boolean' ||
-      (entry.overview !== undefined &&
-        normalizeConnectorOverview(entry.overview) !== entry.overview)
-    )
-      throw new Error('Invalid Connector API package metadata')
-    readRegistryAsset(target, { path: entry.archive, size: entry.size, sha256: entry.sha256 })
-    if (entry.iconAsset) readRegistryAsset(target, entry.iconAsset)
-    const manifest = readRegistryManifestAsset(target, entry)
-    if (!manifest || manifest.type !== 'mcp')
-      throw new Error('The Connector API package is missing an installable manifest')
-    if (manifest.connector.category !== entry.category || entry.dependsOn.length)
-      throw new Error('Connector API catalog metadata does not match the manifest')
-    const bytes = readRegistryAsset(target, entry.manifestAsset)
-    parseCompleteOfficialConnectorManifest(bytes.toString('utf8'))
-  }
+  for (const entry of registry.packages) validateOfficialConnectorEntry(target, entry)
   return {
     ...registry,
     id: OFFICIAL_REGISTRY_ID,

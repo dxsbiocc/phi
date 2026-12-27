@@ -318,19 +318,19 @@ function reduceAgentEvent(
   if (terminalRunStatus) {
     finalizeRunningItemsForRun(edit, next, event)
   }
-  if (lifecycleItem && findMessageIndexReverse(next, lifecycleItem.id) < 0) {
+  if (lifecycleItem && !next.some((item) => item.id === lifecycleItem.id)) {
     edit().push(lifecycleItem)
   }
 
   const workspaceChanges = workspaceChangesItemFromPhiTimelineEvent(event)
   if (workspaceChanges) {
-    if (findMessageIndexReverse(next, workspaceChanges.id) < 0) edit().push(workspaceChanges)
+    if (!next.some((item) => item.id === workspaceChanges.id)) edit().push(workspaceChanges)
     return finish()
   }
 
   const planReview = planReviewItemFromEvent(event)
   if (planReview) {
-    if (findMessageIndexReverse(next, planReview.id) < 0) edit().push(planReview)
+    if (!next.some((item) => item.id === planReview.id)) edit().push(planReview)
     return finish()
   }
   if (event.type === 'plan_review_decided' && applyPlanReviewDecision(edit(), event)) {
@@ -339,7 +339,7 @@ function reduceAgentEvent(
 
   const presentedFiles = presentedFilesItemFromPhiTimelineEvent(event)
   if (presentedFiles) {
-    if (findMessageIndexReverse(next, presentedFiles.id) < 0) edit().push(presentedFiles)
+    if (!next.some((item) => item.id === presentedFiles.id)) edit().push(presentedFiles)
     return finish()
   }
 
@@ -369,7 +369,7 @@ function reduceAgentEvent(
       })
       return finish()
     }
-    if (findMessageIndexReverse(next, timelineItem.id) < 0) {
+    if (!next.some((item) => item.id === timelineItem.id)) {
       edit().push(timelineItem)
     }
     return finish()
@@ -502,7 +502,7 @@ function reduceAgentEvent(
     if (event.type === 'tool_execution_end') {
       const uiBlocks =
         uiBlocksItemFromToolEvent(event) ?? unavailableUiBlocksItemFromToolEvent(event)
-      if (uiBlocks && findMessageIndexReverse(next, uiBlocks.id) < 0) edit().push(uiBlocks)
+      if (uiBlocks && !next.some((item) => item.id === uiBlocks.id)) edit().push(uiBlocks)
     }
     return finish()
   }

@@ -1,6 +1,7 @@
 import { analysisCopy } from './lib/analysisUiCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import {
+  memo,
   useCallback,
   useEffect,
   useMemo,
@@ -136,7 +137,7 @@ const leftRailWidth = 300
 const minLeftRailWidth = 220
 const maxLeftRailWidth = 460
 
-export default function AnalysisView({
+function AnalysisView({
   notebookRegistry,
   notebookFile,
   notebookViewStateStore,
@@ -390,3 +391,5 @@ export default function AnalysisView({
     </Box>
   )
 }
+
+export default memo(AnalysisView)

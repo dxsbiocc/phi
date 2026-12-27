@@ -13,7 +13,7 @@ import { listTeamSources, teamSourceRegistryDir } from '../team-pack/team-source
 import { listInstalledPlugins } from '../plugins/loader'
 import { readDirectSkills } from '../runtime/direct-skills'
 import { listWrapperCatalog } from '../wrappers/catalog'
-import { listWrapperCompositionCatalog } from '../wrappers/composition/discovery'
+import { listInstalledWrapperCompositionEntries } from '../wrappers/composition/discovery'
 import { extractWrapperManifestTools } from '../wrappers/composition/manifest'
 import {
   VALID_WRAPPER_KINDS,
@@ -467,8 +467,8 @@ export function collectInstalledWrapperEntries(
   try {
     const compositionEntries =
       options.projectOnly && cwd
-        ? listWrapperCompositionCatalog({ sourceRoot: join(cwd, '.phi', 'wrappers') })
-        : listWrapperCompositionCatalog({
+        ? listInstalledWrapperCompositionEntries({ sourceRoot: join(cwd, '.phi', 'wrappers') })
+        : listInstalledWrapperCompositionEntries({
             agentDir,
             ...(cwd ? { projectDir: cwd } : {})
           })

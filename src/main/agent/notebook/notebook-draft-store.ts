@@ -117,6 +117,28 @@ export class NotebookDraftStore {
     return workspace
   }
 
+  evict(projectCwd: string, notebookPath: string): void {
+    const lookupKey = this.stateKey(projectCwd, notebookPath)
+    const canonicalKey = this.aliases.get(lookupKey) ?? lookupKey
+    this.states.delete(canonicalKey)
+    for (const [aliasKey, targetKey] of this.aliases) {
+      if (aliasKey === lookupKey || targetKey === canonicalKey) {
+        this.aliases.delete(aliasKey)
+      }
+    }
+  }
+
+  evictProject(projectCwd: string): void {
+    const prefix = `${projectCwd}\0`
+    for (const key of this.states.keys()) {
+      if (key.startsWith(prefix)) this.states.delete(key)
+    }
+    for (const aliasKey of this.aliases.keys()) {
+      if (aliasKey.startsWith(prefix)) this.aliases.delete(aliasKey)
+    }
+    this.localWorkspaces.delete(projectCwd)
+  }
+
   syncDraft(input: {
     cwd: string
     path: string

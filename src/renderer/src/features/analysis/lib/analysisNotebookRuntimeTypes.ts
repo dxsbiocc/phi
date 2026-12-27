@@ -74,7 +74,6 @@ export type AnalysisNotebookRuntimeState = {
     document: AnalysisNotebookFile['document']
   ) => Promise<void>
   onCreateAnalysisNotebook: (cwd: string) => Promise<void>
-  onDeleteAnalysisNotebook: (file: { path: string; relativePath: string }) => Promise<void>
   refreshAnalysisKernels: () => Promise<void>
   refreshAnalysisJupyterStatus: () => Promise<void>
   onJumpToAnalysisNotebookCell: (target: NotebookCellJumpTarget) => void

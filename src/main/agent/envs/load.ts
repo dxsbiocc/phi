@@ -1,11 +1,12 @@
 import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { isAbsolute, join, relative } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 
 import Ajv from 'ajv'
 
 import { type EnvMetadata } from './contract'
 import type { EnvHandle } from './execution'
 import { envMetadataSchema } from './schemas'
+import { venvPythonPath } from './uv'
 import { readWslRuntime, usesWslEnvironment, wslEnvironmentPrefix } from './wsl'
 
 import { errorMessage } from '../../../shared/errorCodes'
@@ -70,13 +71,94 @@ export function loadEnvironment(root: string, envId: string): EnvHandle {
   return loadEnvironmentAtPrefix(root, prefix, envId, false)
 }
 
+export function isCondaPrefixRelocatedOrBroken(prefix: string, metadata: EnvMetadata): boolean {
+  if (
+    metadata.runtimeEngine === 'native' ||
+    metadata.runtimeEngine === 'uv' ||
+    metadata.runtimeEngine === 'phi-r' ||
+    metadata.installation
+  ) {
+    return false
+  }
+  const firstPath = metadata.activation.pathPrepend[0]
+  if (firstPath) {
+    const normalize = (target: string): string => {
+      let resolved = resolve(target)
+      try {
+        if (existsSync(resolved)) resolved = realpathSync(resolved)
+      } catch {
+        // Keep lexical resolution when target path is absent.
+      }
+      return metadata.platform.startsWith('win32') ? resolved.toLowerCase() : resolved
+    }
+    const rel = relative(normalize(prefix), normalize(firstPath))
+    if (rel !== '' && (rel.startsWith('..') || isAbsolute(rel))) {
+      return true
+    }
+  }
+  if (!metadata.platform.startsWith('win32') && existsSync(join(prefix, 'conda-meta'))) {
+    const binDir = join(prefix, 'bin')
+    if (existsSync(join(binDir, 'ipykernel_launcher')) || existsSync(join(binDir, 'pip'))) {
+      if (!existsSync(join(binDir, 'python'))) return true
+    }
+  }
+  return false
+}
+
+function validateAndNormalizeModernMetadata(
+  prefix: string,
+  envId: string,
+  metadata: EnvMetadata
+): EnvMetadata {
+  if (isCondaPrefixRelocatedOrBroken(prefix, metadata)) {
+    throw new Error(
+      `environment ${envId} is not ready (status: relocated or incomplete conda prefix)`
+    )
+  }
+  if (metadata.runtimeEngine === 'uv') {
+    const venvDir = join(prefix, 'venv')
+    const pythonBin = venvPythonPath(venvDir, metadata.platform)
+    if (!existsSync(pythonBin)) {
+      throw new Error(`environment ${envId} is not ready (status: uv python executable is missing)`)
+    }
+    const expectedBinDir = dirname(pythonBin)
+    if (
+      metadata.activation.pathPrepend[0] !== expectedBinDir ||
+      metadata.activation.set.VIRTUAL_ENV !== venvDir
+    ) {
+      return {
+        ...metadata,
+        activation: {
+          set: { ...metadata.activation.set, VIRTUAL_ENV: venvDir },
+          pathPrepend: [expectedBinDir]
+        }
+      }
+    }
+    return metadata
+  }
+  if (metadata.runtimeEngine === 'phi-r') {
+    if (!existsSync(join(prefix, 'lib'))) {
+      throw new Error(`environment ${envId} is not ready (status: phi-r lib directory is missing)`)
+    }
+    const rscriptName = metadata.platform.startsWith('win32') ? 'Rscript.exe' : 'Rscript'
+    const hasRscript =
+      metadata.activation.pathPrepend.length > 0
+        ? metadata.activation.pathPrepend.some((dir) => existsSync(join(dir, rscriptName)))
+        : existsSync(join(prefix, 'bin', rscriptName))
+    if (!hasRscript) {
+      throw new Error(`environment ${envId} is not ready (status: phi-r runtime is missing)`)
+    }
+  }
+  return metadata
+}
+
 function loadEnvironmentAtPrefix(
   sourceRoot: string,
   prefix: string,
   envId: string,
   shared: boolean
 ): EnvHandle {
-  const metadata = loadMetadata(prefix, envId)
+  let metadata = loadMetadata(prefix, envId)
   if (metadata.installation) verifyExecutable(prefix, envId, metadata.installation.executable)
   if (usesWslEnvironment(process.platform, metadata.platform)) {
     const wsl = readWslRuntime(sourceRoot)
@@ -93,6 +175,7 @@ function loadEnvironmentAtPrefix(
       ...(shared ? { shared: true, sourceRoot } : { sourceRoot })
     }
   }
+  metadata = validateAndNormalizeModernMetadata(prefix, envId, metadata)
   return { envId, prefix, metadata, ...(shared ? { shared: true, sourceRoot } : { sourceRoot }) }
 }
 

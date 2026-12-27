@@ -26,6 +26,7 @@ export class Control {
   cancelled = false
   detached = false
   private readonly abortController = new AbortController()
+  private readonly detachController = new AbortController()
   private wake: (() => void) | undefined
   /** Set once the run is launched; called when cancel is requested. */
   onCancel: (() => void) | undefined
@@ -40,17 +41,20 @@ export class Control {
     this.abortController.abort()
   }
   detach(): void {
+    if (this.detached) return
     this.detached = true
+    this.detachController.abort()
     this.wake?.()
-  }
-  get stopped(): boolean {
-    return this.cancelled || this.detached
   }
   get signal(): AbortSignal {
     return this.abortController.signal
   }
+  get detachSignal(): AbortSignal {
+    return this.detachController.signal
+  }
   /** Waits `ms`, or less if cancel/detach arrives. */
   async pause(ms: number): Promise<void> {
+    if (this.detached) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const elapsed = new Promise<void>((resolve) => {
       timer = setTimeout(resolve, ms)

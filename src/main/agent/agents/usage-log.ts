@@ -58,6 +58,16 @@ function isUsageRecord(value: unknown): value is AgentRunUsageRecord {
   )
 }
 
+function parseUsageLine(line: string): AgentRunUsageRecord | null {
+  if (!line.trim()) return null
+  try {
+    const parsed: unknown = JSON.parse(line)
+    return isUsageRecord(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
 /** Records in file order (oldest day first); unreadable files and corrupt lines are skipped. */
 export function readAgentUsageRecords(
   agentDir: string,
@@ -77,17 +87,15 @@ export function readAgentUsageRecords(
       continue
     }
     for (const line of text.split('\n')) {
-      if (!line.trim()) continue
-      try {
-        const parsed: unknown = JSON.parse(line)
-        if (isUsageRecord(parsed)) records.push(parsed)
-      } catch {
-        // A half-written line from a crash; the rest of the file is still good.
-      }
+      const record = parseUsageLine(line)
+      if (record) records.push(record)
     }
   }
   return records
 }
+
+const PRUNE_COOLDOWN_MS = 60 * 60 * 1000
+const lastPrunedAtByDir = new Map<string, number>()
 
 /** Deletes usage files older than the retention window, judged by the date in the name. */
 export function pruneAgentUsageLogs(agentDir: string, now: Date = new Date()): number {
@@ -106,4 +114,12 @@ export function pruneAgentUsageLogs(agentDir: string, now: Date = new Date()): n
     }
   }
   return removed
+}
+
+/** Cooldown-guarded prune for hot session startup paths. */
+export function maybePruneAgentUsageLogs(agentDir: string, nowMs: number = Date.now()): number {
+  const previous = lastPrunedAtByDir.get(agentDir)
+  if (previous !== undefined && nowMs - previous < PRUNE_COOLDOWN_MS) return 0
+  lastPrunedAtByDir.set(agentDir, nowMs)
+  return pruneAgentUsageLogs(agentDir, new Date(nowMs))
 }

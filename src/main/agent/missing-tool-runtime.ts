@@ -1,24 +1,36 @@
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
 
-import type { MissingToolPrompt, MissingToolRejectReason } from '../../shared/agentInteractionTypes'
-import type { RemoteContainerRuntime } from '../../shared/wrapperRemoteTypes'
+import type { MissingToolPrompt } from '../../shared/agentInteractionTypes'
+import { isBatchController, type RemoteContainerRuntime } from '../../shared/wrapperRemoteTypes'
 import type { ConfirmBuildRequest } from './content/environment-gate'
 import { formatDownloadBytes } from './content/environment-build-prompt'
 import { getRuntimeRoot } from './envs/runtime'
-import { getCustomToolPath, setEnvironmentToolPath } from './environment'
+import { getActiveToolPath, getCustomToolPath, setEnvironmentToolPath } from './environment'
 import { raceWithAbort, type ResolvedMissingToolChoice } from './host-requests/missing-tool-prompt'
 import type { ResolveMissingRemoteJupyter } from './notebook/remote-kernelspec-adapter'
 import type { Project } from './projects'
 import { remoteDoctor } from './remote-doctor'
 import { readHostRemoteEnvironmentPaths } from './remote-environment-store'
-import { installRemoteMicromambaForHost } from './remote-micromamba-settings'
+import {
+  installRemoteMicromambaForHost,
+  installRemoteMicromambaWithAutoConfirm
+} from './remote-micromamba-settings'
 import { installRemoteNextflow } from './remote-nextflow-install'
+import {
+  probeRemoteNextflowCompatibility,
+  validateRemoteToolChoice
+} from './remote-wrapper-tool-probe'
 import { resolveRemoteRuntimeRoot } from './remote-runtime-root'
 import { saveRemoteEnvironmentSetting } from './remote-runtime-root-settings'
 import { readHostRuntimeRoot } from './remote-runtime-root-store'
 import type { RemoteSshSession } from './wrappers/remote-ssh-session'
 import { connectRemoteSshSession } from './wrappers/remote-ssh-session'
 import type { WrapperExecutionProfile } from './wrappers/composition/executor'
+import { hostNextflowRejection } from './wrappers/composition/nextflow-launch'
+import {
+  isNextflowVersionSupported,
+  parseNextflowVersion
+} from './wrappers/composition/nextflow-version'
 import type { WrapperTargetDoctorSnapshot } from './wrappers/target-policy'
 import type { ResolvedRemoteTarget } from './wrappers/remote-connection-resolver'
 import {
@@ -275,62 +287,6 @@ async function resolveSelectedLocalToolPath(
   return selected
 }
 
-async function hasSupportedRemoteJava(
-  nextflowPath: string,
-  cwd: string,
-  execution: ReturnType<typeof remoteSessionMissingToolExecution>,
-  signal?: AbortSignal
-): Promise<boolean> {
-  const java = await execution.run([join(dirname(nextflowPath), 'java'), '-version'], {
-    cwd,
-    timeoutMs: 10_000,
-    maxOutputBytes: 16 * 1024,
-    ...(signal ? { signal } : {})
-  })
-  const output = `${java.stdout}\n${java.stderr}`
-  const major = /(?:openjdk|java) version\s+"?(?:1\.)?(\d+)/i.exec(output)?.[1]
-  return java.code === 0 && Boolean(major) && Number(major) >= 17
-}
-
-async function validateRemoteToolChoice(
-  tool: 'nextflow' | 'micromamba' | 'docker' | 'singularity',
-  enteredPath: string,
-  cwd: string,
-  execution: ReturnType<typeof remoteSessionMissingToolExecution>,
-  signal?: AbortSignal
-): Promise<{ ok: true; path: string } | { ok: false; error: MissingToolRejectReason }> {
-  let selected: Awaited<ReturnType<typeof resolveMissingToolPath>> | undefined
-  for (const name of toolNames(tool)) {
-    signal?.throwIfAborted()
-    selected = await resolveMissingToolPath({
-      enteredPath,
-      tool: name,
-      cwd,
-      execution,
-      timeoutMs: 10_000
-    })
-    if (selected.ok) break
-  }
-  if (!selected?.ok) return { ok: false, error: selected?.reason ?? 'host-check-failed' }
-  const nextflowVersion = [
-    'sh',
-    '-c',
-    'PATH="$(dirname "$1"):$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
-    'phi-nextflow-version',
-    selected.path
-  ] as const
-  const version = await execution.run(
-    tool === 'nextflow' ? nextflowVersion : ([selected.path, '--version'] as const),
-    { cwd, timeoutMs: 15_000, maxOutputBytes: 16 * 1024, ...(signal ? { signal } : {}) }
-  )
-  if (version.code !== 0 || version.terminationReason) return { ok: false, error: 'no-version' }
-  if (tool === 'nextflow') {
-    const javaOk = await hasSupportedRemoteJava(selected.path, cwd, execution, signal)
-    if (!javaOk) return { ok: false, error: 'java-too-old' }
-  }
-  return { ok: true, path: selected.path }
-}
-
 // This is a dependency-closing composition module; behavior lives in the tested discovery,
 // prompt, environment, and recovery modules it wires together.
 // eslint-disable-next-line max-lines-per-function
@@ -366,7 +322,9 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
         tool: definition.id,
         cwd: run.cwd,
         execution,
-        savedPath: getCustomToolPath(definition.id, deps.agentDir),
+        savedPath:
+          getCustomToolPath(definition.id, deps.agentDir) ??
+          getActiveToolPath(definition.id, deps.agentDir),
         phiRuntimeRoots: [getRuntimeRoot()]
       }),
       signal
@@ -413,7 +371,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
           ? [
               'sh',
               '-c',
-              'PATH="$(dirname "$1"):$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
+              'nf_dir=$(dirname "$1"); if [ -x "$nf_dir/java" ]; then unset JAVA_HOME JAVA_CMD; export JAVA_CMD="$nf_dir/java"; fi; PATH="$nf_dir:$PATH" NXF_DISABLE_CHECK_LATEST=true NXF_ANSI_LOG=false "$1" -version',
               'phi-local-nextflow-version',
               selected.path
             ]
@@ -427,6 +385,12 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
       throw new Error(
         `${definition.label} path is invalid: the executable did not report a version`
       )
+    }
+    if (definition.id === 'nextflow') {
+      const parsedVersion = parseNextflowVersion(`${version.stdout}\n${version.stderr}`)
+      if (!parsedVersion || !isNextflowVersionSupported(parsedVersion)) {
+        throw new Error(hostNextflowRejection(selected.path, parsedVersion))
+      }
     }
     signal?.throwIfAborted()
     setEnvironmentToolPath(definition.id, selected.path, deps.agentDir)
@@ -702,6 +666,49 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
     }
     let report = await runDoctor(activeProfile)
     signal?.throwIfAborted()
+    const applyNextflowCompatibilityCheck = async (
+      currentReport: Awaited<ReturnType<typeof remoteDoctor>>
+    ): Promise<Awaited<ReturnType<typeof remoteDoctor>>> => {
+      const hpc = input.resolved.target.hpc ?? { scheduler: 'local' as const }
+      if (hpc.setupCommands?.length || isBatchController(hpc.controller)) return currentReport
+      const nextflowOk = currentReport.checks.some(
+        (check) => check.id === 'nextflow' && check.status === 'ok'
+      )
+      const javaOk = currentReport.checks.some(
+        (check) => check.id === 'java' && check.status === 'ok'
+      )
+      if (!nextflowOk || !javaOk) return currentReport
+      const savedNextflow = readHostRemoteEnvironmentPaths(hostProfileId, deps.agentDir).nextflow
+      const nextflowCommand = hpc.nextflowBin ?? savedNextflow ?? 'nextflow'
+      const incompatibility = await withRemoteExecution(
+        input.resolved,
+        (execution) =>
+          probeRemoteNextflowCompatibility(
+            nextflowCommand,
+            input.resolved.target.workspaceRoot,
+            execution,
+            signal
+          ),
+        signal
+      ).catch(() => undefined)
+      if (!incompatibility) return currentReport
+      const updatedChecks = currentReport.checks.map((check) =>
+        check.id === incompatibility.checkId
+          ? {
+              ...check,
+              status: 'error' as const,
+              message: incompatibility.message
+            }
+          : check
+      )
+      return {
+        ...currentReport,
+        ok: false,
+        checks: updatedChecks
+      }
+    }
+    report = await applyNextflowCompatibilityCheck(report)
+    signal?.throwIfAborted()
     let runtimeUnavailable = isRuntimeCheckBlocking(report)
     if (runtimeUnavailable && input.profileExplicit === false) {
       const tried = new Set<RemoteContainerRuntime>([activeProfile])
@@ -764,6 +771,17 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
           search: async (tool) => {
             signal?.throwIfAborted()
             const saved = readHostRemoteEnvironmentPaths(hostProfileId, deps.agentDir)
+            const failedSavedNextflow =
+              tool === 'nextflow' &&
+              saved.nextflow &&
+              report.checks.some(
+                (check) =>
+                  (check.id === 'nextflow' || check.id === 'java') &&
+                  check.status === 'error' &&
+                  check.message?.includes(saved.nextflow!)
+              )
+                ? saved.nextflow
+                : undefined
             const groups = await withRemoteExecution(
               input.resolved,
               (execution) =>
@@ -773,14 +791,17 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
                       tool: name,
                       cwd: input.resolved.target.workspaceRoot,
                       execution,
-                      savedPath: saved[tool],
+                      savedPath: failedSavedNextflow ? undefined : saved[tool],
                       ...(runtimeRoot ? { phiRuntimeRoots: [runtimeRoot] } : {})
                     })
                   )
                 ),
               signal
             )
-            return promptCandidates(groups.flat())
+            const candidates = failedSavedNextflow
+              ? groups.flat().filter((candidate) => candidate.path !== failedSavedNextflow)
+              : groups.flat()
+            return promptCandidates(candidates)
           },
           prompt: (promptInput) =>
             raceWithAbort(deps.prompt(promptInput, signal ? { signal } : undefined), signal),
@@ -848,13 +869,14 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
             const targetRuntimeRoot = customLocation?.trim() || recommendedRuntimeRoot
             const installMamba = deps.installRemoteMicromamba ?? installRemoteMicromambaForHost
             const installed = await withAbortableRemoteConnect(baseConnect, signal, (connect) =>
-              installMamba(
+              installRemoteMicromambaWithAutoConfirm(
                 hostProfileId,
                 {
                   runtimeRoot: targetRuntimeRoot,
                   ...(signal ? { signal } : {})
                 },
-                { agentDir: deps.agentDir, connect }
+                { agentDir: deps.agentDir, connect },
+                installMamba
               )
             )
             signal?.throwIfAborted()
@@ -874,7 +896,7 @@ export function createMissingToolRuntime(deps: MissingToolRuntimeDependencies): 
               ...(input.requiresContainer ? { requiresContainer: true } : {}),
               capabilityProfile: currentReport.capabilityProfile
             }),
-          rerun: runDoctor
+          rerun: async () => applyNextflowCompatibilityCheck(await runDoctor(activeProfile))
         }
       )
       signal?.throwIfAborted()

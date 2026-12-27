@@ -7,6 +7,10 @@ import {
 import { createSessionEventForwarder, DEFAULT_DELTA_COALESCE_MS } from '../../agents/runner'
 import type { PhiAgentEvent } from '../types'
 import { isRecord } from '../../../../shared/guards'
+import {
+  extractToolOutputText as resultText,
+  textFromToolContentParts as textFromContent
+} from './tool-result-text'
 
 type HostRequester = (method: string, params: unknown) => Promise<unknown>
 
@@ -63,42 +67,6 @@ function finiteNumberField(
   return typeof field === 'number' && Number.isFinite(field) && field >= 0 ? field : undefined
 }
 
-function textFromContent(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) {
-    return value
-      .map((part) => {
-        if (!isRecord(part)) return ''
-        if (part.type === 'text' && typeof part.text === 'string') return part.text
-        return ''
-      })
-      .filter(Boolean)
-      .join('\n')
-  }
-  if (!isRecord(value)) return ''
-  if (Array.isArray(value.content)) {
-    const content = textFromContent(value.content)
-    if (content) return content
-  }
-  if (typeof value.output === 'string') return value.output
-  if (typeof value.text === 'string') return value.text
-  return ''
-}
-
-function resultText(value: unknown): string {
-  const direct = textFromContent(value)
-  if (direct) return direct
-  if (!isRecord(value) || !isRecord(value.details)) return ''
-  const data = value.details.data
-  if (typeof data === 'string') return data
-  if (data === undefined) return ''
-  try {
-    return JSON.stringify(data, null, 2) ?? ''
-  } catch {
-    return String(data)
-  }
-}
-
 function yieldTextFromAssistant(message: Record<string, unknown>): string {
   if (!Array.isArray(message.content)) return ''
   const text = textFromContent(message.content)
@@ -149,32 +117,57 @@ function coalesceableDeltaInfo(event: PhiAgentEvent): CoalesceableDeltaInfo | nu
   return { deltaType: ame.type, contentIndex, delta: ame.delta }
 }
 
+function compactTranscriptDeltaEvent(
+  event: PhiAgentEvent,
+  deltaType: 'thinking_delta' | 'text_delta',
+  contentIndex: number | undefined,
+  delta: string
+): PhiAgentEvent {
+  return {
+    type: 'message_update',
+    ...(typeof event.createdAt === 'string' ? { createdAt: event.createdAt } : {}),
+    message: { role: 'assistant', content: [] },
+    assistantMessageEvent: {
+      type: deltaType,
+      ...(contentIndex !== undefined ? { contentIndex } : {}),
+      delta
+    }
+  } as unknown as PhiAgentEvent
+}
+
 function pushCoalescedTranscriptEvent(buffer: PhiAgentEvent[], event: PhiAgentEvent): void {
   const nextInfo = coalesceableDeltaInfo(event)
-  if (nextInfo && buffer.length > 0) {
-    const previous = buffer[buffer.length - 1]
-    const prevInfo = coalesceableDeltaInfo(previous)
-    if (
-      prevInfo &&
-      prevInfo.deltaType === nextInfo.deltaType &&
-      prevInfo.contentIndex === nextInfo.contentIndex
-    ) {
-      const ame = (event as { assistantMessageEvent: Record<string, unknown> })
-        .assistantMessageEvent
-      buffer[buffer.length - 1] = {
-        ...event,
-        assistantMessageEvent: {
-          ...ame,
-          delta: prevInfo.delta + nextInfo.delta
-        }
-      } as PhiAgentEvent
-      return
+  if (nextInfo) {
+    if (buffer.length > 0) {
+      const previous = buffer[buffer.length - 1]
+      const prevInfo = coalesceableDeltaInfo(previous)
+      if (
+        prevInfo &&
+        prevInfo.deltaType === nextInfo.deltaType &&
+        prevInfo.contentIndex === nextInfo.contentIndex
+      ) {
+        buffer[buffer.length - 1] = compactTranscriptDeltaEvent(
+          event,
+          nextInfo.deltaType,
+          nextInfo.contentIndex,
+          prevInfo.delta + nextInfo.delta
+        )
+        return
+      }
     }
+    buffer.push(
+      compactTranscriptDeltaEvent(event, nextInfo.deltaType, nextInfo.contentIndex, nextInfo.delta)
+    )
+    return
   }
   buffer.push(event)
 }
 
 function approxEventBytes(event: PhiAgentEvent): number {
+  const delta = coalesceableDeltaInfo(event)
+  if (delta) {
+    return Buffer.byteLength(delta.delta, 'utf8') + 220
+  }
   try {
     return Buffer.byteLength(JSON.stringify(event), 'utf8')
   } catch {
@@ -295,32 +288,8 @@ class TranscriptNoticeQueue {
   private async runPump(runId: string): Promise<void> {
     try {
       while (!this.disposed) {
-        const queue = this.ops.get(runId)
-        const head = queue?.[0]
-        if (!queue || !head) {
-          this.ops.delete(runId)
-          return
-        }
-        if (head.kind === 'rpc') {
-          queue.shift()
-          if (queue.length === 0) this.ops.delete(runId)
-          try {
-            await Promise.resolve(head.send())
-          } catch {
-            // Best-effort notice forwarding; keep draining subsequent ops.
-          } finally {
-            head.resolve()
-          }
-          continue
-        }
-        const batch = this.batchRejectedByHost
-          ? [head.events.shift()!]
-          : takeTranscriptEventBatch(head.events)
-        if (head.events.length === 0) {
-          queue.shift()
-          if (queue.length === 0) this.ops.delete(runId)
-        }
-        await this.sendEventBatch(runId, head.childRunKey, batch)
+        const drained = await this.drainNextRunOp(runId)
+        if (!drained) return
       }
     } finally {
       this.pumping.delete(runId)
@@ -329,6 +298,36 @@ class TranscriptNoticeQueue {
         if (remaining && remaining.length > 0) this.pump(runId)
       }
     }
+  }
+
+  private async drainNextRunOp(runId: string): Promise<boolean> {
+    const queue = this.ops.get(runId)
+    const head = queue?.[0]
+    if (!queue || !head) {
+      this.ops.delete(runId)
+      return false
+    }
+    if (head.kind === 'rpc') {
+      queue.shift()
+      if (queue.length === 0) this.ops.delete(runId)
+      try {
+        await Promise.resolve(head.send())
+      } catch {
+        // Best-effort notice forwarding; keep draining subsequent ops.
+      } finally {
+        head.resolve()
+      }
+      return true
+    }
+    const batch = this.batchRejectedByHost
+      ? [head.events.shift()!]
+      : takeTranscriptEventBatch(head.events)
+    if (head.events.length === 0) {
+      queue.shift()
+      if (queue.length === 0) this.ops.delete(runId)
+    }
+    await this.sendEventBatch(runId, head.childRunKey, batch)
+    return true
   }
 
   private async sendEventBatch(
@@ -344,17 +343,25 @@ class TranscriptNoticeQueue {
     } catch (error) {
       if (batch.length > 1 && isBatchSchemaRejection(error)) {
         this.batchRejectedByHost = true
-        for (const event of batch) {
-          if (this.disposed) return
-          try {
-            await this.requestHost(
-              AGENT_RUN_HOST_METHODS.transcriptEvent,
-              buildTranscriptEventParams(this.sessionId, childRunKey, runId, [event])
-            )
-          } catch {
-            // Best-effort fallback delivery.
-          }
-        }
+        await this.sendEventsIndividually(runId, childRunKey, batch)
+      }
+    }
+  }
+
+  private async sendEventsIndividually(
+    runId: string,
+    childRunKey: string,
+    batch: readonly PhiAgentEvent[]
+  ): Promise<void> {
+    for (const event of batch) {
+      if (this.disposed) return
+      try {
+        await this.requestHost(
+          AGENT_RUN_HOST_METHODS.transcriptEvent,
+          buildTranscriptEventParams(this.sessionId, childRunKey, runId, [event])
+        )
+      } catch {
+        // Best-effort fallback delivery.
       }
     }
   }

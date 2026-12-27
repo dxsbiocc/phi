@@ -4,9 +4,10 @@ import { shellCommandSummary } from './shellCommandSummary'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorJobCopy } from './connectorJobCopy'
 import { sanitizeAgentTaskText } from '../../../../../shared/agentTaskText'
-import type {
-  BackgroundAgentJob,
-  BackgroundShellJob
+import {
+  summarizeBackgroundOutputLine,
+  type BackgroundAgentJob,
+  type BackgroundShellJob
 } from '../../../../../shared/backgroundJobTypes'
 import type {
   RemoteJupyterStartJob,
@@ -365,7 +366,7 @@ const JOB_TITLE_BY_KIND: Record<
     (item as Extract<UnifiedBackgroundJob, { kind: 'uninstall' }>).uninstall.title,
   'older-kernel-wait': (item) =>
     (item as Extract<UnifiedBackgroundJob, { kind: 'older-kernel-wait' }>).wait.sessionTitle ||
-    '等待旧内核退出',
+    jobsCopy.olderKernelWaitFallbackTitle,
   agent: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>).run.agentName,
   shell: (item) => {
     const { run } = item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>
@@ -415,7 +416,7 @@ const JOB_SOURCE_BY_KIND: Record<
     uninstallTargetSource(
       (item as Extract<UnifiedBackgroundJob, { kind: 'uninstall' }>).uninstall.targetKind
     ),
-  'older-kernel-wait': () => '内核接管',
+  'older-kernel-wait': () => jobsCopy.olderKernelTakeoverSource,
   agent: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>).run.sessionTitle,
   shell: (item) => (item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>).run.sessionTitle
 }
@@ -436,7 +437,7 @@ const OPERATION_LABELS: Record<
   upload: () => jobsCopy.operationUploadFiles,
   jupyter: () => jobsCopy.operationStartJupyter,
   'notebook-ai': () => jobsCopy.operationGenerateNotebookCode,
-  'older-kernel-wait': () => '等待旧内核释放会话锁'
+  'older-kernel-wait': () => jobsCopy.operationWaitOlderKernelLock
 }
 
 /** Saved plugin jobs keep the action as a detail field ("操作: 升级"), in either UI language. */
@@ -612,15 +613,15 @@ function olderKernelWaitDetail(
   wait: Extract<UnifiedBackgroundJob, { kind: 'older-kernel-wait' }>['wait']
 ): string {
   const statusMap: Record<string, string> = {
-    waiting: '后台轮询中',
-    resuming: '正在恢复任务',
-    succeeded: '已自动恢复',
+    waiting: jobsCopy.olderKernelPollingInBackground,
+    resuming: jobsCopy.olderKernelResumingTask,
+    succeeded: jobsCopy.olderKernelAutoResumed,
     cancelled: jobsCopy.cancelled,
     failed: jobsCopy.failed
   }
   return [
     `PID ${wait.holderPid}`,
-    wait.pollCount > 0 ? `已轮询 ${wait.pollCount} 次` : undefined,
+    wait.pollCount > 0 ? jobsCopy.olderKernelPolledTimes(wait.pollCount) : undefined,
     statusMap[wait.state] ?? jobsCopy.failed,
     wait.state === 'failed' ? wait.error : undefined
   ]
@@ -700,7 +701,13 @@ const JOB_DETAIL_BY_KIND: Record<
   shell: (item, nowMs) => {
     const s = item as Extract<UnifiedBackgroundJob, { kind: 'shell' }>
     const duration = s.active ? elapsed(s.run.startedAt, undefined, nowMs) : undefined
-    return [SHELL_STATE_LABELS[s.run.state], duration, s.run.output].filter(Boolean).join(' · ')
+    return [
+      SHELL_STATE_LABELS[s.run.state],
+      duration,
+      summarizeBackgroundOutputLine(s.run.output, 80)
+    ]
+      .filter(Boolean)
+      .join(' · ')
   },
   agent: (item, nowMs) => {
     const a = item as Extract<UnifiedBackgroundJob, { kind: 'agent' }>
@@ -849,7 +856,7 @@ export function stopTooltip(item: UnifiedBackgroundJob): string {
   if (item.kind === 'upload') return jobsCopy.cancelUpload
   if (item.kind === 'agent') return jobsCopy.stopThisAgent
   if (item.kind === 'shell') return jobsCopy.stopThisBackgroundCommand
-  if (item.kind === 'older-kernel-wait') return '取消后台等待'
+  if (item.kind === 'older-kernel-wait') return jobsCopy.cancelOlderKernelWait
   return jobsCopy.cancelThisWrapperRun
 }
 

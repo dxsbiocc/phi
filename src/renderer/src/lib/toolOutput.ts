@@ -3,7 +3,7 @@ const HUNK_HEADER_RE = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/
 export function diffStat(output: string): { added: number; removed: number } | null {
   // Fast path: 99% of streaming tool outputs (stdout/logs/JSON) are not unified diffs.
   // Checking native substrings avoids allocating a giant split() array on every chunk.
-  if (!output || !output.includes('--- ') || !output.includes('@@ -')) {
+  if (!output || !output.includes('--- ') || !output.includes('+++ ') || !output.includes('@@ -')) {
     return null
   }
 

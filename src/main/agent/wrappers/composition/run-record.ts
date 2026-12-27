@@ -27,6 +27,7 @@ import type { WrapperCompositionEntry } from './discovery'
 import type { RemoteJobSnapshot } from './remote-job'
 import { resolveRemoteOutputRoot } from '../remote-result-paths'
 import { extractWrapperFailureDiagnostic } from '../remote-runtime-guidance'
+import { formatWrapperRunLogTail } from './stored-job-status'
 import { inspectOutputPaths } from './validate'
 import { declaresResearchQc } from './research-qc'
 import type { WrapperRunSharedAssetsSummary } from '../../../../shared/sharedReferenceTypes'
@@ -327,12 +328,17 @@ export function finishCompositionRun(input: {
     manifest: entry.manifest,
     finishedAt: completedAt
   })
+  const persistedLogTail = formatWrapperRunLogTail(
+    { researchQcExpected: run.researchQcExpected, researchQc: input.researchQc },
+    logTail
+  )
   return recordTransition(run, agentDir, outcome, {
     completedAt,
     exitCode: input.exitCode,
     outputs,
     missingOutputs: input.missingOutputs,
     ...(launchDiagnostic ? { launchDiagnostic } : {}),
+    ...(persistedLogTail ? { logTail: persistedLogTail } : {}),
     ...(input.researchQc ? { researchQc: input.researchQc } : {}),
     ...(sharedAssets ? { sharedAssets } : {}),
     ...(input.progress ? { progress: input.progress } : {})

@@ -3,6 +3,7 @@ import { alpha } from '@mui/material/styles'
 import * as ReactModule from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { type OlderKernelBusyErrorDetail } from '../../../../../shared/errorCodes'
+import { defineCopy, useUiLanguage } from '../../../lib/i18n'
 import { formatUserFacingError } from '../../../lib/userFacingError'
 import type { OlderKernelTakeoverOutcome } from '../../../../../shared/olderKernelWaitJobTypes'
 import { PhiIcons } from '../../../icons'
@@ -38,20 +39,80 @@ export interface OlderKernelBusyContext {
 
 type TakeoverPhase = 'idle' | 'terminating' | 'needs_force' | 'resolved'
 
+const olderKernelCopy = defineCopy(
+  {
+    terminated: 'Older kernel terminated. Taking over this session.',
+    alreadyReleased: 'Older kernel exited and released the session lock. Taking over this session.',
+    holderChanged: 'Session lock holder changed. Retry or resend your message.',
+    stillRunning:
+      'Older kernel is still running after SIGTERM. Force kill (SIGKILL) or keep waiting in background.',
+    notOlderBuild:
+      'The process holding this lock is not an older Phi kernel; automatic termination was skipped for safety.',
+    permissionDenied: 'Permission denied when signaling the older kernel process.',
+    releasedReadyToSend: 'Older kernel released the session lock. You can resend your message now.',
+    resumingAuto: 'Older kernel released the lock; resuming task automatically…',
+    pollingCount: (count: number) =>
+      `Polling in background (checked ${count} time(s)); will continue automatically once released…`,
+    pollingStarted: 'Background polling started; will continue automatically once released…',
+    viewBackgroundJobs: 'View background jobs',
+    cancelWait: 'Cancel wait',
+    forceKillShort: 'Force kill older kernel',
+    switchToTerminate: 'Terminate older kernel instead',
+    terminating: 'Terminating older kernel…',
+    forceKillSigkill: 'Force kill older kernel (SIGKILL)',
+    terminateAndTakeover: 'Terminate older kernel & take over',
+    continueWaitingPoll: 'Keep waiting (background poll)',
+    pollFailed: (error: string) => `Background polling failed: ${error}`,
+    releasedManualRetry:
+      'Older kernel lock was released, but automatic retry did not run. Please resend manually.',
+    terminateFailed: 'Failed to terminate older kernel',
+    releasedReturnToRetry:
+      'Lock released, but could not resume the original message automatically. Return to the session to retry.',
+    siblingWarning: (pid: number, count: number) =>
+      `This older kernel process (PID ${pid}) also holds ${count} other session(s); terminating it will interrupt them.`
+  },
+  {
+    terminated: '旧内核已终止，正在重新接管此会话。',
+    alreadyReleased: '旧内核已退出并释放会话锁，正在重新接管此会话。',
+    holderChanged: '会话锁持有者已变更，请重试或重新发送消息。',
+    stillRunning: '旧内核在收到 SIGTERM 后仍在运行，可选择强制结束 (SIGKILL) 或继续后台等待。',
+    notOlderBuild: '当前占用锁的进程并非旧版 Phi 内核，为安全起见无法自动终止。',
+    permissionDenied: '权限不足，无法向旧内核进程发送终止信号。',
+    releasedReadyToSend: '旧内核已释放会话锁，现在可以重新发送消息。',
+    resumingAuto: '检测到旧内核已释放锁，正在自动恢复任务…',
+    pollingCount: (count: number) => `后台自动轮询中（已检查 ${count} 次），锁释放后将自动继续…`,
+    pollingStarted: '已启动后台轮询任务，锁释放后将自动继续…',
+    viewBackgroundJobs: '查看后台任务',
+    cancelWait: '取消等待',
+    forceKillShort: '强制结束旧内核',
+    switchToTerminate: '改用终止旧内核',
+    terminating: '正在终止旧内核…',
+    forceKillSigkill: '强制结束旧内核 (SIGKILL)',
+    terminateAndTakeover: '终止旧内核并接管',
+    continueWaitingPoll: '继续等待（后台轮询）',
+    pollFailed: (error: string) => `后台轮询失败：${error}`,
+    releasedManualRetry: '旧内核锁已释放，但自动重试未触发，请手动重新发送消息。',
+    terminateFailed: '终止旧内核失败',
+    releasedReturnToRetry: '锁已释放，但未能自动恢复原消息，请返回该会话手动重试。',
+    siblingWarning: (pid: number, count: number) =>
+      `该旧内核进程 (PID ${pid}) 同时还占用着另外 ${count} 个会话，终止将会中断它们的运行。`
+  }
+)
+
 function outcomeHint(outcome: OlderKernelTakeoverOutcome): string {
   switch (outcome) {
     case 'terminated':
-      return '旧内核已终止，正在重新接管此会话。'
+      return olderKernelCopy.terminated
     case 'already_released':
-      return '旧内核已退出并释放会话锁，正在重新接管此会话。'
+      return olderKernelCopy.alreadyReleased
     case 'holder_changed':
-      return '会话锁持有者已变更，请重试或重新发送消息。'
+      return olderKernelCopy.holderChanged
     case 'still_running':
-      return '旧内核在收到 SIGTERM 后仍在运行，可选择强制结束 (SIGKILL) 或继续后台等待。'
+      return olderKernelCopy.stillRunning
     case 'not_older_build':
-      return '当前占用锁的进程并非旧版 Phi 内核，为安全起见无法自动终止。'
+      return olderKernelCopy.notOlderBuild
     case 'permission_denied':
-      return '权限不足，无法向旧内核进程发送终止信号。'
+      return olderKernelCopy.permissionDenied
   }
 }
 
@@ -68,7 +129,7 @@ function takeoverFeedback(
   return {
     phase: 'resolved',
     tone: outcome === 'holder_changed' ? 'warning' : 'info',
-    message: hasResumeTarget ? outcomeHint(outcome) : '旧内核已释放会话锁，现在可以重新发送消息。'
+    message: hasResumeTarget ? outcomeHint(outcome) : olderKernelCopy.releasedReadyToSend
   }
 }
 
@@ -94,10 +155,10 @@ const WaitingActions = safeMemo(function WaitingActions({
   onTakeover: (force: boolean) => void
 }): React.JSX.Element {
   const statusText = isResuming
-    ? '检测到旧内核已释放锁，正在自动恢复任务…'
+    ? olderKernelCopy.resumingAuto
     : pollCount > 0
-      ? `后台自动轮询中（已检查 ${pollCount} 次），锁释放后将自动继续…`
-      : '已启动后台轮询任务，锁释放后将自动继续…'
+      ? olderKernelCopy.pollingCount(pollCount)
+      : olderKernelCopy.pollingStarted
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, pt: 0.25 }}>
       <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.75 }}>
@@ -112,7 +173,7 @@ const WaitingActions = safeMemo(function WaitingActions({
         onClick={onOpenBackgroundJobs}
         sx={{ minHeight: 26, py: 0, px: 0.75, textTransform: 'none' }}
       >
-        查看后台任务
+        {olderKernelCopy.viewBackgroundJobs}
       </Button>
       <Button
         size="small"
@@ -121,7 +182,7 @@ const WaitingActions = safeMemo(function WaitingActions({
         onClick={onCancelWait}
         sx={{ minHeight: 26, py: 0, px: 1, textTransform: 'none' }}
       >
-        取消等待
+        {olderKernelCopy.cancelWait}
       </Button>
       {canTakeover ? (
         <Button
@@ -132,7 +193,9 @@ const WaitingActions = safeMemo(function WaitingActions({
           onClick={() => onTakeover(phase === 'needs_force')}
           sx={{ minHeight: 26, py: 0, px: 1, textTransform: 'none' }}
         >
-          {phase === 'needs_force' ? '强制结束旧内核' : '改用终止旧内核'}
+          {phase === 'needs_force'
+            ? olderKernelCopy.forceKillShort
+            : olderKernelCopy.switchToTerminate}
         </Button>
       ) : null}
     </Box>
@@ -155,10 +218,10 @@ const IdleActions = safeMemo(function IdleActions({
   const busy = phase === 'terminating' || phase === 'resolved'
   const takeoverLabel =
     phase === 'terminating'
-      ? '正在终止旧内核…'
+      ? olderKernelCopy.terminating
       : phase === 'needs_force'
-        ? '强制结束旧内核 (SIGKILL)'
-        : '终止旧内核并接管'
+        ? olderKernelCopy.forceKillSigkill
+        : olderKernelCopy.terminateAndTakeover
   return (
     <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, pt: 0.25 }}>
       {canTakeover ? (
@@ -185,7 +248,7 @@ const IdleActions = safeMemo(function IdleActions({
           onClick={onStartWait}
           sx={{ minHeight: 28, py: 0, px: 1.25, textTransform: 'none' }}
         >
-          继续等待（后台轮询）
+          {olderKernelCopy.continueWaitingPoll}
         </Button>
       ) : null}
     </Box>
@@ -213,7 +276,7 @@ const FeedbackLine = safeMemo(function FeedbackLine({
   if (!failedWaitError) return null
   return (
     <Typography variant="caption" sx={{ color: 'error.main' }}>
-      {`后台轮询失败：${failedWaitError}`}
+      {olderKernelCopy.pollFailed(failedWaitError)}
     </Typography>
   )
 })
@@ -281,11 +344,7 @@ function useTakeoverController(
         .then(async (result) => {
           const latestContext = contextRef.current
           if (isReleasedOutcome(result.outcome) && !(await resumeFromContext(latestContext))) {
-            applyFeedback(
-              'idle',
-              'warning',
-              '旧内核锁已释放，但自动重试未触发，请手动重新发送消息。'
-            )
+            applyFeedback('idle', 'warning', olderKernelCopy.releasedManualRetry)
             return
           }
           const next = takeoverFeedback(
@@ -295,7 +354,11 @@ function useTakeoverController(
           applyFeedback(next.phase, next.tone, next.message)
         })
         .catch((err: unknown) => {
-          applyFeedback('idle', 'error', formatUserFacingError(err, '终止旧内核失败'))
+          applyFeedback(
+            'idle',
+            'error',
+            formatUserFacingError(err, olderKernelCopy.terminateFailed)
+          )
         })
     },
     [applyFeedback]
@@ -317,7 +380,7 @@ function useTakeoverController(
       kernelSessionId: currentDetail.kernelSessionId,
       onReleased: async () => {
         if (!(await resumeFromContext(contextRef.current))) {
-          throw new Error('锁已释放，但未能自动恢复原消息，请返回该会话手动重试。')
+          throw new Error(olderKernelCopy.releasedReturnToRetry)
         }
       }
     })
@@ -347,7 +410,7 @@ const SiblingSessionWarning = safeMemo(function SiblingSessionWarning({
         sx={{ fontSize: 15, flexShrink: 0, color: 'warning.main', mt: '2px' }}
       />
       <Typography variant="caption" sx={{ color: 'warning.main' }}>
-        {`该旧内核进程 (PID ${holderPid}) 同时还占用着另外 ${count} 个会话，终止将会中断它们的运行。`}
+        {olderKernelCopy.siblingWarning(holderPid, count)}
       </Typography>
     </Box>
   )
@@ -414,6 +477,7 @@ export const OlderKernelBusyCard = safeMemo(function OlderKernelBusyCard({
   context?: OlderKernelBusyContext
   onOpenBackgroundJobs: () => void
 }): React.JSX.Element {
+  useUiLanguage()
   const sessionId = context?.sessionId
   const waitJob = useOlderKernelWaitJob(sessionId)
   const ctrl = useTakeoverController(detail, context)

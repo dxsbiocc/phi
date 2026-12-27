@@ -3,12 +3,20 @@ import { readFileSync } from 'node:fs'
 import { runInNewContext } from 'node:vm'
 import test from 'node:test'
 import ts from 'typescript'
+import {
+  SessionNotebookMemory,
+  syncNotebookTabFileMetadata
+} from '../src/renderer/src/lib/app-shell/sessionNotebookMemory'
 import { sidebarStateForFileOpenConversationLayout } from '../src/renderer/src/features/chat/lib/fileOpenConversationLayout'
 import {
   previewFileInWorkspaceTab,
   type PathOpenerTargets
 } from '../src/renderer/src/features/file-preview/lib/pathOpeners'
-import { absoluteWorkspacePath, fileNameFromPath } from '../src/renderer/src/lib/workspacePaths'
+import {
+  absoluteWorkspacePath,
+  fileNameFromPath,
+  filePreviewStatePath
+} from '../src/renderer/src/lib/workspacePaths'
 import { notebookWorkspaceTabId } from '../src/renderer/src/useWorkspaceFileTabs'
 import type { WorkspaceSidebarMode } from '../src/renderer/src/lib/workspaceSidebar'
 
@@ -54,6 +62,7 @@ function callback(path: string, name: string): string {
 }
 
 const app = 'src/renderer/src/App.tsx'
+const notebookRouting = 'src/renderer/src/lib/app-shell/useWorkspaceNotebookTabRouting.ts'
 const files = 'src/renderer/src/useWorkspaceFileTabs.ts'
 const callbacks = [
   callback(app, 'applyFileOpenConversationLayout'),
@@ -94,8 +103,11 @@ for (const open of [false, true]) {
           getActiveCwd: () => '/project',
           absoluteWorkspacePath,
           fileNameFromPath,
+          filePreviewStatePath,
           activeWorkspaceFilePath: null,
+          activeWorkspaceFilePathRef: { current: null },
           filePreview: null,
+          filePreviewRef: { current: null },
           upsertWorkspaceFileTab: (tab: { path: string }) => {
             state.tab = tab
           },
@@ -169,7 +181,7 @@ test('the explicit side-by-side conversation preference still opens its requeste
 test('opening a notebook in tab layout keeps the selected sidebar folded', () => {
   const state = { open: false, mode: 'projects' as WorkspaceSidebarMode, view: 'chat', path: '' }
   const invoke = runInNewContext(
-    `${callback(app, 'applyFileOpenConversationLayout')}\n${callback(app, 'onOpenNotebookWorkspaceFile')}\nonOpenNotebookWorkspaceFile`,
+    `${callback(app, 'applyFileOpenConversationLayout')}\n${callback(notebookRouting, 'onOpenNotebookWorkspaceFile')}\nonOpenNotebookWorkspaceFile`,
     {
       fileOpenConversationLayout: 'tab',
       sidebarStateForFileOpenConversationLayout,
@@ -185,6 +197,8 @@ test('opening a notebook in tab layout keeps the selected sidebar folded', () =>
         getState: () => ({ activeCwd: '/project', activeProjectId: 'project-1' })
       },
       notebookWorkspaceTabId,
+      sessionNotebookMemoryRef: { current: new SessionNotebookMemory() },
+      syncNotebookTabFileMetadata,
       absoluteWorkspacePath,
       fileNameFromPath,
       filePreviewRequestRef: { current: 0 },

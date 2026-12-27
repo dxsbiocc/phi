@@ -415,7 +415,29 @@ const LOGIN_ENVIRONMENT = [
  * Directories of configured absolute tool paths go first on PATH. For Nextflow this also
  * brings the Java its environment ships with, which may be newer than the system one.
  */
-function toolPathExports(hpc: RemoteHpcSettings | undefined, profile: string): string[] {
+function managedMicromambaPathExports(
+  hpc: RemoteHpcSettings | undefined,
+  profile: string,
+  explicitCacheRoot?: string
+): string[] {
+  if (profile !== 'conda') return []
+  const rawRoot = explicitCacheRoot ?? hpc?.remoteCacheRoot
+  const safeRoot = isSafeAbsoluteRemotePath(rawRoot)
+    ? trimTrailingSlashes(rawRoot.trim())
+    : undefined
+  const searchGlob = safeRoot
+    ? `${shellQuote(`${safeRoot}/bin`)}/micromamba-*`
+    : '"$HOME/.phi/runtime/bin"/micromamba-*'
+  return [
+    `for phi_mm_dir in ${searchGlob}; do if [ -x "$phi_mm_dir/micromamba" ]; then export PATH="$phi_mm_dir:$PATH"; break; fi; done`
+  ]
+}
+
+function toolPathExports(
+  hpc: RemoteHpcSettings | undefined,
+  profile: string,
+  explicitCacheRoot?: string
+): string[] {
   const bins = [
     hpc?.nextflowBin,
     profile === 'docker' || profile === 'singularity' ? hpc?.containerRuntimeBin : undefined,
@@ -428,7 +450,17 @@ function toolPathExports(hpc: RemoteHpcSettings | undefined, profile: string): s
         .filter((dir): dir is string => Boolean(dir))
     )
   ]
-  return dirs.reverse().map((dirExpr) => `export PATH=${dirExpr}:"$PATH"`)
+  const exports = [
+    ...managedMicromambaPathExports(hpc, profile, explicitCacheRoot),
+    ...dirs.reverse().map((dirExpr) => `export PATH=${dirExpr}:"$PATH"`)
+  ]
+  const nextflowDir = hpc?.nextflowBin ? shellPathDirExpr(hpc.nextflowBin) : undefined
+  if (nextflowDir) {
+    exports.push(
+      `if [ -x ${nextflowDir}/java ]; then unset JAVA_HOME JAVA_CMD; export JAVA_CMD=${nextflowDir}/java; fi`
+    )
+  }
+  return exports
 }
 
 /**
@@ -458,16 +490,40 @@ export function buildRemoteLaunchScript(input: {
   hpc: RemoteHpcSettings | undefined
   mambaRcFile?: string
   condaRcFile?: string
+  remoteCacheRoot?: string
 }): string {
-  const { layout, profile, hpc, mambaRcFile, condaRcFile } = input
+  const { layout, profile, hpc, mambaRcFile, condaRcFile, remoteCacheRoot } = input
+  const safeCacheRoot = isSafeAbsoluteRemotePath(remoteCacheRoot)
+    ? trimTrailingSlashes(remoteCacheRoot.trim())
+    : undefined
+  const cacheExports = safeCacheRoot
+    ? [
+        `[ -n "\${NXF_HOME:-}" ] || export NXF_HOME=${shellQuote(`${safeCacheRoot}/wrappers/nextflow-home`)}`,
+        ...(profile === 'conda'
+          ? [
+              `[ -n "\${MAMBA_ROOT_PREFIX:-}" ] || export MAMBA_ROOT_PREFIX=${shellQuote(`${safeCacheRoot}/wrappers/mamba-root`)}`,
+              `[ -n "\${MAMBA_PKGS_DIRS:-}" ] || export MAMBA_PKGS_DIRS=${shellQuote(`${safeCacheRoot}/pkgs`)}`,
+              `[ -n "\${CONDA_PKGS_DIRS:-}" ] || export CONDA_PKGS_DIRS=${shellQuote(`${safeCacheRoot}/pkgs`)}`,
+              `[ -n "\${XDG_CACHE_HOME:-}" ] || export XDG_CACHE_HOME=${shellQuote(`${safeCacheRoot}/cache`)}`
+            ]
+          : [])
+      ]
+    : []
   const condaMirrorExports = [
     ...(mambaRcFile ? [`export MAMBARC=${shellQuote(mambaRcFile)}`] : []),
     ...(condaRcFile ? [`export CONDARC=${shellQuote(condaRcFile)}`] : [])
   ]
+  const nextflowBinExpr = hpc?.nextflowBin ? shellPathExpr(hpc.nextflowBin) : 'nextflow'
+  const javaReconcileLines = [
+    `phi_nf_bin=$(command -v -- ${nextflowBinExpr} 2>/dev/null || true)`,
+    'if [ -n "$phi_nf_bin" ]; then phi_nf_dir=$(dirname "$phi_nf_bin"); if [ -x "$phi_nf_dir/java" ]; then unset JAVA_HOME JAVA_CMD; export JAVA_CMD="$phi_nf_dir/java"; fi; fi'
+  ]
   const setup = [
-    ...toolPathExports(hpc, profile),
+    ...toolPathExports(hpc, profile, safeCacheRoot),
     ...condaMirrorExports,
     ...(hpc?.setupCommands ?? []),
+    ...javaReconcileLines,
+    ...cacheExports,
     ...apptainerCompatShimLines(hpc, profile)
   ]
     .map((line) => line.trim())
@@ -817,13 +873,20 @@ function remoteCondaToolProbeLines(hpc: RemoteHpcSettings | undefined): string[]
   const micromambaCheck = hpc?.micromambaBin
     ? `command -v ${shellPathExpr(hpc.micromambaBin)} >/dev/null 2>&1 || command -v micromamba >/dev/null 2>&1`
     : 'command -v micromamba >/dev/null 2>&1'
+  // Nextflow 24.10+/25+ invokes `mamba env create --yes`, which Mamba 0.x/1.x rejects (`status: 2`).
+  // Only enable `conda.useMamba = true` when mamba is NOT 0.x/1.x; otherwise prefer micromamba, then conda.
   return [
+    'phi_mamba_v2=0',
     'if command -v mamba >/dev/null 2>&1; then',
+    "  phi_mamba_ver=$(mamba --version 2>/dev/null | tr -s ' \\t' '\\n' | grep -E '^[0-9]+\\.' | head -n 1 || true)",
+    '  case "$phi_mamba_ver" in 0.*|1.*) phi_mamba_v2=0 ;; *) phi_mamba_v2=1 ;; esac',
+    'fi',
+    'if [ "$phi_mamba_v2" = 1 ]; then',
     `  printf '${REMOTE_CONDA_TOOL_PREFIX}mamba\\n'`,
-    'elif command -v conda >/dev/null 2>&1; then',
-    `  printf '${REMOTE_CONDA_TOOL_PREFIX}conda\\n'`,
     `elif ${micromambaCheck}; then`,
     `  printf '${REMOTE_CONDA_TOOL_PREFIX}micromamba\\n'`,
+    'elif command -v conda >/dev/null 2>&1; then',
+    `  printf '${REMOTE_CONDA_TOOL_PREFIX}conda\\n'`,
     'fi'
   ]
 }

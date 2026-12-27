@@ -23,6 +23,7 @@ const ORIENTING_TOOL_NAMES = new Set([
   'Wrapper',
   'skill_run',
   'enter_plan_mode',
+  'propose',
   'propose_plan_steps',
   'propose_plan_markdown'
 ])

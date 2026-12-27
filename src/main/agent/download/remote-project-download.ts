@@ -278,9 +278,11 @@ async function resolveRemoteAddress(
   ) {
     throw new Error('Download blocked: hostname resolves to a private or invalid server address')
   }
-  const address = addresses[0]
-  const pinned = address.includes(':') ? `[${address}]` : address
-  return { curlResolve: `${hostname}:${url.port || '443'}:${pinned}` }
+  // Prefer IPv4 addresses ahead of IPv6 so IPv4-only HPC login nodes never pin an
+  // unreachable AAAA record due to ASCII sort ordering ('2001:' < '34.'/'52.').
+  addresses.sort((a, b) => (isIP(a) === 4 ? 0 : 1) - (isIP(b) === 4 ? 0 : 1))
+  const pinnedList = addresses.map((addr) => (addr.includes(':') ? `[${addr}]` : addr)).join(',')
+  return { curlResolve: `${hostname}:${url.port || '443'}:${pinnedList}` }
 }
 
 function isPublicIp(address: string): boolean {

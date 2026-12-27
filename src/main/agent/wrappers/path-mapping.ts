@@ -268,12 +268,35 @@ export function resolveCompositionInputParams(
       continue
     }
     const path = parsed.reference.path
+    const localProjectRoot =
+      context.projectLocation?.kind === 'local' ? context.projectLocation.path : undefined
+    const safeLocalRelativeTarget =
+      localProjectRoot !== undefined && !isAbsolute(path)
+        ? (() => {
+            const candidate = resolve(localProjectRoot, path)
+            const rel = relative(resolve(localProjectRoot), candidate)
+            return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel)) ? candidate : undefined
+          })()
+        : undefined
+    const hasLocalGlobMatch =
+      localProjectRoot !== undefined &&
+      safeLocalRelativeTarget !== undefined &&
+      isGlobPattern(path) &&
+      (() => {
+        try {
+          return globSync(path, { cwd: localProjectRoot }).length > 0
+        } catch {
+          return false
+        }
+      })()
+    const shouldResolveProjectRelative =
+      localProjectRoot !== undefined &&
+      safeLocalRelativeTarget !== undefined &&
+      !REMOTE_URL_PATTERN.test(path) &&
+      !path.includes('${') &&
+      (typeof params[id] !== 'string' || existsSync(safeLocalRelativeTarget) || hasLocalGlobMatch)
     const localPath =
-      typeof params[id] !== 'string' &&
-      context.projectLocation?.kind === 'local' &&
-      !isAbsolute(path)
-        ? resolve(context.projectLocation.path, path)
-        : path
+      shouldResolveProjectRelative && safeLocalRelativeTarget ? safeLocalRelativeTarget : path
     resolvedParams[id] = localPath
     inputs.push({
       id,

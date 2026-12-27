@@ -73,6 +73,14 @@ function wrapperScopeProject(
   return project as RemoteWrapperProject
 }
 
+function wrapperTargetIdentityKey(target: WrapperRemoteTarget): string {
+  if ('reason' in target) return `reason:${target.reason}`
+  return JSON.stringify({
+    host: target.target.connection.host,
+    workspaceRoot: target.target.workspaceRoot
+  })
+}
+
 function assertWrapperScopeCurrent(options: {
   originSessionId: string
   origin: WrapperOrigin
@@ -90,7 +98,8 @@ function assertWrapperScopeCurrent(options: {
       sessionId: options.origin.phiSessionId,
       projectId: options.project.id
     }).cacheKey !== options.bindingKey ||
-    JSON.stringify(options.dependencies.resolveTarget(currentProject)) !== options.targetKey
+    wrapperTargetIdentityKey(options.dependencies.resolveTarget(currentProject)) !==
+      options.targetKey
   ) {
     throw new Error('RPC Wrapper selected project/host binding changed')
   }
@@ -150,7 +159,7 @@ export function resolveWrapperJobHostScope(
   })
   const target = dependencies.resolveTarget(project)
   if ('reason' in target) throw new Error(target.reason)
-  const targetKey = JSON.stringify(target)
+  const targetKey = wrapperTargetIdentityKey(target)
   return createWrapperJobHostScope({
     originSessionId,
     phiSessionId: origin.phiSessionId,

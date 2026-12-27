@@ -271,14 +271,14 @@ test('plan_execute system prompt points at structured planning tools', () => {
   assert.doesNotMatch(prompt, /local:\/\//)
 })
 
-test('plan review mode injects <phi_plan_review_mode> and sanitizes OMP scout/changelog context while preserving local:// and xd://propose', () => {
+test('plan review mode injects <phi_plan_review_mode> and sanitizes OMP scout/changelog context while preserving local:// and propose instructions', () => {
   const prompt = buildPhiMainSystemPrompt(['base instructions'], {
     workMode: 'plan'
   }).join('\n')
   assert.match(prompt, /<phi_plan_review_mode>/)
   assert.match(prompt, /ask_user_question/)
   assert.match(prompt, /local:\/\/<slug>-plan\.md/)
-  assert.match(prompt, /xd:\/\/propose/)
+  assert.match(prompt, /`propose`/)
 
   const rawPlanContext = {
     role: 'custom',
@@ -364,4 +364,38 @@ test('leaving plan mode clears planModeState before restoring tools so prompt re
   assert.equal(statesDuringToolRestore.at(-1)?.enabled, true)
   await session.handler!('plan')
   assert.equal(statesDuringToolRestore.at(-1), undefined)
+})
+
+test('OMP 19.7.1 propose tool is enabled in markdown plan review mode and withheld in structured plan_execute mode', async () => {
+  const reviewSession = fakeSession()
+  reviewSession.activeTools = ['read', 'glob', 'grep', 'bash', 'write', 'edit', 'propose']
+  await enterPlanReviewMode(
+    reviewSession,
+    async () => ({ title: 'plan', content: '# Plan', planFilePath: 'local://plan.md' }),
+    async () => ({ decision: 'approve' })
+  )
+  assert.ok(reviewSession.activeTools.includes('propose'))
+  assert.deepEqual(planModeToolDecision(true, 'propose', { title: 'hello' }, false), {
+    allowed: true
+  })
+
+  const executeSession = fakeSession()
+  executeSession.activeTools = ['read', 'glob', 'grep', 'bash', 'write', 'edit', 'propose']
+  await enterPlanReviewMode(
+    executeSession,
+    async () => ({ title: 'unused', content: 'unused', planFilePath: 'local://PLAN.md' }),
+    async () => ({ decision: 'cancel' }),
+    {
+      execute: true,
+      reviewSteps: async () => ({
+        ok: true,
+        spec: { version: 2, goal: 'Goal', steps: [] },
+        choice: { decision: 'cancel' }
+      }),
+      setProposalHandler: () => undefined
+    }
+  )
+  assert.equal(executeSession.activeTools.includes('propose'), false)
+  assert.equal(executeSession.activeTools.includes('propose_plan_steps'), true)
+  assert.equal(planModeToolDecision(true, 'propose', { title: 'hello' }, true).allowed, false)
 })

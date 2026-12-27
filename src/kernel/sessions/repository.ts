@@ -107,18 +107,37 @@ function corrupt(sessionId: string, message: string): SessionListEntry {
   return { sessionId, error: { code: 'CORRUPT_SESSION', message } }
 }
 
+const TRUSTED_RESOURCE_KEYS = [
+  'resourceOptions',
+  'phiAgents',
+  'personaMarkdown',
+  'memory',
+  'contextFiles',
+  'mcpServers',
+  'desktopMcp',
+  'environment'
+] as const
+
+function persistedAutoCompaction(
+  autoCompaction: SessionCreateParams['autoCompaction']
+): { enabled?: boolean; thresholdPercent?: 70 | 80 | 90 } | undefined {
+  if (!autoCompaction) return undefined
+  const enabled = typeof autoCompaction.enabled === 'boolean' ? autoCompaction.enabled : undefined
+  const threshold = autoCompaction.thresholdPercent
+  const thresholdPercent =
+    threshold === 70 || threshold === 80 || threshold === 90 ? threshold : undefined
+  if (enabled === undefined && thresholdPercent === undefined) return undefined
+  return {
+    ...(enabled !== undefined ? { enabled } : {}),
+    ...(thresholdPercent !== undefined ? { thresholdPercent } : {})
+  }
+}
+
 function persistedSessionPolicy(
   params: SessionCreateParams
 ): NonNullable<SessionManifest['policy']> {
-  const requiresTrustedResources =
-    params.resourceOptions !== undefined ||
-    params.phiAgents !== undefined ||
-    params.personaMarkdown !== undefined ||
-    params.memory !== undefined ||
-    params.contextFiles !== undefined ||
-    params.mcpServers !== undefined ||
-    params.desktopMcp !== undefined ||
-    params.environment !== undefined
+  const requiresTrustedResources = TRUSTED_RESOURCE_KEYS.some((key) => params[key] !== undefined)
+  const autoCompaction = persistedAutoCompaction(params.autoCompaction)
   return {
     projectBound: params.projectBound === true,
     requiresTrustedResources,
@@ -128,24 +147,7 @@ function persistedSessionPolicy(
       enableToolApproval: params.enableToolApproval === true,
       ...(params.executionHost ? { executionHost: params.executionHost } : {}),
       ...(params.resourceVersion ? { resourceVersion: params.resourceVersion } : {}),
-      ...(params.autoCompaction &&
-      (typeof params.autoCompaction.enabled === 'boolean' ||
-        params.autoCompaction.thresholdPercent === 70 ||
-        params.autoCompaction.thresholdPercent === 80 ||
-        params.autoCompaction.thresholdPercent === 90)
-        ? {
-            autoCompaction: {
-              ...(typeof params.autoCompaction.enabled === 'boolean'
-                ? { enabled: params.autoCompaction.enabled }
-                : {}),
-              ...(params.autoCompaction.thresholdPercent === 70 ||
-              params.autoCompaction.thresholdPercent === 80 ||
-              params.autoCompaction.thresholdPercent === 90
-                ? { thresholdPercent: params.autoCompaction.thresholdPercent }
-                : {})
-            }
-          }
-        : {})
+      ...(autoCompaction ? { autoCompaction } : {})
     }
   }
 }
@@ -496,10 +498,18 @@ export class KernelSessionRepository {
       state: 'accepted',
       at
     }
-    await this.queueReceipt(session, receipt)
     const state = { accepted: receipt }
     session.runs.set(runId, state)
     if (clientRunKey) session.clientRuns.set(clientRunKey, state)
+    try {
+      await this.queueReceipt(session, receipt)
+    } catch (error) {
+      if (session.runs.get(runId) === state) session.runs.delete(runId)
+      if (clientRunKey && session.clientRuns.get(clientRunKey) === state) {
+        session.clientRuns.delete(clientRunKey)
+      }
+      throw error
+    }
   }
 
   async finishRun(

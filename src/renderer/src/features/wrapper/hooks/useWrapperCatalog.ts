@@ -8,6 +8,8 @@ import {
   useBackgroundWrapperRuns
 } from '../../jobs/hooks/useBackgroundJobsData'
 
+export type WrapperCatalogCoreState = Omit<WrapperCatalogState, 'runs'>
+
 export type WrapperCatalogState = {
   catalog: WrapperCompositionCatalogItem[]
   runs: WrapperRun[]
@@ -51,9 +53,8 @@ async function reportWrapperError(
  * in this renderer catalog with a reason, while agent tools receive only the
  * available subset from the same discovery layer.
  */
-export function useWrapperCatalog(): WrapperCatalogState {
+export function useWrapperCatalogCore(): WrapperCatalogCoreState {
   const [catalog, setCatalog] = useState<WrapperCompositionCatalogItem[]>([])
-  const runs = useBackgroundWrapperRuns()
   const [selectedWrapperId, setSelectedWrapperId] = useState<string | null>(null)
   const [isLoadingWrappers, setIsLoadingWrappers] = useState(true)
   const [wrapperError, setWrapperError] = useState<string | null>(null)
@@ -154,7 +155,6 @@ export function useWrapperCatalog(): WrapperCatalogState {
 
   return {
     catalog,
-    runs,
     selectedWrapperId,
     isLoadingWrappers,
     wrapperError,
@@ -167,5 +167,14 @@ export function useWrapperCatalog(): WrapperCatalogState {
     cancelWrapperRun,
     exportWrapperReproducibility,
     setPackageEnabled
+  }
+}
+
+export function useWrapperCatalog(): WrapperCatalogState {
+  const core = useWrapperCatalogCore()
+  const runs = useBackgroundWrapperRuns()
+  return {
+    ...core,
+    runs
   }
 }

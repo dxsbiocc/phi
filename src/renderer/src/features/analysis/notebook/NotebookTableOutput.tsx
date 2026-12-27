@@ -30,7 +30,7 @@ function downloadCsv(headers: readonly string[], rows: readonly string[][]): voi
   link.href = blobUrl
   link.download = 'notebook-table.csv'
   link.click()
-  URL.revokeObjectURL(blobUrl)
+  window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
 }
 
 const INITIAL_TABLE_ROW_LIMIT = 200

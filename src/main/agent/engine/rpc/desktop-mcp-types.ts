@@ -47,4 +47,5 @@ export interface DesktopMcpToolMetadata {
   description: string
   parameters: Record<string, unknown>
   signature: string
+  executionLocality?: NonNullable<PhiTool['executionLocality']>
 }

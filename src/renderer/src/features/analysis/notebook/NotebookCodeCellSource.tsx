@@ -1,4 +1,4 @@
-import { type MouseEvent, type PointerEvent } from 'react'
+import { memo, useMemo, type MouseEvent, type PointerEvent } from 'react'
 import { Box } from '@mui/material'
 import {
   notebookCodeActionPaddingRight,
@@ -14,14 +14,17 @@ import {
 import { highlightLine, type SyntaxLanguage } from '../../../lib/syntaxHighlight'
 import { syntaxTokenColor } from '../../../lib/syntaxTheme'
 
-function HighlightedCodeLines({
+const HighlightedCodeLines = memo(function HighlightedCodeLines({
   source,
   language
 }: {
   source: string
   language: SyntaxLanguage
 }): React.JSX.Element {
-  const lines = source.length > 0 ? source.split('\n') : ['']
+  const tokenizedLines = useMemo(() => {
+    const lines = source.length > 0 ? source.split('\n') : ['']
+    return lines.map((line) => highlightLine(line, language))
+  }, [language, source])
 
   return (
     <Box
@@ -40,7 +43,7 @@ function HighlightedCodeLines({
           minWidth: `${notebookCodeGutterWidth}px`
         }}
       >
-        {lines.map((_, lineIndex) => (
+        {tokenizedLines.map((_, lineIndex) => (
           <Box
             key={lineIndex}
             component="span"
@@ -74,7 +77,7 @@ function HighlightedCodeLines({
           overflowY: 'hidden'
         }}
       >
-        {lines.map((line, lineIndex) => (
+        {tokenizedLines.map((tokens, lineIndex) => (
           <Box
             key={lineIndex}
             data-phi-code-line-index={lineIndex}
@@ -94,7 +97,7 @@ function HighlightedCodeLines({
                 whiteSpace: 'pre'
               }}
             >
-              {highlightLine(line, language).map((token, tokenIndex) => (
+              {tokens.map((token, tokenIndex) => (
                 <Box
                   key={`${lineIndex}-${tokenIndex}`}
                   component="span"
@@ -110,7 +113,7 @@ function HighlightedCodeLines({
       </Box>
     </Box>
   )
-}
+})
 
 function lineStartOffset(source: string, lineIndex: number): number {
   const lines = source.split('\n')

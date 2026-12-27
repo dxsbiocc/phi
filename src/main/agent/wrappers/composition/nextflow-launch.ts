@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { delimiter, dirname, posix } from 'node:path'
+import { delimiter, dirname, join, posix } from 'node:path'
 
 import type { EnvironmentBuilds } from '../../content/environment-builds'
 import { ensureEnvironmentReady, type ConfirmBuildRequest } from '../../content/environment-gate'
@@ -169,7 +169,14 @@ async function resolveHostLaunch(
   for (const [name, value] of Object.entries(base)) {
     if (typeof value === 'string') env[name] = value
   }
-  env.PATH = [dirname(path), ...(base.PATH ?? '').split(delimiter).filter(Boolean)].join(delimiter)
+  const nextflowDir = dirname(path)
+  env.PATH = [nextflowDir, ...(base.PATH ?? '').split(delimiter).filter(Boolean)].join(delimiter)
+  const siblingJava = join(nextflowDir, 'java')
+  if (existsSync(siblingJava)) {
+    delete env.JAVA_HOME
+    delete env.JAVA_CMD
+    env.JAVA_CMD = siblingJava
+  }
   const runtimePath = context.containerRuntimePath?.(context.profile)
   if (runtimePath) env.PATH = insertBeforeSystemDirs(env.PATH, [dirname(runtimePath)])
   env.NXF_DISABLE_CHECK_LATEST = 'true'

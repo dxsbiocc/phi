@@ -17,10 +17,13 @@ const projectSessionLoads = new Map<string, ProjectSessionLoad>()
 const projectSessionEvictionListeners = new Map<string, Set<ProjectSessionEvictionListener>>()
 
 export function shouldPrefetchProjectSessions(
-  _expanded: boolean,
-  hasSearchSessions: boolean
+  expanded: boolean,
+  hasSearchSessions: boolean,
+  isRemoteProject = false
 ): boolean {
-  return !hasSearchSessions
+  if (hasSearchSessions) return false
+  if (isRemoteProject && !expanded) return false
+  return true
 }
 
 export function loadProjectSessionsCached(
@@ -107,6 +110,11 @@ export function evictProjectSessionFromCache(projectId: string, sessionPath: str
       listener(sessionPath)
     }
   }
+}
+
+export function evictProjectFromSessionCache(projectId: string): void {
+  projectSessionLoads.delete(projectId)
+  projectSessionEvictionListeners.delete(projectId)
 }
 
 export function resetProjectSessionLoadCacheForTesting(): void {

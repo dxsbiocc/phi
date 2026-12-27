@@ -8,10 +8,15 @@ import {
 } from './features/workspace/lib/subagentTabs'
 import type { AgentExecutionItem } from './lib/agentExecutionTypes'
 import { appCopy } from './lib/appCopy'
-import { showAppSnackbar } from './lib/appSnackbar'
+import { publishAppSnackbarNotice } from './lib/appSnackbarStore'
+import { useWorkspaceNotebookTabRouting } from './lib/app-shell/useWorkspaceNotebookTabRouting'
+import { registerAppSnackbarHandler } from './lib/appSnackbar'
 import { installRendererPerfDiagnostics, recordAppShellRender } from './lib/rendererPerfDiagnostics'
 import { lookupProjectIdForSession, unregisterSessionProject } from './lib/projectSessionRefresh'
-import { evictProjectSessionFromCache } from './components/session-sidebar/projectSessionLoading'
+import {
+  evictProjectFromSessionCache,
+  evictProjectSessionFromCache
+} from './components/session-sidebar/projectSessionLoading'
 import {
   browserPresentationSessionId,
   HUMAN_BROWSER_SESSION_GENERATION
@@ -22,10 +27,6 @@ import { resourceActionMessages, resourceUi } from './lib/resourceUi'
 import { getUiLanguage, useUiLanguage } from './lib/i18n'
 import { enUS, zhCN } from '@mui/material/locale'
 import { useShallow } from 'zustand/react/shallow'
-import {
-  textFileHasUnsavedChanges,
-  useTextFileDrafts
-} from './features/file-preview/lib/textFileDrafts'
 import type { NotebookViewStateStore } from './features/analysis/lib/notebookViewState'
 import {
   Suspense,
@@ -55,10 +56,7 @@ import { sidebarStateForFileOpenConversationLayout } from './features/chat/lib/f
 import { AppResizeSeparator } from './components/app-shell/AppResizeSeparator'
 import { AppWindowChrome } from './components/app-shell/AppWindowChrome'
 import { WorkspaceView } from './features/workspace/WorkspaceView'
-import {
-  viewAfterLastFileTab,
-  workspaceViewModeFor
-} from './features/workspace/lib/workspaceViewMode'
+import { workspaceViewModeFor } from './features/workspace/lib/workspaceViewMode'
 import { useWorkspaceTabNavigation } from './features/workspace/hooks/useWorkspaceTabNavigation'
 import { useAppDialogs } from './lib/app-shell/useAppDialogs'
 import { useAppSettings } from './lib/app-shell/useAppSettings'
@@ -120,7 +118,7 @@ import { useEnvironmentBuildNotices } from './features/jobs/hooks/useEnvironment
 import type { LocalPathKind } from './components/MarkdownContent'
 import { usePhiPlugins, type PhiPluginDisplayItem } from './features/phi-plugin/hooks/usePhiPlugins'
 import { pluginCopy } from './features/phi-plugin/lib/pluginCopy'
-import { useWrapperCatalog } from './features/wrapper/hooks/useWrapperCatalog'
+import { useWrapperCatalogCore } from './features/wrapper/hooks/useWrapperCatalog'
 import { startHorizontalResizeDrag } from './lib/horizontalResizeDrag'
 import { wrapperResultBelongsToProject } from './features/wrapper/lib/resultFiles'
 import { useSkillCatalog } from './features/skill/hooks/useSkillCatalog'
@@ -132,7 +130,6 @@ import { useConfirmation } from './components/useConfirmation'
 import AppActivityBar from './AppActivityBar'
 import AppWorkspaceSidebar from './AppWorkspaceSidebar'
 import type { FilePreviewPanelState } from './features/file-preview/lib/filePreviewState'
-import type { AnalysisWorkspaceFileTab } from './features/analysis/AnalysisView'
 import { useAnalysisNotebookRuntime } from './features/analysis/hooks/useAnalysisNotebookRuntime'
 import { analysisCopy } from './features/analysis/lib/analysisUiCopy'
 import { createPaletteTheme } from './theme'
@@ -146,12 +143,7 @@ import {
   useModelSelection
 } from './useModelSelection'
 import { useProjects } from './useProjects'
-import {
-  notebookWorkspaceTabId,
-  upsertReusableWorkspaceFileTab,
-  useWorkspaceFileTabs,
-  type WorkspaceFileTab
-} from './useWorkspaceFileTabs'
+import { useWorkspaceFileTabs, type WorkspaceFileTab } from './useWorkspaceFileTabs'
 import {
   useSessionStore,
   selectSessionShellState,
@@ -167,16 +159,10 @@ import { getRendererApi } from './lib/rendererApi'
 import { useWindowFullscreen } from './lib/useWindowFullscreen'
 import { WINDOW_TITLEBAR_HEIGHT, windowChromeLayout } from './lib/windowChromeLayout'
 import {
-  absoluteWorkspacePath,
-  fileNameFromPath,
   filePreviewStatePath,
   shouldClearWorkspaceFilesForRemoteSwitch
 } from './lib/workspacePaths'
-import {
-  remotePathInsideRoot,
-  remotePathWithinProjectUri,
-  remoteWorkspaceUri
-} from '../../shared/remoteWorkspacePath'
+import { remotePathWithinProjectUri, remoteWorkspaceUri } from '../../shared/remoteWorkspacePath'
 import { RemoteProjectFileContext } from './lib/remoteProjectFileContext'
 import {
   normalizeRemoteInputDirectoryListing,
@@ -265,7 +251,6 @@ import {
 import type { UserMessageRetryTarget } from './components/chat/ChatUserMessage'
 import type {
   AnalysisNotebookFile,
-  AnalysisNotebookFileChange,
   CurrentSession,
   McpServerSummary,
   ModelOption,
@@ -491,6 +476,9 @@ function App(): React.JSX.Element {
   const [personaMarkdown, setPersonaMarkdownState] = useState<string | null>(null)
   const [needsPersonaSetup, setNeedsPersonaSetup] = useState(false)
   const [isLoadingHomeSessions, setIsLoadingHomeSessions] = useState(true)
+  const forkInProgressRef = useRef(false)
+  const [isForkingSession, setIsForkingSession] = useState(false)
+  const isSessionTransitioning = isSessionChanging || isForkingSession
   const isSendingRef = useRef(false)
   const currentSessionIsBusyRef = useRef(false)
   const sessionRequestRef = useRef(0)
@@ -575,7 +563,6 @@ function App(): React.JSX.Element {
   } = useMcpServerCatalog(getActiveCwd)
   const {
     catalog: wrapperCatalog,
-    runs: wrapperRuns,
     selectedWrapperId,
     isLoadingWrappers,
     wrapperError,
@@ -588,7 +575,7 @@ function App(): React.JSX.Element {
     cancelWrapperRun,
     exportWrapperReproducibility,
     setPackageEnabled
-  } = useWrapperCatalog()
+  } = useWrapperCatalogCore()
   const [wrapperUpdatesOnly, setWrapperUpdatesOnly] = useState(false)
 
   const showSnackbar = useCallback(
@@ -597,10 +584,11 @@ function App(): React.JSX.Element {
       severity: SnackbarNotice['severity'] = 'error',
       options?: Pick<SnackbarNotice, 'persistent' | 'action'>
     ): void => {
-      showAppSnackbar(message, severity, options)
+      publishAppSnackbarNotice(message, severity, options)
     },
     []
   )
+  useLayoutEffect(() => registerAppSnackbarHandler(showSnackbar), [showSnackbar])
   useEnvironmentBuildNotices(showSnackbar)
   const mcpConnectorDialogCloserRef = useRef<(() => void) | null>(null)
   const registerMcpConnectorDialogCloser = useCallback((close: () => void): (() => void) => {
@@ -678,6 +666,7 @@ function App(): React.JSX.Element {
     submitProviderApiKey,
     saveCustomProvider,
     submitProviderOAuth,
+    cancelProviderOAuth,
     logoutProvider,
     onSubmitAuthPrompt,
     onUpdatePromptValue,
@@ -688,6 +677,7 @@ function App(): React.JSX.Element {
     availableModels,
     isModelStateReady,
     selectedModel,
+    savedSelectedModel,
     setSelectedModel,
     thinkingLevel,
     setThinkingLevel,
@@ -1104,56 +1094,6 @@ function App(): React.JSX.Element {
     [cancelBrowserTrustedOverlay, openLocalTrustedOverlay, setIsSessionSearchOpen]
   )
 
-  const handleNotebookFileChangedEvent = useCallback(
-    (change: AnalysisNotebookFileChange): void => {
-      if (
-        change.projectCwd !== activeCwd &&
-        change.projectCwd !== analysisNotebookRegistry?.projectCwd
-      )
-        return
-      handleNotebookFileChanged(change)
-      if (change.type === 'changed') {
-        setWorkspaceFileTabs((tabs) =>
-          tabs.map((tab) =>
-            (tab.ownerCwd === activeCwd || !tab.ownerCwd) &&
-            (tab.path === change.path || tab.path === change.file.path)
-              ? {
-                  ...tab,
-                  path: change.file.path,
-                  name: change.file.name,
-                  status: change.file.relativePath,
-                  absolutePath: change.file.path
-                }
-              : tab
-          )
-        )
-        if (activeWorkspaceFilePath === change.path) {
-          setActiveWorkspaceFilePath(change.file.path)
-        }
-        return
-      }
-
-      if (change.type === 'deleted') {
-        setWorkspaceFileTabs((tabs) =>
-          tabs.filter(
-            (tab) => tab.path !== change.path || (tab.ownerCwd && tab.ownerCwd !== activeCwd)
-          )
-        )
-        if (activeWorkspaceFilePath === change.path) {
-          setActiveWorkspaceFilePath(null)
-        }
-      }
-    },
-    [
-      activeCwd,
-      activeWorkspaceFilePath,
-      analysisNotebookRegistry?.projectCwd,
-      handleNotebookFileChanged,
-      setActiveWorkspaceFilePath,
-      setWorkspaceFileTabs
-    ]
-  )
-
   const refreshCurrentModelControls = useCallback(
     async (request = sessionRequestRef.current): Promise<void> => {
       const [selected, level] = await Promise.all([
@@ -1276,12 +1216,12 @@ function App(): React.JSX.Element {
   )
 
   const onSelectSession = useCallback(
-    async (path: string): Promise<void> => {
+    async (path: string): Promise<boolean> => {
       const beforeSwitch = useSessionStore.getState()
       if (path === beforeSwitch.activeSessionPath && !beforeSwitch.isSessionChanging) {
         openSessionTab(path, beforeSwitch.activeSessionGeneration)
         await acknowledgeActiveSession({ force: true })
-        return
+        return true
       }
       acknowledgeVisibleActiveConversation()
       const request = ++sessionRequestRef.current
@@ -1296,7 +1236,7 @@ function App(): React.JSX.Element {
       setIsSessionChanging(true)
       try {
         const result = await rendererApi.switchSession(path, { history: 'paged' })
-        if (!result || request !== sessionRequestRef.current) return
+        if (!result || request !== sessionRequestRef.current) return false
         const targetStateKey = sessionStateKey({
           phiSessionId: result.phiSessionId,
           path: result.path,
@@ -1391,6 +1331,7 @@ function App(): React.JSX.Element {
         void refreshCurrentModelControls(request)
         void refreshSessions()
         openSessionTab(result.path, result.sessionGeneration)
+        return true
       } finally {
         if (request === sessionRequestRef.current) {
           setIsSessionChanging(false)
@@ -1415,6 +1356,8 @@ function App(): React.JSX.Element {
       setIsSessionChanging
     ]
   )
+
+  const deleteSessionNotebookMemoryRef = useRef<(sessionPath: string) => void>(() => {})
 
   const onDeleteSession = useCallback(
     async (path: string, confirmed?: true): Promise<void> => {
@@ -1509,6 +1452,7 @@ function App(): React.JSX.Element {
       if (deletedProjectId) {
         evictProjectSessionFromCache(deletedProjectId, path)
       }
+      deleteSessionNotebookMemoryRef.current(path)
       unregisterSessionProject({
         sessionPath: path,
         phiSessionId:
@@ -1603,121 +1547,65 @@ function App(): React.JSX.Element {
     setWorkspaceSidebarMode
   ])
 
-  const onNotebookDirtyChange = useCallback(
-    (file: { path: string }, dirty: boolean): void => {
-      setWorkspaceFileTabs((tabs) => {
-        const current = tabs.find(
-          (tab) =>
-            tab.kind === 'notebook' &&
-            tab.path === file.path &&
-            (!tab.ownerProjectId || tab.ownerProjectId === activeProjectId) &&
-            (!tab.ownerCwd || tab.ownerCwd === activeCwd)
+  const onDeletedActiveFileRef = useRef<(remainingTabs: WorkspaceFileTab[]) => void>(() => {})
+  const effectiveActiveWorkspaceTabKeyForRouting =
+    activeWorkspaceTabKey ??
+    (activeView === 'analysis' && activeWorkspaceFilePath
+      ? workspaceFileTabKey(
+          workspaceFileTabs.find(
+            (tab) =>
+              tab.path === activeWorkspaceFilePath &&
+              (!tab.ownerProjectId || tab.ownerProjectId === activeProjectId)
+          )?.id ?? activeWorkspaceFilePath
         )
-        if (!current || Boolean(current.dirty) === dirty) return tabs
-        const updated = { ...current, dirty }
-        return dirty
-          ? tabs.map((tab) => (tab.id === current.id ? updated : tab))
-          : upsertReusableWorkspaceFileTab(tabs, updated)
-      })
-    },
-    [activeCwd, activeProjectId, setWorkspaceFileTabs]
-  )
+      : null)
 
-  const blockNotebookWorkspaceOpen = useCallback(
-    (path: string): boolean => {
-      if (useSessionStore.getState().activeProjectLocation?.kind !== 'ssh') {
-        return blockRemoteLocalFileAction()
-      }
-      const scope = getActiveRemoteProject()
-      if (scope && remotePathInsideRoot(path, scope.canonicalRoot)) return false
-      showSnackbarError(new Error(appCopy.wrongRemoteNotebook), appCopy.openNotebookFailed)
-      return true
-    },
-    [blockRemoteLocalFileAction, getActiveRemoteProject, showSnackbarError]
-  )
-
-  const onOpenNotebookWorkspaceFile = useCallback(
-    (path: string): void => {
-      if (blockNotebookWorkspaceOpen(path)) return
-      applyFileOpenConversationLayout()
-      const session = useSessionStore.getState()
-      const normalizedPath = absoluteWorkspacePath(session.activeCwd, path)
-      const tabId = notebookWorkspaceTabId(session.activeProjectId, normalizedPath)
-      const title = fileNameFromPath(normalizedPath)
-      filePreviewRequestRef.current += 1
-      setFilePreview(null)
-      setActiveWorkspaceTabKey(workspaceFileTabKey(tabId))
-      setWorkspaceFileTabs((tabs) => {
-        const nextTab: WorkspaceFileTab = {
-          id: tabId,
-          path: normalizedPath,
-          name: title,
-          status: normalizedPath,
-          absolutePath: normalizedPath,
-          kind: 'notebook',
-          pathKind: 'file',
-          ownerProjectId: session.activeProjectId,
-          ownerSessionPath: session.activeSessionPath,
-          ownerCwd: session.activeCwd
-        }
-        return upsertReusableWorkspaceFileTab(tabs, nextTab)
-      })
-      setActiveWorkspaceFilePath(normalizedPath)
-      navigateToView('analysis')
-      const cachedFile = activateCachedAnalysisNotebook(normalizedPath)
-      if (cachedFile) {
-        setWorkspaceFileTabs((tabs) =>
-          tabs.map((tab) =>
-            tab.id === tabId
-              ? {
-                  ...tab,
-                  path: cachedFile.path,
-                  name: cachedFile.name,
-                  status: cachedFile.relativePath,
-                  absolutePath: cachedFile.path
-                }
-              : tab
-          )
-        )
-        setActiveWorkspaceFilePath(cachedFile.path)
-        return
-      }
-      void refreshAnalysisNotebooks()
-      void refreshAnalysisKernels()
-      void refreshAnalysisJupyterStatus()
-      void onOpenAnalysisNotebook(normalizedPath).then((file) => {
-        if (!file) return
-        setWorkspaceFileTabs((tabs) =>
-          tabs.map((tab) =>
-            tab.id === tabId
-              ? {
-                  ...tab,
-                  path: file.path,
-                  name: file.name,
-                  status: file.relativePath,
-                  absolutePath: file.path
-                }
-              : tab
-          )
-        )
-        setActiveWorkspaceFilePath(file.path)
-      })
-    },
-    [
-      applyFileOpenConversationLayout,
-      blockNotebookWorkspaceOpen,
-      activateCachedAnalysisNotebook,
-      filePreviewRequestRef,
-      onOpenAnalysisNotebook,
-      refreshAnalysisJupyterStatus,
-      refreshAnalysisKernels,
-      refreshAnalysisNotebooks,
-      setActiveWorkspaceFilePath,
-      setFilePreview,
-      setWorkspaceFileTabs,
-      navigateToView
-    ]
-  )
+  const {
+    handleNotebookFileChangedEvent,
+    onNotebookDirtyChange,
+    onOpenNotebookWorkspaceFile,
+    onOpenSessionFromSidebar,
+    onSelectWorkspaceFileTab,
+    onCloseWorkspaceFileTab,
+    onCloseCurrentFilePreview,
+    resolveSessionRememberedNotebook,
+    focusSessionConversationSurface
+  } = useWorkspaceNotebookTabRouting({
+    activeCwd,
+    activeProjectId,
+    activeSessionPath,
+    effectiveActiveWorkspaceTabKey: effectiveActiveWorkspaceTabKeyForRouting,
+    workspaceSidebarMode,
+    analysisProjectCwd: analysisNotebookRegistry?.projectCwd,
+    workspaceFileTabs,
+    setWorkspaceFileTabs,
+    activeWorkspaceFilePath,
+    setActiveWorkspaceFilePath,
+    setActiveWorkspaceTabKey,
+    filePreview,
+    setFilePreview,
+    filePreviewCache,
+    clearCachedFilePreview,
+    filePreviewRequestRef,
+    cancelActiveWrapperResultRead,
+    loadFilePreview,
+    setActiveAnalysisNotebook,
+    activateCachedAnalysisNotebook,
+    forgetCachedAnalysisNotebook,
+    onOpenAnalysisNotebook,
+    closeActiveNotebook,
+    handleNotebookFileChanged,
+    applyFileOpenConversationLayout,
+    setIsConversationDocked,
+    navigateToView,
+    onSelectSession,
+    blockRemoteLocalFileAction,
+    getActiveRemoteProject,
+    showSnackbar,
+    showSnackbarError,
+    onDeletedActiveFileRef,
+    deleteSessionNotebookMemoryRef
+  })
 
   const onCreateCodeNotebook = useCallback(
     async (source: string): Promise<void> => {
@@ -1850,6 +1738,7 @@ function App(): React.JSX.Element {
       })
       try {
         await rendererApi.deleteProject(project.id)
+        evictProjectFromSessionCache(project.id)
         await refreshProjects()
       } catch (error) {
         setProjects((current) => {
@@ -1874,29 +1763,37 @@ function App(): React.JSX.Element {
     ]
   )
 
+  const fetchProjectSessionsForTarget = useCallback(
+    async (workingDirectory: string, project?: Project): Promise<SessionSummary[]> => {
+      const runtimeAtReadStart = captureSessionRuntimeSnapshot()
+      const list =
+        project?.location.kind === 'ssh'
+          ? await rendererApi.listProjectSessionsById(project.id)
+          : await rendererApi.listProjectSessions(workingDirectory)
+      return mergeSessionSummariesRuntimeState(list, workingDirectory, runtimeAtReadStart)
+    },
+    [mergeSessionSummariesRuntimeState, rendererApi]
+  )
+
   const onFetchProjectSessions = useCallback(
     async (workingDirectory: string, projectId?: string): Promise<SessionSummary[]> => {
       const project = projectId
         ? projectsRef.current.find((item) => item.id === projectId)
         : undefined
       if (projectId && !project) return []
-      const runtimeAtReadStart = captureSessionRuntimeSnapshot()
-      const sessions =
-        project?.location.kind === 'ssh'
-          ? await rendererApi.listProjectSessionsById(project.id)
-          : await rendererApi.listProjectSessions(workingDirectory)
-      return mergeSessionSummariesRuntimeState(sessions, workingDirectory, runtimeAtReadStart)
+      return fetchProjectSessionsForTarget(workingDirectory, project)
     },
-    [mergeSessionSummariesRuntimeState, rendererApi, projectsRef]
+    [fetchProjectSessionsForTarget, projectsRef]
   )
 
   const onOpenApprovalSession = useCallback(
     (path: string): void => {
+      focusSessionConversationSurface(path)
       navigateToView('chat')
       setIsSettingsOpen(false)
       void onSelectSession(path)
     },
-    [navigateToView, onSelectSession, setIsSettingsOpen]
+    [focusSessionConversationSurface, navigateToView, onSelectSession, setIsSettingsOpen]
   )
 
   useEffect(() => {
@@ -1904,11 +1801,18 @@ function App(): React.JSX.Element {
     if (!subscribe) return
     return subscribe((payload) => {
       if (!payload?.sessionPath) return
+      focusSessionConversationSurface(payload.sessionPath)
       navigateToView('chat')
       setIsSettingsOpen(false)
       void onSelectSession(payload.sessionPath)
     })
-  }, [navigateToView, onSelectSession, rendererApi, setIsSettingsOpen])
+  }, [
+    focusSessionConversationSurface,
+    navigateToView,
+    onSelectSession,
+    rendererApi,
+    setIsSettingsOpen
+  ])
 
   const [updateCheckRequestId, setUpdateCheckRequestId] = useState(0)
 
@@ -2256,6 +2160,7 @@ function App(): React.JSX.Element {
       const current = useSessionStore.getState()
       if (
         current.isSessionChanging ||
+        forkInProgressRef.current ||
         isCompactingKey(
           sessionCompactionKey(
             current.activePhiSessionId,
@@ -2297,6 +2202,7 @@ function App(): React.JSX.Element {
         if (
           (selected.draftInputs[activeDraftKey] ?? '') !== submittedInput ||
           selected.isSessionChanging ||
+          forkInProgressRef.current ||
           isSendingRef.current ||
           sessionRuntimeStateIsBusy(selected.activeSessionRuntimeState)
         )
@@ -2334,6 +2240,8 @@ function App(): React.JSX.Element {
       const current = useSessionStore.getState()
       if (
         current.activePhiSessionId !== phiSessionId ||
+        current.isSessionChanging ||
+        forkInProgressRef.current ||
         current.activeLegacyRemoteSession ||
         currentSessionIsBusyRef.current ||
         isSendingRef.current
@@ -2371,6 +2279,7 @@ function App(): React.JSX.Element {
       if (
         !phiSessionId ||
         current.isSessionChanging ||
+        forkInProgressRef.current ||
         current.activeLegacyRemoteSession ||
         currentSessionIsBusyRef.current ||
         isSendingRef.current ||
@@ -2471,7 +2380,11 @@ function App(): React.JSX.Element {
     await sendHomePrompt({
       isModelStateReady: () => modelStateReadyRef.current,
       send: async () => {
-        if (project?.location?.kind === 'ssh' && request.model) {
+        const shouldApplySessionModel =
+          Boolean(request.model) &&
+          (request.explicitModelOverride === true ||
+            (project?.location?.kind === 'ssh' && !project.defaultModel))
+        if (shouldApplySessionModel && request.model) {
           await rendererApi.selectModel(request.model.providerId, request.model.modelId, 'session')
         }
         if (request.permissionMode !== target.permissionMode) {
@@ -2773,7 +2686,6 @@ function App(): React.JSX.Element {
     [activeProjectId, activeRemoteFileScope, confirm, rendererApi, showSnackbar, showSnackbarError]
   )
 
-  const onDeletedActiveFileRef = useRef<(remainingTabs: typeof workspaceFileTabs) => void>(() => {})
   const showWorkspaceFileWarning = useCallback(
     (message: string): void => showSnackbar(message, 'warning'),
     [showSnackbar]
@@ -2884,6 +2796,18 @@ function App(): React.JSX.Element {
     queueMicrotask(() => {
       if (cancelled) return
       clearFileWorkspace({ preserveNotebookTabs: true })
+      const currentSessionPath = useSessionStore.getState().activeSessionPath
+      const ownedNotebook = resolveSessionRememberedNotebook(currentSessionPath)
+      if (ownedNotebook) {
+        setActiveWorkspaceTabKey(workspaceFileTabKey(ownedNotebook.id))
+        setActiveWorkspaceFilePath(ownedNotebook.path)
+        navigateToView('analysis')
+        if (!activateCachedAnalysisNotebook(ownedNotebook.path)) {
+          onOpenNotebookWorkspaceFile(ownedNotebook.path)
+        }
+        previousRemoteFileIdentityRef.current = remoteFileIdentity
+        return
+      }
       setActiveWorkspaceTabKey(currentSessionTab.key)
       if (activeView === 'analysis') navigateToView('chat')
       previousRemoteFileIdentityRef.current = remoteFileIdentity
@@ -2891,7 +2815,16 @@ function App(): React.JSX.Element {
     return () => {
       cancelled = true
     }
-  }, [activeView, clearFileWorkspace, currentSessionTab.key, navigateToView, remoteFileIdentity])
+  }, [
+    activateCachedAnalysisNotebook,
+    activeView,
+    clearFileWorkspace,
+    currentSessionTab.key,
+    navigateToView,
+    onOpenNotebookWorkspaceFile,
+    remoteFileIdentity,
+    resolveSessionRememberedNotebook
+  ])
   useLayoutEffect(() => {
     if (
       !activeWrapperResultScope ||
@@ -3147,7 +3080,8 @@ function App(): React.JSX.Element {
     async (id: string): Promise<void> => {
       if (
         queuedPromptSendRef.current !== null ||
-        isSessionChanging ||
+        isSessionTransitioning ||
+        forkInProgressRef.current ||
         isCompactingKey(activeContextCompactionKey)
       ) {
         return
@@ -3196,6 +3130,7 @@ function App(): React.JSX.Element {
             ) &&
             sameHistorySelection(prompt.target, activeHistorySelection()) &&
             !useSessionStore.getState().isSessionChanging &&
+            !forkInProgressRef.current &&
             !isCompactingKey(activeContextCompactionKey) &&
             activeQueuedPromptsRef.current.some((item) => item === prompt) &&
             (prompt.sendOptions?.shouldDispatch?.() ?? true),
@@ -3223,7 +3158,7 @@ function App(): React.JSX.Element {
       activeDraftKey,
       activeQueuedPrompts,
       isCompactingKey,
-      isSessionChanging,
+      isSessionTransitioning,
       removeQueuedPrompt,
       restoreQueuedPrompt,
       sendPromptText,
@@ -3248,7 +3183,6 @@ function App(): React.JSX.Element {
     },
     [activeDraftKey, activeQueuedPrompts, inputImages, removeQueuedPrompt]
   )
-  const forkInProgressRef = useRef(false)
   const onForkUserMessage = useCallback(
     async (eventId: string): Promise<void> => {
       if (forkInProgressRef.current) return
@@ -3256,6 +3190,7 @@ function App(): React.JSX.Element {
       const sourceId = origin.phiSessionId
       if (!sourceId) return
       forkInProgressRef.current = true
+      setIsForkingSession(true)
       try {
         if (historyNeedsFull(origin) && !(await ensureCompleteHistory(origin))) return
         if (!sameHistorySelection(origin, activeHistorySelection())) return
@@ -3269,6 +3204,7 @@ function App(): React.JSX.Element {
         showSnackbarError(error, appCopy.forkFailed)
       } finally {
         forkInProgressRef.current = false
+        setIsForkingSession(false)
       }
     },
     [
@@ -3315,7 +3251,7 @@ function App(): React.JSX.Element {
       currentSessionIsBusy,
       currentSessionIsCompacting,
       queuedPromptsPaused: queuedPromptsPaused || isQueueDragging,
-      isSessionChanging: isSessionChanging || historyPagingStatus !== null,
+      isSessionChanging: isSessionChanging || isForkingSession || historyPagingStatus !== null,
       isBusy
     },
     readiness: { modelStateReady: isModelStateReady, providers: providerStatuses, availableModels },
@@ -3425,261 +3361,9 @@ function App(): React.JSX.Element {
       ? null
       : (activeWorkspaceFilePath ?? (filePreview ? filePreviewStatePath(filePreview) : null))
 
-  const showCachedOrLoadFilePreview = useCallback(
-    (tab: WorkspaceFileTab): void => {
-      const cachedPreview = filePreviewCache[tab.path] ?? null
-      if (cachedPreview) {
-        filePreviewRequestRef.current += 1
-        setFilePreview(cachedPreview)
-        return
-      }
-      loadFilePreview(tab.path, tab.pathKind)
-    },
-    [filePreviewCache, filePreviewRequestRef, loadFilePreview, setFilePreview]
-  )
-  const onOpenSessionFromSidebar = useCallback(
-    async (path: string): Promise<void> => {
-      setIsConversationDocked(false)
-      await onSelectSession(path)
-      navigateToView('chat')
-    },
-    [navigateToView, onSelectSession, setIsConversationDocked]
-  )
-
-  const [pendingNotebookTab, setPendingNotebookTab] = useState<{
-    id: string
-    path: string
-    ownerSessionPath: string
-    ownerCwd: string
-  } | null>(null)
-
-  const onSelectWorkspaceFileTab = useCallback(
-    (tabLike: AnalysisWorkspaceFileTab): void => {
-      const tab = workspaceFileTabs.find((item) => item.id === tabLike.id)
-      if (!tab) return
-      if (
-        tab.kind === 'notebook' &&
-        (tab.ownerProjectId
-          ? tab.ownerProjectId !== activeProjectId
-          : tab.ownerCwd && tab.ownerCwd !== activeCwd)
-      ) {
-        if (!tab.ownerSessionPath) {
-          showSnackbar(appCopy.selectNotebookProject, 'warning')
-          return
-        }
-        setPendingNotebookTab({
-          id: tab.id,
-          path: tab.path,
-          ownerSessionPath: tab.ownerSessionPath,
-          ownerCwd: tab.ownerCwd ?? activeCwd
-        })
-        void onOpenSessionFromSidebar(tab.ownerSessionPath).catch((error) => {
-          setPendingNotebookTab(null)
-          showSnackbarError(error, appCopy.openNotebookFailed)
-        })
-        return
-      }
-      if (
-        tab.kind === 'notebook' &&
-        tab.ownerProjectId === activeProjectId &&
-        (tab.ownerCwd !== activeCwd || tab.ownerSessionPath !== activeSessionPath)
-      ) {
-        setWorkspaceFileTabs((tabs) =>
-          tabs.map((item) =>
-            item.id === tab.id
-              ? { ...item, ownerCwd: activeCwd, ownerSessionPath: activeSessionPath }
-              : item
-          )
-        )
-      }
-      setActiveWorkspaceTabKey(workspaceFileTabKey(tab.id))
-      setActiveWorkspaceFilePath(tab.path)
-      navigateToView('analysis')
-      if (tab.kind === 'notebook') {
-        if (!activateCachedAnalysisNotebook(tab.path)) {
-          onOpenNotebookWorkspaceFile(tab.path)
-        }
-        return
-      }
-      showCachedOrLoadFilePreview(tab)
-    },
-    [
-      activeCwd,
-      activeProjectId,
-      activeSessionPath,
-      activateCachedAnalysisNotebook,
-      onOpenSessionFromSidebar,
-      onOpenNotebookWorkspaceFile,
-      setActiveWorkspaceFilePath,
-      setWorkspaceFileTabs,
-      showSnackbar,
-      showSnackbarError,
-      showCachedOrLoadFilePreview,
-      workspaceFileTabs,
-      navigateToView
-    ]
-  )
-
-  useEffect(() => {
-    if (
-      !pendingNotebookTab ||
-      activeCwd !== pendingNotebookTab.ownerCwd ||
-      activeSessionPath !== pendingNotebookTab.ownerSessionPath
-    )
-      return
-    let cancelled = false
-    // Let the scope-switch layout effect clear old previews before restoring this tab.
-    void Promise.resolve().then(() => {
-      const session = useSessionStore.getState()
-      if (
-        cancelled ||
-        session.activeCwd !== pendingNotebookTab.ownerCwd ||
-        session.activeSessionPath !== pendingNotebookTab.ownerSessionPath
-      )
-        return
-      if (!workspaceFileTabs.some((tab) => tab.id === pendingNotebookTab.id)) {
-        setPendingNotebookTab(null)
-        return
-      }
-      setPendingNotebookTab(null)
-      onOpenNotebookWorkspaceFile(pendingNotebookTab.path)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [
-    activeCwd,
-    activeSessionPath,
-    onOpenNotebookWorkspaceFile,
-    pendingNotebookTab,
-    workspaceFileTabs
-  ])
-
-  const continueAfterRemovedFileTabs = useCallback(
-    (remainingTabs: typeof workspaceFileTabs): void => {
-      const nextTab = remainingTabs.at(-1) ?? null
-      cancelActiveWrapperResultRead()
-      if (!nextTab) {
-        filePreviewRequestRef.current += 1
-        setFilePreview(null)
-        setActiveWorkspaceFilePath(null)
-        setActiveWorkspaceTabKey(null)
-        closeActiveNotebook()
-        navigateToView(viewAfterLastFileTab(workspaceSidebarMode))
-        return
-      }
-      if (nextTab.kind === 'notebook') {
-        onSelectWorkspaceFileTab(nextTab)
-        return
-      }
-      setActiveWorkspaceTabKey(workspaceFileTabKey(nextTab.id))
-      setActiveWorkspaceFilePath(nextTab.path)
-      setActiveAnalysisNotebook(null)
-      showCachedOrLoadFilePreview(nextTab)
-    },
-    [
-      cancelActiveWrapperResultRead,
-      closeActiveNotebook,
-      filePreviewRequestRef,
-      navigateToView,
-      onSelectWorkspaceFileTab,
-      setActiveAnalysisNotebook,
-      setActiveWorkspaceFilePath,
-      setFilePreview,
-      showCachedOrLoadFilePreview,
-      workspaceSidebarMode
-    ]
-  )
-  useLayoutEffect(() => {
-    onDeletedActiveFileRef.current = continueAfterRemovedFileTabs
-  }, [continueAfterRemovedFileTabs])
-
-  const onCloseWorkspaceFileTab = useCallback(
-    (tabLike: AnalysisWorkspaceFileTab): void => {
-      const closingTab = workspaceFileTabs.find((tab) => tab.id === tabLike.id)
-      if (!closingTab) return
-      if (
-        closingTab.dirty ||
-        (closingTab.kind !== 'notebook' && textFileHasUnsavedChanges(closingTab.path))
-      ) {
-        showSnackbar(appCopy.saveFileFirst, 'warning')
-        return
-      }
-      if (closingTab.kind !== 'notebook') useTextFileDrafts.getState().release(closingTab.path)
-      const remainingTabs = workspaceFileTabs.filter((tab) => tab.id !== closingTab.id)
-      setWorkspaceFileTabs(remainingTabs)
-      if (closingTab.kind !== 'notebook') clearCachedFilePreview(closingTab.path)
-      if (
-        closingTab.kind === 'notebook' &&
-        closingTab.ownerCwd === activeCwd &&
-        (!closingTab.ownerProjectId || closingTab.ownerProjectId === activeProjectId)
-      ) {
-        forgetCachedAnalysisNotebook(closingTab.path)
-      }
-
-      if (workspaceFileTabKey(closingTab.id) !== effectiveActiveWorkspaceTabKey) {
-        if (
-          closingTab.kind !== 'notebook' &&
-          filePreview &&
-          filePreviewStatePath(filePreview) === closingTab.path
-        ) {
-          cancelActiveWrapperResultRead()
-          filePreviewRequestRef.current += 1
-          setFilePreview(null)
-        }
-        return
-      }
-
-      continueAfterRemovedFileTabs(remainingTabs)
-    },
-    [
-      activeCwd,
-      activeProjectId,
-      cancelActiveWrapperResultRead,
-      clearCachedFilePreview,
-      continueAfterRemovedFileTabs,
-      effectiveActiveWorkspaceTabKey,
-      filePreview,
-      filePreviewRequestRef,
-      forgetCachedAnalysisNotebook,
-      setFilePreview,
-      setWorkspaceFileTabs,
-      showSnackbar,
-      workspaceFileTabs
-    ]
-  )
-
-  const onCloseCurrentFilePreview = useCallback((): void => {
-    if (!filePreview) return
-    const previewPath = filePreviewStatePath(filePreview)
-    const previewTab = workspaceFileTabs.find(
-      (tab) => tab.kind !== 'notebook' && tab.path === previewPath
-    )
-    if (previewTab) {
-      onCloseWorkspaceFileTab(previewTab)
-      return
-    }
-
-    filePreviewRequestRef.current += 1
-    clearCachedFilePreview(previewPath)
-    setFilePreview(null)
-    if (activeWorkspaceFilePath === previewPath) {
-      setActiveWorkspaceFilePath(null)
-    }
-  }, [
-    activeWorkspaceFilePath,
-    clearCachedFilePreview,
-    filePreview,
-    filePreviewRequestRef,
-    onCloseWorkspaceFileTab,
-    setActiveWorkspaceFilePath,
-    setFilePreview,
-    workspaceFileTabs
-  ])
-
   const {
     upsertTab: upsertWorkspaceTab,
-    selectTab: onSelectWorkspaceTab,
+    selectTab: selectWorkspaceTabRaw,
     closeTab: closeWorkspaceTabRaw,
     openResourceTab: openWorkspaceResourceTab,
     openPluginsTab: onOpenPhiPlugins,
@@ -3708,6 +3392,16 @@ function App(): React.JSX.Element {
     onCloseWorkspaceFileTab,
     activeSessionPath: activeSessionPath ?? null
   })
+
+  const onSelectWorkspaceTab = useCallback(
+    (tab: Parameters<typeof selectWorkspaceTabRaw>[0]): void => {
+      if (tab.kind === 'session' && activeSessionPath) {
+        focusSessionConversationSurface(activeSessionPath)
+      }
+      selectWorkspaceTabRaw(tab)
+    },
+    [activeSessionPath, focusSessionConversationSurface, selectWorkspaceTabRaw]
+  )
 
   const onCloseWorkspaceTab = useCallback(
     (tab: WorkspaceTab): void => {
@@ -3808,10 +3502,14 @@ function App(): React.JSX.Element {
     [onOpenAgentSession, onSelectSession]
   )
 
+  const activeWorkspaceTabRef = useRef(activeWorkspaceTab)
+  useLayoutEffect(() => {
+    activeWorkspaceTabRef.current = activeWorkspaceTab
+  })
   const onOpenSubagentPath = useCallback(
     (path: string, kind: LocalPathKind): void => {
-      if (activeWorkspaceTab?.kind !== 'subagent') return
-      const tab = activeWorkspaceTab
+      const tab = activeWorkspaceTabRef.current
+      if (tab?.kind !== 'subagent') return
       const open = async (): Promise<void> => {
         // Path routing uses the active workspace; restore the owning context first.
         const current = useSessionStore.getState()
@@ -3825,7 +3523,7 @@ function App(): React.JSX.Element {
       }
       void open().catch((error: unknown) => showSnackbarError(error, appCopy.readChatFailed))
     },
-    [activeWorkspaceTab, onSelectSession, onOpenLocalPath, showSnackbarError]
+    [onSelectSession, onOpenLocalPath, showSnackbarError]
   )
 
   const onSetSkillDisabled = useCallback(
@@ -4102,13 +3800,18 @@ function App(): React.JSX.Element {
   }, [setIsConversationDocked, setIsSidebarOpen, setWorkspaceSidebarMode])
 
   const onRestoreConversationToMain = useCallback((): void => {
+    if (activeSessionPath) {
+      focusSessionConversationSurface(activeSessionPath)
+    }
     setIsConversationDocked(false)
-    onSelectWorkspaceTab(currentSessionTab)
+    selectWorkspaceTabRaw(currentSessionTab)
     setWorkspaceSidebarMode(workspaceFilesRootPath ? 'files' : 'conversations')
     setIsSidebarOpen(true)
   }, [
+    activeSessionPath,
     currentSessionTab,
-    onSelectWorkspaceTab,
+    focusSessionConversationSurface,
+    selectWorkspaceTabRaw,
     setIsConversationDocked,
     setIsSidebarOpen,
     setWorkspaceSidebarMode,
@@ -4226,7 +3929,6 @@ function App(): React.JSX.Element {
         ) : activeWorkspaceResourceTab.kind === 'wrappers' ? (
           <PreloadedWrapperDetail
             catalog={wrapperCatalog}
-            runs={wrapperRuns}
             selectedId={activeWorkspaceResourceTab.itemId}
             error={wrapperError}
             onOpenLocalPath={onOpenLocalPath}
@@ -4260,6 +3962,7 @@ function App(): React.JSX.Element {
       busySkillId,
       cancelWrapperRun,
       exportWrapperReproducibility,
+      handleOpenRemoteSettings,
       onDeleteSkill,
       onOpenLocalPath,
       onOpenPhiPluginTab,
@@ -4282,8 +3985,7 @@ function App(): React.JSX.Element {
       showSnackbar,
       updatingRemoteProjectId,
       wrapperCatalog,
-      wrapperError,
-      wrapperRuns
+      wrapperError
     ]
   )
 
@@ -4389,7 +4091,7 @@ function App(): React.JSX.Element {
   const compactContextDisabled =
     !activeSessionPath ||
     currentSessionIsBusy ||
-    isSessionChanging ||
+    isSessionTransitioning ||
     isBusy ||
     !selectedModel ||
     !hasMessages ||
@@ -4402,7 +4104,7 @@ function App(): React.JSX.Element {
     })
   }, [activePhiSessionId, activeSessionGeneration, activeSessionPath, onCompactContext])
   const chatHistoryBlocked =
-    isSessionChanging ||
+    isSessionTransitioning ||
     currentSessionIsBusy ||
     currentSessionIsCompacting ||
     Boolean(pendingApproval || pendingUserInteraction)
@@ -4484,7 +4186,7 @@ function App(): React.JSX.Element {
     (activeView === 'chat' && !showHomeWorkspace && !showProjectSessionPlaceholder)
   const planRunActionsDisabled =
     !activePhiSessionId ||
-    isSessionChanging ||
+    isSessionTransitioning ||
     currentSessionIsBusy ||
     currentSessionIsCompacting ||
     isBusy ||
@@ -4581,16 +4283,16 @@ function App(): React.JSX.Element {
                 tabViewStateStore={tabViewStateStore}
                 historyPrependRevision={historyPrependRevision}
                 historyPaging={chatHistoryPaging}
-                inputDisabled={chatHistoryLoadingFull}
+                inputDisabled={chatHistoryLoadingFull || isForkingSession}
                 canSend={
-                  !isSessionChanging &&
+                  !isSessionTransitioning &&
                   !currentSessionIsBusy &&
                   !currentSessionIsCompacting &&
                   !isBusy &&
                   !chatHistoryLoadingFull
                 }
                 canQueue={
-                  !isSessionChanging &&
+                  !isSessionTransitioning &&
                   currentSessionIsBusy &&
                   !currentSessionIsCompacting &&
                   !isBusy &&
@@ -4620,7 +4322,10 @@ function App(): React.JSX.Element {
                 onResumeOlderKernelPrompt={onResumeOlderKernelPrompt}
                 sessionTitle={activeSessionName ?? undefined}
                 onForkUserMessage={
-                  currentSessionIsBusy || currentSessionIsCompacting || !activePhiSessionId
+                  currentSessionIsBusy ||
+                  currentSessionIsCompacting ||
+                  isForkingSession ||
+                  !activePhiSessionId
                     ? undefined
                     : onForkUserMessage
                 }
@@ -4641,24 +4346,26 @@ function App(): React.JSX.Element {
                 permissionMode={permissionModeControl.mode}
                 onSelectPermissionMode={handleSelectPermissionMode}
                 disablePermissionModeSelect={
-                  isSessionChanging || currentSessionIsCompacting || permissionModeControl.updating
+                  isSessionTransitioning ||
+                  currentSessionIsCompacting ||
+                  permissionModeControl.updating
                 }
                 workMode={workModeControl.mode}
                 onSelectWorkMode={handleSelectWorkMode}
                 disableWorkModeSelect={
-                  isSessionChanging ||
+                  isSessionTransitioning ||
                   currentSessionIsBusy ||
                   currentSessionIsCompacting ||
                   workModeControl.updating
                 }
                 disableModelControls={
-                  isSessionChanging || currentSessionIsCompacting || remoteControlsUnavailable
+                  isSessionTransitioning || currentSessionIsCompacting || remoteControlsUnavailable
                 }
                 pendingApproval={pendingApproval}
                 pendingUserInteraction={pendingUserInteraction}
                 queuedPrompts={chatQueuedPromptItems}
                 queuedPromptsPaused={queuedPromptsPaused}
-                sendQueuedPromptDisabled={isSessionChanging || isBusy}
+                sendQueuedPromptDisabled={isSessionTransitioning || isBusy}
                 onQueueDraggingChange={handleQueueDraggingChange}
                 onRespondApproval={onRespondToolApproval}
                 onRespondUserInteraction={onRespondAgentUserInteraction}
@@ -4734,7 +4441,9 @@ function App(): React.JSX.Element {
       inputImages,
       isBusy,
       isConversationDockedInSidebar,
+      isForkingSession,
       isSessionChanging,
+      isSessionTransitioning,
       maxConcurrentRuns,
       needsActiveChatView,
       onArchivePlanFindings,
@@ -4828,15 +4537,9 @@ function App(): React.JSX.Element {
   )
 
   const fetchHomeProjectSessions = useCallback(
-    async (project: Project): Promise<SessionSummary[]> => {
-      const runtimeAtReadStart = captureSessionRuntimeSnapshot()
-      const list =
-        project.location.kind === 'ssh'
-          ? await rendererApi.listProjectSessionsById(project.id)
-          : await rendererApi.listProjectSessions(project.workingDirectory)
-      return mergeSessionSummariesRuntimeState(list, project.workingDirectory, runtimeAtReadStart)
-    },
-    [mergeSessionSummariesRuntimeState, rendererApi]
+    (project: Project): Promise<SessionSummary[]> =>
+      fetchProjectSessionsForTarget(project.workingDirectory, project),
+    [fetchProjectSessionsForTarget]
   )
 
   const handleOpenHomeSession = useCallback(
@@ -4938,6 +4641,7 @@ function App(): React.JSX.Element {
         lastClosedSessionPath={activeSessionPath}
         models={availableModels}
         selectedModel={selectedModel}
+        savedSelectedModel={savedSelectedModel}
         thinkingLevel={thinkingLevel}
         busy={isSessionChanging}
         onSelectModel={handleSelectChatModel}
@@ -4980,6 +4684,7 @@ function App(): React.JSX.Element {
       onSelectThinkingLevel,
       personaMarkdown,
       projects,
+      savedSelectedModel,
       selectedModel,
       sessions,
       thinkingLevel
@@ -5906,7 +5611,7 @@ function App(): React.JSX.Element {
           onPickNoProjectTaskFolder={onPickNoProjectTaskFolder}
           autoCompactionTarget={autoCompactionTarget}
           autoCompactionDisabled={
-            currentSessionIsBusy || currentSessionIsCompacting || isSessionChanging
+            currentSessionIsBusy || currentSessionIsCompacting || isSessionTransitioning
           }
           contextCompacting={currentSessionIsCompacting}
           compactDisabled={compactContextDisabled}
@@ -5931,12 +5636,14 @@ function App(): React.JSX.Element {
           submitProviderApiKey={submitProviderApiKey}
           saveCustomProvider={saveCustomProvider}
           submitProviderOAuth={submitProviderOAuth}
+          cancelProviderOAuth={cancelProviderOAuth}
           onSubmitAuthPrompt={onSubmitAuthPrompt}
           onUpdatePromptValue={onUpdatePromptValue}
           isNewProjectDialogOpen={isNewProjectDialogOpen}
           setIsNewProjectDialogOpen={setNewProjectDialogOpenWithBrowserGate}
           onCreateProject={onCreateProject}
           onCreateRemoteProject={onCreateRemoteProject}
+          onShowSnackbar={showSnackbar}
           isChatWorkspaceView={isChatWorkspaceView}
           isSidebarOpen={isSidebarOpen}
           activityBarWidth={activityBarWidth}

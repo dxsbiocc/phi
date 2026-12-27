@@ -227,7 +227,25 @@ export const jobsCopy = defineCopy(
       `Building environment ${value0}. View progress in background jobs`,
     environmentValueIsReady: (value0: string | number) => `Environment ${value0} is ready`,
     environmentValueBuildFailedValue: (value0: string | number, value1: string | number) =>
-      `Environment ${value0} build failed: ${value1}`
+      `Environment ${value0} build failed: ${value1}`,
+    cancelOlderKernelWait: 'Cancel background wait',
+    olderKernelPid: 'Older kernel PID',
+    pollAttempts: 'Poll attempts',
+    olderKernelWaitStart: (pid: number) =>
+      `Waiting for older kernel (PID ${pid}) to release session lock`,
+    olderKernelWaitResuming: (count: number) =>
+      `Lock released on poll #${count}; resuming task automatically`,
+    olderKernelWaitPolled: (count: number) => `Polled ${count} time(s) in background`,
+    olderKernelWaitDone: 'Lock released and task resumed automatically',
+    olderKernelAutoResumeFailed: 'Failed to resume task automatically',
+    olderKernelPollFailed: 'Failed to poll older kernel status',
+    olderKernelWaitFallbackTitle: 'Waiting for older kernel exit',
+    olderKernelTakeoverSource: 'Kernel takeover',
+    operationWaitOlderKernelLock: 'Wait for older kernel to release session lock',
+    olderKernelPollingInBackground: 'Polling in background',
+    olderKernelResumingTask: 'Resuming task',
+    olderKernelAutoResumed: 'Automatically resumed',
+    olderKernelPolledTimes: (count: number) => `Polled ${count} times`
   },
   {
     unableToStopTask: '停止任务失败',
@@ -449,6 +467,23 @@ export const jobsCopy = defineCopy(
       `正在构建环境 ${value0}，可在后台任务中查看进度`,
     environmentValueIsReady: (value0: string | number) => `环境 ${value0} 已就绪`,
     environmentValueBuildFailedValue: (value0: string | number, value1: string | number) =>
-      `环境 ${value0} 构建失败：${value1}`
+      `环境 ${value0} 构建失败：${value1}`,
+    cancelOlderKernelWait: '取消后台等待',
+    olderKernelPid: '旧内核 PID',
+    pollAttempts: '轮询次数',
+    olderKernelWaitStart: (pid: number) => `等待旧内核 (PID ${pid}) 释放会话锁`,
+    olderKernelWaitResuming: (count: number) =>
+      `第 ${count} 次轮询检测到锁已释放，正在自动恢复任务`,
+    olderKernelWaitPolled: (count: number) => `已后台轮询 ${count} 次`,
+    olderKernelWaitDone: '锁已释放并已自动恢复任务',
+    olderKernelAutoResumeFailed: '自动恢复任务失败',
+    olderKernelPollFailed: '轮询旧内核状态失败',
+    olderKernelWaitFallbackTitle: '等待旧内核退出',
+    olderKernelTakeoverSource: '内核接管',
+    operationWaitOlderKernelLock: '等待旧内核释放会话锁',
+    olderKernelPollingInBackground: '后台轮询中',
+    olderKernelResumingTask: '正在恢复任务',
+    olderKernelAutoResumed: '已自动恢复',
+    olderKernelPolledTimes: (count: number) => `已轮询 ${count} 次`
   }
 )

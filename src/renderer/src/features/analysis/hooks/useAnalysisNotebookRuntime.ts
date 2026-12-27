@@ -719,42 +719,6 @@ export function useAnalysisNotebookRuntime({
     ]
   )
 
-  const onDeleteAnalysisNotebook = useCallback(
-    async (file: { path: string; relativePath: string }): Promise<void> => {
-      const cwd = getActiveCwd()
-      setAnalysisNotebookContentError(null)
-      setAnalysisNotebookSessionError(null)
-      try {
-        await rendererApi.deleteAnalysisNotebook(cwd, file.path)
-        analysisNotebookFileCacheRef.current = removeAnalysisNotebookFileCacheEntry(
-          analysisNotebookFileCacheRef.current,
-          file.path
-        )
-        if (activeAnalysisNotebook?.path === file.path) {
-          setActiveAnalysisNotebook(null)
-          setAnalysisNotebookSessionStatus(null)
-          setExecutingAnalysisCellId(null)
-          setAnalysisCellExecutionError(null)
-        }
-        inFlightNotebooksRefreshRef.current = null
-        await refreshAnalysisNotebooks()
-        showSnackbar(analysisCopy.deletedNamed(file.relativePath), 'success')
-      } catch (error) {
-        setAnalysisNotebookContentError(
-          formatUserFacingError(error, analysisCopy.deleteNotebookFailed)
-        )
-      }
-    },
-    [
-      activeAnalysisNotebook,
-      getActiveCwd,
-      refreshAnalysisNotebooks,
-      rendererApi,
-      setActiveAnalysisNotebook,
-      showSnackbar
-    ]
-  )
-
   const refreshAnalysisKernels = useCallback((): Promise<void> => {
     const cwd = getActiveCwd()
     const inFlight = inFlightKernelsRefreshRef.current
@@ -1145,7 +1109,9 @@ export function useAnalysisNotebookRuntime({
         await refreshAnalysisJupyterRuntimeStatus()
       } catch (error) {
         if (cwd !== getActiveCwd()) return
-        setAnalysisJupyterRuntimeError(formatUserFacingError(error, analysisCopy.stopKernelFailed))
+        const message = formatUserFacingError(error, analysisCopy.stopKernelFailed)
+        setAnalysisJupyterRuntimeError(message)
+        showSnackbar(message, 'error')
       } finally {
         if (cwd === getActiveCwd()) {
           setClosingRuntimeNotebookPath((current) => (current === notebookPath ? null : current))
@@ -1716,7 +1682,6 @@ export function useAnalysisNotebookRuntime({
     onSaveAnalysisNotebook,
     onSyncAnalysisNotebookDraft,
     onCreateAnalysisNotebook,
-    onDeleteAnalysisNotebook,
     refreshAnalysisKernels,
     refreshAnalysisJupyterStatus,
     onJumpToAnalysisNotebookCell,

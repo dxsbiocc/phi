@@ -51,6 +51,29 @@ export type ShellJobTimelineEvent =
 
 export type ShellJobFinishedEvent = Extract<ShellJobTimelineEvent, { type: 'shell_job_finished' }>
 
+export const BACKGROUND_SHELL_OUTPUT_TAIL_CHARS = 2_400
+
+/**
+ * Extracts a single compact line (the latest non-empty output line) capped to `maxChars`
+ * for list-row subtitles, preventing multi-line command output from flooding the UI.
+ */
+export function summarizeBackgroundOutputLine(
+  output: string | undefined,
+  maxChars = 80
+): string | undefined {
+  if (!output) return undefined
+  const lines = output.split(/\r?\n/)
+  for (let i = lines.length - 1; i >= 0; i -= 1) {
+    const cleaned = lines[i]!.replace(/\s+/g, ' ').trim()
+    if (!cleaned) continue
+    if (cleaned.length <= maxChars) return cleaned
+    return `${Array.from(cleaned)
+      .slice(0, Math.max(1, maxChars - 1))
+      .join('')}…`
+  }
+  return undefined
+}
+
 const EXECUTION_CONTEXT_PREFIX = 'Phi execution context:'
 const DELEGATED_TASK_MARKER = /\r?\nDelegated task:\s*/
 

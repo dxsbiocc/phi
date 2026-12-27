@@ -169,8 +169,31 @@ class LocalExecution {
     }) as ChildProcessWithoutNullStreams
     child.stdin.end()
     const capture = captureOutput(maxBytes)
-    child.stdout.on('data', (chunk: Buffer) => capture.push('stdout', chunk))
-    child.stderr.on('data', (chunk: Buffer) => capture.push('stderr', chunk))
+    const onOutput = options.onOutput
+    const stdoutDecoder = onOutput ? new TextDecoder('utf-8') : undefined
+    const stderrDecoder = onOutput ? new TextDecoder('utf-8') : undefined
+    const emitLive = (stream: 'stdout' | 'stderr', text: string): void => {
+      if (!onOutput || !text) return
+      try {
+        onOutput(stream, text)
+      } catch {
+        // Live output observation is advisory and must not disrupt process capture.
+      }
+    }
+    child.stdout.on('data', (chunk: Buffer) => {
+      capture.push('stdout', chunk)
+      if (stdoutDecoder) emitLive('stdout', stdoutDecoder.decode(chunk, { stream: true }))
+    })
+    child.stderr.on('data', (chunk: Buffer) => {
+      capture.push('stderr', chunk)
+      if (stderrDecoder) emitLive('stderr', stderrDecoder.decode(chunk, { stream: true }))
+    })
+    if (stdoutDecoder || stderrDecoder) {
+      child.once('close', () => {
+        if (stdoutDecoder) emitLive('stdout', stdoutDecoder.decode())
+        if (stderrDecoder) emitLive('stderr', stderrDecoder.decode())
+      })
+    }
     return new LocalProcess(child, capture)
   }
 

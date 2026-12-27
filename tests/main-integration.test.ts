@@ -35,6 +35,7 @@ import {
 import * as jobContinue from '../src/main/agent/wrappers/composition/job-continue'
 import { MAX_AUTOMATIC_CONTINUATIONS } from '../src/main/agent/wrappers/composition/job-continue'
 import { deliverWrapperRunFinished } from '../src/main/agent/wrappers/composition/job-notify'
+import * as storedJobStatus from '../src/main/agent/wrappers/composition/stored-job-status'
 import { buildAgentLeaderPrompt } from '../src/main/agent/agents/leader-prompt'
 import { isSecretMetadataKey } from '../src/main/agent/redaction'
 import * as agentRunContinue from '../src/main/agent/agents/run-continue'
@@ -3868,6 +3869,7 @@ async function harness(
       }
     },
     './agent/wrappers/composition/job-continue': jobContinue,
+    './agent/wrappers/composition/stored-job-status': storedJobStatus,
     // The real delivery logic: this test is what proves index.ts wires it to the session timeline.
     './agent/wrappers/composition/job-notify': { deliverWrapperRunFinished },
     './agent/wrappers/composition/job-manager': {
@@ -4233,6 +4235,9 @@ async function harness(
         approvalFor(): undefined {
           return undefined
         }
+        forgetSession(): undefined {
+          return undefined
+        }
       }
     },
     './agent/remote-runtime/base-environment': {
@@ -4509,6 +4514,9 @@ async function harness(
         releaseSession: async () => undefined,
         releaseAll: async () => undefined
       }
+    },
+    './focus-auth-window': {
+      focusAuthWindow: () => undefined
     },
     './agent/remote-runtime/workspace': {
       openRemoteRuntimeWorkspace: async (): Promise<unknown> => {
@@ -4978,6 +4986,27 @@ async function harness(
             ...patches
           )
         }),
+      listPhiSessionsForCwd: (cwd: string) =>
+        createdPhiSessions
+          .map((session) => {
+            const patches = updatedSessionManifests
+              .filter((entry) => entry.sessionId === session.sessionId)
+              .map((entry) => entry.patch)
+            return Object.assign(
+              {
+                cwd: session.cwd ?? '/workspace',
+                status: 'idle',
+                unreadKind: null,
+                messageCount: 0,
+                createdAt: '2026-09-05T00:00:00.000Z',
+                updatedAt: '2026-09-05T00:00:00.000Z',
+                lastActivityAt: '2026-09-05T00:00:00.000Z'
+              },
+              session,
+              ...patches
+            )
+          })
+          .filter((manifest) => manifest.cwd === cwd),
       getMessagesPath: (sessionId: string): string => {
         const file = path.resolve('/fake-home', 'sessions', sessionId, 'messages.jsonl')
         const lines = readMockSessionEvents(sessionId).map((event) => JSON.stringify(event))
@@ -5205,6 +5234,8 @@ async function harness(
     '../shared/pathContainment',
     '../shared/phiAgentResult',
     '../shared/textEscaping',
+    '../shared/toolPayloadText',
+    '../shared/backgroundJobTypes',
     '../shared/uiLanguage',
     '../shared/utf8Text',
     '../shared/providerErrors',
@@ -6401,10 +6432,6 @@ test('main IPC: project memory is read and cleared by the worker under its sessi
           index: 2,
           text: 'lesson'
         }
-      },
-      {
-        method: 'memory.read',
-        params: { agentDir: '/isolated', cwd: '/isolated/remote-project-anchors/remote-project-1' }
       },
       {
         method: 'memory.clear',

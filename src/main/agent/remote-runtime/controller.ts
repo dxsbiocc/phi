@@ -30,6 +30,8 @@ export interface RemoteRuntimeControllerOptions {
   openWorkspace?: typeof openRemoteRuntimeWorkspace
 }
 
+const MAX_REMEMBERED_TARGETS = 128
+
 export class RemoteRuntimeController {
   readonly environments: RemoteEnvironmentService
   readonly skills: RemoteSkillService
@@ -93,6 +95,12 @@ export class RemoteRuntimeController {
 
   owns(params: unknown): boolean {
     return this.remember(params) !== undefined
+  }
+
+  forgetSession(runtimeSessionId: string): void {
+    if (!runtimeSessionId) return
+    this.targets.delete(runtimeSessionId)
+    this.skills.forgetSession(runtimeSessionId)
   }
 
   scriptTools(params: unknown): ReturnType<RemoteSkillService['scriptTools']> {
@@ -217,6 +225,11 @@ export class RemoteRuntimeController {
         throw new Error(
           'The remote runtime session identity changed. Execution was denied and no local fallback was used.'
         )
+      }
+      this.targets.delete(direct.runtimeSessionId)
+      if (this.targets.size >= MAX_REMEMBERED_TARGETS) {
+        const oldest = this.targets.keys().next().value
+        if (oldest !== undefined) this.forgetSession(oldest)
       }
       this.targets.set(direct.runtimeSessionId, direct)
     }

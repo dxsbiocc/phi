@@ -439,17 +439,17 @@ export class RemoteAnalysisNotebookBackend {
   }
 
   async close(path: string): Promise<{ path: string }> {
-    const file = await this.workspace.open(path)
-    await this.sessions.closeSession(this.projectCwd, file.path)
-    await this.unwatch(file.path)
-    return this.workspace.close(file.path)
+    const closed = await this.workspace.close(path)
+    await this.sessions.closeSession(this.projectCwd, closed.path)
+    await this.unwatch(closed.path)
+    return closed
   }
 
   async delete(path: string): Promise<{ path: string; relativePath: string }> {
-    const file = await this.workspace.open(path)
-    await this.sessions.closeSession(this.projectCwd, file.path)
-    await this.unwatch(file.path)
-    return this.workspace.delete(file.path)
+    const closed = await this.workspace.close(path)
+    await this.sessions.closeSession(this.projectCwd, closed.path)
+    await this.unwatch(closed.path)
+    return this.workspace.delete(closed.path)
   }
 
   async dispose(): Promise<void> {

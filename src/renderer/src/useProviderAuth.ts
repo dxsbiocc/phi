@@ -1,5 +1,5 @@
 import { MODEL_AVAILABILITY_CHANGED } from './lib/modelAvailabilityEvents'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   defaultLocalProviderConfig,
   type CustomProviderConfigInput
@@ -44,6 +44,7 @@ export type ProviderAuthState = {
   submitProviderApiKey: (providerId: string, key: string) => Promise<void>
   saveCustomProvider: (input: CustomProviderConfigInput) => Promise<void>
   submitProviderOAuth: (providerId: string) => Promise<void>
+  cancelProviderOAuth: () => void
   logoutProvider: (providerId: string) => Promise<void>
   onSubmitAuthPrompt: (requestId: string, value: string) => Promise<void>
   onUpdatePromptValue: (requestId: string, value: string) => void
@@ -204,12 +205,23 @@ export function useProviderAuth(
         notify(settingsUi.providerAuth.loginSucceeded, 'success')
       } catch (error) {
         if (activeOAuth.current !== attempt) return
-        notify(
-          settingsUi.providerAuth.loginFailed(
-            formatUserFacingError(error, settingsUi.providerAuth.retry, { domain: 'provider' })
-          ),
-          'error'
-        )
+        const raw = error instanceof Error ? error.message : String(error ?? '')
+        if (
+          /Authorization timed out|Device flow timed out|TimeoutError|aborted due to timeout/i.test(
+            raw
+          )
+        ) {
+          notify(settingsUi.providerAuth.loginTimedOut, 'error')
+        } else if (/access_denied|Sign-in canceled/i.test(raw)) {
+          notify(settingsUi.providerAuth.loginCanceledInBrowser, 'error')
+        } else {
+          notify(
+            settingsUi.providerAuth.loginFailed(
+              formatUserFacingError(error, settingsUi.providerAuth.retry, { domain: 'provider' })
+            ),
+            'error'
+          )
+        }
       } finally {
         if (activeOAuth.current === attempt) {
           activeOAuth.current = null
@@ -321,12 +333,18 @@ export function useProviderAuth(
     return false
   }, [])
 
+  const providerHints = useMemo(
+    () =>
+      Object.fromEntries(
+        Object.entries(providerHintEvents).map(([id, event]) => [id, providerHintText(event)])
+      ),
+    [providerHintEvents]
+  )
+
   return {
     providerStatuses,
     activePrompts,
-    providerHints: Object.fromEntries(
-      Object.entries(providerHintEvents).map(([id, event]) => [id, providerHintText(event)])
-    ),
+    providerHints,
     isProviderDialogOpen,
     providerDialogProviderId,
     refreshAuthStatuses,
@@ -336,6 +354,7 @@ export function useProviderAuth(
     submitProviderApiKey,
     saveCustomProvider,
     submitProviderOAuth,
+    cancelProviderOAuth: cancelOAuth,
     logoutProvider,
     onSubmitAuthPrompt,
     onUpdatePromptValue,

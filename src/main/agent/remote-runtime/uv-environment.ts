@@ -1,14 +1,20 @@
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { posix } from 'node:path'
 
-import { parseUvLockRootMetadata, resolvePythonVersionFromLock } from '../envs/uv'
+import {
+  DEFAULT_UV_PYTHON_VERSION,
+  buildSyntheticPyprojectToml,
+  computeUvLockDigest,
+  extractUnpinnedPyprojectDependencies,
+  parseUvLockRootMetadata,
+  resolvePythonVersionFromLock
+} from '../envs/uv'
 import { shellQuote } from '../wrappers/remote-ssh-session'
 import type { CommandResult } from '../workspace-host/types'
 import { formatRemoteBuildFailure } from './build-failure-diagnostics'
 import { ensureRemoteUvBinary, type EnsureRemoteUvOptions } from './remote-uv-toolchain'
 import type { RemoteRuntimeWorkspace } from './types'
 
-const DEFAULT_UV_PYTHON_VERSION = '3.14'
 const OFFICIAL_PYPI_INDEX = 'https://pypi.org/simple'
 const PYPI_MIRRORS = [
   'https://mirrors.aliyun.com/pypi/simple',
@@ -57,21 +63,6 @@ export function condaMatchSpecToPep508(spec: string, envName: string): string {
   return trimmed
 }
 
-function syntheticPyprojectToml(meta: {
-  name: string
-  version: string
-  requiresPython?: string
-}): string {
-  return (
-    [
-      '[project]',
-      `name = ${JSON.stringify(meta.name)}`,
-      `version = ${JSON.stringify(meta.version)}`,
-      ...(meta.requiresPython ? [`requires-python = ${JSON.stringify(meta.requiresPython)}`] : [])
-    ].join('\n') + '\n'
-  )
-}
-
 function buildIsolatedRemoteUvEnvLines(runtimeRoot: string, stagingPath: string): string[] {
   return [
     'unset VIRTUAL_ENV PYTHONPATH PYTHONHOME CONDA_PREFIX UV_INDEX_URL UV_DEFAULT_INDEX UV_SYSTEM_PYTHON || true',
@@ -102,11 +93,15 @@ export async function materializeRemoteUvEnvironment(
   const { signal, envId, envName, prefix, uvLockText } = input
   signal.throwIfAborted()
 
+  const unpinnedDeps = extractUnpinnedPyprojectDependencies(input.pyprojectText, uvLockText)
   const pythonVersion =
     input.pythonVersion ?? resolvePythonVersionFromLock(uvLockText) ?? DEFAULT_UV_PYTHON_VERSION
-  const lockDigest = createHash('sha256').update(uvLockText).digest('hex')
   const pep508Added = (input.addedPackages ?? []).map((spec) =>
     condaMatchSpecToPep508(spec, envName)
+  )
+  const lockDigest = computeUvLockDigest(
+    uvLockText,
+    pep508Added.length > 0 ? pep508Added : unpinnedDeps
   )
 
   input.onProgress?.(10, `Checking remote uv toolchain for ${envName}...`)
@@ -140,7 +135,7 @@ export async function materializeRemoteUvEnvironment(
   } else if (rootMeta) {
     await workspace.runtimeHost.fs.writeAtomic(
       posix.join(stagingRel, 'spec', 'pyproject.toml'),
-      syntheticPyprojectToml(rootMeta)
+      buildSyntheticPyprojectToml(rootMeta)
     )
     await workspace.runtimeHost.fs.writeAtomic(
       posix.join(stagingRel, 'spec', 'uv.lock'),
@@ -152,7 +147,7 @@ export async function materializeRemoteUvEnvironment(
     await workspace.runtimeHost.fs.mkdirp(posix.join(stagingRel, 'export-fallback'))
     await workspace.runtimeHost.fs.writeAtomic(
       posix.join(stagingRel, 'export-fallback', 'pyproject.toml'),
-      syntheticPyprojectToml(rootMeta)
+      buildSyntheticPyprojectToml(rootMeta)
     )
     await workspace.runtimeHost.fs.writeAtomic(
       posix.join(stagingRel, 'export-fallback', 'uv.lock'),
@@ -212,11 +207,16 @@ export async function materializeRemoteUvEnvironment(
     const specDir = posix.join(stagingAbs, 'spec')
     const fallbackDir = posix.join(stagingAbs, 'export-fallback')
     const exportCmd = `${shellQuote(uvBinary)} export --frozen --no-emit-project --no-header --emit-find-links --output-file ${shellQuote(exportedReq)}`
-    await runStageStep('uv.lock export', [
-      `if ! (cd -- ${shellQuote(specDir)} && ${exportCmd}); then`,
-      ...(rootMeta ? [`  (cd -- ${shellQuote(fallbackDir)} && ${exportCmd})`] : ['  exit 1']),
-      'fi'
-    ])
+    await runStageStep(
+      'uv.lock export',
+      unpinnedDeps.length > 0 && rootMeta
+        ? [`(cd -- ${shellQuote(fallbackDir)} && ${exportCmd})`]
+        : [
+            `if ! (cd -- ${shellQuote(specDir)} && ${exportCmd}); then`,
+            ...(rootMeta ? [`  (cd -- ${shellQuote(fallbackDir)} && ${exportCmd})`] : ['  exit 1']),
+            'fi'
+          ]
+    )
     signal.throwIfAborted()
 
     input.onProgress?.(65, `Installing verified Python wheels for ${envName}...`)

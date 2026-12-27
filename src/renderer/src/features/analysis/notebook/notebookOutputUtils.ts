@@ -189,6 +189,22 @@ function extractSingleOutputText(output: NotebookOutput): CachedSingleOutputText
   return entry
 }
 
+export function hasNotebookOutputText(outputs: readonly NotebookOutput[]): boolean {
+  for (let i = 0; i < outputs.length; i += 1) {
+    const output = outputs[i]
+    if (output.outputType === 'stream') {
+      if (output.text) return true
+      continue
+    }
+    if (output.outputType === 'error') {
+      if (output.ename || output.evalue || output.traceback?.length) return true
+      continue
+    }
+    if (selectTextMimeFromData(output.data) !== undefined) return true
+  }
+  return false
+}
+
 export function notebookOutputText(outputs: readonly NotebookOutput[]): string {
   if (outputs.length === 0) return ''
   const arrayCached = outputsArrayTextCache.get(outputs)

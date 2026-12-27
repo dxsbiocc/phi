@@ -389,7 +389,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
       selectedIndex
     })
     try {
-      const fork = forkPhiSession(sourceId, eventId, result)
+      const fork = forkPhiSession(sourceId, eventId, result, events)
       status.notifySessionChanged()
       return { path: phiOnlySessionPath(fork.sessionId), phiSessionId: fork.sessionId }
     } catch (error) {

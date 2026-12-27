@@ -15,6 +15,7 @@ import {
 import { checkScientificCompletion } from './research-evidence'
 import { AgentUsageCollector, type AgentRunStatus, type AgentRunUsageRecord } from './usage'
 import { isRecord } from '../../../shared/guards'
+import { extractToolText } from '../../../shared/toolPayloadText'
 import { isIsolatedAuditComputeAgent } from '../../../shared/planRunTypes'
 import { PlanHostBlockedError, type PlanCapabilityBlock } from './plan-host-block'
 
@@ -215,6 +216,45 @@ interface PendingSessionDelta {
   latestEvent: CoalesceableMessageUpdate
 }
 
+function compactDeltaEvent(event: PhiAgentEvent, delta: string): PhiAgentEvent {
+  if (!isPhiEventType(event, 'message_update')) return event
+  const ame = event.assistantMessageEvent
+  return {
+    type: 'message_update',
+    ...(typeof event.createdAt === 'string' ? { createdAt: event.createdAt } : {}),
+    message: {
+      role: 'assistant',
+      content: []
+    },
+    assistantMessageEvent: {
+      type: ame.type,
+      ...(typeof ame.contentIndex === 'number' ? { contentIndex: ame.contentIndex } : {}),
+      delta
+    }
+  } as unknown as PhiAgentEvent
+}
+
+function extractCoalesceableAssistantDelta(
+  event: PhiAgentEvent,
+  coalesceMs: number
+): {
+  event: CoalesceableMessageUpdate
+  deltaType: 'thinking_delta' | 'text_delta'
+  contentIndex: number | undefined
+  delta: string
+} | null {
+  if (coalesceMs <= 0 || !isPhiEventType(event, 'message_update')) return null
+  if (event.message.role !== 'assistant') return null
+  const ame = event.assistantMessageEvent
+  if (ame?.type !== 'thinking_delta' && ame?.type !== 'text_delta') return null
+  if (typeof ame.delta !== 'string') return null
+  const contentIndex =
+    typeof ame.contentIndex === 'number' && Number.isFinite(ame.contentIndex)
+      ? ame.contentIndex
+      : undefined
+  return { event, deltaType: ame.type, contentIndex, delta: ame.delta }
+}
+
 export function createSessionEventForwarder(
   onSessionEvent: ((event: PhiAgentEvent) => void) | undefined,
   coalesceMs: number,
@@ -250,58 +290,39 @@ export function createSessionEventForwarder(
     const current = pending
     if (!current) return
     pending = null
-    if (current.chunks.length === 1) {
-      safeEmit(current.latestEvent)
-      return
-    }
-    safeEmit({
-      ...current.latestEvent,
-      assistantMessageEvent: {
-        ...current.latestEvent.assistantMessageEvent,
-        delta: current.chunks.join('')
-      }
-    })
+    const mergedDelta = current.chunks.length === 1 ? current.chunks[0]! : current.chunks.join('')
+    safeEmit(compactDeltaEvent(current.latestEvent, mergedDelta))
   }
 
   const push = (rawEvent: PhiAgentEvent): void => {
     if (!FORWARDED_SESSION_EVENT_TYPES.has(rawEvent.type)) return
     const event = eventString(rawEvent.createdAt) ? rawEvent : { ...rawEvent, createdAt: now() }
-
-    if (
-      coalesceMs > 0 &&
-      isPhiEventType(event, 'message_update') &&
-      event.message.role === 'assistant'
-    ) {
-      const ame = event.assistantMessageEvent
+    const coalesceable = extractCoalesceableAssistantDelta(event, coalesceMs)
+    if (coalesceable) {
       if (
-        (ame?.type === 'thinking_delta' || ame?.type === 'text_delta') &&
-        typeof ame.delta === 'string'
+        pending &&
+        (pending.deltaType !== coalesceable.deltaType ||
+          pending.contentIndex !== coalesceable.contentIndex)
       ) {
-        const contentIndex =
-          typeof ame.contentIndex === 'number' && Number.isFinite(ame.contentIndex)
-            ? ame.contentIndex
-            : undefined
-        if (pending && (pending.deltaType !== ame.type || pending.contentIndex !== contentIndex)) {
-          flush()
-        }
-        if (pending) {
-          pending.chunks.push(ame.delta)
-          pending.latestEvent = event
-        } else {
-          pending = {
-            deltaType: ame.type,
-            contentIndex,
-            chunks: [ame.delta],
-            latestEvent: event
-          }
-          timer = setTimeout(() => {
-            timer = undefined
-            flush()
-          }, coalesceMs)
-          timer.unref?.()
-        }
-        return
+        flush()
       }
+      if (pending) {
+        pending.chunks.push(coalesceable.delta)
+        pending.latestEvent = coalesceable.event
+      } else {
+        pending = {
+          deltaType: coalesceable.deltaType,
+          contentIndex: coalesceable.contentIndex,
+          chunks: [coalesceable.delta],
+          latestEvent: coalesceable.event
+        }
+        timer = setTimeout(() => {
+          timer = undefined
+          flush()
+        }, coalesceMs)
+        timer.unref?.()
+      }
+      return
     }
 
     flush()
@@ -327,35 +348,6 @@ export function extractAssistantText(message: unknown): string {
       isRecord(part) && part.type === 'text' && typeof part.text === 'string' ? part.text : ''
     )
     .join('')
-}
-
-function textFromToolContentParts(content: unknown[]): string {
-  return content
-    .map((part) => {
-      if (!isRecord(part)) return ''
-      const text = part.text
-      return typeof text === 'string' ? text : ''
-    })
-    .join('')
-}
-
-function extractToolText(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return textFromToolContentParts(value)
-  if (isRecord(value)) {
-    if (Array.isArray(value.content)) {
-      const text = textFromToolContentParts(value.content)
-      if (text) return text
-    }
-    if (typeof value.output === 'string') return value.output
-    if (typeof value.text === 'string') return value.text
-    try {
-      return JSON.stringify(value, null, 2)
-    } catch {
-      return String(value)
-    }
-  }
-  return value == null ? '' : String(value)
 }
 
 function errorTextFromToolResult(value: unknown): string {

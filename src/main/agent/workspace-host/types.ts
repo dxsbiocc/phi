@@ -80,6 +80,8 @@ export type HostCommand = readonly [executable: string, ...args: string[]]
 export interface RunCommandOptions {
   /** Desktop-only admission check immediately before execution; never serialized. */
   beforeExec?: () => void
+  /** Desktop-only live output chunk callback; never serialized. */
+  onOutput?: (stream: 'stdout' | 'stderr', chunk: string) => void
   cwd: string
   env?: Readonly<Record<string, string>>
   timeoutMs?: number

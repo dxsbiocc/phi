@@ -4,7 +4,12 @@ import { join } from 'node:path'
 
 import { describeEnvironment } from '../content/environment-refs'
 import { condaSpecOf, isPipDependency, parseEnvironmentSpec, type SourcePackage } from '../envs'
-import { resolvePythonVersionFromLock } from '../envs/uv'
+import {
+  DEFAULT_UV_PYTHON_VERSION,
+  extractUnpinnedPyprojectDependencies,
+  extractUvLockedPackageNames,
+  resolvePythonVersionFromLock
+} from '../envs/uv'
 import type { HostCapabilityProfile } from '../workspace-host/types'
 import { assertRemoteBaseEnvironmentRef } from './environment-request-validation'
 import { resolveRemoteRYamlPlan, type RemoteRSpecPlan } from './r-yaml-environment'
@@ -22,32 +27,10 @@ export interface ResolvedRemoteBaseEnvironment {
   uvLockSha256?: string
   pyprojectText?: string
   pythonVersion?: string
+  unpinnedPyprojectDeps?: readonly string[]
 }
 
-const DEFAULT_REMOTE_UV_PYTHON_VERSION = '3.14'
-
-export function extractUvLockedPackageNames(lockText: string): string[] {
-  const pkgHeaderRe = /^\[\[package\]\]\s*$/gm
-  const starts: number[] = []
-  let match: RegExpExecArray | null
-  while ((match = pkgHeaderRe.exec(lockText)) !== null) {
-    starts.push(match.index)
-  }
-  const names = new Set<string>()
-  for (let i = 0; i < starts.length; i++) {
-    const start = starts[i]
-    const end = i + 1 < starts.length ? starts[i + 1] : lockText.length
-    const block = lockText.slice(start, end)
-    if (/^\s*source\s*=\s*\{\s*(?:virtual|editable)\s*=/m.test(block)) {
-      continue
-    }
-    const nameMatch = block.match(/^\s*name\s*=\s*"([^"]+)"/m)
-    if (nameMatch?.[1]) {
-      names.add(nameMatch[1])
-    }
-  }
-  return [...names].sort()
-}
+export { extractUvLockedPackageNames }
 
 export function remoteBaseEnvironmentPlatform(
   platform: HostCapabilityProfile['platform']
@@ -100,16 +83,19 @@ export function resolveRemoteBaseEnvironmentFromDir(
     const pyprojectText = existsSync(pyprojectPath)
       ? readFileSync(pyprojectPath, 'utf8')
       : undefined
-    const pythonVersion =
-      resolvePythonVersionFromLock(uvLockText) ?? DEFAULT_REMOTE_UV_PYTHON_VERSION
+    const unpinnedPyprojectDeps = extractUnpinnedPyprojectDependencies(pyprojectText, uvLockText)
+    const pythonVersion = resolvePythonVersionFromLock(uvLockText) ?? DEFAULT_UV_PYTHON_VERSION
     return {
       backend: 'uv',
-      packages: extractUvLockedPackageNames(uvLockText),
+      packages: [
+        ...new Set([...extractUvLockedPackageNames(uvLockText), ...unpinnedPyprojectDeps])
+      ].sort(),
       channels: ['pypi'],
       uvLockText,
       uvLockSha256,
       pythonVersion,
-      ...(pyprojectText !== undefined ? { pyprojectText } : {})
+      ...(pyprojectText !== undefined ? { pyprojectText } : {}),
+      ...(unpinnedPyprojectDeps.length > 0 ? { unpinnedPyprojectDeps } : {})
     }
   }
   const envYmlPath = join(sourceDir, 'environment.yml')

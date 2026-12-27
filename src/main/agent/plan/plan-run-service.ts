@@ -48,7 +48,6 @@ import {
 import { replanPrompt } from './replan-prompt'
 import { createPlanRunEvidenceRecorder } from './plan-run-evidence'
 import { PlanRunExecutionEvidenceBridge } from './plan-run-execution-evidence'
-import { compilePlanProvenanceReport, type PlanProvenanceReportBundle } from './provenance-report'
 import {
   ExecutionEvidenceStore,
   type ExecutionEvidenceRecord,
@@ -834,24 +833,6 @@ class PlanRunServiceImplementation<
       staleness,
       spec: createDerivedRerunPlanSpec(runId, state.spec, staleIds)
     }
-  }
-
-  async compileProvenanceReport(
-    phiSessionId: string,
-    runId: string,
-    options?: { agentDir?: string; phiVersion?: string }
-  ): Promise<PlanProvenanceReportBundle | null> {
-    const state = await this.get(phiSessionId, runId)
-    if (!state) return null
-    const projectRoot = this.deps.resolveProjectRoot?.(phiSessionId) ?? undefined
-    const runEvidence = this.evidenceBridge.readProvenanceEvidence(phiSessionId, state)
-    return compilePlanProvenanceReport({
-      state,
-      ...(projectRoot ? { projectRoot } : {}),
-      ...(options?.agentDir ? { agentDir: options.agentDir } : {}),
-      ...(options?.phiVersion ? { phiVersion: options.phiVersion } : {}),
-      executionEvidence: runEvidence
-    })
   }
 
   async compileAuditPacket(

@@ -564,12 +564,13 @@ export function sourceLabel(registry: LocalRegistry): string {
 
 export function packageEnabled(item: InstalledPackage, agentDir: string): boolean {
   if (item.type === 'mcp' && isMcpConnectorUserDisabled(item.id, agentDir)) return false
+  const source =
+    item.type === 'wrapper' && item.registry === 'bundled-wrappers'
+      ? 'bundled'
+      : 'installed-package'
   return (
     item.enabled !== false &&
-    isEnabled(
-      { key: `${item.type}:${item.id}`, source: 'installed-package' },
-      { agentDir, logger: silentLogger }
-    )
+    isEnabled({ key: `${item.type}:${item.id}`, source }, { agentDir, logger: silentLogger })
   )
 }
 

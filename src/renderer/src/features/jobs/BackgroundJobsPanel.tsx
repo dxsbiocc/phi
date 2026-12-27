@@ -245,7 +245,10 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
       }
     }
     const key = resolveRequestedBackgroundJobKey(requestedJobKey, data, jobs.recent)
-    if (!key) return
+    if (!key) {
+      onRequestedJobHandled?.(requestedJobKey)
+      return
+    }
     const resolved = resolveSelectedBackgroundJob(key, all, data.notebookAiJobs)
     let cancelled = false
     queueMicrotask(() => {

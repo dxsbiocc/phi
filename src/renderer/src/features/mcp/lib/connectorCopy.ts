@@ -91,6 +91,8 @@ const connectorCopyEn = {
   configuredAuthUnverified: 'Configured · Authorization unverified',
   authorizationUnavailable: 'Authorization unavailable',
   waitingAuthorization: 'Waiting for authorization',
+  waitingAuthorizationCountdown: (remaining: string) =>
+    `Waiting for authorization in your browser (${remaining} remaining). If you closed the browser tab, select Cancel authorization to retry.`,
   verified: 'Verified',
   signedIn: 'Signed in',
   checking: 'Checking',

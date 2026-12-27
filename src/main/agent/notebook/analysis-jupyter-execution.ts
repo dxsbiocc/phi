@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
-import type {
-  JsonObject,
-  JsonValue,
-  NotebookCell,
-  NotebookOutput
-} from '../../../shared/notebookDocument'
+import type { JsonObject, NotebookCell, NotebookOutput } from '../../../shared/notebookDocument'
 import { errorMessage } from '../../../shared/errorCodes'
 import type { JupyterServerConnection } from './analysis-jupyter-server'
+import {
+  jsonRecord as jsonObject,
+  jupyterMessageType as messageType,
+  normalizeJupyterKernelCompletionMessages,
+  normalizeJupyterKernelMessages,
+  type RawJupyterKernelMessage
+} from './analysis-jupyter-messages'
 import { beginJupyterConnectionActivity } from './jupyter-idle-reaper'
 import { jupyterConnectionIdentity, jupyterWebSocketToken } from './jupyter-runtime-backend'
 import {
@@ -20,11 +22,14 @@ import {
 
 export {
   buildKernelSummaryIntrospectionCode,
+  normalizeJupyterKernelCompletionMessages,
+  normalizeJupyterKernelMessages,
   parseKernelSummaryIntrospectionResult,
   parseNotebookVariableIntrospectionResult,
   resolveIntrospectionLanguage,
   type IntrospectKernelSummaryInput,
-  type NotebookKernelVariableSummary
+  type NotebookKernelVariableSummary,
+  type RawJupyterKernelMessage
 }
 
 export type AnalysisCellExecutionState = 'idle' | 'error'
@@ -131,17 +136,6 @@ export interface NotebookVariableIntrospection {
   error?: string
 }
 
-export type RawJupyterKernelMessage = {
-  channel?: unknown
-  header?: {
-    msg_type?: unknown
-  }
-  parent_header?: {
-    msg_id?: unknown
-  }
-  content?: unknown
-}
-
 export type KernelWebSocketEvent = {
   data?: unknown
   message?: string
@@ -166,163 +160,6 @@ const COMPLETION_TIMEOUT_MS = 10_000
 const VARIABLE_INTROSPECTION_SENTINEL = '__PHI_NOTEBOOK_VARIABLES__'
 const PYTHON_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/
 const R_IDENTIFIER_PATTERN = /^(?:[A-Za-z]|\.(?!\d))[A-Za-z0-9._]*$/
-
-function jsonObject(value: unknown): Record<string, unknown> | null {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-    ? (value as Record<string, unknown>)
-    : null
-}
-
-function stringValue(value: unknown): string | undefined {
-  return typeof value === 'string' ? value : undefined
-}
-
-function numberValue(value: unknown): number | null {
-  return typeof value === 'number' && Number.isFinite(value) ? value : null
-}
-
-function stringArrayValue(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined
-  const strings = value.filter((item): item is string => typeof item === 'string')
-  return strings.length === value.length ? strings : undefined
-}
-
-function textValue(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) {
-    return value.map((item) => (typeof item === 'string' ? item : '')).join('')
-  }
-  return ''
-}
-
-function toJsonValue(value: unknown): JsonValue | undefined {
-  if (value === null) return null
-  if (typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean') {
-    return value
-  }
-  if (Array.isArray(value)) {
-    const values = value.map(toJsonValue)
-    return values.every((item): item is JsonValue => item !== undefined) ? values : undefined
-  }
-  const object = jsonObject(value)
-  if (!object) return undefined
-  const result: JsonObject = {}
-  for (const [key, item] of Object.entries(object)) {
-    const json = toJsonValue(item)
-    if (json !== undefined) result[key] = json
-  }
-  return result
-}
-
-function toJsonObject(value: unknown): JsonObject {
-  const json = toJsonValue(value)
-  return jsonObject(json) ? (json as JsonObject) : {}
-}
-
-function messageType(message: RawJupyterKernelMessage): string | undefined {
-  return stringValue(message.header?.msg_type)
-}
-
-export function normalizeJupyterKernelMessages(
-  messages: RawJupyterKernelMessage[]
-): JupyterKernelExecuteResult {
-  const outputs: NotebookOutput[] = []
-  let executionCount: number | null = null
-  let status: 'ok' | 'error' = 'ok'
-
-  for (const message of messages) {
-    const content = jsonObject(message.content)
-    if (!content) continue
-    const type = messageType(message)
-    if (type === 'execute_input') {
-      executionCount = numberValue(content.execution_count)
-      continue
-    }
-    if (type === 'execute_reply') {
-      executionCount = numberValue(content.execution_count) ?? executionCount
-      if (content.status === 'error') status = 'error'
-      continue
-    }
-    if (type === 'stream') {
-      outputs.push({
-        outputType: 'stream',
-        data: {},
-        metadata: {},
-        name: stringValue(content.name) ?? 'stdout',
-        text: textValue(content.text),
-        extra: {}
-      })
-      continue
-    }
-    if (type === 'execute_result') {
-      const outputExecutionCount = numberValue(content.execution_count)
-      executionCount = outputExecutionCount ?? executionCount
-      outputs.push({
-        outputType: 'execute_result',
-        data: toJsonObject(content.data),
-        metadata: toJsonObject(content.metadata),
-        executionCount: outputExecutionCount,
-        extra: {}
-      })
-      continue
-    }
-    if (type === 'display_data' || type === 'update_display_data') {
-      outputs.push({
-        outputType: type,
-        data: toJsonObject(content.data),
-        metadata: toJsonObject(content.metadata),
-        extra: {}
-      })
-      continue
-    }
-    if (type === 'error') {
-      status = 'error'
-      outputs.push({
-        outputType: 'error',
-        data: {},
-        metadata: {},
-        ename: stringValue(content.ename),
-        evalue: stringValue(content.evalue),
-        traceback: stringArrayValue(content.traceback),
-        extra: {}
-      })
-    }
-  }
-
-  return { executionCount, outputs, status }
-}
-
-export function normalizeJupyterKernelCompletionMessages(
-  messages: RawJupyterKernelMessage[],
-  fallbackPosition: number
-): JupyterKernelCompletionResult {
-  const reply = messages.find((message) => messageType(message) === 'complete_reply')
-  const content = jsonObject(reply?.content)
-  if (!content) {
-    return {
-      matches: [],
-      cursorStart: fallbackPosition,
-      cursorEnd: fallbackPosition,
-      metadata: {},
-      status: 'error',
-      message: 'Jupyter kernel did not return completion results'
-    }
-  }
-
-  const matches = Array.isArray(content.matches)
-    ? content.matches.filter((item): item is string => typeof item === 'string')
-    : []
-  const cursorStart = numberValue(content.cursor_start) ?? fallbackPosition
-  const cursorEnd = numberValue(content.cursor_end) ?? fallbackPosition
-  return {
-    matches,
-    cursorStart,
-    cursorEnd: Math.max(cursorStart, cursorEnd),
-    metadata: toJsonObject(content.metadata),
-    status: content.status === 'ok' ? 'ok' : 'error',
-    message: stringValue(content.message)
-  }
-}
 
 function isRNotebookLanguage(language: string | undefined): boolean {
   const value = language?.toLocaleLowerCase()
@@ -890,11 +727,27 @@ export class AnalysisNotebookExecutor {
       return await operation()
     } catch (error) {
       if (error instanceof JupyterKernelExecutionUnconfirmedError) {
+        let quarantineTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => {
+          quarantineTimer = undefined
+          error.retire()
+          release()
+        }, 60_000)
+        quarantineTimer.unref?.()
         owner.retire = () => {
+          if (quarantineTimer) {
+            clearTimeout(quarantineTimer)
+            quarantineTimer = undefined
+          }
           error.retire()
           release()
         }
-        void error.released.then(release)
+        void error.released.then(() => {
+          if (quarantineTimer) {
+            clearTimeout(quarantineTimer)
+            quarantineTimer = undefined
+          }
+          release()
+        })
       }
       throw error
     } finally {

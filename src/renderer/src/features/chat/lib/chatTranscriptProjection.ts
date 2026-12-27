@@ -73,10 +73,36 @@ export interface ChatTranscriptProjection {
   activeProcessingIndex: number
   marker: ReturnType<typeof messageScrollMarker>
   userMessageStates: ReturnType<typeof failedUserMessageStates>
+  historicalAssistantForkAnchors: ReadonlyMap<string, string>
   assistantForkAnchors: ReturnType<typeof forkUserMessageIdByAssistant>
+  historicalRunningAgents: ReturnType<typeof runningAgentRuns>
   runningAgents: ReturnType<typeof runningAgentRuns>
   todoSnapshot: ReturnType<typeof latestTodoSnapshot>
   todoRunState: ReturnType<typeof resolveTodoRunState>
+}
+
+function mergeRunningAgents(
+  historical: ReturnType<typeof runningAgentRuns>,
+  tail: ReturnType<typeof runningAgentRuns>
+): ReturnType<typeof runningAgentRuns> {
+  if (historical.length === 0 && tail.length === 0) return EMPTY_RUNNING_AGENTS
+  if (historical.length === 0) return tail
+  if (tail.length === 0) return historical
+  return [...historical, ...tail]
+}
+
+function mergeAssistantForkAnchors(
+  previous: ReturnType<typeof forkUserMessageIdByAssistant>,
+  historical: ReadonlyMap<string, string>,
+  tail: ChatItem[]
+): ReturnType<typeof forkUserMessageIdByAssistant> {
+  const tailAnchors = forkUserMessageIdByAssistant(tail)
+  if (tailAnchors.size === 0 && previous.size === historical.size) return previous
+  const merged = new Map<string, string>(historical)
+  for (const [assistantId, userId] of tailAnchors) {
+    merged.set(assistantId, userId)
+  }
+  return reuseEqualMap(previous, merged)
 }
 
 function sameGroupKeys(previous: readonly RenderGroup[], next: readonly RenderGroup[]): boolean {
@@ -179,6 +205,10 @@ function projectFullTranscript(
     0,
     messages.findLastIndex((item) => item.role === 'user')
   )
+  const historicalVisibleCount = Math.max(
+    0,
+    transcript.findLastIndex((item) => item.role === 'user')
+  )
   const tailGroupStart = Math.max(
     0,
     groups.findLastIndex((group) => group.kind === 'single' && group.item.role === 'user')
@@ -189,14 +219,20 @@ function projectFullTranscript(
     previous?.virtualItems.length === groups.length &&
     groups.every((group, index) => group.key === previous.virtualItems[index].id)
   const marker = messageScrollMarker(transcript)
+  const historicalMessages = messages.slice(0, tailStart)
+  const historicalTranscript = transcript.slice(0, historicalVisibleCount)
+  const historicalAssistantForkAnchors = forkUserMessageIdByAssistant(historicalTranscript)
+  const assistantForkAnchors = reuseEqualMap(
+    previous?.assistantForkAnchors ?? null,
+    forkUserMessageIdByAssistant(transcript)
+  )
+  const historicalRunningAgents = visibleRunningAgents(historicalMessages, options.lostAgentRuns)
+  const tailRunningAgents = visibleRunningAgents(messages.slice(tailStart), options.lostAgentRuns)
   return {
     messages: source,
     options,
     tailStart,
-    historicalVisibleCount: Math.max(
-      0,
-      transcript.findLastIndex((item) => item.role === 'user')
-    ),
+    historicalVisibleCount,
     historicalGroups,
     tailGroups,
     virtualItems: keysUnchanged
@@ -208,11 +244,10 @@ function projectFullTranscript(
       previous?.userMessageStates ?? null,
       failedUserMessageStates(messages)
     ),
-    assistantForkAnchors: reuseEqualMap(
-      previous?.assistantForkAnchors ?? null,
-      forkUserMessageIdByAssistant(transcript)
-    ),
-    runningAgents: visibleRunningAgents(messages, options.lostAgentRuns),
+    historicalAssistantForkAnchors,
+    assistantForkAnchors,
+    historicalRunningAgents,
+    runningAgents: mergeRunningAgents(historicalRunningAgents, tailRunningAgents),
     todoSnapshot: latestTodoSnapshot(messages),
     todoRunState: resolveTodoRunState(messages, options.activeRun, {
       awaitingUser: options.awaitingUser
@@ -234,9 +269,10 @@ function tailScrollMarker(
 }
 
 /**
- * Certified content deltas and ordinary tool/ thinking appends can only alter
- * the active turn. Derive only that turn when its prefix is known unchanged:
- * history, fork anchors, failures, todo, and agent membership are unchanged.
+ * Certified content deltas and ordinary tool/thinking/assistant/agent appends can
+ * only alter the active turn. Derive only that turn when its prefix is known
+ * unchanged: history, failures, and historical todo/agent membership are reused
+ * while active-turn fork anchors and running agents are recomputed in O(tail).
  * Everything else (including history replacements and old-card updates) goes
  * through the original full grouping semantics, never a guessed tail cutoff.
  */
@@ -269,13 +305,27 @@ export function projectChatTranscript(
     return projectFullTranscript(previous, messages, options)
   }
 
-  const tail = transcriptMessages(
-    chatTranscriptFrom(messages, previous.tailStart),
-    options.openPlanReviewId
-  )
+  const rawTail = chatTranscriptFrom(messages, previous.tailStart)
+  const tail = transcriptMessages(rawTail, options.openPlanReviewId)
   const tailGroups = groupMessages(tail, options)
   const marker = contentOnly ? previous.marker : tailScrollMarker(previous, tail)
   const virtualItems = updateVirtualItemsForTail(previous, tailGroups)
+  const assistantForkAnchors = contentOnly
+    ? previous.assistantForkAnchors
+    : mergeAssistantForkAnchors(
+        previous.assistantForkAnchors,
+        previous.historicalAssistantForkAnchors,
+        tail
+      )
+  const runningAgents =
+    options.lostAgentRuns !== previous.options.lostAgentRuns
+      ? visibleRunningAgents(messages, options.lostAgentRuns)
+      : contentOnly
+        ? previous.runningAgents
+        : mergeRunningAgents(
+            previous.historicalRunningAgents,
+            visibleRunningAgents(rawTail, options.lostAgentRuns)
+          )
   return {
     ...previous,
     messages,
@@ -283,16 +333,61 @@ export function projectChatTranscript(
     tailGroups,
     virtualItems,
     marker,
+    assistantForkAnchors,
     activeProcessingIndex: activeGroupIndex(
       previous.historicalGroups.length,
       tailGroups,
       options.activeRun
     ),
-    runningAgents:
-      options.lostAgentRuns === previous.options.lostAgentRuns
-        ? previous.runningAgents
-        : visibleRunningAgents(messages, options.lostAgentRuns)
+    runningAgents
   }
+}
+
+const MAX_PROJECTION_CACHE_SLOTS = 8
+const projectionRingCache: ChatTranscriptProjection[] = []
+
+/**
+ * Pure memoized projection resolver backed by a bounded 8-slot ring buffer so
+ * React components can derive `ChatTranscriptProjection` in a single render pass
+ * via `useMemo` without render-phase `setState` double-renders.
+ */
+export function resolveChatTranscriptProjection(
+  messages: ChatTranscriptSource,
+  options: ProjectionOptions
+): ChatTranscriptProjection {
+  let basis: ChatTranscriptProjection | null = null
+  for (let index = projectionRingCache.length - 1; index >= 0; index -= 1) {
+    const candidate = projectionRingCache[index]
+    if (candidate.messages === messages) {
+      basis = candidate
+      break
+    }
+    if (
+      !basis &&
+      (firstTranscriptContentChange(candidate.messages, messages) !== undefined ||
+        sharesTranscriptTailRevision(candidate.messages, messages, candidate.tailStart))
+    ) {
+      basis = candidate
+    }
+  }
+  const next = projectChatTranscript(basis ?? projectionRingCache.at(-1) ?? null, messages, options)
+  const existingIndex = projectionRingCache.indexOf(next)
+  if (existingIndex >= 0) {
+    if (existingIndex !== projectionRingCache.length - 1) {
+      projectionRingCache.splice(existingIndex, 1)
+      projectionRingCache.push(next)
+    }
+    return next
+  }
+  if (basis) {
+    const basisIndex = projectionRingCache.indexOf(basis)
+    if (basisIndex >= 0) projectionRingCache.splice(basisIndex, 1)
+  }
+  if (projectionRingCache.length >= MAX_PROJECTION_CACHE_SLOTS) {
+    projectionRingCache.shift()
+  }
+  projectionRingCache.push(next)
+  return next
 }
 
 export function projectedRenderGroupAt(

@@ -1,4 +1,5 @@
 import { isRecord } from '../../../shared/guards'
+import { extractToolText, textFromToolContentParts } from '../../../shared/toolPayloadText'
 import { agentDisplayNameFromCall, isAgentToolName } from '../../../shared/agentDisplayName'
 import type { PhiAgentEvent } from '../engine/types'
 import type {
@@ -88,35 +89,7 @@ export function summaryTimestampMs(summary: Record<string, unknown>): number {
   return Date.now()
 }
 
-export function textFromToolContentParts(content: unknown[]): string {
-  return content
-    .map((part) => {
-      if (!part || typeof part !== 'object') return ''
-      const text = (part as { text?: unknown }).text
-      return typeof text === 'string' ? text : ''
-    })
-    .join('')
-}
-
-export function extractToolText(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return textFromToolContentParts(value)
-  if (value && typeof value === 'object') {
-    const record = value as { content?: unknown; output?: unknown; text?: unknown }
-    if (Array.isArray(record.content)) {
-      const text = textFromToolContentParts(record.content)
-      if (text) return text
-    }
-    if (typeof record.output === 'string') return record.output
-    if (typeof record.text === 'string') return record.text
-    try {
-      return JSON.stringify(value, null, 2)
-    } catch {
-      return String(value)
-    }
-  }
-  return value == null ? '' : String(value)
-}
+export { extractToolText, textFromToolContentParts }
 
 export function detailsFromToolResult(result: unknown): unknown {
   if (!result || typeof result !== 'object') return undefined

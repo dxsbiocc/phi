@@ -41,6 +41,7 @@ import {
   type SourcePackage
 } from './contract'
 import { probeHostRequirements } from './host'
+import { isCondaPrefixRelocatedOrBroken } from './load'
 import { acquireEnvironmentLock, type EnvironmentLock } from './lock'
 import { readEnvironmentIndex, updateEnvironmentEntry } from './index-store'
 import { hasLiveEnvironmentLeases } from './leases'
@@ -200,6 +201,12 @@ function readyResult(
   if (
     environmentUsesWsl(input, prepared.platform) &&
     (!wsl || !existsSync(join(prefix, 'conda-meta')))
+  ) {
+    return undefined
+  }
+  if (
+    !environmentUsesWsl(input, prepared.platform) &&
+    isCondaPrefixRelocatedOrBroken(prefix, metadata)
   ) {
     return undefined
   }

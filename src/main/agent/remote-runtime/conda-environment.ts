@@ -1,5 +1,9 @@
 import { posix } from 'node:path'
 
+import {
+  installRemoteMicromambaForHost,
+  installRemoteMicromambaWithAutoConfirm
+} from '../remote-micromamba-settings'
 import { buildRemoteMicromambaHostCommand } from '../workspace-host/remote-micromamba-command'
 import type { CommandResult } from '../workspace-host/types'
 import {
@@ -26,30 +30,96 @@ export interface MaterializeRemoteCondaEnvironmentInput {
   signal: AbortSignal
   timeoutMs: number
   maxOutputBytes: number
+  agentDir?: string
+  installMicromamba?: typeof installRemoteMicromambaForHost
+  ensureMicromamba?: () => Promise<string | undefined>
   onProgress: (percent: number, message: string) => void
   onPrefixTouched: () => void
   cleanupFailedPrefix: () => Promise<void>
   onCommandFailure: (result: CommandResult) => Promise<void>
 }
 
+async function ensureMicromambaForWorkspace(
+  workspace: RemoteRuntimeWorkspace,
+  input: MaterializeRemoteCondaEnvironmentInput
+): Promise<string | undefined> {
+  if (input.ensureMicromamba) return input.ensureMicromamba()
+  if (!workspace.hostProfileId) return undefined
+  const installed = await installRemoteMicromambaWithAutoConfirm(
+    workspace.hostProfileId,
+    {
+      runtimeRoot: workspace.runtimeRoot,
+      onProgress: (event) => input.onProgress(6, event.message)
+    },
+    input.agentDir ? { agentDir: input.agentDir } : {},
+    input.installMicromamba ?? installRemoteMicromambaForHost
+  )
+  if (
+    (installed.status === 'installed' || installed.status === 'already-installed') &&
+    installed.installPath
+  ) {
+    return installed.installPath
+  }
+  throw new Error(installed.message || `micromamba installation status: ${installed.status}`)
+}
+
 export async function materializeRemoteCondaEnvironment(
   workspace: RemoteRuntimeWorkspace,
   input: MaterializeRemoteCondaEnvironmentInput
 ): Promise<boolean> {
-  const { binary, record, envName, signal, timeoutMs, maxOutputBytes } = input
-  if (
-    !workspace.micromambaPath &&
-    !(await isFile(workspace, posix.relative(workspace.runtimeRoot, binary)))
-  ) {
-    throw new Error(
-      `No usable micromamba was found in the server runtime root. ${SETTINGS_GUIDANCE}`
-    )
+  const { record, envName, signal, timeoutMs, maxOutputBytes } = input
+  let effectiveBinary = input.binary
+  const checkBinaryAvailable = async (candidate: string): Promise<boolean> => {
+    const rel = posix.relative(workspace.runtimeRoot, candidate)
+    if (!rel.startsWith('..') && !posix.isAbsolute(rel)) {
+      return isFile(workspace, rel)
+    }
+    if (!input.ensureMicromamba && !workspace.hostProfileId) {
+      return true
+    }
+    const probe = await workspace.projectHost.exec
+      .run(['sh', '-c', '[ -f "$1" ] && [ -x "$1" ]', 'phi-mm-check', candidate], {
+        cwd: workspace.projectRoot,
+        signal,
+        timeoutMs: 10_000,
+        maxOutputBytes: 4096
+      })
+      .catch(() => undefined)
+    return probe?.code === 0
   }
+  if (!(await checkBinaryAvailable(effectiveBinary))) {
+    let installedPath: string | undefined
+    if (input.ensureMicromamba || workspace.hostProfileId) {
+      input.onProgress(5, 'Installing micromamba on the server...')
+      try {
+        installedPath = await ensureMicromambaForWorkspace(workspace, input)
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error)
+        throw new Error(
+          `No usable micromamba was found on the server and automatic installation failed (${reason}). ${SETTINGS_GUIDANCE}`
+        )
+      }
+      signal.throwIfAborted()
+    }
+    if (installedPath) {
+      effectiveBinary = installedPath
+    }
+    const relInstalled = posix.relative(workspace.runtimeRoot, effectiveBinary)
+    const verified =
+      Boolean(installedPath && (relInstalled.startsWith('..') || posix.isAbsolute(relInstalled))) ||
+      (await checkBinaryAvailable(effectiveBinary))
+    if (!verified) {
+      throw new Error(
+        `No usable micromamba was found in the server runtime root. ${SETTINGS_GUIDANCE}`
+      )
+    }
+  }
+  workspace.micromambaPath = effectiveBinary
 
   const runCreate = (args: readonly string[]): Promise<CommandResult> =>
     workspace.projectHost.exec.run(
       buildRemoteMicromambaHostCommand({
-        binary,
+        binary: effectiveBinary,
         runtimeRoot: workspace.runtimeRoot,
         subcommand: 'create',
         args
@@ -97,7 +167,7 @@ export async function materializeRemoteCondaEnvironment(
   signal.throwIfAborted()
   if (record.sourcePackages?.length) {
     await installRemoteSourcePackages(workspace, {
-      binary,
+      binary: effectiveBinary,
       prefix: record.prefix,
       sourcePackages: record.sourcePackages,
       signal,
@@ -115,7 +185,7 @@ export async function materializeRemoteCondaEnvironment(
   }
   if (record.rSpec) {
     await installRemoteRSpecPackages(workspace, {
-      binary,
+      binary: effectiveBinary,
       prefix: record.prefix,
       rSpec: record.rSpec,
       signal,

@@ -557,7 +557,8 @@ async function verifyInstalledVersion(
     )
   }
   const actual = result.stdout.trim()
-  if (pkg.source === 'cran' && actual !== pkg.ref) {
+  const normalizeCranVersion = (v: string): string => v.trim().replace(/-/g, '.')
+  if (pkg.source === 'cran' && normalizeCranVersion(actual) !== normalizeCranVersion(pkg.ref)) {
     throw new Error(
       `source package ${pkg.name}: installed version ${actual} does not equal ${pkg.ref}`
     )

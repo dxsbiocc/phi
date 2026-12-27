@@ -12,14 +12,16 @@ const ClearIcon = PhiIcons.action.delete
 
 export default function NotebookOutputHeader({
   executionCompletedAt,
-  copyText,
+  canCopy,
+  getCopyText,
   hasOutputs,
   wrapText,
   onToggleWrap,
   onClearOutputs
 }: {
   executionCompletedAt?: string
-  copyText: string
+  canCopy: boolean
+  getCopyText: () => string
   hasOutputs: boolean
   wrapText: boolean
   onToggleWrap: () => void
@@ -33,6 +35,8 @@ export default function NotebookOutputHeader({
   useEffect(() => () => clearTimeout(copiedTimer.current), [])
 
   const copyOutput = async (): Promise<void> => {
+    const copyText = getCopyText()
+    if (!copyText) return
     await navigator.clipboard.writeText(copyText)
     setCopied(true)
     clearTimeout(copiedTimer.current)
@@ -91,7 +95,7 @@ export default function NotebookOutputHeader({
             <IconButton
               size="small"
               aria-label={copied ? analysisCopy.outputCopied : analysisCopy.copyOutput}
-              disabled={!copyText}
+              disabled={!canCopy}
               onClick={() =>
                 void copyOutput().catch((error) =>
                   console.error('Failed to copy notebook output:', error)

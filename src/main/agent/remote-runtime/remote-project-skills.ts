@@ -40,10 +40,19 @@ export function createRemoteRuntimeSkillLister(
       agentDir
     })
     const projectNames = new Set(projectCatalog.sources.map((skill) => skill.name))
-    return [
-      ...projectCatalog.sources,
-      ...globalSkills.filter((skill) => !projectNames.has(skill.name))
-    ]
+    const filteredGlobal = globalSkills.filter((skill) => !projectNames.has(skill.name))
+    const resolvedNames = new Set([...projectNames, ...filteredGlobal.map((skill) => skill.name)])
+    const untrustedProjectSources: RemoteSkillSource[] = projectCatalog.entries
+      .filter((entry) => entry.trustState === 'pending' && !resolvedNames.has(entry.name))
+      .map((entry) => ({
+        name: entry.name,
+        filePath: entry.relativePath,
+        dir: dirname(entry.relativePath),
+        insidePlugin: false,
+        remoteProject: true,
+        remoteUnsupportedReason: `Remote project skill '${entry.name}' (${entry.relativePath}) has not been trusted yet. Ask the user to trust this server project skill in the Skills panel before running its scripts.`
+      }))
+    return [...projectCatalog.sources, ...filteredGlobal, ...untrustedProjectSources]
   }
 }
 

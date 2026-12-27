@@ -13,6 +13,8 @@ export const settingsUi = defineCopy(
       customProviderSaveFailed: (message: string) => `Unable to save custom provider: ${message}`,
       loginSucceeded: 'Authentication succeeded',
       loginFailed: (message: string) => `Authentication failed: ${message}`,
+      loginTimedOut: 'Sign-in timed out. Start authorization again.',
+      loginCanceledInBrowser: 'Sign-in was canceled in the browser.',
       loggedOut: 'Provider logged out',
       removed: 'Provider removed',
       logoutFailed: (message: string) => `Unable to log out: ${message}`,
@@ -264,6 +266,9 @@ export const settingsUi = defineCopy(
     providerList: 'Provider list',
     noMatchingProviders: 'No matching providers',
     oAuthLogin: 'OAuth login',
+    cancelOAuthLogin: 'Cancel sign-in',
+    waitingForOAuthWithCountdown: (remaining: string) =>
+      `Waiting for authorization in your browser (${remaining} remaining). If you closed the browser tab, cancel anytime to retry.`,
     deviceCodeLogin: 'Device code',
     codexDeviceCodeHint:
       'Use device code login if port 1455 is busy or a proxy blocks the browser callback.',
@@ -427,6 +432,8 @@ export const settingsUi = defineCopy(
       customProviderSaveFailed: (message: string) => `保存自定义服务商失败：${message}`,
       loginSucceeded: 'Auth 登录成功',
       loginFailed: (message: string) => `Auth 登录失败：${message}`,
+      loginTimedOut: '登录授权等待已超时，请重新发起登录',
+      loginCanceledInBrowser: '已在浏览器中取消本次登录授权',
       loggedOut: 'Provider 已登出',
       removed: '已删除服务商',
       logoutFailed: (message: string) => `登出失败：${message}`,
@@ -666,6 +673,9 @@ export const settingsUi = defineCopy(
     providerList: 'Provider 列表',
     noMatchingProviders: '没有匹配的 Provider',
     oAuthLogin: 'OAuth 登录',
+    cancelOAuthLogin: '取消授权',
+    waitingForOAuthWithCountdown: (remaining: string) =>
+      `正在等待浏览器完成授权（剩余 ${remaining}）。若已关闭浏览器标签页，可随时点击取消并重试。`,
     deviceCodeLogin: '设备码登录',
     codexDeviceCodeHint: '若 1455 端口被占用或代理拦截了浏览器本地回调，请改用设备码登录。',
     openAiPlatformVsChatGptHint:

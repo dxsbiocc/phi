@@ -243,6 +243,10 @@ export class AgentRunRegistry {
       await this.admission.accept(handle.id, admissionInput)
       const snapshot = this.get(handle.id)
       if (!snapshot) throw new Error(`Agent run disappeared during admission: ${handle.id}`)
+      if (isFinalAgentRunState(snapshot.state)) {
+        this.notify((listener) => listener.onFinish?.({ ...snapshot }))
+        return handle
+      }
       await this.admission.started(handle.id, snapshot, input.task)
       this.pump()
       return handle

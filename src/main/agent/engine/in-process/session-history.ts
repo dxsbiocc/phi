@@ -1,6 +1,5 @@
 import { cpSync, existsSync } from 'node:fs'
 import { SessionManager } from '@oh-my-pi/pi-coding-agent'
-import { readRuntimeSessionMessagesText } from '../../runtime/runtime-session-text'
 import { isRecord, stringValue } from './common'
 import { assertInProcessLocalProject } from './local-project-boundary'
 
@@ -8,13 +7,7 @@ export async function listSessions(params: unknown): Promise<unknown> {
   const record = isRecord(params) ? params : {}
   const cwd = stringValue(record.cwd, process.cwd())
   const agentDir = stringValue(record.agentDir, process.env.PI_CODING_AGENT_DIR)
-  const infos = await SessionManager.list(cwd, SessionManager.getDefaultSessionDir(cwd, agentDir))
-  return Promise.all(
-    infos.map(async (info) => {
-      const allMessagesText = await readRuntimeSessionMessagesText(info.path)
-      return allMessagesText ? { ...info, allMessagesText } : info
-    })
-  )
+  return SessionManager.list(cwd, SessionManager.getDefaultSessionDir(cwd, agentDir))
 }
 
 export async function openSession(params: unknown): Promise<unknown> {

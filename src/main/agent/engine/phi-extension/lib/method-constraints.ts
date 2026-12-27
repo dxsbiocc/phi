@@ -13,7 +13,12 @@ import type {
   PlanSpec,
   PlanStep
 } from '../../../../../shared/planRunTypes'
-import { capabilityRefsMatch } from './capability-semver'
+import {
+  capabilityRefsMatch,
+  formatCapabilityRefLabel,
+  isMcpServerWildcard,
+  mcpRefFullWireSlug
+} from './capability-semver'
 import type { ExecutionEvidenceRecord, FailureCategory } from './execution-evidence'
 
 export { capabilityRefsMatch }
@@ -50,9 +55,13 @@ function isCapabilityTarget(
 
 function capabilityLookupKey(ref: PlanCapabilityRef): string {
   if (ref.kind === 'mcp') {
-    return `mcp:${ref.server ?? ''}/${ref.tool ?? ''}`
+    return isMcpServerWildcard(ref) ? 'kind:mcp' : `mcp:${mcpRefFullWireSlug(ref)}`
   }
   return ref.id ? `${ref.kind}:${ref.id}` : `kind:${ref.kind}`
+}
+
+function hasExactCapabilityLookupKey(ref: PlanCapabilityRef): boolean {
+  return ref.kind === 'mcp' ? !isMcpServerWildcard(ref) : Boolean(ref.id)
 }
 
 const intentScopeSetCache = new WeakMap<PlanMethodIntent, ReadonlySet<string> | null>()
@@ -220,10 +229,9 @@ function findMatchingStepsForRequiredIntent(
     }
     return out
   }
-  const candidates =
-    target.kind === 'mcp' || target.id
-      ? (indexedSteps.routedByKey.get(capabilityLookupKey(target)) ?? [])
-      : (indexedSteps.routedByKind.get(target.kind) ?? [])
+  const candidates = hasExactCapabilityLookupKey(target)
+    ? (indexedSteps.routedByKey.get(capabilityLookupKey(target)) ?? [])
+    : (indexedSteps.routedByKind.get(target.kind) ?? [])
   return candidates.filter(
     (step) => step.route && capabilityRefsMatch(target, step.route.capability, 'strict')
   )
@@ -521,6 +529,7 @@ function checkMissingFromSet(
 function checkInputsAndDeliverables(
   intentId: string,
   subjectLabel: string,
+  deliverableSubjectLabel: string,
   requiredInputs: readonly string[] | undefined,
   requiredDeliverables: readonly string[] | undefined,
   matchingExecs: readonly ExecutionEvidenceRecord[],
@@ -565,7 +574,7 @@ function checkInputsAndDeliverables(
     const missingDeliverables = checkMissingFromSet(requiredDeliverables, producedPaths)
     if (missingDeliverables) {
       violations.push(
-        `${subjectLabel} did not produce all required deliverables: ${missingDeliverables.join(', ')}.`
+        `${deliverableSubjectLabel} did not produce all required deliverables: ${missingDeliverables.join(', ')}.`
       )
       return false
     }
@@ -599,7 +608,7 @@ function verifyCapabilityRequiredIntent(
   violations: string[]
 ): boolean {
   const scopedSet = getIntentStepSet(intent)
-  const hasSpecificKey = target.kind === 'mcp' || Boolean(target.id)
+  const hasSpecificKey = hasExactCapabilityLookupKey(target)
   const cleanBucket = hasSpecificKey
     ? indexed.cleanBucketByCapabilityKey.get(capabilityLookupKey(target))
     : undefined
@@ -628,10 +637,11 @@ function verifyCapabilityRequiredIntent(
     }
   }
 
-  const capName = target.id ?? target.tool
+  const capLabel = formatCapabilityRefLabel(target)
+  const capDeliverableName = target.id ?? target.tool
   if (matchedCount === 0) {
     violations.push(
-      `Required capability "${capName}" (${intent.id}) has no confirmed succeeded execution.`
+      `Required capability "${capLabel}" (${intent.id}) has no confirmed succeeded execution.`
     )
     return false
   }
@@ -640,7 +650,8 @@ function verifyCapabilityRequiredIntent(
   const effectiveMatches = allBucketMatched ? cleanBucket.records : (subsetRecords ?? capCandidates)
   return checkInputsAndDeliverables(
     intent.id,
-    `Required capability "${capName}"`,
+    `Required capability "${capLabel}"`,
+    `Required capability "${capDeliverableName}"`,
     intent.scope?.inputPaths,
     intent.scope?.deliverables,
     effectiveMatches,
@@ -679,6 +690,7 @@ function verifySingleRequiredIntent(
     return checkInputsAndDeliverables(
       intent.id,
       subjectLabel,
+      subjectLabel,
       intent.scope?.inputPaths,
       intent.scope?.deliverables,
       succeeded,
@@ -705,10 +717,9 @@ function checkForbiddenExecutionsForIntent(
   violations: string[]
 ): void {
   const scopedSet = getIntentStepSet(intent)
-  const candidates =
-    target.kind === 'mcp' || target.id
-      ? (indexed.allByCapabilityKey.get(capabilityLookupKey(target)) ?? [])
-      : (indexed.allByKind.get(target.kind) ?? [])
+  const candidates = hasExactCapabilityLookupKey(target)
+    ? (indexed.allByCapabilityKey.get(capabilityLookupKey(target)) ?? [])
+    : (indexed.allByKind.get(target.kind) ?? [])
   for (let i = 0; i < candidates.length; i += 1) {
     const exec = candidates[i]!
     if (scopedSet && exec.stepId && !scopedSet.has(exec.stepId)) continue
@@ -720,7 +731,7 @@ function checkForbiddenExecutionsForIntent(
         exec.capabilityVersion
       )
     ) {
-      const msg = `Forbidden capability "${target.id ?? target.tool}" was executed in ${exec.executionId}.`
+      const msg = `Forbidden capability "${formatCapabilityRefLabel(target)}" was executed in ${exec.executionId}.`
       forbiddenViolations.push(msg)
       violations.push(msg)
     }

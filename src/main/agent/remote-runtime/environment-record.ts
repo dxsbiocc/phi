@@ -1,7 +1,12 @@
 import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 
-import { resolveEnvRequestChannels, type SourcePackage } from '../envs'
+import {
+  DEFAULT_UV_PYTHON_VERSION,
+  extractUnpinnedPyprojectDependencies,
+  resolveEnvRequestChannels,
+  type SourcePackage
+} from '../envs'
 import type { EnvSetupRuntimeKind } from '../../../shared/envSetupTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import type { CommandResult } from '../workspace-host/types'
@@ -177,8 +182,12 @@ export function buildExpectedRecord(
 ): EnvironmentRecord {
   if (base.backend === 'uv') {
     const uvLockSha256 = base.uvLockSha256 ?? digest(base.uvLockText ?? '')
-    const pythonVersion = base.pythonVersion ?? '3.14'
-    const added = uniquePackages([...previousUvAdded, ...input.packages])
+    const pythonVersion = base.pythonVersion ?? DEFAULT_UV_PYTHON_VERSION
+    const added = uniquePackages([
+      ...(base.unpinnedPyprojectDeps ?? []),
+      ...previousUvAdded,
+      ...input.packages
+    ])
     const packages = uniquePackages([...base.packages, ...added])
     const channels = ['pypi']
     const envId = uvEnvironmentDigest(uvLockSha256, pythonVersion, added)
@@ -261,6 +270,7 @@ export async function storedRecordAsBase(
     posix.join('envs', record.envId, 'pyproject.toml'),
     signal
   )
+  const unpinnedPyprojectDeps = extractUnpinnedPyprojectDependencies(pyprojectText, uvLockText)
   return {
     backend: 'uv',
     packages: record.packages,
@@ -268,7 +278,8 @@ export async function storedRecordAsBase(
     uvLockText,
     uvLockSha256: record.uvLockSha256,
     pythonVersion: record.pythonVersion,
-    ...(pyprojectText !== undefined ? { pyprojectText } : {})
+    ...(pyprojectText !== undefined ? { pyprojectText } : {}),
+    ...(unpinnedPyprojectDeps.length > 0 ? { unpinnedPyprojectDeps } : {})
   }
 }
 

@@ -198,7 +198,8 @@ async function close(scope: Scope): Promise<void> {
   })())
 }
 function toolMetadata(
-  tool: ReturnType<OwnedManager['manager']['getTools']>[number]
+  tool: ReturnType<OwnedManager['manager']['getTools']>[number],
+  transportType?: string
 ): DesktopMcpToolMetadata {
   const value = {
     name: tool.name,
@@ -206,9 +207,14 @@ function toolMetadata(
     description: tool.description,
     parameters: JSON.parse(JSON.stringify(tool.parameters)) as Record<string, unknown>
   }
+  const executionLocality: NonNullable<DesktopMcpToolMetadata['executionLocality']> =
+    transportType === 'http' || transportType === 'sse'
+      ? 'desktop_remote_safe'
+      : 'desktop_host_bound'
   return {
     ...value,
-    signature: fingerprint({ ...value, server: tool.mcpServerName, tool: tool.mcpToolName })
+    signature: fingerprint({ ...value, server: tool.mcpServerName, tool: tool.mcpToolName }),
+    executionLocality
   }
 }
 interface DesktopMcpCreated {
@@ -401,7 +407,8 @@ async function create(params: Record<string, unknown>): Promise<DesktopMcpCreate
     for (const tool of manager.getTools()) {
       if (!names.has(tool.mcpServerName ?? '') || !tool.mcpToolName || scope.catalog.has(tool.name))
         throw failure()
-      scope.catalog.set(tool.name, toolMetadata(tool))
+      const serverConfig = configs[tool.mcpServerName ?? '']
+      scope.catalog.set(tool.name, toolMetadata(tool, serverConfig?.type))
     }
     credentialSecrets(scope, ctx)
   })()

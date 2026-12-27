@@ -199,7 +199,7 @@ async function run(): Promise<object> {
     check(tooltip, 'Hovering formatting must reveal WarmTooltip')
     const box = tooltip.querySelector<HTMLElement>('.warm-tooltip__box')
     check(box, 'The tooltip surface must render')
-    check(getComputedStyle(box).backgroundColor === 'rgb(245, 245, 245)', 'Tooltip CSS must load')
+    check(getComputedStyle(box).backgroundColor === 'rgb(28, 37, 46)', 'Tooltip CSS must load')
     await act(async () => {
       bold.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true }))
       bold.click()

@@ -4,7 +4,7 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 
-import type { IpcMain } from 'electron'
+import type { IpcMain, WebContents } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
 import type { RemoteMcpConnectorOptions } from '../../shared/mcpConnectorCatalog'
@@ -89,6 +89,7 @@ export interface McpIpcOptions {
     getAppVersion: () => string
     invalidateAgentSession: () => Promise<void>
     sendToAllWindows: (channel: string, ...args: unknown[]) => void
+    focusAuthWindow?: (sender?: WebContents) => void
   }
   workspace: {
     agentDir: string
@@ -512,12 +513,13 @@ function registerMcpFeaturedAuthIpc(context: McpIpcContext): void {
     }
     return getPhiEngine().mcp.featuredAuthStatus({ id, url: connector.url })
   })
-  ipcMain.handle(IPC.mcp.authorizeFeatured, async (_, id: string) => {
+  ipcMain.handle(IPC.mcp.authorizeFeatured, async (event, id: string) => {
     const connector = (await connectorCatalog()).find((entry) => entry.id === id)
     if (!connector?.url || !mcpOAuthAuthorizationOrigin(id, connector.url)) {
       throw new Error('This Connector does not support OAuth authorization')
     }
     await getPhiEngine().mcp.authorizeFeatured({ id, url: connector.url })
+    options.lifecycle.focusAuthWindow?.(event?.sender)
   })
   ipcMain.handle(IPC.mcp.cancelFeaturedAuth, async (_, id: string) => {
     if (typeof id !== 'string' || !id) return
@@ -531,7 +533,7 @@ function registerMcpCustomAuthIpc(context: McpIpcContext): void {
   const pendingCustomMcpAuthorizations = options.customAuthorization.pending
   const customMcpAuthUrl = options.customAuthorization.parseUrl
   const customMcpConfigDigest = options.customAuthorization.configDigest
-  ipcMain.handle(IPC.mcp.authorizeRemoteConnector, async (_, name: string) => {
+  ipcMain.handle(IPC.mcp.authorizeRemoteConnector, async (event, name: string) => {
     const connector = readCustomRemoteMcpConnector(name, AGENT_DIR)
     if (pendingCustomMcpAuthorizations.has(connector.name))
       throw new Error('Authorization is already in progress for this Connector')
@@ -567,6 +569,7 @@ function registerMcpCustomAuthIpc(context: McpIpcContext): void {
         attemptId: pending.attemptId,
         serverUrl: pending.serverUrl
       })
+      options.lifecycle.focusAuthWindow?.(event?.sender)
     } finally {
       if (pendingCustomMcpAuthorizations.get(connector.name) === pending)
         pendingCustomMcpAuthorizations.delete(connector.name)

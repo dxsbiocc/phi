@@ -300,6 +300,7 @@ export async function createPhiAgentSession(
     ...(planStepDiscovery ? [planStepDiscovery.extension] : []),
     ...(capabilityRegistrar ? [capabilityRegistrar.extension] : [])
   ]
+  const owningPluginId = liveBinding?.pluginId ?? runtimeDefinition.pluginId
   const skillHost: {
     runtimeSessionId: string
     agentRunId?: string
@@ -309,12 +310,8 @@ export async function createPhiAgentSession(
   } = {
     runtimeSessionId: sessionId,
     ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
-    ...(liveBinding
-      ? {
-          environmentBinding: liveBinding,
-          ...(liveBinding.pluginId ? { pluginId: liveBinding.pluginId } : {})
-        }
-      : {}),
+    ...(liveBinding ? { environmentBinding: liveBinding } : {}),
+    ...(owningPluginId ? { pluginId: owningPluginId } : {}),
     resolveEcosystemEnvironment: (eco) =>
       managedResolutionToEnvRef(
         subagentShimController?.sync().resolutions.find((r) => r.ecosystem === eco),
@@ -412,6 +409,7 @@ export async function createPhiAgentSession(
   }
 
   const currentSkillTools = deps.getSkillTools ? deps.getSkillTools() : deps.skillTools
+  let liveAgentSession: Awaited<ReturnType<typeof createAgentSession>>['session'] | undefined
   const capabilityTools = isPlanStep
     ? [
         ...buildCapabilityTools(requestHost, {
@@ -492,6 +490,13 @@ export async function createPhiAgentSession(
                 ...nextScriptTools,
                 ...refreshedProxiedMcpTools
               ])
+              if (liveAgentSession) {
+                injectNativeToolAbortSignal(
+                  liveAgentSession,
+                  deps.signal,
+                  nextScriptTools.map((tool) => tool.name)
+                )
+              }
             }
           }
         }),
@@ -521,6 +526,7 @@ export async function createPhiAgentSession(
         buildEnvRequestTool(requestHost, {
           runtimeSessionId: sessionId,
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+          ...(owningPluginId ? { pluginId: owningPluginId } : {}),
           ...(liveBinding
             ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } }
             : { requireEnvironment: true }),
@@ -568,6 +574,7 @@ export async function createPhiAgentSession(
     const envRequest = buildEnvRequestTool(requestHost, {
       runtimeSessionId: sessionId,
       ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
+      ...(owningPluginId ? { pluginId: owningPluginId } : {}),
       ...(liveBinding
         ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } }
         : { requireEnvironment: true }),
@@ -606,15 +613,23 @@ export async function createPhiAgentSession(
       () => subagentShimController?.sync() ?? { resolutions: [] }
     )
   }
+  const initiallyBound = Boolean(liveBinding)
   const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
-    if (
-      !liveBinding ||
-      classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
-        classifyBindingEcosystem(next.ref, next.variables)
-    ) {
+    const canAdoptPrimaryBinding =
+      (initiallyBound &&
+        (!liveBinding ||
+          classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
+            classifyBindingEcosystem(next.ref, next.variables))) ||
+      (!initiallyBound &&
+        !owningPluginId &&
+        (!liveBinding ||
+          classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
+            classifyBindingEcosystem(next.ref, next.variables)))
+    if (canAdoptPrimaryBinding) {
       liveBinding = next
       skillHost.environmentBinding = next
-      if (next.pluginId) skillHost.pluginId = next.pluginId
+      const effectiveNextPluginId = next.pluginId ?? owningPluginId
+      if (effectiveNextPluginId) skillHost.pluginId = effectiveNextPluginId
       else delete skillHost.pluginId
     }
     const ext = subagentShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
@@ -674,6 +689,14 @@ export async function createPhiAgentSession(
     }
     for (const mcpTool of attachedProxiedMcpTools) {
       if (!rawDeclaredTools.includes(mcpTool.name)) rawDeclaredTools.push(mcpTool.name)
+    }
+    if (
+      canExecuteArbitraryTools &&
+      availableTools.has('skill_run') &&
+      allowedSkillNames.length > 0 &&
+      !rawDeclaredTools.includes('skill_run')
+    ) {
+      rawDeclaredTools.push('skill_run')
     }
     if (canExecuteArbitraryTools && !rawDeclaredTools.includes('env_diagnose')) {
       rawDeclaredTools.push('env_diagnose')
@@ -807,6 +830,7 @@ export async function createPhiAgentSession(
       ...(deps.agentRunId ? { runId: deps.agentRunId } : {})
     })
 
+    liveAgentSession = result.session
     injectNativeToolAbortSignal(
       result.session,
       deps.signal,

@@ -19,9 +19,9 @@ import { readRegistry } from './registry'
 import {
   assertSafeRegistryAssetPath,
   parseRegistryAsset,
-  readRegistryAsset,
   registryAssetPath,
   safeRegistryDirectory,
+  verifyRegistryAsset,
   type RegistryAsset
 } from './registry-assets'
 
@@ -208,7 +208,7 @@ export function readOfficialWebsiteRegistry(
   if (index.path !== 'index.json' || index.sha256 !== generation) {
     throw new Error('Invalid Phi Website catalog cache index identity')
   }
-  readRegistryAsset(generationDirectory, index)
+  verifyRegistryAsset(generationDirectory, index)
   const registry = readRegistry(generationDirectory)
   for (const entry of registry.packages) validateCachedWebsiteEntry(generationDirectory, entry)
   return {
@@ -289,14 +289,14 @@ function validateCachedWebsiteEntry(
   }
   const archive = registryAssetPath(generationDirectory, entry.archive)
   if (existsSync(archive)) {
-    readRegistryAsset(generationDirectory, {
+    verifyRegistryAsset(generationDirectory, {
       path: entry.archive,
       sha256: entry.sha256,
       size: entry.size
     })
   }
-  if (entry.iconAsset) readRegistryAsset(generationDirectory, entry.iconAsset)
-  if (entry.manifestAsset) readRegistryAsset(generationDirectory, entry.manifestAsset)
+  if (entry.iconAsset) verifyRegistryAsset(generationDirectory, entry.iconAsset)
+  if (entry.manifestAsset) verifyRegistryAsset(generationDirectory, entry.manifestAsset)
 }
 
 function readSmallJson(root: string, path: string, maxBytes: number): unknown {

@@ -1,4 +1,4 @@
-import { lstatSync, mkdirSync, readFileSync } from 'node:fs'
+import { lstatSync, mkdirSync, readFileSync, type Stats } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
 
 import { assertSafePackagePath, sha256 } from './installer-utils'
@@ -77,18 +77,78 @@ export function safeRegistryDirectory(root: string, directory: string, create = 
   }
 }
 
+const MAX_VERIFIED_ASSET_CACHE = 2048
+const verifiedAssetSha256Cache = new Map<
+  string,
+  {
+    dev: number
+    ino: number
+    size: number
+    mtimeMs: number
+    ctimeMs: number
+    sha256: string
+  }
+>()
+
+function rememberVerifiedAsset(path: string, stat: Stats, digest: string): void {
+  verifiedAssetSha256Cache.delete(path)
+  if (verifiedAssetSha256Cache.size >= MAX_VERIFIED_ASSET_CACHE) {
+    const oldest = verifiedAssetSha256Cache.keys().next().value
+    if (oldest !== undefined) verifiedAssetSha256Cache.delete(oldest)
+  }
+  verifiedAssetSha256Cache.set(path, {
+    dev: stat.dev,
+    ino: stat.ino,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    ctimeMs: stat.ctimeMs,
+    sha256: digest
+  })
+}
+
+/** Verifies asset integrity without re-reading unchanged multi-MB archives on every catalog poll. */
+export function verifyRegistryAsset(root: string, asset: RegistryAsset): void {
+  const path = registryAssetPath(root, asset.path)
+  const stat = lstatSync(path)
+  if (stat.size !== asset.size) throw new Error(`registry asset size mismatch: ${asset.path}`)
+  const cached = verifiedAssetSha256Cache.get(path)
+  if (
+    cached &&
+    cached.dev === stat.dev &&
+    cached.ino === stat.ino &&
+    cached.size === stat.size &&
+    cached.mtimeMs === stat.mtimeMs &&
+    cached.ctimeMs === stat.ctimeMs
+  ) {
+    if (cached.sha256 !== asset.sha256) {
+      throw new Error(`registry asset checksum mismatch: ${asset.path}`)
+    }
+    return
+  }
+  const bytes = readFileSync(path)
+  const digest = bytes.length === asset.size ? sha256(bytes) : ''
+  if (bytes.length !== asset.size || digest !== asset.sha256) {
+    verifiedAssetSha256Cache.delete(path)
+    throw new Error(`registry asset checksum mismatch: ${asset.path}`)
+  }
+  rememberVerifiedAsset(path, stat, digest)
+}
+
 export function readRegistryAsset(root: string, asset: RegistryAsset): Buffer {
   const path = registryAssetPath(root, asset.path)
   const stat = lstatSync(path)
   if (stat.size !== asset.size) throw new Error(`registry asset size mismatch: ${asset.path}`)
   const bytes = readFileSync(path)
-  if (bytes.length !== asset.size || sha256(bytes) !== asset.sha256) {
+  const digest = bytes.length === asset.size ? sha256(bytes) : ''
+  if (bytes.length !== asset.size || digest !== asset.sha256) {
+    verifiedAssetSha256Cache.delete(path)
     throw new Error(`registry asset checksum mismatch: ${asset.path}`)
   }
+  rememberVerifiedAsset(path, stat, digest)
   return bytes
 }
 
-function statIfPresent(path: string): ReturnType<typeof lstatSync> | undefined {
+function statIfPresent(path: string): Stats | undefined {
   try {
     return lstatSync(path)
   } catch (error) {

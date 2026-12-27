@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from 'react'
+import { memo, useCallback, useMemo, useRef, useState } from 'react'
 import { BRAND_FONT_STACK } from '../../../minimalTheme/tokens'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, Typography } from '@mui/material'
@@ -29,6 +29,7 @@ export type HomePromptRequest = {
   permissionMode: SessionPermissionMode
   workMode: WorkMode
   model?: { providerId: string; modelId: string } | null
+  explicitModelOverride?: boolean
 }
 
 export type HomeComposerResources = {
@@ -168,13 +169,53 @@ const HomeClockWhisper = memo(function HomeClockWhisper(): React.JSX.Element {
   )
 })
 
+function useHomeModelOverride(
+  onSelectProject: (projectId: string | null) => void,
+  onSelectModel: (model: ModelOption | null) => void
+): {
+  explicitModelOverride: boolean
+  isExplicitOverride: () => boolean
+  handleSelectProject: (projectId: string | null) => void
+  handleSelectModel: (model: ModelOption | null) => void
+} {
+  const [explicitModelOverride, setExplicitModelOverride] = useState(false)
+  const explicitModelOverrideRef = useRef(false)
+  const handleSelectProject = useCallback(
+    (nextProjectId: string | null): void => {
+      explicitModelOverrideRef.current = false
+      setExplicitModelOverride(false)
+      onSelectProject(nextProjectId)
+    },
+    [onSelectProject]
+  )
+  const handleSelectModel = useCallback(
+    (model: ModelOption | null): void => {
+      explicitModelOverrideRef.current = model !== null
+      setExplicitModelOverride(model !== null)
+      onSelectModel(model)
+    },
+    [onSelectModel]
+  )
+  return {
+    explicitModelOverride,
+    isExplicitOverride: () => explicitModelOverrideRef.current,
+    handleSelectProject,
+    handleSelectModel
+  }
+}
+
 export function HomePrompt(props: HomePromptProps): React.JSX.Element {
   useUiLanguage()
+  const isExplicitRef = useRef<() => boolean>(() => false)
   const prompt = useHomePrompt(props.projects, props.busy, props.projectSelection, (draft) => {
     const project = props.projects.find((item) => item.id === draft.projectId) ?? null
-    const current = resolveHomePromptModel(props.models, props.selectedModel, project)
+    const hasExplicitOverride = isExplicitRef.current()
+    const current = resolveHomePromptModel(props.models, props.selectedModel, project, {
+      preferProjectDefault: !hasExplicitOverride
+    })
     return props.onStart({
       ...draft,
+      explicitModelOverride: hasExplicitOverride,
       model: current.selectedModel
         ? {
             providerId: current.selectedModel.providerId,
@@ -189,10 +230,18 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
     prompt.setDraft(props.externalDraft.text)
   }
 
+  const override = useHomeModelOverride(prompt.setProjectId, props.onSelectModel)
   const resolved = useMemo(
-    () => resolveHomePromptModel(props.models, props.selectedModel, prompt.selectedProject),
-    [props.models, props.selectedModel, prompt.selectedProject]
+    () =>
+      resolveHomePromptModel(props.models, props.selectedModel, prompt.selectedProject, {
+        preferProjectDefault: !override.explicitModelOverride
+      }),
+    [override.explicitModelOverride, props.models, props.selectedModel, prompt.selectedProject]
   )
+  const handleSubmit = useCallback((): void => {
+    isExplicitRef.current = override.isExplicitOverride
+    prompt.submit()
+  }, [override, prompt])
 
   return (
     <Box data-phi-home-prompt="true" sx={HOME_PROMPT_WRAPPER_SX}>
@@ -212,13 +261,13 @@ export function HomePrompt(props: HomePromptProps): React.JSX.Element {
         onDraftChange={prompt.setDraft}
         onImagesAdded={prompt.addImages}
         onRemoveImage={prompt.removeImage}
-        onSelectProject={prompt.setProjectId}
+        onSelectProject={override.handleSelectProject}
         onSelectPermissionMode={prompt.selectPermissionMode}
         onSelectWorkMode={prompt.selectWorkMode}
-        onSelectModel={props.onSelectModel}
+        onSelectModel={override.handleSelectModel}
         onSelectThinkingLevel={props.onSelectThinkingLevel}
         onNewProject={props.onNewProject}
-        onSubmit={prompt.submit}
+        onSubmit={handleSubmit}
         composerResources={props.composerResources}
       />
     </Box>

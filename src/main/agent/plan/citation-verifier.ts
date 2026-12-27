@@ -35,6 +35,30 @@ function stripTrailingPunctuation(value: string): string {
   return value.replace(/[.,;)\]]+$/, '')
 }
 
+const DISALLOWED_EXACT_HOSTS = new Set(['localhost', '::1', '0.0.0.0'])
+
+function isDisallowedIpv4Host(host: string): boolean {
+  const ipv4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host)
+  if (!ipv4) return false
+  const a = Number(ipv4[1])
+  const b = Number(ipv4[2])
+  if (a === 0 || a === 10 || a === 127) return true
+  return (
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 100 && b >= 64 && b <= 127)
+  )
+}
+
+function isDisallowedCitationHost(hostname: string): boolean {
+  const host = hostname.replace(/^\[|\]$/g, '').toLowerCase()
+  if (!host || DISALLOWED_EXACT_HOSTS.has(host)) return true
+  if (host.endsWith('.localhost') || host.endsWith('.local')) return true
+  if (host.startsWith('fe80:') || host.startsWith('fc') || host.startsWith('fd')) return true
+  return isDisallowedIpv4Host(host)
+}
+
 export function parseCitationReference(rawInput: string): ParsedCitationIdentifier | null {
   const raw = rawInput.trim()
   if (!raw) return null
@@ -58,7 +82,10 @@ export function parseCitationReference(rawInput: string): ParsedCitationIdentifi
   }
   try {
     const parsed = new URL(raw)
-    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+    if (
+      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+      !isDisallowedCitationHost(parsed.hostname)
+    ) {
       return { kind: 'url', id: parsed.href, raw }
     }
   } catch {
@@ -203,20 +230,29 @@ async function verifyArxivOrUrl(
   try {
     const response = await fetchImpl(targetUrl, { method: 'GET', signal: controller.signal })
     if (response.status === 404 || response.status === 410) {
+      void response.body?.cancel?.().catch(() => undefined)
       return {
         state: 'not_found',
         reason: `Citation "${parsed.raw}" returned HTTP ${response.status} (not found).`
       }
     }
-    if (!response.ok) return { state: 'offline' }
+    if (!response.ok) {
+      void response.body?.cancel?.().catch(() => undefined)
+      return { state: 'offline' }
+    }
     if (parsed.kind === 'arxiv') {
       const xml = await response.text()
-      if (!/<entry>[\s\S]*?<title>/i.test(xml)) {
+      if (
+        !/<entry>[\s\S]*?<title>/i.test(xml) ||
+        /<id>\s*https?:\/\/arxiv\.org\/api\/errors/i.test(xml)
+      ) {
         return {
           state: 'not_found',
           reason: `arXiv identifier "${parsed.id}" (${parsed.raw}) does not exist.`
         }
       }
+    } else {
+      void response.body?.cancel?.().catch(() => undefined)
     }
     return { state: 'verified' }
   } catch {

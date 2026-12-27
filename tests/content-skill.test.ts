@@ -661,6 +661,38 @@ tools:
   assert.deepEqual((tools[0].args as { required?: string[] }).required, ['input'])
 })
 
+test('plugin skill auto-loads sibling tools.yaml when phi.tools is omitted', () => {
+  const dir = writeTree('omics-viz', {
+    'SKILL.md': skillMd(`name: omics-viz
+description: ${DESCRIPTION}
+phi:
+  environment: plugin:visualization
+  attachTo:
+    - Visualization`),
+    'scripts/viz.py': '#!/usr/bin/env python3\n',
+    'tools.yaml': `skill: omics-viz
+environment: plugin:visualization
+tools:
+  - name: render
+    script: ./scripts/viz.py
+    run: [python3, ./scripts/viz.py, render]
+    approval: write
+    description: Render a figure
+    params:
+      output:
+        type: string
+        required: true
+        description: Output figure path
+`
+  })
+  const result = validateSkill(dir, { insidePlugin: true })
+  assert.equal(result.ok, true, JSON.stringify(result.errors))
+  assert.equal(result.skill?.phi?.tools, './tools.yaml')
+  const tools = scriptToolsOf(result.skill!, { prefix: 'viz' })
+  assert.equal(tools.length, 1)
+  assert.equal(tools[0].name, 'viz_render')
+})
+
 test('phi.networkHosts is accepted and validated by contract 1.2.0', () => {
   const validDir = plain(`name: demo
 description: ${DESCRIPTION}

@@ -28,6 +28,8 @@ import {
   writeProjectEnvironment
 } from '../envs/project-environments'
 import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
+import { getPhiAgentDir } from '../runtime-paths'
+import { inferPluginOwner, normalizePluginEnvironmentRef } from './env-build-tool'
 import type { EnvironmentBuilds } from './environment-builds'
 import { wslShellBindingError } from './environment-gate'
 import {
@@ -284,9 +286,31 @@ export async function requestProjectEnvironment(
   params: unknown,
   deps: RequestProjectEnvironmentDeps = {}
 ): Promise<EnvRequestResult> {
+  const normalizedParams = (() => {
+    if (!isRecord(params) || typeof params.environment !== 'string') return params
+    const explicitPluginId =
+      typeof params.pluginId === 'string' && params.pluginId.trim()
+        ? params.pluginId.trim()
+        : undefined
+    try {
+      const normalized = normalizePluginEnvironmentRef(params.environment, explicitPluginId)
+      const resolvedPluginId =
+        normalized.pluginId ?? inferPluginOwner(normalized.ref, deps.agentDir ?? getPhiAgentDir())
+      if (normalized.ref === params.environment && resolvedPluginId === explicitPluginId) {
+        return params
+      }
+      return {
+        ...params,
+        environment: normalized.ref,
+        ...(resolvedPluginId ? { pluginId: resolvedPluginId } : {})
+      }
+    } catch {
+      return params
+    }
+  })()
   let request: ValidRequest
   try {
-    request = validateRequest(params)
+    request = validateRequest(normalizedParams)
   } catch (error) {
     return { error: shortError(error) }
   }

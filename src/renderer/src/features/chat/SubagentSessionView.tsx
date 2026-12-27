@@ -1,5 +1,13 @@
 import { Box, Typography } from '@mui/material'
-import { memo, useMemo, useState, type FormEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent
+} from 'react'
 import type { LocalPathKind } from '../../components/MarkdownContent'
 import { agentRunStatusText, isAgentRunGoneError } from '../../lib/agentExecutionControl'
 import { useUiLanguage } from '../../lib/i18n'
@@ -7,7 +15,8 @@ import type { TabViewStateStore } from '../../lib/tabViewState'
 import type {
   AgentExecutionItem,
   AgentUserInteractionRequest,
-  AgentUserInteractionResponse
+  AgentUserInteractionResponse,
+  ModelOption
 } from '../../types'
 import type { ChatTranscriptSource } from './lib/chatTranscriptSource'
 import ChatView from './ChatView'
@@ -43,6 +52,7 @@ export type SubagentSessionViewProps = {
 }
 
 const unchanged = (): void => undefined
+const EMPTY_MODELS: ModelOption[] = []
 
 const SubagentElapsedText = memo(function SubagentElapsedText({
   item,
@@ -81,33 +91,58 @@ export default function SubagentSessionView({
   const messages = transcript?.hasTranscript ? transcript.messages : legacyMessages
   const isGenerating = transcript?.hasTranscript ? transcript.activeRun && !lost : isRunning
 
-  const control = async (action: 'steer' | 'stop'): Promise<void> => {
-    if (!controlTarget || pending || (action === 'steer' && !input.trim())) return
-    setPending(true)
-    setControlError('')
-    try {
-      if (action === 'steer') {
-        await window.api.steerAgentRun(
-          controlTarget.agentSessionId,
-          controlTarget.agentRunId,
-          input.trim(),
-          item.id
-        )
-        setInput('')
-      } else {
-        await window.api.stopAgentRun(controlTarget.agentSessionId, controlTarget.agentRunId)
+  const controlRef = useRef<(action: 'steer' | 'stop') => Promise<void>>(async () => undefined)
+  useLayoutEffect(() => {
+    controlRef.current = async (action: 'steer' | 'stop'): Promise<void> => {
+      if (!controlTarget || pending || (action === 'steer' && !input.trim())) return
+      setPending(true)
+      setControlError('')
+      try {
+        if (action === 'steer') {
+          await window.api.steerAgentRun(
+            controlTarget.agentSessionId,
+            controlTarget.agentRunId,
+            input.trim(),
+            item.id
+          )
+          setInput('')
+        } else {
+          await window.api.stopAgentRun(controlTarget.agentSessionId, controlTarget.agentRunId)
+        }
+      } catch (error) {
+        if (isAgentRunGoneError(error)) markLost()
+        else setControlError(agentControlErrorText(error))
+      } finally {
+        setPending(false)
       }
-    } catch (error) {
-      if (isAgentRunGoneError(error)) markLost()
-      else setControlError(agentControlErrorText(error))
-    } finally {
-      setPending(false)
     }
-  }
-  const submit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+  })
+  const submit = useCallback(async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
-    await control('steer')
-  }
+    await controlRef.current('steer')
+  }, [])
+  const stopGeneration = useCallback(async (): Promise<void> => {
+    await controlRef.current('stop')
+  }, [])
+  const lostText = chatCopy.thisAgentIsNoLongerRunningPhiMayHaveRestarted
+  const planRunPanel = useMemo(
+    () => (
+      <>
+        <SavedFinalReportBlock item={item} />
+        {lost ? (
+          <Typography variant="body2" color="text.secondary">
+            {lostText}
+          </Typography>
+        ) : null}
+        {controlError ? (
+          <Typography role="alert" variant="body2" color="error">
+            {controlError}
+          </Typography>
+        ) : null}
+      </>
+    ),
+    [controlError, item, lost, lostText]
+  )
 
   return (
     <Box
@@ -153,7 +188,7 @@ export default function SubagentSessionView({
         isGenerating={isGenerating}
         showStopControl={Boolean(controlTarget) && !input.trim()}
         currentRunStartedAt={item.createdAt}
-        models={[]}
+        models={EMPTY_MODELS}
         selectedModel={null}
         onSelectModel={unchanged}
         thinkingLevel="minimal"
@@ -166,7 +201,7 @@ export default function SubagentSessionView({
         onSelectWorkMode={unchanged}
         disableWorkModeSelect
         onChatSubmit={submit}
-        onStopGeneration={() => control('stop')}
+        onStopGeneration={stopGeneration}
         onGoSettings={unchanged}
         onOpenBackgroundJobs={unchanged}
         pendingApproval={null}
@@ -175,21 +210,7 @@ export default function SubagentSessionView({
         onRespondUserInteraction={onRespondUserInteraction}
         onOpenLocalPath={onOpenLocalPath}
         cwd={cwd}
-        planRunPanel={
-          <>
-            <SavedFinalReportBlock item={item} />
-            {lost ? (
-              <Typography variant="body2" color="text.secondary">
-                {chatCopy.thisAgentIsNoLongerRunningPhiMayHaveRestarted}
-              </Typography>
-            ) : null}
-            {controlError ? (
-              <Typography role="alert" variant="body2" color="error">
-                {controlError}
-              </Typography>
-            ) : null}
-          </>
-        }
+        planRunPanel={planRunPanel}
       />
     </Box>
   )

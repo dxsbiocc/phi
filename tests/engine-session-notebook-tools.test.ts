@@ -22,10 +22,10 @@ async function runList(
   return calls
 }
 
-test('in-process remote notebook requests carry the runtime session as their origin', async () => {
+test('in-process remote notebook requests carry the runtime session and toolCallId as their origin', async () => {
   const [call] = await runList({ sessionId: 'phi-session', projectId: 'project-1' })
   assert.equal(call!.method, 'notebookTool.execute')
-  assert.deepEqual(call!.context, { originSessionId: 'runtime-1' })
+  assert.deepEqual(call!.context, { originSessionId: 'runtime-1', toolCallId: 'call-1' })
   assert.deepEqual((call!.params as { remoteProject: unknown }).remoteProject, {
     runtimeSessionId: 'runtime-1',
     sessionId: 'phi-session',

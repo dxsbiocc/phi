@@ -4,7 +4,6 @@ import type { AgentRunCompletion, AgentRunCompletions } from './execution/agent-
 import type { PlanExecutorClock, PlanExecutorIds } from './execution/plan-executor'
 import type { RemotePlanWorkspaceTarget } from './execution/workspace-step-verifier'
 import type { PlanSpecValidationResult } from './model/plan-spec'
-import type { PlanProvenanceReportBundle } from './provenance-report'
 import type {
   ExecutionEvidenceRecord,
   ExecutionEvidenceStore,
@@ -183,12 +182,6 @@ export interface PlanRunService {
     phiSessionId: string,
     runId: string
   ): Promise<{ parentRunId: string; staleness: PlanStalenessReport; spec: PlanSpec } | null>
-  /** Compiles a provenance-bound report & Online Methods summary from frozen snapshots and sidecars. */
-  compileProvenanceReport(
-    phiSessionId: string,
-    runId: string,
-    options?: { agentDir?: string; phiVersion?: string }
-  ): Promise<PlanProvenanceReportBundle | null>
   /** Compiles an L1 deterministic scientific audit packet from persisted state, artifacts, and fingerprints. */
   compileAuditPacket(
     phiSessionId: string,

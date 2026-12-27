@@ -88,9 +88,23 @@ function fileToolPhrase(
   return phrases[action][status]
 }
 
+const diffStatByToolItem = new WeakMap<
+  ToolCallItem,
+  { output: string; stat: { added: number; removed: number } | null }
+>()
+
+function cachedItemDiffStat(item: ToolCallItem): { added: number; removed: number } | null {
+  if (!item.output) return null
+  const cached = diffStatByToolItem.get(item)
+  if (cached && cached.output === item.output) return cached.stat
+  const stat = diffStat(item.output)
+  diffStatByToolItem.set(item, { output: item.output, stat })
+  return stat
+}
+
 function aggregateStat(items: ToolCallItem[]): { added: number; removed: number } | null {
   return items.reduce<{ added: number; removed: number } | null>((acc, item) => {
-    const itemStat = item.output ? diffStat(item.output) : null
+    const itemStat = cachedItemDiffStat(item)
     if (!itemStat) return acc
     return {
       added: (acc?.added ?? 0) + itemStat.added,

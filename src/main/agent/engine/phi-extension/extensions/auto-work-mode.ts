@@ -17,7 +17,7 @@ const parameters = {
 function planModeResult(execute: boolean): string {
   return execute
     ? 'Planning and execution mode is now active. Investigate read-only, decide whether prior literature retrieval is needed, formulate competing hypotheses and call ask_user_question / ask_user_form only when scientific causes or analytical strategy are genuinely uncertain, then submit a multi-step structured plan (2+ substantive steps) through propose_plan_steps for user review.'
-    : 'Plan review mode is now active. Investigate read-only, decide whether prior literature retrieval is needed, formulate competing hypotheses and call ask_user_question / ask_user_form only when scientific causes or analytical strategy are genuinely uncertain, then write the plan under local:// and submit it through xd://propose for user review.'
+    : 'Plan review mode is now active. Investigate read-only, decide whether prior literature retrieval is needed, formulate competing hypotheses and call ask_user_question / ask_user_form only when scientific causes or analytical strategy are genuinely uncertain, then write the plan under local://<slug>-plan.md and submit it through propose for user review.'
 }
 
 /**

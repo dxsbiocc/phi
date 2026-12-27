@@ -8,6 +8,7 @@ import type {
   QueuedPrompt,
   SendPromptOptions
 } from '../src/renderer/src/features/chat/lib/promptQueue'
+import { sessionCompactionKey } from '../src/renderer/src/features/chat/hooks/useManualCompaction'
 import { dispatchQueuedHead } from '../src/renderer/src/features/chat/hooks/useQueuedPromptDrain'
 import { sameHistorySelection } from '../src/renderer/src/lib/app-shell/sessionHistoryPaging'
 import {
@@ -38,6 +39,9 @@ function appCallback<T>(name: string, context: Record<string, unknown>): T {
   return runInNewContext(code, {
     useCallback: (callback: unknown) => callback,
     appCopy,
+    sessionCompactionKey,
+    isSessionTransitioning: false,
+    forkInProgressRef: { current: false },
     ...context
   }) as T
 }

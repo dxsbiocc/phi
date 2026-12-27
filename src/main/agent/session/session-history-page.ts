@@ -41,6 +41,7 @@ type Turn = Range & {
   completed: boolean
   tools: Set<string>
   approvals: Set<string>
+  agents: Set<string>
 }
 type HistoryIdentity = Pick<SessionHistoryPageRequest, 'path' | 'sessionGeneration'>
 
@@ -160,19 +161,56 @@ function acceptApprovalEvent(event: StoredSessionEvent, turn: Turn, ids: IdRegis
   return true
 }
 
+function acceptAgentEvent(event: StoredSessionEvent, turn: Turn, ids: IdRegistry): boolean {
+  if (!validId(event.toolCallId)) return false
+  if (event.type === 'agent_execution_started') {
+    if (!ids.add('chat', event.toolCallId)) return false
+    turn.agents.add(event.toolCallId)
+    return true
+  }
+  if (event.type === 'agent_execution_step' || event.type === 'agent_execution_steered') {
+    return turn.agents.has(event.toolCallId)
+  }
+  if (event.type === 'agent_execution_completed') {
+    return turn.agents.delete(event.toolCallId)
+  }
+  return false
+}
+
 function acceptTurnContent(event: StoredSessionEvent, turn: Turn, ids: IdRegistry): boolean {
   if (TEXT_EVENTS.has(event.type))
     return typeof event.content === 'string' && ids.add('chat', event.eventId)
   if (NOTICE_EVENTS.has(event.type)) return ids.add('chat', event.eventId)
   if (event.type === 'tool_call_started' || event.type === 'tool_call_completed')
     return acceptToolEvent(event, turn, ids)
+  if (
+    event.type === 'agent_execution_started' ||
+    event.type === 'agent_execution_step' ||
+    event.type === 'agent_execution_steered' ||
+    event.type === 'agent_execution_completed'
+  ) {
+    return acceptAgentEvent(event, turn, ids)
+  }
   if (event.type === 'approval_requested' || APPROVAL_DECISIONS.has(event.type))
     return acceptApprovalEvent(event, turn, ids)
   if (event.type === 'run_dequeued') return ids.add('chat', `run-${event.eventId}`)
-  if (event.type !== 'run_completed') return false
+  if (
+    event.type !== 'run_completed' &&
+    event.type !== 'run_failed' &&
+    event.type !== 'run_interrupted'
+  ) {
+    return false
+  }
+  if (event.type === 'run_failed' && !ids.add('chat', event.eventId)) return false
+  if (event.type === 'run_interrupted' && !ids.add('chat', `interrupted-${event.eventId}`)) {
+    return false
+  }
   turn.completed = true
   return (
-    turn.tools.size === 0 && turn.approvals.size === 0 && ids.add('chat', `run-${event.eventId}`)
+    turn.tools.size === 0 &&
+    turn.approvals.size === 0 &&
+    turn.agents.size === 0 &&
+    ids.add('chat', `run-${event.eventId}`)
   )
 }
 
@@ -246,7 +284,8 @@ function startTurn(
     started: false,
     completed: false,
     tools: new Set(),
-    approvals: new Set()
+    approvals: new Set(),
+    agents: new Set()
   }
 }
 

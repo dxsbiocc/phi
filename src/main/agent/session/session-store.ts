@@ -1,19 +1,16 @@
 import {
   appendFileSync,
-  closeSync,
   copyFileSync,
+  cpSync,
   existsSync,
   lstatSync,
   mkdirSync,
-  openSync,
   realpathSync,
-  readSync,
   readdirSync,
   writeFileSync
 } from 'node:fs'
 import { randomUUID } from 'node:crypto'
 import { isAbsolute, join, relative, sep } from 'node:path'
-import { StringDecoder } from 'node:string_decoder'
 
 import type { ProjectLocation } from '../../../shared/projectLocation'
 import type {
@@ -36,6 +33,7 @@ import {
   writeManifestFile
 } from './manifest-file'
 import { moveToTrashAndScheduleDelete } from './session-trash'
+import { readFirstUserMessageContent } from './session-first-message-cache'
 import {
   appendIndexedSessionEvent,
   invalidateSessionActivityFile,
@@ -547,53 +545,6 @@ export function* readSessionActivityEvents(
   }
 }
 
-const FIRST_USER_MESSAGE_CHUNK_BYTES = 8192
-
-function extractUserMessageContentFromLine(line: string): string | undefined {
-  const trimmed = line.trim()
-  if (!trimmed || !trimmed.includes('user_message')) return undefined
-  const parsed = JSON.parse(trimmed) as Partial<StoredSessionEvent>
-  return parsed.type === 'user_message' && typeof parsed.content === 'string'
-    ? parsed.content
-    : undefined
-}
-
-function findUserMessageInLines(lines: string[]): string | undefined {
-  for (const line of lines) {
-    const content = extractUserMessageContentFromLine(line)
-    if (content !== undefined) return content
-  }
-  return undefined
-}
-
-function readFirstUserMessageContent(messagesPath: string): string | undefined {
-  let fd: number
-  try {
-    fd = openSync(messagesPath, 'r')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
-    throw error
-  }
-  const buffer = Buffer.allocUnsafe(FIRST_USER_MESSAGE_CHUNK_BYTES)
-  const decoder = new StringDecoder('utf8')
-  let remainder = ''
-  try {
-    while (true) {
-      const bytesRead = readSync(fd, buffer, 0, buffer.length, null)
-      if (bytesRead === 0) break
-      remainder += decoder.write(buffer.subarray(0, bytesRead))
-      const lines = remainder.split('\n')
-      remainder = lines.pop() ?? ''
-      const content = findUserMessageInLines(lines)
-      if (content !== undefined) return content
-    }
-    const tail = `${remainder}${decoder.end()}`
-    return extractUserMessageContentFromLine(tail)
-  } finally {
-    closeSync(fd)
-  }
-}
-
 export function sessionDisplayTitleFromManifest(manifest: PhiSessionManifest): string {
   const title = messageContentTitleText(manifest.title)
   if (title) return title
@@ -613,10 +564,12 @@ function replaceForkReferences(value: unknown, sourceId: string, forkId: string)
       key === 'sessionId' && item === sourceId
         ? forkId
         : key === 'outputPreview' && typeof item === 'string'
-          ? item.replaceAll(`${sourceDir}${sep}`, `${forkDir}${sep}`)
+          ? item
+              .replaceAll(`${sourceDir}${sep}`, `${forkDir}${sep}`)
+              .replaceAll(`${sourceDir}/`, `${forkDir}/`)
           : typeof item === 'string' &&
               (key === 'path' || key.endsWith('Path')) &&
-              item.startsWith(`${sourceDir}/`)
+              (item.startsWith(`${sourceDir}${sep}`) || item.startsWith(`${sourceDir}/`))
             ? `${forkDir}${item.slice(sourceDir.length)}`
             : replaceForkReferences(item, sourceId, forkId)
     ])
@@ -628,7 +581,9 @@ function referencedForkFiles(events: StoredSessionEvent[], sourceId: string): st
   const files = new Set<string>()
   const visit = (value: unknown): void => {
     if (typeof value === 'string') {
-      if (value.startsWith(`${sourceDir}${sep}`)) files.add(value)
+      if (value.startsWith(`${sourceDir}${sep}`) || value.startsWith(`${sourceDir}/`)) {
+        files.add(value)
+      }
       return
     }
     if (!value || typeof value !== 'object') return
@@ -678,7 +633,8 @@ function serializeForkEvents(
 export function forkPhiSession(
   sourceId: string,
   eventId: string,
-  runtime: string | { path: string; kernelRuntimeRef?: KernelRuntimeRef }
+  runtime: string | { path: string; kernelRuntimeRef?: KernelRuntimeRef },
+  preloadedEvents?: StoredSessionEvent[]
 ): PhiSessionRecord {
   const source = findPhiSessionById(sourceId)
   if (!source) throw new Error('来源会话不存在')
@@ -686,7 +642,7 @@ export function forkPhiSession(
   const kernelRuntimeRef = typeof runtime === 'string' ? undefined : runtime.kernelRuntimeRef
   // A kernel fork carries its own reference; the source itself is never opened locally here.
   assertLocalRuntimeAccess(source, kernelForkAccess(kernelRuntimeRef, source.kernelRuntimeRef))
-  const events = readSessionEvents(sourceId)
+  const events = preloadedEvents ?? readSessionEvents(sourceId)
   const selected = events.findIndex(
     (event) => event.eventId === eventId && event.type === 'user_message'
   )
@@ -694,7 +650,30 @@ export function forkPhiSession(
   const nextUser = events.findIndex(
     (event, index) => index > selected && event.type === 'user_message'
   )
-  const included = events.slice(0, nextUser < 0 ? undefined : nextUser)
+  const rawIncluded = events.slice(0, nextUser < 0 ? undefined : nextUser)
+  const openAgents = new Map<string, StoredSessionEvent>()
+  for (const ev of rawIncluded) {
+    if (ev.type === 'agent_execution_started' && typeof ev.toolCallId === 'string') {
+      openAgents.set(ev.toolCallId, ev)
+    } else if (ev.type === 'agent_execution_completed' && typeof ev.toolCallId === 'string') {
+      openAgents.delete(ev.toolCallId)
+    }
+  }
+  const cutTimestamp = rawIncluded.at(-1)?.createdAt ?? new Date().toISOString()
+  const syntheticClosures: StoredSessionEvent[] = [...openAgents.values()].map((started) => ({
+    eventId: randomUUID(),
+    sessionId: sourceId,
+    createdAt: cutTimestamp,
+    type: 'agent_execution_completed',
+    ...(typeof started.runId === 'string' ? { runId: started.runId } : {}),
+    toolCallId: started.toolCallId,
+    ...(typeof started.agentName === 'string' ? { agentName: started.agentName } : {}),
+    ...(typeof started.agentRunId === 'string' ? { agentRunId: started.agentRunId } : {}),
+    isError: false,
+    cancelled: true
+  }))
+  const included =
+    syntheticClosures.length > 0 ? [...rawIncluded, ...syntheticClosures] : rawIncluded
   const sourceDisplayTitle = sessionDisplayTitleFromManifest(source)
   const fork = createPhiSession({
     kind: source.kind,
@@ -729,6 +708,14 @@ export function forkPhiSession(
       const destination = join(fork.dir, part)
       ensureDir(join(destination, '..'))
       copyFileSync(path, destination)
+    }
+    const subagentsDir = join(sourceDir, 'subagents')
+    if (existsSync(subagentsDir) && lstatSync(subagentsDir).isDirectory()) {
+      cpSync(subagentsDir, join(fork.dir, 'subagents'), {
+        recursive: true,
+        dereference: false,
+        filter: (src) => !lstatSync(src).isSymbolicLink()
+      })
     }
     const serializedEvents = serializeForkEvents(included, sourceId, fork.sessionId)
     if (serializedEvents) {
