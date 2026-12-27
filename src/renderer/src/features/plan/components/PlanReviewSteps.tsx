@@ -1,4 +1,5 @@
 import { Box, Stack, Typography } from '@mui/material'
+import { memo, useMemo } from 'react'
 
 import {
   LEGACY_PLAN_SPEC_VERSION,
@@ -57,7 +58,11 @@ function formatInputContract(contract: PlanStepInputContract): string {
   return rules.length > 0 ? `${contract.path} (${rules.join('; ')})` : contract.path
 }
 
-function PlanStepChecksAndContracts({ step }: { step: PlanStep }): React.JSX.Element {
+const PlanStepChecksAndContracts = memo(function PlanStepChecksAndContracts({
+  step
+}: {
+  step: PlanStep
+}): React.JSX.Element {
   return (
     <>
       {step.checks?.length ? (
@@ -106,9 +111,13 @@ function PlanStepChecksAndContracts({ step }: { step: PlanStep }): React.JSX.Ele
       ) : null}
     </>
   )
-}
+})
 
-function PlanStepDetails({ step }: { step: PlanStep }): React.JSX.Element {
+const PlanStepDetails = memo(function PlanStepDetails({
+  step
+}: {
+  step: PlanStep
+}): React.JSX.Element {
   return (
     <Box component="details" data-phi-plan-step-details={step.id} sx={{ minWidth: 0 }}>
       <Box
@@ -160,7 +169,7 @@ function PlanStepDetails({ step }: { step: PlanStep }): React.JSX.Element {
       </Box>
     </Box>
   )
-}
+})
 
 function formatCapabilityOrMethodTarget(target: PlanCapabilityRef | PlanMethodRef): string {
   if (target.kind === 'methodology') {
@@ -181,7 +190,7 @@ function formatStepRoute(route: PlanStepRoute): string {
   return route.selection ? `${target} (${planCopy.stepRouteSelection(route.selection)})` : target
 }
 
-function PlanMethodIntentsSection({
+const PlanMethodIntentsSection = memo(function PlanMethodIntentsSection({
   intents,
   stepNumbers
 }: {
@@ -228,15 +237,15 @@ function PlanMethodIntentsSection({
       </Box>
     </Box>
   )
-}
+})
 
-function PlanReviewStepMeta({
+const PlanReviewStepMeta = memo(function PlanReviewStepMeta({
   step,
   dependencies,
   legacy
 }: {
   step: PlanStep
-  dependencies: string[]
+  dependencies: readonly string[]
   legacy: boolean
 }): React.JSX.Element {
   return (
@@ -292,9 +301,9 @@ function PlanReviewStepMeta({
       ) : null}
     </Stack>
   )
-}
+})
 
-function PlanReviewStep({
+const PlanReviewStep = memo(function PlanReviewStep({
   step,
   index,
   isLast,
@@ -307,8 +316,10 @@ function PlanReviewStep({
   stepNumbers: ReadonlyMap<string, number>
   legacy: boolean
 }): React.JSX.Element {
-  // Step ids are for the model; people read the plan by its numbering.
-  const dependencies = step.dependsOn.map((id) => String(stepNumbers.get(id) ?? id))
+  const dependencies = useMemo(
+    () => step.dependsOn.map((id) => String(stepNumbers.get(id) ?? id)),
+    [step.dependsOn, stepNumbers]
+  )
   const hasMeta =
     legacy ||
     dependencies.length > 0 ||
@@ -333,9 +344,9 @@ function PlanReviewStep({
       </PlanTimelineStep>
     </Box>
   )
-}
+})
 
-function PlanLiteratureReviewSection({
+const PlanLiteratureReviewSection = memo(function PlanLiteratureReviewSection({
   review
 }: {
   review: NonNullable<PlanSpec['literatureReview']>
@@ -376,9 +387,9 @@ function PlanLiteratureReviewSection({
       ) : null}
     </Box>
   )
-}
+})
 
-function PlanHypothesesSection({
+const PlanHypothesesSection = memo(function PlanHypothesesSection({
   hypotheses
 }: {
   hypotheses: NonNullable<PlanSpec['hypotheses']>
@@ -420,7 +431,7 @@ function PlanHypothesesSection({
       </Box>
     </Box>
   )
-}
+})
 
 function formatDiffIntentSummary(
   intent: PlanMethodIntent,
@@ -446,7 +457,7 @@ function formatDiffIntentSummary(
   return scopeParts.length > 0 ? `${base} (${scopeParts.join('; ')})` : base
 }
 
-function PlanMethodIntentDiffSection({
+const PlanMethodIntentDiffSection = memo(function PlanMethodIntentDiffSection({
   previous,
   next,
   stepNumbers
@@ -455,7 +466,7 @@ function PlanMethodIntentDiffSection({
   next: readonly PlanMethodIntent[]
   stepNumbers: ReadonlyMap<string, number>
 }): React.JSX.Element | null {
-  const entries = computeMethodIntentDiffForUi(previous, next)
+  const entries = useMemo(() => computeMethodIntentDiffForUi(previous, next), [next, previous])
   if (entries.length === 0) return null
   return (
     <Box data-phi-plan-method-intent-diff sx={{ mb: 1.25, minWidth: 0, overflowWrap: 'anywhere' }}>
@@ -487,14 +498,16 @@ function PlanMethodIntentDiffSection({
       </Box>
     </Box>
   )
-}
+})
 
 export type PlanReviewStepsProps = {
   plan: PlanSpec
   previousMethodIntents?: readonly PlanMethodIntent[]
 }
 
-function PlanReviewOverview({
+const EMPTY_METHOD_INTENTS: readonly PlanMethodIntent[] = []
+
+const PlanReviewOverview = memo(function PlanReviewOverview({
   plan,
   previousMethodIntents,
   stepNumbers
@@ -537,7 +550,7 @@ function PlanReviewOverview({
       {previousMethodIntents ? (
         <PlanMethodIntentDiffSection
           previous={previousMethodIntents}
-          next={plan.methodIntents ?? []}
+          next={plan.methodIntents ?? EMPTY_METHOD_INTENTS}
           stepNumbers={stepNumbers}
         />
       ) : null}
@@ -559,7 +572,7 @@ function PlanReviewOverview({
       ) : null}
     </Box>
   )
-}
+})
 
 function hasPlanOverview(
   plan: PlanReviewStepsProps['plan'],
@@ -575,13 +588,17 @@ function hasPlanOverview(
   )
 }
 
-export function PlanReviewSteps({
+export const PlanReviewSteps = memo(function PlanReviewSteps({
   plan,
   previousMethodIntents
 }: PlanReviewStepsProps): React.JSX.Element {
   useUiLanguage()
-  const stepNumbers = new Map(plan.steps.map((step, index) => [step.id, index + 1]))
+  const stepNumbers = useMemo(
+    () => new Map(plan.steps.map((step, index) => [step.id, index + 1])),
+    [plan.steps]
+  )
   const showOverview = hasPlanOverview(plan, previousMethodIntents)
+  const isLegacy = plan.version === LEGACY_PLAN_SPEC_VERSION
   return (
     <Box sx={{ minWidth: 0 }}>
       {showOverview ? (
@@ -599,10 +616,10 @@ export function PlanReviewSteps({
             index={index}
             isLast={index === plan.steps.length - 1}
             stepNumbers={stepNumbers}
-            legacy={plan.version === LEGACY_PLAN_SPEC_VERSION}
+            legacy={isLegacy}
           />
         ))}
       </Box>
     </Box>
   )
-}
+})

@@ -1,6 +1,6 @@
 import { Box, Button, Checkbox, Chip, Collapse, TextField, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
-import { useState } from 'react'
+import { memo, useCallback, useState, type ChangeEvent, type KeyboardEvent } from 'react'
 
 import type {
   HypothesisOrigin,
@@ -54,7 +54,7 @@ function verdictChipColor(verdict: PlanRunTimelineHypothesisSummary['verdict']):
   return 'default'
 }
 
-function SteeringHeader({
+const SteeringHeader = memo(function SteeringHeader({
   currentRound,
   verdictCounts,
   expanded,
@@ -66,6 +66,14 @@ function SteeringHeader({
   onToggle: () => void
 }): React.JSX.Element {
   const ToggleIcon = expanded ? PhiIcons.action.collapse : PhiIcons.action.expand
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      onToggle()
+    },
+    [onToggle]
+  )
   return (
     <Box
       role="button"
@@ -73,11 +81,7 @@ function SteeringHeader({
       aria-expanded={expanded}
       data-phi-plan-steering-toggle="true"
       onClick={onToggle}
-      onKeyDown={(event) => {
-        if (event.key !== 'Enter' && event.key !== ' ') return
-        event.preventDefault()
-        onToggle()
-      }}
+      onKeyDown={handleKeyDown}
       sx={{
         display: 'flex',
         alignItems: 'center',
@@ -113,19 +117,28 @@ function SteeringHeader({
       <ToggleIcon size={16} aria-hidden sx={{ color: 'text.secondary', flexShrink: 0 }} />
     </Box>
   )
-}
+})
 
-function HypothesisDraftRow({
+const HypothesisDraftRow = memo(function HypothesisDraftRow({
   draft,
   displayOrigin,
-  onToggle,
-  onStatementChange
+  onToggleDraft,
+  onEditDraftStatement
 }: {
   draft: PlanSteeringHypothesisDraft
   displayOrigin?: HypothesisOrigin
-  onToggle: () => void
-  onStatementChange: (value: string) => void
+  onToggleDraft: (key: string) => void
+  onEditDraftStatement: (key: string, value: string) => void
 }): React.JSX.Element {
+  const handleToggle = useCallback(() => {
+    onToggleDraft(draft.key)
+  }, [draft.key, onToggleDraft])
+  const handleChange = useCallback(
+    (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+      onEditDraftStatement(draft.key, event.target.value)
+    },
+    [draft.key, onEditDraftStatement]
+  )
   return (
     <Box
       data-phi-steering-draft={draft.key}
@@ -143,7 +156,7 @@ function HypothesisDraftRow({
       <Checkbox
         size="small"
         checked={draft.selected}
-        onChange={onToggle}
+        onChange={handleToggle}
         sx={{ p: 0.25, mt: 0.1 }}
       />
       <Box sx={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 0.5 }}>
@@ -175,7 +188,7 @@ function HypothesisDraftRow({
             multiline
             maxRows={3}
             value={draft.statement}
-            onChange={(event) => onStatementChange(event.target.value)}
+            onChange={handleChange}
             slotProps={{ input: { sx: INPUT_SX } }}
           />
         ) : (
@@ -194,21 +207,27 @@ function HypothesisDraftRow({
       </Box>
     </Box>
   )
-}
+})
 
-function AddCustomHypothesisRow({
-  statement,
-  falsification,
-  onStatementChange,
-  onFalsificationChange,
-  onAdd
+/**
+ * Self-contained custom-hypothesis composer so keystroke updates stay strictly
+ * inside this row without re-rendering sibling hypothesis draft cards or header chips.
+ */
+const AddCustomHypothesisRow = memo(function AddCustomHypothesisRow({
+  onAddHypothesis
 }: {
-  statement: string
-  falsification: string
-  onStatementChange: (value: string) => void
-  onFalsificationChange: (value: string) => void
-  onAdd: () => void
+  onAddHypothesis: (statement: string, falsification: string) => boolean
 }): React.JSX.Element {
+  const [statement, setStatement] = useState('')
+  const [falsification, setFalsification] = useState('')
+
+  const handleAdd = useCallback(() => {
+    if (onAddHypothesis(statement, falsification)) {
+      setStatement('')
+      setFalsification('')
+    }
+  }, [falsification, onAddHypothesis, statement])
+
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.5 }}>
       <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
@@ -219,7 +238,7 @@ function AddCustomHypothesisRow({
           size="small"
           placeholder={planCopy.customHypothesisPlaceholder}
           value={statement}
-          onChange={(event) => onStatementChange(event.target.value)}
+          onChange={(event) => setStatement(event.target.value)}
           sx={{ flex: '2 1 200px' }}
           slotProps={{ input: { sx: INPUT_SX } }}
         />
@@ -227,7 +246,7 @@ function AddCustomHypothesisRow({
           size="small"
           placeholder={planCopy.falsificationPlaceholder}
           value={falsification}
-          onChange={(event) => onFalsificationChange(event.target.value)}
+          onChange={(event) => setFalsification(event.target.value)}
           sx={{ flex: '1 1 160px' }}
           slotProps={{ input: { sx: INPUT_SX } }}
         />
@@ -235,7 +254,7 @@ function AddCustomHypothesisRow({
           size="small"
           variant="outlined"
           disabled={statement.trim().length === 0}
-          onClick={onAdd}
+          onClick={handleAdd}
           sx={BUTTON_SX}
         >
           {planCopy.addHypothesisAction}
@@ -243,9 +262,9 @@ function AddCustomHypothesisRow({
       </Box>
     </Box>
   )
-}
+})
 
-function SteeringActionBar({
+const SteeringActionBar = memo(function SteeringActionBar({
   nextRound,
   steerActionsDisabled,
   launchDisabled,
@@ -313,9 +332,9 @@ function SteeringActionBar({
       ) : null}
     </Box>
   )
-}
+})
 
-function SteeringBody({
+const SteeringBody = memo(function SteeringBody({
   run,
   state,
   language,
@@ -334,6 +353,22 @@ function SteeringBody({
 }): React.JSX.Element {
   const hasSelectedDraft = state.drafts.some((d) => d.selected && d.statement.trim().length > 0)
   const steerActionsDisabled = steerDisabled || !onSteerNextRound
+  const handlePropose = useCallback(() => {
+    onSteerNextRound?.(
+      buildNextRoundSteeringChatPrompt({ run, mode: 'propose_branches', language })
+    )
+  }, [language, onSteerNextRound, run])
+  const handleLaunch = useCallback(() => {
+    onSteerNextRound?.(
+      buildNextRoundSteeringChatPrompt({
+        run,
+        mode: 'launch_steered',
+        drafts: state.drafts,
+        language
+      })
+    )
+  }, [language, onSteerNextRound, run, state.drafts])
+
   return (
     <Box sx={{ display: 'flex', flexDirection: 'column', gap: 1, pt: 0.5 }}>
       <Typography variant="caption" color="text.secondary">
@@ -346,48 +381,29 @@ function SteeringBody({
               key={draft.key}
               draft={draft}
               displayOrigin={resolveDraftDisplayOrigin(draft, run.hypotheses)}
-              onToggle={() => state.toggleDraft(draft.key)}
-              onStatementChange={(statement) => state.editDraftStatement(draft.key, statement)}
+              onToggleDraft={state.toggleDraft}
+              onEditDraftStatement={state.editDraftStatement}
             />
           ))}
         </Box>
       ) : null}
-      <AddCustomHypothesisRow
-        statement={state.customStatement}
-        falsification={state.customFalsification}
-        onStatementChange={state.setCustomStatement}
-        onFalsificationChange={state.setCustomFalsification}
-        onAdd={state.addCustomDraft}
-      />
+      <AddCustomHypothesisRow onAddHypothesis={state.addCustomHypothesis} />
       <SteeringActionBar
         nextRound={nextRound}
         steerActionsDisabled={steerActionsDisabled}
         launchDisabled={steerActionsDisabled || !hasSelectedDraft}
         showArchive={hasArchiveHandler && state.archiveInputs.length > 0}
         archiveState={state.archiveState}
-        onPropose={() =>
-          onSteerNextRound?.(
-            buildNextRoundSteeringChatPrompt({ run, mode: 'propose_branches', language })
-          )
-        }
-        onLaunch={() =>
-          onSteerNextRound?.(
-            buildNextRoundSteeringChatPrompt({
-              run,
-              mode: 'launch_steered',
-              drafts: state.drafts,
-              language
-            })
-          )
-        }
+        onPropose={handlePropose}
+        onLaunch={handleLaunch}
         onArchive={state.archiveFindings}
       />
     </Box>
   )
-}
+})
 
 /** Collapsible hypothesis steering and empirical memory archiving card for completed research plans. */
-export function PlanHypothesisSteeringCard({
+export const PlanHypothesisSteeringCard = memo(function PlanHypothesisSteeringCard({
   run,
   onSteerNextRound,
   steerDisabled = false,
@@ -397,6 +413,7 @@ export function PlanHypothesisSteeringCard({
   const language = useUiLanguage()
   const [expanded, setExpanded] = useState(defaultExpanded)
   const state = useHypothesisSteeringState(run, onArchiveFindings)
+  const handleToggle = useCallback(() => setExpanded((value) => !value), [])
   if (!canShowHypothesisSteering(run)) return null
   const currentRound = run.roundIndex ?? 1
   return (
@@ -420,7 +437,7 @@ export function PlanHypothesisSteeringCard({
         currentRound={currentRound}
         verdictCounts={state.verdictCounts}
         expanded={expanded}
-        onToggle={() => setExpanded((value) => !value)}
+        onToggle={handleToggle}
       />
       <Collapse in={expanded} unmountOnExit>
         <SteeringBody
@@ -435,4 +452,4 @@ export function PlanHypothesisSteeringCard({
       </Collapse>
     </Box>
   )
-}
+})

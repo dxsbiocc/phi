@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 
 import type { PlanRunTimelineSnapshot } from '../../../../../shared/planRunTypes'
 import type { SaveEmpiricalMemoryInput } from '../../../../../shared/projectMemoryTypes'
@@ -27,6 +27,7 @@ export type HypothesisSteeringState = {
   setCustomFalsification: (value: string) => void
   toggleDraft: (key: string) => void
   editDraftStatement: (key: string, statement: string) => void
+  addCustomHypothesis: (statement: string, falsification?: string) => boolean
   addCustomDraft: () => void
   archiveFindings: () => void
 }
@@ -37,11 +38,11 @@ export function useHypothesisSteeringState(
 ): HypothesisSteeringState {
   const [draftState, setDraftState] = useState(() => ({
     runId: run.id,
+    nextCustomIndex: 1,
     drafts: buildInitialSteeringDrafts(run)
   }))
   const [customStatement, setCustomStatement] = useState('')
   const [customFalsification, setCustomFalsification] = useState('')
-  const [customCounter, setCustomCounter] = useState(1)
   const [archiveState, setArchiveState] = useState<SteeringArchiveState>({
     runId: run.id,
     status: 'idle',
@@ -50,48 +51,87 @@ export function useHypothesisSteeringState(
 
   const archiveInputs = useMemo(() => buildEmpiricalArchiveInputs(run), [run])
   const verdictCounts = useMemo(() => summarizeVerdictCounts(run.hypotheses), [run.hypotheses])
-  const drafts = draftState.runId === run.id ? draftState.drafts : buildInitialSteeringDrafts(run)
+  const drafts = useMemo(
+    () => (draftState.runId === run.id ? draftState.drafts : buildInitialSteeringDrafts(run)),
+    [draftState, run]
+  )
   const currentArchiveState: SteeringArchiveState =
     archiveState.runId === run.id ? archiveState : { runId: run.id, status: 'idle', count: 0 }
 
-  const updateDrafts = (
-    updater: (items: PlanSteeringHypothesisDraft[]) => PlanSteeringHypothesisDraft[]
-  ): void => setDraftState({ runId: run.id, drafts: updater(drafts) })
+  const toggleDraft = useCallback(
+    (key: string): void => {
+      setDraftState((current) => {
+        const base = current.runId === run.id ? current.drafts : buildInitialSteeringDrafts(run)
+        const nextIndex = current.runId === run.id ? current.nextCustomIndex : 1
+        return {
+          runId: run.id,
+          nextCustomIndex: nextIndex,
+          drafts: base.map((item) =>
+            item.key === key ? { ...item, selected: !item.selected } : item
+          )
+        }
+      })
+    },
+    [run]
+  )
 
-  const toggleDraft = (key: string): void =>
-    updateDrafts((items) =>
-      items.map((item) => (item.key === key ? { ...item, selected: !item.selected } : item))
-    )
+  const editDraftStatement = useCallback(
+    (key: string, statement: string): void => {
+      setDraftState((current) => {
+        const base = current.runId === run.id ? current.drafts : buildInitialSteeringDrafts(run)
+        const nextIndex = current.runId === run.id ? current.nextCustomIndex : 1
+        return {
+          runId: run.id,
+          nextCustomIndex: nextIndex,
+          drafts: base.map((item) => (item.key === key ? { ...item, statement } : item))
+        }
+      })
+    },
+    [run]
+  )
 
-  const editDraftStatement = (key: string, statement: string): void =>
-    updateDrafts((items) => items.map((item) => (item.key === key ? { ...item, statement } : item)))
+  const addCustomHypothesis = useCallback(
+    (rawStatement: string, rawFalsification = ''): boolean => {
+      const statement = rawStatement.trim()
+      if (!statement) return false
+      const falsificationCriteria = rawFalsification.trim() || undefined
+      setDraftState((current) => {
+        const base = current.runId === run.id ? current.drafts : buildInitialSteeringDrafts(run)
+        const nextCustomIndex = current.runId === run.id ? current.nextCustomIndex : 1
+        return {
+          runId: run.id,
+          nextCustomIndex: nextCustomIndex + 1,
+          drafts: [
+            ...base,
+            {
+              key: `custom-${nextCustomIndex}`,
+              statement,
+              falsificationCriteria,
+              origin: 'user_custom',
+              selected: true
+            }
+          ]
+        }
+      })
+      return true
+    },
+    [run]
+  )
 
-  const addCustomDraft = (): void => {
-    const statement = customStatement.trim()
-    if (!statement) return
-    const falsificationCriteria = customFalsification.trim() || undefined
-    updateDrafts((items) => [
-      ...items,
-      {
-        key: `custom-${customCounter}`,
-        statement,
-        falsificationCriteria,
-        origin: 'user_custom',
-        selected: true
-      }
-    ])
-    setCustomCounter((count) => count + 1)
-    setCustomStatement('')
-    setCustomFalsification('')
-  }
+  const addCustomDraft = useCallback((): void => {
+    if (addCustomHypothesis(customStatement, customFalsification)) {
+      setCustomStatement('')
+      setCustomFalsification('')
+    }
+  }, [addCustomHypothesis, customFalsification, customStatement])
 
-  const archiveFindings = (): void => {
+  const archiveFindings = useCallback((): void => {
     if (!onArchiveFindings || archiveInputs.length === 0) return
     setArchiveState({ runId: run.id, status: 'saving', count: 0 })
     void onArchiveFindings(archiveInputs)
       .then((count) => setArchiveState({ runId: run.id, status: 'saved', count }))
       .catch(() => setArchiveState({ runId: run.id, status: 'error', count: 0 }))
-  }
+  }, [archiveInputs, onArchiveFindings, run.id])
 
   return {
     drafts,
@@ -104,6 +144,7 @@ export function useHypothesisSteeringState(
     setCustomFalsification,
     toggleDraft,
     editDraftStatement,
+    addCustomHypothesis,
     addCustomDraft,
     archiveFindings
   }

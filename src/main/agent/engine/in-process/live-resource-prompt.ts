@@ -565,21 +565,31 @@ export function toCatalogEntriesFromSnapshot(
   }
 
   const connectedMcpServers = new Set<string>()
-  const mcpCatalogPackages = (catalog?.catalogPackages ?? []).filter((pkg) => pkg.type === 'mcp')
   const normMcpAlias = (value: string): string => value.trim().toLowerCase().replaceAll('_', '-')
+  const mcpPackageByAlias = new Map<
+    string,
+    NonNullable<
+      NonNullable<SessionResourceSnapshot['capabilityCatalog']>['catalogPackages']
+    >[number]
+  >()
+  for (const candidatePkg of catalog?.catalogPackages ?? []) {
+    if (candidatePkg.type !== 'mcp') continue
+    const key = normMcpAlias(candidatePkg.id)
+    if (!mcpPackageByAlias.has(key)) {
+      mcpPackageByAlias.set(key, candidatePkg)
+    }
+  }
   for (const tool of mcpTools ?? []) {
     const parsed =
       tool.server && tool.tool
         ? { server: tool.server, tool: tool.tool }
         : parseMcpToolName(tool.name)
-    if (parsed.server) connectedMcpServers.add(normMcpAlias(parsed.server))
     const serverNorm = parsed.server ? normMcpAlias(parsed.server) : undefined
+    if (serverNorm) connectedMcpServers.add(serverNorm)
     const toolNorm = normMcpAlias(tool.name)
-    const pkg = mcpCatalogPackages.find(
-      (p) =>
-        (serverNorm !== undefined && normMcpAlias(p.id) === serverNorm) ||
-        normMcpAlias(p.id) === toolNorm
-    )
+    const pkg =
+      (serverNorm !== undefined ? mcpPackageByAlias.get(serverNorm) : undefined) ??
+      mcpPackageByAlias.get(toolNorm)
     const resolvedLocality =
       (pkg?.executionLocality as ExecutionLocality | undefined) ??
       (tool.executionLocality as ExecutionLocality | undefined) ??

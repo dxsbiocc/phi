@@ -3,6 +3,7 @@ import {
   MAX_DELIVERABLE_PATH_BYTES
 } from '../../../shared/presentedFileTypes'
 import { isRecord } from '../../../shared/guards'
+import { parsePhiAgentResultPayloads } from '../../../shared/phiAgentResult'
 
 export interface FinalDeliverableCandidate {
   readonly path: string
@@ -102,7 +103,6 @@ const DELIVERABLE_EXTENSIONS = new Set([
   '.rdata'
 ])
 
-const PHI_AGENT_RESULT_RE = /<phi_agent_result>\s*([\s\S]*?)\s*<\/phi_agent_result>/giu
 const DELIVERABLES_LABEL_GROUP =
   '(?:final\\s+)?(?:deliverables?|key\\s+outputs?|output\\s+files?|result\\s+files?|generated\\s+files?|交付文件|交付物|最终交付|输出文件|输出结果|结果文件|产物文件|导出文件|生成文件)'
 const DELIVERABLES_SECTION_HEADING_RE = new RegExp(
@@ -118,32 +118,7 @@ const LIST_ITEM_PREFIX_RE = /^\s*(?:[-*•+]|\d+[.)])\s+(.+)$/u
 const LINE_ANCHOR_SUFFIX_RE = /(?:#L?\d+(?:[-:]L?\d+)?|:\d+(?:[-:]\d+)?)$/i
 const LINE_TOKEN_RE =
   /\[([^\]]*)\]\(([^)\s]+)\)|`([^`\r\n]{1,512})`|((?:\.\/)?(?:[\w.-]+\/)*[\w.-]+\.(?:md|pdf|png|svg|jpe?g|webp|tsv|csv|xlsx?|docx|pptx|html?|ipynb|json|txt|zip|gz|tar|parquet|bed|gff|gtf|vcf|bam|bw|bigwig|fasta|fa|pdb|cif|h5|hdf5|h5ad|rds|rdata))/giu
-
-function stripFencedCodeBlocks(text: string): string {
-  const kept: string[] = []
-  let fenceChar = ''
-  let fenceLen = 0
-  for (const line of text.split(/\r?\n/)) {
-    const openOrClose = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line)
-    if (!fenceChar) {
-      if (openOrClose && (openOrClose[1][0] !== '`' || !openOrClose[2].includes('`'))) {
-        fenceChar = openOrClose[1][0]
-        fenceLen = openOrClose[1].length
-        continue
-      }
-      kept.push(line)
-    } else if (
-      openOrClose &&
-      openOrClose[1][0] === fenceChar &&
-      openOrClose[1].length >= fenceLen &&
-      !openOrClose[2].trim()
-    ) {
-      fenceChar = ''
-      fenceLen = 0
-    }
-  }
-  return kept.join('\n')
-}
+const FENCE_LINE_RE = /^ {0,3}(`{3,}|~{3,})(.*)$/
 
 function isWriteLikeTool(toolName: string): boolean {
   const lower = toolName.trim().toLowerCase()
@@ -164,16 +139,51 @@ export function isOpaqueExecutionTool(toolName: string): boolean {
 }
 
 function hasAllowedRelativeSegments(posixPath: string): boolean {
-  for (const part of posixPath.split('/')) {
+  let start = 0
+  while (start <= posixPath.length) {
+    const slash = posixPath.indexOf('/', start)
+    const end = slash === -1 ? posixPath.length : slash
+    const part = posixPath.slice(start, end)
     if (!part || part === '.' || part === '..') return false
     if (EXCLUDED_SEGMENTS.has(part.toLowerCase())) return false
+    if (slash === -1) break
+    start = slash + 1
   }
   return true
 }
 
 const WINDOWS_DRIVE_PREFIX_RE = /^[a-z]:[\\/]/i
 
+interface PreparedWorkspaceRoot {
+  readonly root: string
+  readonly rootWithSlash: string
+  readonly lowerWithSlash: string
+}
+
+const workspaceRootsCache = new WeakMap<readonly string[], readonly PreparedWorkspaceRoot[]>()
+
+function prepareWorkspaceRoots(
+  workspaceRoots: readonly string[] | undefined
+): readonly PreparedWorkspaceRoot[] | undefined {
+  if (!workspaceRoots || workspaceRoots.length === 0) return undefined
+  const cached = workspaceRootsCache.get(workspaceRoots)
+  if (cached) return cached
+  const prepared: PreparedWorkspaceRoot[] = []
+  for (const rawRoot of workspaceRoots) {
+    const root = rawRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '')
+    if (!root || root === '/') continue
+    prepared.push({
+      root,
+      rootWithSlash: `${root}/`,
+      lowerWithSlash: `${root.toLowerCase()}/`
+    })
+  }
+  workspaceRootsCache.set(workspaceRoots, prepared)
+  return prepared
+}
+
 function decodeUriPathToPosix(trimmed: string): string | undefined {
+  if (trimmed.indexOf('://') === -1) return undefined
   if (/^file:\/\//i.test(trimmed)) {
     try {
       const parsed = new URL(trimmed)
@@ -196,20 +206,18 @@ function decodeUriPathToPosix(trimmed: string): string | undefined {
   }
 }
 
-function relativizeWithinWorkspaceRoots(
+function relativizeWithinPreparedRoots(
   absolutePosixPath: string,
-  workspaceRoots: readonly string[] | undefined
+  preparedRoots: readonly PreparedWorkspaceRoot[] | undefined
 ): string | undefined {
-  if (!workspaceRoots?.length) return undefined
+  if (!preparedRoots || preparedRoots.length === 0) return undefined
   const isWinPath = WINDOWS_DRIVE_PREFIX_RE.test(absolutePosixPath)
   const comparablePath = isWinPath ? absolutePosixPath.toLowerCase() : absolutePosixPath
   let bestRelative: string | undefined
-  for (const rawRoot of workspaceRoots) {
-    const root = rawRoot.trim().replace(/\\/g, '/').replace(/\/+$/, '')
-    if (!root || root === '/') continue
-    const comparableRoot = isWinPath ? root.toLowerCase() : root
-    if (comparablePath.startsWith(`${comparableRoot}/`)) {
-      const candidate = absolutePosixPath.slice(root.length + 1)
+  for (const entry of preparedRoots) {
+    const prefix = isWinPath ? entry.lowerWithSlash : entry.rootWithSlash
+    if (comparablePath.startsWith(prefix)) {
+      const candidate = absolutePosixPath.slice(entry.root.length + 1)
       if (bestRelative === undefined || candidate.length < bestRelative.length) {
         bestRelative = candidate
       }
@@ -218,22 +226,27 @@ function relativizeWithinWorkspaceRoots(
   return bestRelative
 }
 
-function normalizePosixCandidate(
+function normalizePosixCandidateWithRoots(
   unwrapped: string,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): string | undefined {
-  const withoutAnchor = unwrapped.replace(LINE_ANCHOR_SUFFIX_RE, '')
-  const posixPath = withoutAnchor.replace(/\\/g, '/').replace(/^\.\//, '')
+  const withoutAnchor =
+    unwrapped.indexOf('#') !== -1 || unwrapped.indexOf(':') !== -1
+      ? unwrapped.replace(LINE_ANCHOR_SUFFIX_RE, '')
+      : unwrapped
+  const withSlashes =
+    withoutAnchor.indexOf('\\') !== -1 ? withoutAnchor.replace(/\\/g, '/') : withoutAnchor
+  const posixPath = withSlashes.startsWith('./') ? withSlashes.slice(2) : withSlashes
   if (!posixPath || posixPath.startsWith('~/') || posixPath.endsWith('/')) return undefined
   const isAbs = posixPath.startsWith('/') || WINDOWS_DRIVE_PREFIX_RE.test(posixPath)
-  const relative = isAbs ? relativizeWithinWorkspaceRoots(posixPath, workspaceRoots) : posixPath
+  const relative = isAbs ? relativizeWithinPreparedRoots(posixPath, preparedRoots) : posixPath
   if (!relative || Buffer.byteLength(relative) > MAX_DELIVERABLE_PATH_BYTES) return undefined
   return hasAllowedRelativeSegments(relative) ? relative : undefined
 }
 
-export function normalizeCandidatePath(
+function normalizeCandidatePathWithPreparedRoots(
   raw: string,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): string | undefined {
   const trimmed = raw.trim().replace(/^['"`(]+|['"`),.;:]+$/g, '')
   if (!trimmed || trimmed.includes('PHI_AUDIT_SCRATCH_DIR')) return undefined
@@ -241,12 +254,20 @@ export function normalizeCandidatePath(
   const decodedUriPath = decodeUriPathToPosix(trimmed)
   if (
     !decodedUriPath &&
+    (trimmed.indexOf(':') !== -1 || trimmed.charCodeAt(0) === 35) &&
     !WINDOWS_DRIVE_PREFIX_RE.test(trimmed) &&
     /^(?:[a-z][a-z0-9+.-]*:|#)/i.test(trimmed)
   ) {
     return undefined
   }
-  return normalizePosixCandidate(decodedUriPath ?? trimmed, workspaceRoots)
+  return normalizePosixCandidateWithRoots(decodedUriPath ?? trimmed, preparedRoots)
+}
+
+export function normalizeCandidatePath(
+  raw: string,
+  workspaceRoots?: readonly string[]
+): string | undefined {
+  return normalizeCandidatePathWithPreparedRoots(raw, prepareWorkspaceRoots(workspaceRoots))
 }
 
 function hasDeliverableExtension(path: string): boolean {
@@ -258,17 +279,17 @@ function hasDeliverableExtension(path: string): boolean {
 function addNormalizedPath(
   ledger: Set<string>,
   value: unknown,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): void {
   if (typeof value !== 'string') return
-  const normalized = normalizeCandidatePath(value, workspaceRoots)
+  const normalized = normalizeCandidatePathWithPreparedRoots(value, preparedRoots)
   if (normalized) ledger.add(normalized)
 }
 
 function extractPathsFromRecord(
   record: Record<string, unknown>,
   ledger: Set<string>,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): void {
   for (const key of [
     'path',
@@ -281,33 +302,33 @@ function extractPathsFromRecord(
     'outputPath',
     'destination'
   ]) {
-    addNormalizedPath(ledger, record[key], workspaceRoots)
+    addNormalizedPath(ledger, record[key], preparedRoots)
   }
 }
 
 function addEvidenceArrayItems(
   items: readonly unknown[],
   ledger: Set<string>,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): void {
   for (const item of items) {
-    if (typeof item === 'string') addNormalizedPath(ledger, item, workspaceRoots)
-    else if (isRecord(item)) extractPathsFromRecord(item, ledger, workspaceRoots)
+    if (typeof item === 'string') addNormalizedPath(ledger, item, preparedRoots)
+    else if (isRecord(item)) extractPathsFromRecord(item, ledger, preparedRoots)
   }
 }
 
 function extractStructuredEvidencePaths(
   value: unknown,
   ledger: Set<string>,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): void {
   if (!isRecord(value)) return
   for (const key of ['evidence', 'artifacts', 'deliverables', 'files', 'outputs']) {
     const field = value[key]
-    if (Array.isArray(field)) addEvidenceArrayItems(field, ledger, workspaceRoots)
+    if (Array.isArray(field)) addEvidenceArrayItems(field, ledger, preparedRoots)
   }
   if (isRecord(value.research)) {
-    extractStructuredEvidencePaths(value.research, ledger, workspaceRoots)
+    extractStructuredEvidencePaths(value.research, ledger, preparedRoots)
   }
 }
 
@@ -322,20 +343,13 @@ export function recordRunArtifactPaths(
   outputText?: string,
   workspaceRoots?: readonly string[]
 ): void {
+  const preparedRoots = prepareWorkspaceRoots(workspaceRoots)
   if (isWriteLikeTool(toolName) && isRecord(args)) {
-    extractPathsFromRecord(args, ledger, workspaceRoots)
-    if (isRecord(args.args)) extractPathsFromRecord(args.args, ledger, workspaceRoots)
+    extractPathsFromRecord(args, ledger, preparedRoots)
+    if (isRecord(args.args)) extractPathsFromRecord(args.args, ledger, preparedRoots)
   }
-  if (!outputText || !outputText.toLowerCase().includes('<phi_agent_result>')) return
-  PHI_AGENT_RESULT_RE.lastIndex = 0
-  let match: RegExpExecArray | null
-  while ((match = PHI_AGENT_RESULT_RE.exec(outputText)) !== null) {
-    try {
-      const parsed: unknown = JSON.parse(match[1])
-      extractStructuredEvidencePaths(parsed, ledger, workspaceRoots)
-    } catch {
-      // Ignore malformed JSON inside agent result envelope.
-    }
+  for (const payload of parsePhiAgentResultPayloads(outputText)) {
+    extractStructuredEvidencePaths(payload, ledger, preparedRoots)
   }
 }
 
@@ -346,6 +360,7 @@ interface ExtractedMention {
 }
 
 function cleanTrailingDescription(raw: string): string | undefined {
+  if (!raw) return undefined
   const match = /^\s*(?:\*{0,2})\s*(?:—|–|--|-|:|：)\s*(.+)$/u.exec(raw)
   if (!match) return undefined
   const text = match[1].trim().replace(/\s+/g, ' ')
@@ -358,7 +373,7 @@ function cleanTrailingDescription(raw: string): string | undefined {
 function candidateFromLineToken(
   scanTarget: string,
   tokenMatch: RegExpExecArray,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): string | undefined {
   const rawCandidate = tokenMatch[2] ?? tokenMatch[3] ?? tokenMatch[4]
   if (!rawCandidate) return undefined
@@ -366,7 +381,7 @@ function candidateFromLineToken(
     const prevChar = scanTarget[tokenMatch.index - 1]
     if (!/[\s([{"'：:，,;；*|—–\p{Script=Han}]/u.test(prevChar)) return undefined
   }
-  const normalized = normalizeCandidatePath(rawCandidate, workspaceRoots)
+  const normalized = normalizeCandidatePathWithPreparedRoots(rawCandidate, preparedRoots)
   return normalized && hasDeliverableExtension(normalized) ? normalized : undefined
 }
 
@@ -387,13 +402,18 @@ function upsertMention(
   return key
 }
 
+function lineMayContainPathToken(line: string): boolean {
+  return line.indexOf('.') !== -1 || line.indexOf('`') !== -1 || line.indexOf('](') !== -1
+}
+
 function scanMentionsOnLine(
   rawLine: string,
   inDeliverablesSection: boolean,
   mentions: ExtractedMention[],
   byKey: Map<string, number>,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): void {
+  if (!lineMayContainPathToken(rawLine)) return
   const listMatch = LIST_ITEM_PREFIX_RE.exec(rawLine)
   const scanTarget = listMatch ? listMatch[1] : rawLine
   LINE_TOKEN_RE.lastIndex = 0
@@ -403,7 +423,7 @@ function scanMentionsOnLine(
   let firstKeyOnLine: string | undefined
 
   while ((tokenMatch = LINE_TOKEN_RE.exec(scanTarget)) !== null) {
-    const normalized = candidateFromLineToken(scanTarget, tokenMatch, workspaceRoots)
+    const normalized = candidateFromLineToken(scanTarget, tokenMatch, preparedRoots)
     if (!normalized) continue
     tokenCountOnLine += 1
     const key = upsertMention(mentions, byKey, normalized, inDeliverablesSection)
@@ -421,50 +441,173 @@ function scanMentionsOnLine(
   }
 }
 
+function advanceFenceState(
+  rawLine: string,
+  fenceChar: string,
+  fenceLen: number
+): { fenceChar: string; fenceLen: number; skipLine: boolean } {
+  if (!fenceChar) {
+    if (rawLine.indexOf('```') === -1 && rawLine.indexOf('~~~') === -1) {
+      return { fenceChar: '', fenceLen: 0, skipLine: false }
+    }
+    const open = FENCE_LINE_RE.exec(rawLine)
+    if (open && (open[1][0] !== '`' || !open[2].includes('`'))) {
+      return { fenceChar: open[1][0], fenceLen: open[1].length, skipLine: true }
+    }
+    return { fenceChar: '', fenceLen: 0, skipLine: false }
+  }
+  if (rawLine.indexOf(fenceChar) !== -1) {
+    const close = FENCE_LINE_RE.exec(rawLine)
+    if (close && close[1][0] === fenceChar && close[1].length >= fenceLen && !close[2].trim()) {
+      return { fenceChar: '', fenceLen: 0, skipLine: true }
+    }
+  }
+  return { fenceChar, fenceLen, skipLine: true }
+}
+
+function processProseLine(
+  rawLine: string,
+  inDeliverablesSection: boolean,
+  mentions: ExtractedMention[],
+  byKey: Map<string, number>,
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
+): boolean {
+  const trimmed = rawLine.trim()
+  if (!trimmed) return inDeliverablesSection
+  if (trimmed.length <= 80 && DELIVERABLES_SECTION_HEADING_RE.test(trimmed)) {
+    return true
+  }
+  const hasColon = rawLine.indexOf(':') !== -1 || rawLine.indexOf('：') !== -1
+  const inlineDeliverableLine = hasColon && INLINE_DELIVERABLES_LABEL_RE.test(rawLine)
+  let nextSectionState = inDeliverablesSection
+  if (
+    !inlineDeliverableLine &&
+    inDeliverablesSection &&
+    (trimmed.charCodeAt(0) === 35 || trimmed.startsWith('**')) &&
+    OTHER_SECTION_HEADING_RE.test(trimmed)
+  ) {
+    nextSectionState = false
+  }
+  scanMentionsOnLine(
+    rawLine,
+    nextSectionState || inlineDeliverableLine,
+    mentions,
+    byKey,
+    preparedRoots
+  )
+  return nextSectionState
+}
+
 function extractOrderedMentions(
   replyText: string,
-  workspaceRoots?: readonly string[]
+  preparedRoots?: readonly PreparedWorkspaceRoot[]
 ): ExtractedMention[] {
-  const stripped = stripFencedCodeBlocks(replyText)
   const mentions: ExtractedMention[] = []
   const byKey = new Map<string, number>()
   let inDeliverablesSection = false
+  let fenceChar = ''
+  let fenceLen = 0
+  let lineStart = 0
+  const len = replyText.length
 
-  for (const rawLine of stripped.split(/\r?\n/)) {
-    const trimmed = rawLine.trim()
-    if (!trimmed) continue
-    if (DELIVERABLES_SECTION_HEADING_RE.test(trimmed)) {
-      inDeliverablesSection = true
-      continue
+  while (lineStart <= len) {
+    const nl = replyText.indexOf('\n', lineStart)
+    const lineEnd = nl === -1 ? len : nl
+    const rawLine =
+      lineEnd > lineStart && replyText.charCodeAt(lineEnd - 1) === 13
+        ? replyText.slice(lineStart, lineEnd - 1)
+        : replyText.slice(lineStart, lineEnd)
+
+    const fence = advanceFenceState(rawLine, fenceChar, fenceLen)
+    fenceChar = fence.fenceChar
+    fenceLen = fence.fenceLen
+    if (!fence.skipLine) {
+      inDeliverablesSection = processProseLine(
+        rawLine,
+        inDeliverablesSection,
+        mentions,
+        byKey,
+        preparedRoots
+      )
     }
-    const inlineDeliverableLine = INLINE_DELIVERABLES_LABEL_RE.test(rawLine)
-    if (!inlineDeliverableLine && inDeliverablesSection && OTHER_SECTION_HEADING_RE.test(trimmed)) {
-      inDeliverablesSection = false
-    }
-    scanMentionsOnLine(
-      rawLine,
-      inDeliverablesSection || inlineDeliverableLine,
-      mentions,
-      byKey,
-      workspaceRoots
-    )
+    if (nl === -1) break
+    lineStart = nl + 1
   }
   return mentions
 }
 
-function resolveUniqueProducedPath(
+interface ProducedPathIndex {
+  readonly exactByLower: ReadonlyMap<string, string>
+  readonly uniqueSuffixByLower: ReadonlyMap<string, string | null>
+}
+
+interface CachedProducedPathIndex {
+  readonly size: number
+  readonly first: string | undefined
+  readonly last: string | undefined
+  readonly index: ProducedPathIndex
+}
+
+const producedPathIndexCache = new WeakMap<ReadonlySet<string>, CachedProducedPathIndex>()
+
+function buildProducedPathIndex(producedPaths: ReadonlySet<string>): CachedProducedPathIndex {
+  const exactByLower = new Map<string, string>()
+  const uniqueSuffixByLower = new Map<string, string | null>()
+  let first: string | undefined
+  let last: string | undefined
+
+  for (const candidate of producedPaths) {
+    if (first === undefined) first = candidate
+    last = candidate
+    const lower = candidate.toLowerCase()
+    if (!exactByLower.has(lower)) {
+      exactByLower.set(lower, candidate)
+    }
+    let slash = lower.indexOf('/')
+    while (slash !== -1) {
+      const suffix = lower.slice(slash + 1)
+      if (suffix) {
+        if (!uniqueSuffixByLower.has(suffix)) {
+          uniqueSuffixByLower.set(suffix, candidate)
+        } else if (uniqueSuffixByLower.get(suffix) !== candidate) {
+          uniqueSuffixByLower.set(suffix, null)
+        }
+      }
+      slash = lower.indexOf('/', slash + 1)
+    }
+  }
+
+  return {
+    size: producedPaths.size,
+    first,
+    last,
+    index: { exactByLower, uniqueSuffixByLower }
+  }
+}
+
+function getProducedPathIndex(producedPaths: ReadonlySet<string>): ProducedPathIndex {
+  const cached = producedPathIndexCache.get(producedPaths)
+  if (
+    cached &&
+    cached.size === producedPaths.size &&
+    (cached.first === undefined || producedPaths.has(cached.first)) &&
+    (cached.last === undefined || producedPaths.has(cached.last))
+  ) {
+    return cached.index
+  }
+  const built = buildProducedPathIndex(producedPaths)
+  producedPathIndexCache.set(producedPaths, built)
+  return built.index
+}
+
+function resolveUniqueProducedPathIndexed(
   mention: string,
-  producedPaths: readonly string[]
+  index: ProducedPathIndex
 ): string | undefined {
   const mentionLower = mention.toLowerCase()
-  const exact = producedPaths.find((candidate) => candidate.toLowerCase() === mentionLower)
-  if (exact) return exact
-
-  const suffix = `/${mentionLower}`
-  const suffixMatches = producedPaths.filter((candidate) =>
-    candidate.toLowerCase().endsWith(suffix)
-  )
-  return suffixMatches.length === 1 ? suffixMatches[0] : undefined
+  const exact = index.exactByLower.get(mentionLower)
+  if (exact !== undefined) return exact
+  return index.uniqueSuffixByLower.get(mentionLower) ?? undefined
 }
 
 export function resolveExplicitDeliverablePath(
@@ -475,7 +618,9 @@ export function resolveExplicitDeliverablePath(
   const normalized = normalizeCandidatePath(rawPath, workspaceRoots)
   if (!normalized) return undefined
   if (producedPaths.size === 0) return normalized
-  return resolveUniqueProducedPath(normalized, [...producedPaths]) ?? normalized
+  return (
+    resolveUniqueProducedPathIndexed(normalized, getProducedPathIndex(producedPaths)) ?? normalized
+  )
 }
 
 export interface ExtractFinalReplyDeliverablesOptions {
@@ -490,7 +635,7 @@ export interface ExtractFinalReplyDeliverablesOptions {
 
 function partitionDeliverableCandidates(
   mentions: readonly ExtractedMention[],
-  producedList: readonly string[],
+  producedIndex: ProducedPathIndex | undefined,
   includeUnverified: boolean
 ): {
   trusted: Array<{ order: number; candidate: FinalDeliverableCandidate }>
@@ -500,9 +645,11 @@ function partitionDeliverableCandidates(
   const unverified: Array<{ order: number; candidate: FinalDeliverableCandidate }> = []
   const seen = new Set<string>()
 
-  for (const [order, mention] of mentions.entries()) {
-    const matchedInLedger =
-      producedList.length > 0 ? resolveUniqueProducedPath(mention.path, producedList) : undefined
+  for (let order = 0; order < mentions.length; order += 1) {
+    const mention = mentions[order]
+    const matchedInLedger = producedIndex
+      ? resolveUniqueProducedPathIndexed(mention.path, producedIndex)
+      : undefined
     const trustedPath =
       matchedInLedger ?? (mention.inDeliverablesSection ? mention.path : undefined)
     const targetPath = trustedPath ?? (includeUnverified ? mention.path : undefined)
@@ -534,14 +681,16 @@ export function extractFinalReplyDeliverableItems(
   options?: ExtractFinalReplyDeliverablesOptions
 ): FinalDeliverableCandidate[] {
   if (!replyText) return []
-  const mentions = extractOrderedMentions(replyText, workspaceRoots)
+  const preparedRoots = prepareWorkspaceRoots(workspaceRoots)
+  const mentions = extractOrderedMentions(replyText, preparedRoots)
   if (mentions.length === 0) return []
   const hasExplicitDeliverablesSection = mentions.some((mention) => mention.inDeliverablesSection)
   const includeUnverified =
     options?.includeUnverifiedMentions === true && !hasExplicitDeliverablesSection
+  const producedIndex = producedPaths.size > 0 ? getProducedPathIndex(producedPaths) : undefined
   const { trusted, unverified } = partitionDeliverableCandidates(
     mentions,
-    [...producedPaths],
+    producedIndex,
     includeUnverified
   )
   const keptTrusted = trusted.slice(0, MAX_DELIVERABLE_CANDIDATES)

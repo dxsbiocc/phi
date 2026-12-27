@@ -11,6 +11,7 @@
  * - Family overview metadata & precomputed wrapper flags for zero-regex hot-path scoring.
  */
 
+import { escapeRegExp } from '../../../shared/textEscaping'
 import { extractProhibitedTargets } from '../engine/phi-extension/lib/capability-discovery-query'
 import { extractSharedStageIntent } from '../engine/phi-extension/lib/capability-stage-disambiguation'
 import { damerauLevenshtein as levenshtein } from '../engine/phi-extension/lib/capability-text-utils'
@@ -261,10 +262,6 @@ const NEGATION_FILLER_TOKENS = new Set([
   'unnecessary',
   're'
 ])
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 const MAX_CACHED_WRAPPER_REGEXES = 256
 const wordBoundaryTokenRegexCache = new Map<string, RegExp>()

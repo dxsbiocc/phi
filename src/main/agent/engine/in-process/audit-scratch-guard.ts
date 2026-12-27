@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
+import { shellQuote } from '../../../../shared/textEscaping'
 import {
   getDefaultCapabilityDiagnostics,
   recordCapabilityDiagnostic,
@@ -441,10 +442,6 @@ export function auditScratchBlockReason(
     return `ScientificAudit keeps the project workspace strictly read-only and cannot ${toolName} "${target}". Write verification scripts and temporary outputs inside the isolated audit scratch directory: ${options.scratchDir}`
   }
   return undefined
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 function prependAuditScratchEnvToBash(

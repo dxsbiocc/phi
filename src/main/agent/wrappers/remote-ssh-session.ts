@@ -13,6 +13,7 @@ import {
 } from './remote-ssh-auth-gate'
 import { assertEncryptedIdentityLoaded } from './ssh-agent-identity'
 import { CodedError } from '../../../shared/errorCodes'
+import { shellQuote } from '../../../shared/textEscaping'
 import { diagnoseSshConnectionFailure, RemoteSshConnectionError } from './remote-ssh-diagnostics'
 import type { RemoteFileChunk, RemoteFileChunkOptions } from './remote-ssh-log'
 import type { RemoteUploadFileOptions, TransferStdioProcess } from '../transfer/remote-upload-types'
@@ -201,9 +202,7 @@ function connectionArgs(
   ]
 }
 
-export function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
-}
+export { shellQuote }
 
 export function buildMkdirpCommand(remotePath: string): string {
   return `mkdir -p ${shellQuote(remotePath)}`

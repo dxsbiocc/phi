@@ -4,6 +4,7 @@ import { isAbsolute, relative, resolve, sep } from 'node:path'
 import semver from 'semver'
 
 import type { GithubProjectHint, GithubProjectHintNpm } from '../../../shared/githubSourceTypes'
+import { escapeRegExp } from '../../../shared/textEscaping'
 import { readBoundedResponse, type GithubRepository } from './github-source'
 
 const MAX_PROJECT_FILE_BYTES = 1024 * 1024
@@ -242,10 +243,6 @@ function allowedSetupCommandPrefix(command: string, packagePrefix: RegExp | null
     /^npm\s+exec\b/iu.test(command) ||
     Boolean(packagePrefix?.test(command))
   )
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function parseJsonRecord(text: string): Record<string, unknown> | undefined {

@@ -4,7 +4,7 @@ import { resourceUi } from '../../../lib/resourceUi'
 import { pluginCopy } from '../lib/pluginCopy'
 import { VisualizationPanel } from '../../visualization/VisualizationPanel'
 import { VisualizationViewSwitch } from '../../visualization/components/VisualizationViewSwitch'
-import { useState } from 'react'
+import { memo, useCallback, useMemo, useState } from 'react'
 import {
   Alert,
   Box,
@@ -76,7 +76,269 @@ function matchesEnvironmentBusyEntry(
   )
 }
 
-export function PhiPluginDetail({
+const PhiPluginInstalledHeader = memo(function PhiPluginInstalledHeader({
+  plugin,
+  busy,
+  segment,
+  onSegmentChange,
+  catalogAction,
+  installBusy,
+  onInstall,
+  onSetEnabled,
+  setPendingUninstall
+}: {
+  plugin: PhiPluginDisplayItem
+  busy: boolean
+  segment: 'overview' | 'templates'
+  onSegmentChange: (next: 'overview' | 'templates') => void
+  catalogAction: PhiPluginCatalogAction
+  installBusy: boolean
+  onInstall?: () => void
+  onSetEnabled: (plugin: PhiPluginDisplayItem, enabled: boolean) => Promise<boolean>
+  setPendingUninstall: (plugin: PhiPluginDisplayItem) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <Box>
+      <Box
+        data-phi-plugin-header="true"
+        sx={{
+          display: 'flex',
+          flexWrap: 'wrap',
+          alignItems: 'flex-start',
+          justifyContent: 'space-between',
+          columnGap: 2,
+          rowGap: 1.5
+        }}
+      >
+        <Stack
+          direction="row"
+          spacing={2}
+          data-phi-plugin-header-identity="true"
+          sx={{ flex: '1 1 280px', minWidth: 0, alignItems: 'flex-start' }}
+        >
+          <Box
+            sx={{
+              width: 58,
+              height: 58,
+              flexShrink: 0,
+              borderRadius: 2,
+              display: 'grid',
+              placeItems: 'center',
+              color: plugin.enabled ? 'primary.main' : 'text.disabled',
+              bgcolor: (theme) =>
+                alpha(
+                  plugin.enabled ? theme.palette.primary.main : theme.palette.text.disabled,
+                  theme.palette.mode === 'dark' ? 0.18 : 0.09
+                )
+            }}
+          >
+            <ResourceIcon icon={plugin.icon} kind="plugin" size={58} fallbackSize={30} />
+          </Box>
+          <Box sx={{ flex: 1, minWidth: 0 }}>
+            <Typography variant="h4" sx={{ fontWeight: 750, overflowWrap: 'break-word' }}>
+              {plugin.title}
+            </Typography>
+            <Typography
+              variant="body2"
+              color="text.secondary"
+              sx={{ mt: 0.25, fontFamily: 'var(--font-mono)', overflowWrap: 'anywhere' }}
+            >
+              {plugin.id} · v{plugin.version}
+            </Typography>
+          </Box>
+        </Stack>
+        <Box
+          data-phi-plugin-header-actions="true"
+          sx={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            alignItems: 'center',
+            columnGap: 1.5,
+            rowGap: 1,
+            maxWidth: '100%'
+          }}
+        >
+          {plugin.id === 'visualization' ? (
+            <>
+              <VisualizationViewSwitch segment={segment} onChange={onSegmentChange} />
+              <Divider orientation="vertical" flexItem sx={{ my: 0.5 }} />
+            </>
+          ) : null}
+          <Box
+            sx={{
+              display: 'flex',
+              flexWrap: 'wrap',
+              alignItems: 'center',
+              columnGap: 1.5,
+              rowGap: 1
+            }}
+          >
+            {catalogAction === 'update' && onInstall ? (
+              <IconButton
+                aria-label={pluginCopy.updateNamed(plugin.title)}
+                title={pluginCopy.updateNamed(plugin.title)}
+                size="small"
+                disabled={installBusy || busy}
+                onClick={onInstall}
+                sx={{
+                  width: 34,
+                  height: 34,
+                  p: 0,
+                  display: 'grid',
+                  placeItems: 'center',
+                  flexShrink: 0,
+                  border: '1px solid',
+                  borderColor: 'divider',
+                  borderRadius: 1.5
+                }}
+              >
+                {installBusy ? (
+                  <CircularProgress size={18} />
+                ) : (
+                  <GoSync size={18} aria-hidden="true" />
+                )}
+              </IconButton>
+            ) : null}
+            <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center', flexShrink: 0 }}>
+              <Typography variant="body2" color="text.secondary" sx={{ whiteSpace: 'nowrap' }}>
+                {resourceUi.enable}
+              </Typography>
+              <Tooltip title={plugin.enabled ? pluginCopy.disablePlugin : pluginCopy.enablePlugin}>
+                <span>
+                  <Switch
+                    checked={plugin.enabled}
+                    disabled={busy}
+                    slotProps={{
+                      input: {
+                        'aria-label': `${plugin.enabled ? resourceUi.disable : resourceUi.enable} ${plugin.title}`
+                      }
+                    }}
+                    onChange={(_event, checked) => void onSetEnabled(plugin, checked)}
+                  />
+                </span>
+              </Tooltip>
+            </Stack>
+            <Button
+              color="error"
+              variant="text"
+              disabled={busy}
+              startIcon={
+                busy ? (
+                  <CircularProgress size={14} color="inherit" />
+                ) : (
+                  <PhiIcons.action.delete size={16} />
+                )
+              }
+              sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
+              onClick={() => setPendingUninstall(plugin)}
+            >
+              {resourceUi.uninstall}
+            </Button>
+          </Box>
+        </Box>
+      </Box>
+      <PluginSummary text={plugin.summary} />
+    </Box>
+  )
+})
+
+const PhiPluginUninstallDialog = memo(function PhiPluginUninstallDialog({
+  pendingUninstall,
+  onClose,
+  onConfirm
+}: {
+  pendingUninstall: PhiPluginDisplayItem | null
+  onClose: () => void
+  onConfirm: () => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <ConfirmationDialog
+      open={pendingUninstall !== null}
+      onClose={onClose}
+      data-phi-plugin-uninstall-dialog="true"
+    >
+      <DialogTitle>
+        {pluginCopy.uninstallTitle(pendingUninstall?.title ?? resourceUi.plugin)}
+      </DialogTitle>
+      <DialogContent>
+        <Stack spacing={1.5}>
+          <DialogContentText>{pluginCopy.uninstallDescription}</DialogContentText>
+          {pendingUninstall ? <PluginUninstallImpactSummary plugin={pendingUninstall} /> : null}
+          {pendingUninstall?.source === 'bundled' ? (
+            <Alert severity="warning" variant="outlined">
+              {pluginCopy.bundledUninstallNotice}
+            </Alert>
+          ) : null}
+          <Typography variant="caption" color="text.secondary">
+            {pluginCopy.uninstallBackgroundHint}
+          </Typography>
+          <Typography component="code" variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
+            {pendingUninstall?.id} · v{pendingUninstall?.version}
+          </Typography>
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button onClick={onClose}>{resourceUi.cancel}</Button>
+        <Button color="error" variant="contained" onClick={onConfirm}>
+          {pluginCopy.confirmUninstall}
+        </Button>
+      </DialogActions>
+    </ConfirmationDialog>
+  )
+})
+
+const PhiPluginRemoveEnvironmentDialog = memo(function PhiPluginRemoveEnvironmentDialog({
+  pendingRemove,
+  isRemovingPending,
+  setPendingRemove,
+  onConfirm
+}: {
+  pendingRemove: PhiPluginEnvironmentStatus | null
+  isRemovingPending: boolean
+  setPendingRemove: (next: null) => void
+  onConfirm: () => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <ConfirmationDialog
+      open={pendingRemove !== null}
+      onClose={isRemovingPending ? undefined : () => setPendingRemove(null)}
+      data-phi-plugin-environment-remove-dialog="true"
+    >
+      <DialogTitle>
+        {pluginCopy.removeEnvironmentTitle(pendingRemove?.name ?? pendingRemove?.ref ?? '')}
+      </DialogTitle>
+      <DialogContent>
+        <Stack spacing={1}>
+          <DialogContentText>{pluginCopy.removeEnvironmentDescription}</DialogContentText>
+          {pendingRemove ? (
+            <Typography component="code" variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
+              {pendingRemove.ref}
+            </Typography>
+          ) : null}
+        </Stack>
+      </DialogContent>
+      <DialogActions>
+        <Button disabled={isRemovingPending} onClick={() => setPendingRemove(null)}>
+          {resourceUi.cancel}
+        </Button>
+        <Button
+          color="error"
+          variant="contained"
+          disabled={isRemovingPending}
+          startIcon={isRemovingPending ? <CircularProgress size={14} color="inherit" /> : undefined}
+          onClick={onConfirm}
+        >
+          {isRemovingPending ? pluginCopy.removing : pluginCopy.deleteEnvironment}
+        </Button>
+      </DialogActions>
+    </ConfirmationDialog>
+  )
+})
+
+export const PhiPluginDetail = memo(function PhiPluginDetail({
   plugin,
   busyPluginId,
   busyPluginIds,
@@ -110,6 +372,7 @@ export function PhiPluginDetail({
     pluginId: string
     message: string
   } | null>(null)
+
   const busy =
     plugin !== null && (busyPluginId === plugin.id || (busyPluginIds?.has(plugin.id) ?? false))
   const pendingBuild =
@@ -120,9 +383,10 @@ export function PhiPluginDetail({
     pendingRemoveState && pendingRemoveState.pluginId === plugin?.id
       ? pendingRemoveState.environment
       : null
-  const pluginBusyEnvironments = plugin
-    ? busyEnvironmentsState.filter((entry) => entry.pluginId === plugin.id)
-    : []
+  const pluginBusyEnvironments = useMemo(
+    () => (plugin ? busyEnvironmentsState.filter((entry) => entry.pluginId === plugin.id) : []),
+    [busyEnvironmentsState, plugin]
+  )
   const isBuildingPending =
     pendingBuild !== null &&
     pluginBusyEnvironments.some(
@@ -139,7 +403,7 @@ export function PhiPluginDetail({
       : null
   const catalogPreview = plugin === null && catalogEntry !== null
 
-  function confirmUninstall(): void {
+  const confirmUninstall = useCallback((): void => {
     if (!pendingUninstall) return
     const target = pendingUninstall
     setPendingUninstall(null)
@@ -147,7 +411,7 @@ export function PhiPluginDetail({
       void refreshBackgroundJobs().catch(() => undefined)
     })
     void refreshBackgroundJobs().catch(() => undefined)
-  }
+  }, [onUninstall, pendingUninstall])
 
   async function confirmBuild(): Promise<void> {
     if (!plugin || !pendingBuild) return
@@ -192,9 +456,8 @@ export function PhiPluginDetail({
   }
 
   async function rebuildEnvironment(environment: PhiPluginEnvironmentStatus): Promise<void> {
-    if (!environment.envId) return
+    if (!environment.envId || !plugin) return
     setEnvironmentActionError(null)
-    if (!plugin) return
     const targetPluginId = plugin.id
     const token = nextEnvironmentBusyToken++
     setBusyEnvironments((list) => [
@@ -220,7 +483,7 @@ export function PhiPluginDetail({
     }
   }
 
-  async function confirmRemoveEnvironment(): Promise<void> {
+  const confirmRemoveEnvironment = useCallback(async (): Promise<void> => {
     const envId = pendingRemove?.envId
     if (!plugin || !pendingRemove || !envId) return
     const targetPluginId = plugin.id
@@ -229,13 +492,7 @@ export function PhiPluginDetail({
     setEnvironmentActionError(null)
     setBusyEnvironments((list) => [
       ...list,
-      {
-        token,
-        pluginId: targetPluginId,
-        envId,
-        ref: targetRef,
-        kind: 'remove'
-      }
+      { token, pluginId: targetPluginId, envId, ref: targetRef, kind: 'remove' }
     ])
     try {
       await window.api.removeManagedEnvironment(envId, { force: true })
@@ -258,7 +515,30 @@ export function PhiPluginDetail({
     } finally {
       setBusyEnvironments((list) => list.filter((entry) => entry.token !== token))
     }
-  }
+  }, [onRefresh, pendingRemove, plugin])
+
+  const handleCloseUninstall = useCallback(() => setPendingUninstall(null), [])
+  const handleCloseBuild = useCallback(() => setPendingBuild(null), [])
+  const handleDismissEnvError = useCallback(() => setEnvironmentActionError(null), [])
+  const handleRequestBuild = useCallback(
+    (environment: PhiPluginEnvironmentStatus) => {
+      if (plugin) setPendingBuild({ pluginId: plugin.id, environment })
+    },
+    [plugin]
+  )
+  const handleRequestRebuild = useCallback(
+    (environment: PhiPluginEnvironmentStatus) => {
+      void rebuildEnvironment(environment)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [onRefresh, plugin]
+  )
+  const handleRequestRemoveEnv = useCallback(
+    (environment: PhiPluginEnvironmentStatus) => {
+      if (plugin) setPendingRemove({ pluginId: plugin.id, environment })
+    },
+    [plugin]
+  )
 
   useAppSnackbarMessage(error, 'error', onClearError)
   useAppSnackbarMessage(notice, 'success', onClearNotice)
@@ -292,169 +572,17 @@ export function PhiPluginDetail({
         <Stack spacing={2.5}>
           {plugin ? (
             <>
-              <Box>
-                <Box
-                  data-phi-plugin-header="true"
-                  sx={{
-                    display: 'flex',
-                    flexWrap: 'wrap',
-                    alignItems: 'flex-start',
-                    justifyContent: 'space-between',
-                    columnGap: 2,
-                    rowGap: 1.5
-                  }}
-                >
-                  <Stack
-                    direction="row"
-                    spacing={2}
-                    data-phi-plugin-header-identity="true"
-                    sx={{
-                      flex: '1 1 280px',
-                      minWidth: 0,
-                      alignItems: 'flex-start'
-                    }}
-                  >
-                    <Box
-                      sx={{
-                        width: 58,
-                        height: 58,
-                        flexShrink: 0,
-                        borderRadius: 2,
-                        display: 'grid',
-                        placeItems: 'center',
-                        color: plugin.enabled ? 'primary.main' : 'text.disabled',
-                        bgcolor: (theme) =>
-                          alpha(
-                            plugin.enabled
-                              ? theme.palette.primary.main
-                              : theme.palette.text.disabled,
-                            theme.palette.mode === 'dark' ? 0.18 : 0.09
-                          )
-                      }}
-                    >
-                      <ResourceIcon icon={plugin.icon} kind="plugin" size={58} fallbackSize={30} />
-                    </Box>
-                    <Box sx={{ flex: 1, minWidth: 0 }}>
-                      <Typography variant="h4" sx={{ fontWeight: 750, overflowWrap: 'break-word' }}>
-                        {plugin.title}
-                      </Typography>
-                      <Typography
-                        variant="body2"
-                        color="text.secondary"
-                        sx={{
-                          mt: 0.25,
-                          fontFamily: 'var(--font-mono)',
-                          overflowWrap: 'anywhere'
-                        }}
-                      >
-                        {plugin.id} · v{plugin.version}
-                      </Typography>
-                    </Box>
-                  </Stack>
-                  <Box
-                    data-phi-plugin-header-actions="true"
-                    sx={{
-                      display: 'flex',
-                      flexWrap: 'wrap',
-                      alignItems: 'center',
-                      columnGap: 1.5,
-                      rowGap: 1,
-                      maxWidth: '100%'
-                    }}
-                  >
-                    {plugin.id === 'visualization' ? (
-                      <>
-                        <VisualizationViewSwitch segment={segment} onChange={setSegment} />
-                        <Divider orientation="vertical" flexItem sx={{ my: 0.5 }} />
-                      </>
-                    ) : null}
-                    <Box
-                      sx={{
-                        display: 'flex',
-                        flexWrap: 'wrap',
-                        alignItems: 'center',
-                        columnGap: 1.5,
-                        rowGap: 1
-                      }}
-                    >
-                      {catalogAction === 'update' && onInstall ? (
-                        <IconButton
-                          aria-label={pluginCopy.updateNamed(plugin.title)}
-                          title={pluginCopy.updateNamed(plugin.title)}
-                          size="small"
-                          disabled={installBusy || busy}
-                          onClick={onInstall}
-                          sx={{
-                            width: 34,
-                            height: 34,
-                            p: 0,
-                            display: 'grid',
-                            placeItems: 'center',
-                            flexShrink: 0,
-                            border: '1px solid',
-                            borderColor: 'divider',
-                            borderRadius: 1.5
-                          }}
-                        >
-                          {installBusy ? (
-                            <CircularProgress size={18} />
-                          ) : (
-                            <GoSync size={18} aria-hidden="true" />
-                          )}
-                        </IconButton>
-                      ) : null}
-                      <Stack
-                        direction="row"
-                        spacing={1.5}
-                        sx={{ alignItems: 'center', flexShrink: 0 }}
-                      >
-                        <Typography
-                          variant="body2"
-                          color="text.secondary"
-                          sx={{ whiteSpace: 'nowrap' }}
-                        >
-                          {resourceUi.enable}
-                        </Typography>
-                        <Tooltip
-                          title={
-                            plugin.enabled ? pluginCopy.disablePlugin : pluginCopy.enablePlugin
-                          }
-                        >
-                          <span>
-                            <Switch
-                              checked={plugin.enabled}
-                              disabled={busy}
-                              slotProps={{
-                                input: {
-                                  'aria-label': `${plugin.enabled ? resourceUi.disable : resourceUi.enable} ${plugin.title}`
-                                }
-                              }}
-                              onChange={(_event, checked) => void onSetEnabled(plugin, checked)}
-                            />
-                          </span>
-                        </Tooltip>
-                      </Stack>
-                      <Button
-                        color="error"
-                        variant="text"
-                        disabled={busy}
-                        startIcon={
-                          busy ? (
-                            <CircularProgress size={14} color="inherit" />
-                          ) : (
-                            <PhiIcons.action.delete size={16} />
-                          )
-                        }
-                        sx={{ whiteSpace: 'nowrap', flexShrink: 0 }}
-                        onClick={() => setPendingUninstall(plugin)}
-                      >
-                        {resourceUi.uninstall}
-                      </Button>
-                    </Box>
-                  </Box>
-                </Box>
-                <PluginSummary text={plugin.summary} />
-              </Box>
+              <PhiPluginInstalledHeader
+                plugin={plugin}
+                busy={busy}
+                segment={segment}
+                onSegmentChange={setSegment}
+                catalogAction={catalogAction}
+                installBusy={installBusy}
+                onInstall={onInstall}
+                onSetEnabled={onSetEnabled}
+                setPendingUninstall={setPendingUninstall}
+              />
 
               {showTemplates ? null : (
                 <>
@@ -468,12 +596,10 @@ export function PhiPluginDetail({
                     busyEnvironments={pluginBusyEnvironments}
                     busyPluginId={busy ? plugin.id : null}
                     actionError={environmentActionError}
-                    onDismissError={() => setEnvironmentActionError(null)}
-                    onBuild={(environment) => setPendingBuild({ pluginId: plugin.id, environment })}
-                    onRebuild={(environment) => void rebuildEnvironment(environment)}
-                    onRemove={(environment) =>
-                      setPendingRemove({ pluginId: plugin.id, environment })
-                    }
+                    onDismissError={handleDismissEnvError}
+                    onBuild={handleRequestBuild}
+                    onRebuild={handleRequestRebuild}
+                    onRemove={handleRequestRemoveEnv}
                   />
 
                   <Divider />
@@ -515,38 +641,11 @@ export function PhiPluginDetail({
       </Box>
       {showTemplates ? <VisualizationPanel /> : null}
 
-      <ConfirmationDialog
-        open={pendingUninstall !== null}
-        onClose={() => setPendingUninstall(null)}
-        data-phi-plugin-uninstall-dialog="true"
-      >
-        <DialogTitle>
-          {pluginCopy.uninstallTitle(pendingUninstall?.title ?? resourceUi.plugin)}
-        </DialogTitle>
-        <DialogContent>
-          <Stack spacing={1.5}>
-            <DialogContentText>{pluginCopy.uninstallDescription}</DialogContentText>
-            {pendingUninstall ? <PluginUninstallImpactSummary plugin={pendingUninstall} /> : null}
-            {pendingUninstall?.source === 'bundled' ? (
-              <Alert severity="warning" variant="outlined">
-                {pluginCopy.bundledUninstallNotice}
-              </Alert>
-            ) : null}
-            <Typography variant="caption" color="text.secondary">
-              {pluginCopy.uninstallBackgroundHint}
-            </Typography>
-            <Typography component="code" variant="caption" sx={{ fontFamily: 'var(--font-mono)' }}>
-              {pendingUninstall?.id} · v{pendingUninstall?.version}
-            </Typography>
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setPendingUninstall(null)}>{resourceUi.cancel}</Button>
-          <Button color="error" variant="contained" onClick={() => confirmUninstall()}>
-            {pluginCopy.confirmUninstall}
-          </Button>
-        </DialogActions>
-      </ConfirmationDialog>
+      <PhiPluginUninstallDialog
+        pendingUninstall={pendingUninstall}
+        onClose={handleCloseUninstall}
+        onConfirm={confirmUninstall}
+      />
       <EnvironmentBuildConfirmDialog
         environment={
           pendingBuild
@@ -554,57 +653,24 @@ export function PhiPluginDetail({
             : null
         }
         working={isBuildingPending}
-        onClose={() => setPendingBuild(null)}
+        onClose={handleCloseBuild}
         onConfirm={() => void confirmBuild()}
       />
-      <ConfirmationDialog
-        open={pendingRemove !== null}
-        onClose={isRemovingPending ? undefined : () => setPendingRemove(null)}
-        data-phi-plugin-environment-remove-dialog="true"
-      >
-        <DialogTitle>
-          {pluginCopy.removeEnvironmentTitle(pendingRemove?.name ?? pendingRemove?.ref ?? '')}
-        </DialogTitle>
-        <DialogContent>
-          <Stack spacing={1}>
-            <DialogContentText>{pluginCopy.removeEnvironmentDescription}</DialogContentText>
-            {pendingRemove ? (
-              <Typography
-                component="code"
-                variant="caption"
-                sx={{ fontFamily: 'var(--font-mono)' }}
-              >
-                {pendingRemove.ref}
-              </Typography>
-            ) : null}
-          </Stack>
-        </DialogContent>
-        <DialogActions>
-          <Button disabled={isRemovingPending} onClick={() => setPendingRemove(null)}>
-            {resourceUi.cancel}
-          </Button>
-          <Button
-            color="error"
-            variant="contained"
-            disabled={isRemovingPending}
-            startIcon={
-              isRemovingPending ? <CircularProgress size={14} color="inherit" /> : undefined
-            }
-            onClick={() => void confirmRemoveEnvironment()}
-          >
-            {isRemovingPending ? pluginCopy.removing : pluginCopy.deleteEnvironment}
-          </Button>
-        </DialogActions>
-      </ConfirmationDialog>
+      <PhiPluginRemoveEnvironmentDialog
+        pendingRemove={pendingRemove}
+        isRemovingPending={isRemovingPending}
+        setPendingRemove={setPendingRemove}
+        onConfirm={() => void confirmRemoveEnvironment()}
+      />
     </Box>
   )
-}
+})
 
 function cleanEntryName(raw: string): string {
   return raw.split('/').pop()?.replace(/\.md$/i, '') || raw
 }
 
-function PluginUninstallImpactSummary({
+const PluginUninstallImpactSummary = memo(function PluginUninstallImpactSummary({
   plugin
 }: {
   plugin: PhiPluginDisplayItem
@@ -661,4 +727,4 @@ function PluginUninstallImpactSummary({
       </Stack>
     </Box>
   )
-}
+})

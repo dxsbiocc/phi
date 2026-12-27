@@ -1,43 +1,37 @@
 /**
- * Capability Search Input Parsing, Text Budgeting & Session State.
+ * Capability Search Input Parsing, Detail Reference Scoring & Session State.
  *
- * Extracted from `wrapper-typed-search.ts` to keep wrapper ranking and
- * request/session state management cleanly separated under the 1,000-line ceiling.
+ * Model serialization & Unicode code-point budgeting live in
+ * `./capability-search-formatter.ts` and are re-exported here for API parity.
  */
 
 import { codePointLength } from '../engine/phi-extension/lib/capability-text-utils'
 import type { WrapperKind } from './capability-index-store'
-export { codePointLength }
+import {
+  clampCodePoints,
+  fitCandidatesToTextBudget,
+  formatCanonicalWrapperId,
+  formatCapabilitySearchResultForModel,
+  formatShortCapabilityName,
+  MAX_DETAIL_SUMMARY_CHARS,
+  MAX_SEARCH_RESPONSE_CHARS
+} from './capability-search-formatter'
 import type { CapabilityCandidate, CapabilityDetailSummary } from './capability-service-types'
 import type { PackageType } from './manifest'
+
+export {
+  codePointLength,
+  fitCandidatesToTextBudget,
+  formatCanonicalWrapperId,
+  formatCapabilitySearchResultForModel,
+  formatShortCapabilityName,
+  MAX_DETAIL_SUMMARY_CHARS,
+  MAX_SEARCH_RESPONSE_CHARS
+}
 
 export const WRAPPER_KINDS: readonly WrapperKind[] = ['module', 'subworkflow', 'workflow']
 export const DEFAULT_SEARCH_LIMIT = 10
 export const MAX_SEARCH_LIMIT = 20
-export const MAX_SEARCH_RESPONSE_CHARS = 4000
-export const MAX_DETAIL_SUMMARY_CHARS = 2000
-
-function clampCodePoints(text: string, maxPoints: number): string {
-  if (maxPoints <= 0) return ''
-  let count = 0
-  let end = 0
-  let prevEnd = 0
-  while (end < text.length && count < maxPoints) {
-    prevEnd = end
-    const code = text.charCodeAt(end)
-    const step =
-      code >= 0xd800 &&
-      code <= 0xdbff &&
-      end + 1 < text.length &&
-      text.charCodeAt(end + 1) >= 0xdc00 &&
-      text.charCodeAt(end + 1) <= 0xdfff
-        ? 2
-        : 1
-    end += step
-    count += 1
-  }
-  return end < text.length ? `${text.slice(0, prevEnd).trimEnd()}…` : text
-}
 
 export function buildDetailRef(
   generation: string,
@@ -51,37 +45,6 @@ export function buildDetailRef(
     return `cap:${safeGen}:${type}:${id}@${safeSrc}`
   }
   return `cap:${safeGen}:${type}:${id}`
-}
-
-const CANONICAL_WRAPPER_RE =
-  /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/[a-z0-9][a-z0-9/_-]*$/
-const PACKAGE_WRAPPER_RE =
-  /^(module|subworkflow|workflow)-(nf-core|local|[a-z][a-z0-9]*)-([a-z0-9][a-z0-9_-]*)$/
-const KIND_PLURAL: Record<string, string> = {
-  module: 'modules',
-  subworkflow: 'subworkflows',
-  workflow: 'workflows'
-}
-
-export function formatCanonicalWrapperId(id: string): string | undefined {
-  const trimmed = id.trim()
-  if (!trimmed) return undefined
-  if (CANONICAL_WRAPPER_RE.test(trimmed)) return trimmed
-  const m = PACKAGE_WRAPPER_RE.exec(trimmed)
-  if (!m) return undefined
-  const plural = KIND_PLURAL[m[1]!]
-  return plural ? `${m[2]}/${plural}/${m[3]}` : undefined
-}
-
-/** Strips verbose package prefixes (`module-nf-core-`, `subworkflow-nf-core-`, `workflow-nf-core-`, etc.) for compact LLM selection. */
-export function formatShortCapabilityName(type: string, id: string): string {
-  const trimmed = id.trim()
-  if (type !== 'wrapper') return trimmed
-  const pkg = PACKAGE_WRAPPER_RE.exec(trimmed)
-  if (pkg) return pkg[3]!
-  const slash = /^[a-z][a-z0-9-]*\/(?:modules|subworkflows|workflows)\/(.+)$/.exec(trimmed)
-  if (slash) return slash[1]!.replace(/\//g, '-')
-  return trimmed
 }
 
 export function parseCapDetailRef(rawTarget: string): {
@@ -115,7 +78,6 @@ export function scoreDirectDetailTarget(
 ): number {
   let q = rawTarget.trim().toLowerCase()
   if (!q) return 0
-  // Support generation-bound `cap:<indexGeneration>:<type>:<id>[@<source>]` refs and enforce `@<source>` binding.
   const cap = parseCapDetailRef(rawTarget)
   if (cap) {
     if (cap.source) {
@@ -124,22 +86,27 @@ export function scoreDirectDetailTarget(
     }
     q = `${cap.type}:${cap.id}`.toLowerCase()
   }
-  const qHyphen = q.replace(/\//g, '-')
+  const qHyphen = q.indexOf('/') !== -1 ? q.replace(/\//g, '-') : q
   const typeLower = candidate.type.toLowerCase()
   const idLower = candidate.id.trim().toLowerCase()
   const shortName = formatShortCapabilityName(candidate.type, candidate.id).toLowerCase()
   const kind = (candidate.wrapperKind ?? candidate.type).toLowerCase()
-  const exactTargets = new Set<string>([
-    idLower,
-    `${kind}:${shortName}`,
-    `${typeLower}:${shortName}`,
-    `${typeLower}:${idLower}`
-  ])
+  if (
+    q === idLower ||
+    qHyphen === idLower ||
+    q === `${kind}:${shortName}` ||
+    qHyphen === `${kind}:${shortName}` ||
+    q === `${typeLower}:${shortName}` ||
+    qHyphen === `${typeLower}:${shortName}` ||
+    q === `${typeLower}:${idLower}` ||
+    qHyphen === `${typeLower}:${idLower}`
+  ) {
+    return 3
+  }
   if (candidate.type === 'wrapper') {
     const canonical = formatCanonicalWrapperId(candidate.id)?.toLowerCase()
-    if (canonical) exactTargets.add(canonical)
+    if (canonical && (q === canonical || qHyphen === canonical)) return 3
   }
-  if (exactTargets.has(q) || exactTargets.has(qHyphen)) return 3
   return q === shortName || qHyphen === shortName ? 2 : 0
 }
 
@@ -168,392 +135,6 @@ function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?
   return candidate.installed
     ? `Delegate to the installed ${candidate.title || candidate.id} specialist directly.`
     : `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }) to enable this plugin.`
-}
-
-function stringArraySlice(value: unknown, max: number): string[] {
-  return Array.isArray(value)
-    ? value.filter((s): s is string => typeof s === 'string').slice(0, max)
-    : []
-}
-
-function formatSubworkflowDiffDetail(item: Record<string, unknown>): string {
-  const steps = stringArraySlice(item.requiredSteps, 4)
-  if (steps.length > 0) return `；必经步骤: ${steps.join(' -> ')}`
-  const outputs = stringArraySlice(item.outputs, 4)
-  return outputs.length > 0 ? `；产物: ${outputs.join(', ')}` : ''
-}
-
-function buildItemScopeDiffNote(
-  item: Record<string, unknown>,
-  shortCounts: ReadonlyMap<string, number>,
-  flags: { hasMixedWrapperKinds: boolean; hasSubworkflows: boolean }
-): string | undefined {
-  if (typeof item.diff === 'string' && item.diff.trim()) return item.diff.trim()
-  const type = typeof item.type === 'string' ? item.type : 'wrapper'
-  const id = typeof item.id === 'string' ? item.id : ''
-  const kind = typeof item.wrapperKind === 'string' ? item.wrapperKind : type
-  const isCollision = (shortCounts.get(formatShortCapabilityName(type, id).toLowerCase()) ?? 0) > 1
-  if (!isCollision && !flags.hasMixedWrapperKinds && !flags.hasSubworkflows) return undefined
-  if (kind === 'module') return '单项 module（仅执行单步操作，不附带额外前置或后置步骤）'
-  if (kind === 'workflow') return '完整端到端 workflow（覆盖全流程，仅在需要完整流程时选用）'
-  if (kind !== 'subworkflow') return isCollision ? `类型: ${kind}` : undefined
-  return `阶段 subworkflow${formatSubworkflowDiffDetail(item)}`
-}
-
-function deriveScopeDiffNotes(
-  items: readonly Record<string, unknown>[]
-): ReadonlyArray<string | undefined> {
-  if (items.length < 2) return items.map((c) => (typeof c.diff === 'string' ? c.diff : undefined))
-  const kinds = new Set<string>()
-  const shortCounts = new Map<string, number>()
-  for (const item of items) {
-    const type = typeof item.type === 'string' ? item.type : 'wrapper'
-    const id = typeof item.id === 'string' ? item.id : ''
-    const kind = typeof item.wrapperKind === 'string' ? item.wrapperKind : type
-    kinds.add(kind)
-    const short = formatShortCapabilityName(type, id).toLowerCase()
-    shortCounts.set(short, (shortCounts.get(short) ?? 0) + 1)
-  }
-  const hasMixedWrapperKinds =
-    Number(kinds.has('module')) +
-      Number(kinds.has('subworkflow')) +
-      Number(kinds.has('workflow')) >=
-    2
-  const hasSubworkflows = items.filter((i) => i.wrapperKind === 'subworkflow').length >= 2
-  const flags = { hasMixedWrapperKinds, hasSubworkflows }
-  return items.map((item) => buildItemScopeDiffNote(item, shortCounts, flags))
-}
-
-function readInvokeHintNextStep(value: unknown): string | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const nextStep = (value as Record<string, unknown>).nextStep
-  return typeof nextStep === 'string' ? clampCodePoints(nextStep, 140) : undefined
-}
-
-function isLocalCustomWrapperCandidate(type: string, id: string, source: unknown): boolean {
-  if (type !== 'wrapper') return false
-  return (
-    id.startsWith('local/') ||
-    id.startsWith('module-local-') ||
-    source === 'local_custom' ||
-    source === 'local'
-  )
-}
-
-function projectCandidateForModel(
-  c: Record<string, unknown>,
-  diffNote?: string
-): Record<string, unknown> {
-  const type = typeof c.type === 'string' ? c.type : 'wrapper'
-  const id = typeof c.id === 'string' ? c.id : ''
-  const kind = typeof c.wrapperKind === 'string' ? c.wrapperKind : type
-  const shortName = formatShortCapabilityName(type, id)
-  const rawSummary = typeof c.summary === 'string' ? c.summary.trim() : ''
-  const includeSummary =
-    type !== 'wrapper' || kind !== 'module' || isLocalCustomWrapperCandidate(type, id, c.source)
-  const summary = includeSummary ? clampCodePoints(rawSummary, 220) : ''
-  const installed = c.installed === true
-  const enabled = c.enabled === true
-  const nextAction = typeof c.nextAction === 'string' ? c.nextAction : undefined
-  const canInstallOrEnable =
-    !installed ||
-    !enabled ||
-    nextAction === 'install' ||
-    nextAction === 'enable' ||
-    nextAction === 'authenticate'
-  const out: Record<string, unknown> = {
-    name: `${kind}:${shortName}`,
-    kind,
-    installed,
-    enabled
-  }
-  if (summary) out.summary = summary
-  if (diffNote) out.diff = clampCodePoints(diffNote, 90)
-  if (typeof c.runtimeStatus === 'string') out.runtimeStatus = c.runtimeStatus
-  if (nextAction) out.nextAction = nextAction
-  const invokeHintNextStep = readInvokeHintNextStep(c.invokeHint)
-  if (invokeHintNextStep) out.invokeHint = invokeHintNextStep
-  if (typeof c.detailRef === 'string') out.detailRef = c.detailRef
-  if (canInstallOrEnable && typeof c.candidateId === 'string' && c.candidateId) {
-    out.candidateId = c.candidateId
-  }
-  return out
-}
-
-function serializeWithinDetailBudget(obj: Record<string, unknown>): string {
-  const copy: Record<string, unknown> = { ...obj }
-  let serialized = JSON.stringify(copy)
-  if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
-
-  for (const listKey of [
-    'optionalSteps',
-    'tools',
-    'outputs',
-    'inputs',
-    'requiredSteps',
-    'avoidWhen',
-    'useWhen'
-  ] as const) {
-    if (Array.isArray(copy[listKey])) {
-      copy[listKey] = (copy[listKey] as unknown[]).slice(0, 4)
-      serialized = JSON.stringify(copy)
-      if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
-    }
-  }
-  if (typeof copy.description === 'string') {
-    const overflow = codePointLength(serialized) - MAX_DETAIL_SUMMARY_CHARS
-    const targetLen = Math.max(40, codePointLength(copy.description) - overflow - 4)
-    copy.description = clampCodePoints(copy.description, targetLen)
-    serialized = JSON.stringify(copy)
-    if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
-  }
-  for (const dropKey of [
-    'optionalSteps',
-    'platforms',
-    'tools',
-    'outputs',
-    'inputs',
-    'requiredSteps',
-    'avoidWhen',
-    'useWhen'
-  ] as const) {
-    if (dropKey in copy) {
-      delete copy[dropKey]
-      serialized = JSON.stringify(copy)
-      if (codePointLength(serialized) <= MAX_DETAIL_SUMMARY_CHARS) return serialized
-    }
-  }
-  for (const textKey of ['description', 'invoke'] as const) {
-    if (
-      typeof copy[textKey] === 'string' &&
-      codePointLength(serialized) > MAX_DETAIL_SUMMARY_CHARS
-    ) {
-      const overflow = codePointLength(serialized) - MAX_DETAIL_SUMMARY_CHARS
-      const targetLen = Math.max(24, codePointLength(copy[textKey] as string) - overflow - 4)
-      copy[textKey] = clampCodePoints(copy[textKey] as string, targetLen)
-      serialized = JSON.stringify(copy)
-    }
-  }
-  return serialized
-}
-
-/**
- * Model-facing JSON formatter for `capability_search` (§5.5 & §6.1):
- * - Search list: up to 8 default / 20 max structured candidates within <= 4,000 Unicode code points,
- *   each carrying `name`, `kind`, concise `summary`, competing scope `diff` (when applicable),
- *   status (`installed`/`enabled`/`nextAction`), generation-bound `detailRef`, and `candidateId`
- *   when installable/enableable.
- * - Family browse: `{ family, totalVisible, operations, candidates, nextCursor? }` within <= 4,000 code points.
- * - Detail: full §5.5 metadata (`version`, `source`, `installed`, `enabled`, `useWhen`/`avoidWhen`,
- *   `inputs`/`outputs`, `requiredSteps`/`optionalSteps`, `platforms`, `executionLocality`, `invoke`,
- *   `candidateId?`, `tools?`) strictly within <= 2,000 Unicode code points.
- */
-export function formatCapabilitySearchResultForModel(raw: unknown): string {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return JSON.stringify(raw)
-  const res = raw as Record<string, unknown>
-  if (res.detail && typeof res.detail === 'object' && !Array.isArray(res.detail)) {
-    const d = res.detail as Record<string, unknown>
-    const type = typeof d.type === 'string' ? d.type : 'wrapper'
-    const id = typeof d.id === 'string' ? d.id : ''
-    const name =
-      typeof d.shortName === 'string' && d.shortName
-        ? d.shortName
-        : formatShortCapabilityName(type, id)
-    const installed = d.installed === true
-    const enabled = d.enabled === true
-    const nextAction = typeof d.nextAction === 'string' ? d.nextAction : undefined
-    const includeCandidateId =
-      typeof d.candidateId === 'string' &&
-      d.candidateId.length > 0 &&
-      (nextAction === 'install' ||
-        nextAction === 'enable' ||
-        nextAction === 'authenticate' ||
-        !installed ||
-        !enabled)
-    const out: Record<string, unknown> = {
-      name,
-      kind: typeof d.wrapperKind === 'string' ? d.wrapperKind : type,
-      ...(typeof d.detailRef === 'string' ? { detailRef: d.detailRef } : {}),
-      ...(typeof d.version === 'string' ? { version: d.version } : {}),
-      ...(typeof d.source === 'string' ? { source: d.source } : {}),
-      installed,
-      enabled,
-      description: typeof d.summary === 'string' ? d.summary : '',
-      ...(Array.isArray(d.useWhen) && d.useWhen.length > 0 ? { useWhen: d.useWhen } : {}),
-      ...(Array.isArray(d.avoidWhen) && d.avoidWhen.length > 0 ? { avoidWhen: d.avoidWhen } : {}),
-      ...(Array.isArray(d.inputs) && d.inputs.length > 0 ? { inputs: d.inputs } : {}),
-      ...(Array.isArray(d.outputs) && d.outputs.length > 0 ? { outputs: d.outputs } : {}),
-      ...(Array.isArray(d.requiredSteps) && d.requiredSteps.length > 0
-        ? { requiredSteps: d.requiredSteps }
-        : {}),
-      ...(Array.isArray(d.optionalSteps) && d.optionalSteps.length > 0
-        ? { optionalSteps: d.optionalSteps }
-        : {}),
-      ...(Array.isArray(d.platforms) && d.platforms.length > 0 ? { platforms: d.platforms } : {}),
-      ...(typeof d.executionLocality === 'string'
-        ? { executionLocality: d.executionLocality }
-        : {}),
-      ...(typeof d.invoke === 'string' ? { invoke: d.invoke } : {}),
-      ...(includeCandidateId ? { candidateId: d.candidateId } : {}),
-      ...(Array.isArray(d.tools) && d.tools.length > 0 ? { tools: d.tools } : {})
-    }
-    return serializeWithinDetailBudget(out)
-  }
-
-  const ov = res.familyOverview as
-    { familyId?: string; totalVisible?: number; operations?: string[] } | undefined
-  if (
-    ov &&
-    typeof ov.familyId === 'string' &&
-    Array.isArray(ov.operations) &&
-    ov.operations.length > 0
-  ) {
-    const fam = ov.familyId
-    const rawCandidates = Array.isArray(res.candidates) ? res.candidates : []
-    const objectItems = rawCandidates.filter(
-      (item): item is Record<string, unknown> =>
-        Boolean(item) && typeof item === 'object' && !Array.isArray(item)
-    )
-    const diffs = deriveScopeDiffNotes(objectItems)
-    let objIdx = 0
-    const projectedCandidates =
-      rawCandidates.length > 0
-        ? rawCandidates.map((item) => {
-            if (typeof item === 'string') return item
-            if (!item || typeof item !== 'object' || Array.isArray(item)) return String(item)
-            const note = diffs[objIdx]
-            objIdx += 1
-            return projectCandidateForModel(item as Record<string, unknown>, note)
-          })
-        : ov.operations.map((op) => {
-            const short = formatShortCapabilityName('wrapper', op)
-            return short === fam || short.startsWith(`${fam}-`)
-              ? `module:${short}`
-              : `module:${fam}-${short}`
-          })
-    const out: Record<string, unknown> = {
-      family: fam,
-      totalVisible: typeof ov.totalVisible === 'number' ? ov.totalVisible : ov.operations.length,
-      operations: [...ov.operations],
-      candidates: projectedCandidates,
-      ...(typeof res.nextCursor === 'string' ? { nextCursor: res.nextCursor } : {}),
-      ...(typeof res.notice === 'string' && res.notice ? { notice: res.notice } : {}),
-      ...(Array.isArray(res.errors) && res.errors.length > 0 ? { errors: res.errors } : {})
-    }
-    let serialized = JSON.stringify(out)
-    while (
-      codePointLength(serialized) > MAX_SEARCH_RESPONSE_CHARS &&
-      (out.candidates as unknown[]).length > 1
-    ) {
-      ;(out.candidates as unknown[]).pop()
-      serialized = JSON.stringify(out)
-    }
-    while (
-      codePointLength(serialized) > MAX_SEARCH_RESPONSE_CHARS &&
-      (out.operations as string[]).length > 1
-    ) {
-      ;(out.operations as string[]).pop()
-      serialized = JSON.stringify(out)
-    }
-    return serialized
-  }
-
-  const rawCandidates = Array.isArray(res.candidates) ? res.candidates : []
-  const objectItems = rawCandidates.filter(
-    (item): item is Record<string, unknown> =>
-      Boolean(item) && typeof item === 'object' && !Array.isArray(item)
-  )
-  const diffs = deriveScopeDiffNotes(objectItems)
-  let objIdx = 0
-  const projected = rawCandidates.map((item) => {
-    if (typeof item === 'string') return item
-    if (!item || typeof item !== 'object' || Array.isArray(item)) return String(item)
-    const note = diffs[objIdx]
-    objIdx += 1
-    return projectCandidateForModel(item as Record<string, unknown>, note)
-  })
-
-  const envelopeBase: Record<string, unknown> = {
-    candidates: [],
-    ...(typeof res.didYouMeanFamily === 'string' ? { didYouMeanFamily: res.didYouMeanFamily } : {}),
-    ...(typeof res.nextCursor === 'string' ? { nextCursor: res.nextCursor } : {}),
-    ...(typeof res.notice === 'string' && res.notice ? { notice: res.notice } : {}),
-    ...(Array.isArray(res.errors) && res.errors.length > 0 ? { errors: res.errors } : {})
-  }
-  const baseLen = codePointLength(JSON.stringify(envelopeBase))
-  let usedLen = baseLen
-  const kept: unknown[] = []
-  for (const item of projected) {
-    const itemLen = codePointLength(JSON.stringify(item)) + (kept.length > 0 ? 1 : 0)
-    if (kept.length > 0 && usedLen + itemLen > MAX_SEARCH_RESPONSE_CHARS) break
-    kept.push(item)
-    usedLen += itemLen
-  }
-  const hasInstallableOfficialDomainCapability = kept.some((item) => {
-    if (!item || typeof item !== 'object') return false
-    const rec = item as Record<string, unknown>
-    const kind = typeof rec.kind === 'string' ? rec.kind : ''
-    const candidateId = typeof rec.candidateId === 'string' ? rec.candidateId : ''
-    return (
-      rec.installed !== true &&
-      candidateId.length > 0 &&
-      !candidateId.startsWith('external:') &&
-      (kind === 'plugin' || kind === 'skill' || kind === 'workflow')
-    )
-  })
-  const installNextStep = hasInstallableOfficialDomainCapability
-    ? 'For domain-specific or multi-step analysis, call capability_install(candidateId, reason) FIRST (hot-loads immediately on user approval) rather than writing ad-hoc scripts or calling env_request; skip only for trivial data inspection/formatting or if none match.'
-    : undefined
-  const finalEnvelope: Record<string, unknown> = { ...envelopeBase, candidates: kept }
-  if (installNextStep) {
-    const withHint = JSON.stringify({ ...finalEnvelope, nextStep: installNextStep })
-    if (codePointLength(withHint) <= MAX_SEARCH_RESPONSE_CHARS) {
-      return withHint
-    }
-  }
-  return JSON.stringify(finalEnvelope)
-}
-
-/**
- * Maximum extra Unicode code points that session-level `enrichMcpSearchCandidates`
- * can add to a ready MCP candidate (`runtimeStatus` + clamped 140-cp `invokeHint`
- * + JSON keys/escapes). Reserved during pagination budgeting so Turn-1 pages stay
- * 1:1 aligned with `formatCapabilitySearchResultForModel` without dropping items.
- */
-const READY_MCP_ENRICHMENT_RESERVE_CHARS = 220
-
-function needsReadyMcpEnrichmentReserve(candidate: CapabilityCandidate): boolean {
-  if (candidate.type !== 'mcp' || !candidate.installed || !candidate.enabled) return false
-  if (candidate.nextAction !== undefined && candidate.nextAction !== 'ready') return false
-  const record = candidate as unknown as Record<string, unknown>
-  return record.invokeHint === undefined
-}
-
-/**
- * Enforces the 4,000 Unicode code-point budget (§6.1) on model-visible
- * search candidates so pagination aligns 1:1 with `formatCapabilitySearchResultForModel`.
- */
-export function fitCandidatesToTextBudget(
-  candidates: readonly CapabilityCandidate[],
-  maxChars: number = MAX_SEARCH_RESPONSE_CHARS,
-  envelopeReserveChars = 256
-): CapabilityCandidate[] {
-  const out: CapabilityCandidate[] = []
-  const diffs = deriveScopeDiffNotes(candidates as unknown as readonly Record<string, unknown>[])
-  let usedChars = Math.max(128, envelopeReserveChars)
-  for (let i = 0; i < candidates.length; i += 1) {
-    const candidate = candidates[i]!
-    const item = projectCandidateForModel(candidate as unknown as Record<string, unknown>, diffs[i])
-    const enrichmentReserve = needsReadyMcpEnrichmentReserve(candidate)
-      ? READY_MCP_ENRICHMENT_RESERVE_CHARS
-      : 0
-    const itemLen =
-      codePointLength(JSON.stringify(item)) + enrichmentReserve + (out.length > 0 ? 1 : 0)
-    if (out.length > 0 && usedChars + itemLen > maxChars) break
-    out.push(candidate)
-    usedChars += itemLen
-  }
-  return out
 }
 
 export interface ParsedCapabilitySearchInput {
@@ -587,6 +168,40 @@ function parseStringArray(raw: unknown, field: string): readonly string[] | unde
   return out
 }
 
+function parseDetailModeInput(
+  sessionId: string,
+  rec: Record<string, unknown>
+): ParsedCapabilitySearchInput {
+  if (typeof rec.detail !== 'string' || !rec.detail.trim() || rec.detail.length > 200) {
+    throw new Error('功能搜索参数无效：detail 必须是非空工具名称字符串')
+  }
+  const detailRef = rec.detail.trim()
+  if (rec.type !== undefined) {
+    const normalizedType = rec.type === 'connector' ? 'mcp' : rec.type
+    if (typeof normalizedType !== 'string' || !VALID_PACKAGE_TYPES.has(normalizedType)) {
+      throw new Error('功能搜索参数无效：type 必须是 plugin / skill / mcp / wrapper')
+    }
+    const cap = parseCapDetailRef(detailRef)
+    const impliedType = cap
+      ? cap.type.toLowerCase()
+      : /^(module|subworkflow|workflow):/i.test(detailRef)
+        ? 'wrapper'
+        : /^(plugin|skill|mcp|wrapper):/i.exec(detailRef)?.[1]?.toLowerCase()
+    if (impliedType && impliedType !== normalizedType) {
+      throw new Error(
+        `功能搜索参数冲突：detail (${detailRef}) 与 type=${normalizedType} 不一致，请单独传入 detail`
+      )
+    }
+  }
+  return {
+    runtimeSessionId: sessionId,
+    mode: 'detail',
+    query: '',
+    limit: 1,
+    detailRef
+  }
+}
+
 export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySearchInput {
   if (!params || typeof params !== 'object' || Array.isArray(params)) {
     throw new Error('功能搜索参数无效')
@@ -615,36 +230,7 @@ export function parseCapabilitySearchInput(params: unknown): ParsedCapabilitySea
   }
 
   if (hasDetail) {
-    if (typeof rec.detail !== 'string' || !rec.detail.trim() || rec.detail.length > 200) {
-      throw new Error('功能搜索参数无效：detail 必须是非空工具名称字符串')
-    }
-    const detailRef = rec.detail.trim()
-    // Tolerate redundant compatible type hints (e.g. { detail: "module:fastqc", type: "wrapper" }),
-    // but reject contradictory type hints (e.g. { detail: "module:fastqc", type: "plugin" }).
-    if (rec.type !== undefined) {
-      const normalizedType = rec.type === 'connector' ? 'mcp' : rec.type
-      if (typeof normalizedType !== 'string' || !VALID_PACKAGE_TYPES.has(normalizedType)) {
-        throw new Error('功能搜索参数无效：type 必须是 plugin / skill / mcp / wrapper')
-      }
-      const cap = parseCapDetailRef(detailRef)
-      const impliedType = cap
-        ? cap.type.toLowerCase()
-        : /^(module|subworkflow|workflow):/i.test(detailRef)
-          ? 'wrapper'
-          : /^(plugin|skill|mcp|wrapper):/i.exec(detailRef)?.[1]?.toLowerCase()
-      if (impliedType && impliedType !== normalizedType) {
-        throw new Error(
-          `功能搜索参数冲突：detail (${detailRef}) 与 type=${normalizedType} 不一致，请单独传入 detail`
-        )
-      }
-    }
-    return {
-      runtimeSessionId: sessionId,
-      mode: 'detail',
-      query: '',
-      limit: 1,
-      detailRef
-    }
+    return parseDetailModeInput(sessionId, rec)
   }
 
   if (hasCursor) {

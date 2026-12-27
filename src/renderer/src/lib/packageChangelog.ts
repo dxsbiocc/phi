@@ -1,4 +1,5 @@
 import { isValidPackageChangelogDate } from '../../../shared/packageManagerTypes'
+import { escapeRegExp } from '../../../shared/textEscaping'
 
 export type PackageChangeType = 'new' | 'improved' | 'fixed' | 'breaking'
 
@@ -135,10 +136,6 @@ function parseMappedSection(
   flushBullet()
 
   return { changes, other: other.join('\n').trim() }
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 /**

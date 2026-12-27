@@ -46,6 +46,15 @@ const imageFallbackMimes = new Set([
 const metadataMime = '__metadata__'
 const mimePrecedence = new Map(displayMimePriority.map((mime, index) => [mime, index]))
 
+const PREFERRED_TEXT_MIMES = [
+  'text/plain',
+  'text/markdown',
+  'text/csv',
+  'text/latex',
+  'application/json',
+  'text/html'
+] as const
+
 export type NotebookMimeEntry<T = JsonValue> = [string, T]
 
 export type ProcessedNotebookMimeBundle<T = JsonValue> = {
@@ -119,64 +128,89 @@ export function prettyJson(value: JsonValue): string {
   return JSON.stringify(value, null, 2)
 }
 
+interface CachedSingleOutputText {
+  readonly text: string
+  readonly streamName?: string
+}
+
+const singleOutputTextCache = new WeakMap<NotebookOutput, CachedSingleOutputText>()
+const outputsArrayTextCache = new WeakMap<readonly NotebookOutput[], string>()
+
+function isCopyableRichMime(candidate: string, payload: JsonValue | undefined): boolean {
+  if (payload === undefined) return false
+  return (
+    candidate.startsWith('text/') ||
+    isJavaScriptMime(candidate) ||
+    isJsonObject(payload) ||
+    candidate === 'application/json' ||
+    candidate.endsWith('+json')
+  )
+}
+
+function selectTextMimeFromData(data: JsonObject): string | undefined {
+  for (const preferred of PREFERRED_TEXT_MIMES) {
+    if (isCopyableRichMime(preferred, data[preferred])) return preferred
+  }
+  for (const candidate of cachedDisplayMimes(data)) {
+    if (isCopyableRichMime(candidate, data[candidate])) return candidate
+  }
+  return undefined
+}
+
+function extractSingleOutputText(output: NotebookOutput): CachedSingleOutputText {
+  const cached = singleOutputTextCache.get(output)
+  if (cached) return cached
+
+  let text = ''
+  let streamName: string | undefined
+  if (output.outputType === 'stream') {
+    text = output.text ?? ''
+    streamName = output.name ?? 'stdout'
+  } else if (output.outputType === 'error') {
+    const header = [output.ename, output.evalue].filter(Boolean).join(': ')
+    const trace = output.traceback?.join('\n')
+    text = header && trace ? `${header}\n${trace}` : header || trace || ''
+  } else {
+    // MIME bundles are alternative representations of the same result.
+    // Prefer its plain text and never copy binary/base64 media payloads.
+    const mime = selectTextMimeFromData(output.data)
+    if (mime) {
+      const payload = output.data[mime]
+      const raw =
+        mime === 'application/json' || mime.endsWith('+json')
+          ? prettyJson(payload)
+          : (textFromValue(payload) ?? prettyJson(payload))
+      text = mime === 'text/html' ? stripHtmlPreview(raw) : raw
+    }
+  }
+
+  const entry: CachedSingleOutputText = { text, streamName }
+  singleOutputTextCache.set(output, entry)
+  return entry
+}
+
 export function notebookOutputText(outputs: readonly NotebookOutput[]): string {
+  if (outputs.length === 0) return ''
+  const arrayCached = outputsArrayTextCache.get(outputs)
+  if (arrayCached !== undefined) return arrayCached
+
   const chunks: { text: string; streamName?: string }[] = []
   for (const output of outputs) {
-    let text = ''
-    if (output.outputType === 'stream') {
-      text = output.text ?? ''
-    } else if (output.outputType === 'error') {
-      text = [
-        [output.ename, output.evalue].filter(Boolean).join(': '),
-        output.traceback?.join('\n')
-      ]
-        .filter(Boolean)
-        .join('\n')
-    } else {
-      // MIME bundles are alternative representations of the same result.
-      // Prefer its plain text and never copy binary/base64 media payloads.
-      const mime = [
-        'text/plain',
-        'text/markdown',
-        'text/csv',
-        'text/latex',
-        'application/json',
-        'text/html',
-        ...displayMimes(output.data)
-      ].find(
-        (candidate) =>
-          output.data[candidate] !== undefined &&
-          (candidate.startsWith('text/') ||
-            isJavaScriptMime(candidate) ||
-            isJsonObject(output.data[candidate]) ||
-            candidate === 'application/json' ||
-            candidate.endsWith('+json'))
-      )
-      if (mime) {
-        const raw =
-          mime === 'application/json' || mime.endsWith('+json')
-            ? prettyJson(output.data[mime])
-            : (textFromValue(output.data[mime]) ?? prettyJson(output.data[mime]))
-        text = mime === 'text/html' ? stripHtmlPreview(raw) : raw
-      }
-    }
+    const { text, streamName } = extractSingleOutputText(output)
     if (!text) continue
-    const streamName = output.outputType === 'stream' ? (output.name ?? 'stdout') : undefined
-    const previous = chunks.at(-1)
-    if (streamName && previous?.streamName === streamName) previous.text += text
-    else chunks.push({ text, streamName })
+    const previous = chunks[chunks.length - 1]
+    if (streamName && previous?.streamName === streamName) {
+      previous.text += text
+    } else {
+      chunks.push({ text, streamName })
+    }
   }
-  return chunks.map((chunk) => chunk.text).join('\n\n')
+  const joined = chunks.map((chunk) => chunk.text).join('\n\n')
+  outputsArrayTextCache.set(outputs, joined)
+  return joined
 }
 
 export function normalizeLatexDelimiters(latex: string): string {
-  // Our shared markdown renderer requires $$...$$ (not single $) for math --
-  // see MarkdownContent's singleDollarTextMath:false, which exists because a
-  // lone $ collides with plain currency text elsewhere in the app. Kernel
-  // `text/latex` output has no such ambiguity (the mimetype already tells us
-  // it's LaTeX), so normalize whatever delimiter convention it used --
-  // MathJax-style \(...\)/\[...\], a single-dollar wrap (e.g. sympy's
-  // `$\displaystyle ...$`), or none at all -- to $$...$$.
   const trimmed = latex.trim()
   if (!trimmed) return trimmed
 
@@ -224,6 +258,23 @@ export function metadataForMime({
   }
 }
 
+function advanceJsonQuoteState(
+  char: string,
+  quote: '"' | "'" | null,
+  isEscaped: boolean
+): { quote: '"' | "'" | null; isEscaped: boolean; inString: boolean } {
+  if (quote) {
+    if (isEscaped) return { quote, isEscaped: false, inString: true }
+    if (char === '\\') return { quote, isEscaped: true, inString: true }
+    if (char === quote) return { quote: null, isEscaped: false, inString: true }
+    return { quote, isEscaped: false, inString: true }
+  }
+  if (char === '"' || char === "'") {
+    return { quote: char, isEscaped: false, inString: true }
+  }
+  return { quote: null, isEscaped: false, inString: false }
+}
+
 function parseBalancedJsonObject(source: string, objectStart: number): JsonObject | null {
   if (source[objectStart] !== '{') return null
 
@@ -233,35 +284,23 @@ function parseBalancedJsonObject(source: string, objectStart: number): JsonObjec
 
   for (let index = objectStart; index < source.length; index += 1) {
     const char = source[index]
-    if (quote) {
-      if (isEscaped) {
-        isEscaped = false
-      } else if (char === '\\') {
-        isEscaped = true
-      } else if (char === quote) {
-        quote = null
-      }
-      continue
-    }
+    const state = advanceJsonQuoteState(char, quote, isEscaped)
+    quote = state.quote
+    isEscaped = state.isEscaped
+    if (state.inString) continue
 
-    if (char === '"' || char === "'") {
-      quote = char
-      continue
-    }
     if (char === '{') {
       depth += 1
-      continue
-    }
-    if (char !== '}') continue
-
-    depth -= 1
-    if (depth !== 0) continue
-
-    try {
-      const parsed = JSON.parse(source.slice(objectStart, index + 1)) as JsonValue
-      return isJsonObject(parsed) ? parsed : null
-    } catch {
-      return null
+    } else if (char === '}') {
+      depth -= 1
+      if (depth === 0) {
+        try {
+          const parsed = JSON.parse(source.slice(objectStart, index + 1)) as JsonValue
+          return isJsonObject(parsed) ? parsed : null
+        } catch {
+          return null
+        }
+      }
     }
   }
 
@@ -278,6 +317,7 @@ function schemaMime(spec: JsonObject): string | null {
 }
 
 function specFromScriptTag(html: string): ExtractedVegaSpec | null {
+  if (html.indexOf('<script') === -1 && html.indexOf('<SCRIPT') === -1) return null
   const scriptPattern = /<script\b[^>]*type=["']([^"']+)["'][^>]*>([\s\S]*?)<\/script>/gi
   for (const match of html.matchAll(scriptPattern)) {
     const type = match[1]?.toLowerCase()
@@ -322,6 +362,7 @@ function specFromVegaEmbedCall(html: string): ExtractedVegaSpec | null {
 // Altair 6 passes the spec as the first argument of an inline loader:
 // `(function (spec, embedOpt) { ... })({...spec...}, {"mode":"vega-lite"})`.
 function specFromRuntimeArgument(html: string): ExtractedVegaSpec | null {
+  if (html.indexOf('})') === -1) return null
   const callPattern = /\}\s*\)\s*\(\s*\{/g
   for (const match of html.matchAll(callPattern)) {
     const objectStart = match.index + match[0].lastIndexOf('{')
@@ -333,14 +374,43 @@ function specFromRuntimeArgument(html: string): ExtractedVegaSpec | null {
   return null
 }
 
+const MAX_VEGA_HTML_CACHE_ENTRIES = 128
+const MAX_CACHEABLE_VEGA_HTML_CHARS = 2_097_152
+const vegaHtmlSpecCache = new Map<string, ExtractedVegaSpec | null>()
+const VEGA_HINT_RE = /vega(?:-lite|-embed|Embed)|application\/vnd\.vega/i
+
+function mayContainVegaMarker(html: string): boolean {
+  if (html.length < 12) return false
+  if (html.indexOf('vega') === -1 && html.indexOf('Vega') === -1 && html.indexOf('VEGA') === -1) {
+    return false
+  }
+  return VEGA_HINT_RE.test(html)
+}
+
 export function extractVegaSpecFromHtml(html: string): ExtractedVegaSpec | null {
-  if (!/vega(?:-lite|-embed|Embed)|application\/vnd\.vega/i.test(html)) return null
-  return (
-    specFromScriptTag(html) ??
-    specFromJavaScriptAssignment(html) ??
-    specFromVegaEmbedCall(html) ??
-    specFromRuntimeArgument(html)
-  )
+  const cacheable = html.length <= MAX_CACHEABLE_VEGA_HTML_CHARS
+  if (cacheable && vegaHtmlSpecCache.has(html)) {
+    const hit = vegaHtmlSpecCache.get(html) ?? null
+    vegaHtmlSpecCache.delete(html)
+    vegaHtmlSpecCache.set(html, hit)
+    return hit
+  }
+
+  const extracted = mayContainVegaMarker(html)
+    ? (specFromScriptTag(html) ??
+      specFromJavaScriptAssignment(html) ??
+      specFromVegaEmbedCall(html) ??
+      specFromRuntimeArgument(html))
+    : null
+
+  if (cacheable) {
+    if (vegaHtmlSpecCache.size >= MAX_VEGA_HTML_CACHE_ENTRIES) {
+      const oldestKey = vegaHtmlSpecCache.keys().next().value
+      if (oldestKey !== undefined) vegaHtmlSpecCache.delete(oldestKey)
+    }
+    vegaHtmlSpecCache.set(html, extracted)
+  }
+  return extracted
 }
 
 function shouldHideImageFallbacks(mime: string): boolean {
@@ -348,7 +418,8 @@ function shouldHideImageFallbacks(mime: string): boolean {
 }
 
 function priorityForMime(mime: string): number {
-  if (mimePrecedence.has(mime)) return mimePrecedence.get(mime) ?? displayMimePriority.length
+  const known = mimePrecedence.get(mime)
+  if (known !== undefined) return known
   if (isVegaMime(mime)) return mimePrecedence.get('application/vnd.vegalite+json') ?? 0
   return displayMimePriority.length
 }
@@ -356,51 +427,84 @@ function priorityForMime(mime: string): number {
 export function processNotebookMimeBundle<T = JsonValue>(
   entries: NotebookMimeEntry<T>[]
 ): ProcessedNotebookMimeBundle<T> {
-  const cleanEntries = entries.filter(
-    ([mime, value]) => mime !== metadataMime && value !== undefined
-  )
-  if (cleanEntries.length === 0) {
-    return { entries: [], hidden: [] }
-  }
+  const cleanEntries: NotebookMimeEntry<T>[] = []
+  let hideImageFallbacks = false
+  let hasNonPlain = false
 
-  const mimeTypes = new Set(cleanEntries.map(([mime]) => mime))
-  const hidden = new Set<string>()
-
-  for (const mime of mimeTypes) {
-    if (!shouldHideImageFallbacks(mime)) continue
-    for (const fallback of imageFallbackMimes) {
-      if (mimeTypes.has(fallback)) hidden.add(fallback)
+  for (let i = 0; i < entries.length; i += 1) {
+    const entry = entries[i]
+    const mime = entry[0]
+    if (mime === metadataMime || entry[1] === undefined) continue
+    cleanEntries.push(entry)
+    if (mime !== 'text/plain') hasNonPlain = true
+    if (!hideImageFallbacks && shouldHideImageFallbacks(mime)) {
+      hideImageFallbacks = true
     }
   }
 
-  if (cleanEntries.some(([mime]) => mime !== 'text/plain')) {
-    hidden.add('text/plain')
+  if (cleanEntries.length === 0) {
+    return { entries: [], hidden: [] }
+  }
+  if (cleanEntries.length === 1) {
+    return { entries: cleanEntries, hidden: [] }
   }
 
-  const indexedEntries = cleanEntries
-    .map(([mime, value], index) => ({ mime, value, index }))
-    .filter(({ mime }) => !hidden.has(mime))
-    .sort((left, right) => {
-      const priorityDelta = priorityForMime(left.mime) - priorityForMime(right.mime)
-      return priorityDelta === 0 ? left.index - right.index : priorityDelta
-    })
+  const hiddenSet = new Set<string>()
+  const visibleIndexed: Array<{ mime: string; value: T; index: number; priority: number }> = []
+  for (let index = 0; index < cleanEntries.length; index += 1) {
+    const [mime, value] = cleanEntries[index]
+    const isHidden =
+      (hasNonPlain && mime === 'text/plain') || (hideImageFallbacks && imageFallbackMimes.has(mime))
+    if (isHidden) {
+      hiddenSet.add(mime)
+      continue
+    }
+    visibleIndexed.push({ mime, value, index, priority: priorityForMime(mime) })
+  }
+
+  visibleIndexed.sort((left, right) => {
+    const delta = left.priority - right.priority
+    return delta === 0 ? left.index - right.index : delta
+  })
+
+  // Preserve original hidden array ordering (image fallbacks in imageFallbackMimes order, then text/plain)
+  const hidden: string[] = []
+  if (hideImageFallbacks && hiddenSet.size > 0) {
+    for (const fallback of imageFallbackMimes) {
+      if (hiddenSet.has(fallback)) hidden.push(fallback)
+    }
+  }
+  if (hiddenSet.has('text/plain')) {
+    hidden.push('text/plain')
+  }
 
   return {
-    entries: indexedEntries.map(({ mime, value }) => [mime, value]),
-    hidden: Array.from(hidden).filter((mime) => mimeTypes.has(mime))
+    entries: visibleIndexed.map(({ mime, value }) => [mime, value]),
+    hidden
   }
+}
+
+const displayMimesCache = new WeakMap<JsonObject, readonly string[]>()
+
+function cachedDisplayMimes(data: JsonObject): readonly string[] {
+  const cached = displayMimesCache.get(data)
+  if (cached) return cached
+  const computed = processNotebookMimeBundle(
+    Object.entries(data) as NotebookMimeEntry[]
+  ).entries.map(([mime]) => mime)
+  displayMimesCache.set(data, computed)
+  return computed
 }
 
 export function firstDisplayMime(data: JsonObject): string | undefined {
-  return displayMimes(data)[0]
+  return cachedDisplayMimes(data)[0]
 }
 
 export function displayMimes(data: JsonObject): string[] {
-  return processNotebookMimeBundle(Object.entries(data) as NotebookMimeEntry[]).entries.map(
-    ([mime]) => mime
-  )
+  return cachedDisplayMimes(data).slice()
 }
 
 export function hasHtmlTable(html: string): boolean {
+  if (html.indexOf('<table') === -1 && html.indexOf('<TABLE') === -1) return false
   return /<table[\s>]/i.test(html)
 }

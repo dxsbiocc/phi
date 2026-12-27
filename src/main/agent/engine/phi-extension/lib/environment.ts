@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { shellQuote } from '../../../../../shared/textEscaping'
 import type { PhiExtensionEnvironmentBinding } from '../host'
 import { isRecord } from './common'
 
@@ -98,8 +99,4 @@ function explicitEnv(value: unknown): Record<string, string> {
     if (typeof item === 'string') env[name] = item
   }
   return env
-}
-
-function shellQuote(value: string): string {
-  return "'" + value.replaceAll("'", "'\\''") + "'"
 }

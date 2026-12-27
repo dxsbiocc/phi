@@ -1,7 +1,7 @@
 import { useUiLanguage } from '../../../lib/i18n'
 import { skillCopy } from '../lib/skillCopy'
 import { resourceUi, resourceSourceLabel } from '../../../lib/resourceUi'
-import { useEffect, useState, type MouseEvent } from 'react'
+import { memo, useCallback, useEffect, useState, type MouseEvent } from 'react'
 import {
   Button,
   Chip,
@@ -37,6 +37,7 @@ const SkillIcon = PhiIcons.entity.skill
 const DeleteIcon = PhiIcons.action.delete
 const LockIcon = PhiIcons.file.lock
 const PluginIcon = PhiIcons.entity.plugin
+const NOOP_REFRESH = (): void => undefined
 
 export type SkillDetailProps = {
   selectedSkill: SkillSummary | null
@@ -134,27 +135,38 @@ function stopActionEvent(event: MouseEvent<HTMLElement>): void {
   event.stopPropagation()
 }
 
-function SkillEnablementActions({
+const SkillEnablementActions = memo(function SkillEnablementActions({
   skill,
-  busySkillId,
+  busy,
   projectCwd,
   onSetGlobalEnabled,
   onSetProjectOverride,
   onNavigateToPlugin,
   onSetSkillDisabled
-}: Omit<SkillDetailProps, 'selectedSkill' | 'onDeleteSkill'> & {
+}: Omit<SkillDetailProps, 'selectedSkill' | 'busySkillId' | 'onDeleteSkill' | 'onRefresh'> & {
   skill: SkillSummary
+  busy: boolean
 }): React.JSX.Element {
   useUiLanguage()
 
-  const busy = busySkillId === skill.id
   const globalEnabled =
     typeof skill.globalEnabled === 'boolean' ? skill.globalEnabled : skillIsEnabled(skill)
-  const setGlobalEnabled = onSetGlobalEnabled
-    ? (enabled: boolean) => onSetGlobalEnabled(skill, enabled)
-    : onSetSkillDisabled
-      ? (enabled: boolean) => onSetSkillDisabled(skill, !enabled)
-      : null
+  const canToggleGlobal = Boolean(onSetGlobalEnabled || onSetSkillDisabled)
+
+  const handleGlobalSwitch = useCallback(
+    (_event: unknown, checked: boolean) => {
+      if (onSetGlobalEnabled) {
+        void onSetGlobalEnabled(skill, checked)
+      } else if (onSetSkillDisabled) {
+        void onSetSkillDisabled(skill, !checked)
+      }
+    },
+    [onSetGlobalEnabled, onSetSkillDisabled, skill]
+  )
+
+  const handleNavigate = useCallback(() => {
+    if (skill.sourceId) onNavigateToPlugin?.(skill.sourceId)
+  }, [onNavigateToPlugin, skill.sourceId])
 
   if (skill.sourceCategory === 'plugin') {
     return (
@@ -163,9 +175,7 @@ function SkillEnablementActions({
         variant="outlined"
         startIcon={<PluginIcon size={16} />}
         disabled={!onNavigateToPlugin || !skill.sourceId}
-        onClick={() => {
-          if (skill.sourceId) onNavigateToPlugin?.(skill.sourceId)
-        }}
+        onClick={handleNavigate}
       >
         {skillCopy.goToPlugin}
       </Button>
@@ -195,9 +205,9 @@ function SkillEnablementActions({
             <Switch
               size="small"
               checked={globalEnabled}
-              disabled={busy || !setGlobalEnabled}
+              disabled={busy || !canToggleGlobal}
               slotProps={{ input: { 'aria-label': skillCopy.enableGlobalSkill } }}
-              onChange={(_event, checked) => void setGlobalEnabled?.(checked)}
+              onChange={handleGlobalSwitch}
             />
           </span>
         </Tooltip>
@@ -228,9 +238,9 @@ function SkillEnablementActions({
       ) : null}
     </Stack>
   )
-}
+})
 
-function SkillDeleteDialog({
+const SkillDeleteDialog = memo(function SkillDeleteDialog({
   skill,
   onClose,
   onConfirm
@@ -279,9 +289,9 @@ function SkillDeleteDialog({
       </DialogActions>
     </ConfirmationDialog>
   )
-}
+})
 
-export function SkillDetail({
+export const SkillDetail = memo(function SkillDetail({
   selectedSkill,
   busySkillId,
   projectCwd,
@@ -297,18 +307,22 @@ export function SkillDetail({
   const skillContent = useSkillContent(selectedSkill)
   const [deleteCandidate, setDeleteCandidate] = useState<SkillSummary | null>(null)
 
-  const confirmDelete = (skill: SkillSummary): void => {
-    if (!onDeleteSkill) return
-    setDeleteCandidate(null)
-    void runResourceUninstallInBackground({
-      targetKind: 'skill',
-      targetId: skill.id,
-      title: skill.name,
-      run: async () => {
-        await onDeleteSkill(skill)
-      }
-    })
-  }
+  const handleCloseDelete = useCallback(() => setDeleteCandidate(null), [])
+  const confirmDelete = useCallback(
+    (skill: SkillSummary): void => {
+      if (!onDeleteSkill) return
+      setDeleteCandidate(null)
+      void runResourceUninstallInBackground({
+        targetKind: 'skill',
+        targetId: skill.id,
+        title: skill.name,
+        run: async () => {
+          await onDeleteSkill(skill)
+        }
+      })
+    },
+    [onDeleteSkill]
+  )
 
   if (!selectedSkill) {
     return (
@@ -320,6 +334,7 @@ export function SkillDetail({
   }
 
   const enabled = skillIsEnabled(selectedSkill)
+  const isBusy = busySkillId === selectedSkill.id
   const remoteProjectSkill = selectedSkill.trustState !== undefined
   const cannotDelete = deleteDisabledReason(selectedSkill)
   return (
@@ -382,13 +397,13 @@ export function SkillDetail({
               resource={selectedSkill}
               cwd={projectCwd}
               onMutate={mutateRemoteSkillTrust}
-              onChanged={onRefresh ?? (() => undefined)}
+              onChanged={onRefresh ?? NOOP_REFRESH}
             />
           ) : (
             <>
               <SkillEnablementActions
                 skill={selectedSkill}
-                busySkillId={busySkillId}
+                busy={isBusy}
                 projectCwd={projectCwd}
                 onSetGlobalEnabled={onSetGlobalEnabled}
                 onSetProjectOverride={onSetProjectOverride}
@@ -400,9 +415,7 @@ export function SkillDetail({
                   <IconButton
                     size="small"
                     color="error"
-                    disabled={
-                      busySkillId === selectedSkill.id || !onDeleteSkill || Boolean(cannotDelete)
-                    }
+                    disabled={isBusy || !onDeleteSkill || Boolean(cannotDelete)}
                     aria-label={skillCopy.uninstallNamed(selectedSkill.name)}
                     onClick={() => setDeleteCandidate(selectedSkill)}
                   >
@@ -421,9 +434,9 @@ export function SkillDetail({
       />
       <SkillDeleteDialog
         skill={deleteCandidate}
-        onClose={() => setDeleteCandidate(null)}
+        onClose={handleCloseDelete}
         onConfirm={confirmDelete}
       />
     </>
   )
-}
+})

@@ -1,12 +1,18 @@
 import { Box, Collapse, IconButton, Typography } from '@mui/material'
 import { alpha, useTheme, type Theme } from '@mui/material/styles'
 import { useMediaQuery } from '@mui/material'
-import type { ReactNode } from 'react'
+import * as ReactModule from 'react'
+import { useCallback, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react'
 
 import { PhiIcons } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
 import { planCopy } from '../lib/planCopy'
 import { FacetBloomLoader } from './FacetBloomLoader'
+
+const safeMemo: typeof ReactModule.memo =
+  typeof ReactModule.memo === 'function'
+    ? ReactModule.memo
+    : (((component: unknown) => component) as typeof ReactModule.memo)
 
 export type PlanTimelineTone = 'success' | 'active' | 'error' | 'warning' | 'pending' | 'neutral'
 
@@ -44,7 +50,7 @@ function toneColors(theme: Theme, tone: PlanTimelineTone): { background: string;
   return { background: theme.palette.action.selected, color: theme.palette.text.secondary }
 }
 
-export function PlanTimelineIcon({
+export const PlanTimelineIcon = safeMemo(function PlanTimelineIcon({
   tone,
   spinning = false,
   icon,
@@ -106,9 +112,9 @@ export function PlanTimelineIcon({
       )}
     </Box>
   )
-}
+})
 
-function PlanTimelineConnector(): React.JSX.Element {
+const PlanTimelineConnector = safeMemo(function PlanTimelineConnector(): React.JSX.Element {
   return (
     <Box
       aria-hidden
@@ -123,9 +129,9 @@ function PlanTimelineConnector(): React.JSX.Element {
       }}
     />
   )
-}
+})
 
-function PlanTimelineStepTitle({
+const PlanTimelineStepTitle = safeMemo(function PlanTimelineStepTitle({
   title,
   titleEnd,
   meta,
@@ -143,6 +149,14 @@ function PlanTimelineStepTitle({
   toggleLabel?: string
 }): React.JSX.Element {
   const ToggleIcon = expanded ? PhiIcons.action.collapse : PhiIcons.action.expand
+  const handleKeyDown = useCallback(
+    (event: KeyboardEvent<HTMLElement>) => {
+      if (event.key !== 'Enter' && event.key !== ' ') return
+      event.preventDefault()
+      onToggle?.()
+    },
+    [onToggle]
+  )
   return (
     <Box
       role={interactive ? 'button' : undefined}
@@ -150,15 +164,7 @@ function PlanTimelineStepTitle({
       aria-expanded={interactive ? expanded : undefined}
       aria-label={toggleLabel}
       onClick={interactive ? onToggle : undefined}
-      onKeyDown={
-        interactive
-          ? (event) => {
-              if (event.key !== 'Enter' && event.key !== ' ') return
-              event.preventDefault()
-              onToggle?.()
-            }
-          : undefined
-      }
+      onKeyDown={interactive ? handleKeyDown : undefined}
       sx={{
         display: 'flex',
         alignItems: 'center',
@@ -187,9 +193,9 @@ function PlanTimelineStepTitle({
       {interactive ? <ToggleIcon size={16} aria-hidden /> : null}
     </Box>
   )
-}
+})
 
-function PlanTimelineStepBody({
+const PlanTimelineStepBody = safeMemo(function PlanTimelineStepBody({
   interactive,
   expanded,
   reduceMotion,
@@ -211,15 +217,13 @@ function PlanTimelineStepBody({
       unmountOnExit={false}
       sx={{
         minWidth: 0,
-        // The wrapper is a flex row. Without a zero minimum, a wide report
-        // (image, table) becomes the row's min-content and the card grows.
         '& .MuiCollapse-wrapper, & .MuiCollapse-wrapperInner': { minWidth: 0 }
       }}
     >
       <Box sx={{ pt: 0.75, px: 0.5, minWidth: 0, maxWidth: '100%' }}>{children}</Box>
     </Collapse>
   )
-}
+})
 
 type PlanTimelineStepProps = {
   isLast: boolean
@@ -239,7 +243,7 @@ type PlanTimelineStepProps = {
   children?: ReactNode
 }
 
-export function PlanTimelineStep({
+export const PlanTimelineStep = safeMemo(function PlanTimelineStep({
   isLast,
   tone,
   index,
@@ -311,9 +315,9 @@ export function PlanTimelineStep({
       </Box>
     </Box>
   )
-}
+})
 
-function PlanTimelineHeaderIcon({
+const PlanTimelineHeaderIcon = safeMemo(function PlanTimelineHeaderIcon({
   tone,
   icon
 }: {
@@ -342,7 +346,7 @@ function PlanTimelineHeaderIcon({
       />
     </Box>
   )
-}
+})
 
 const HEADER_TRAILING_HOVER_SX = {
   '& [data-phi-plan-header-actions="true"]': {
@@ -364,7 +368,11 @@ const HEADER_TRAILING_HOVER_SX = {
   }
 } as const
 
-export function PlanTimelineHeader({
+function stopHeaderActionClick(event: MouseEvent<HTMLElement>): void {
+  event.stopPropagation()
+}
+
+export const PlanTimelineHeader = safeMemo(function PlanTimelineHeader({
   tone,
   title,
   subtitle,
@@ -384,6 +392,13 @@ export function PlanTimelineHeader({
   onToggle?: () => void
   trailing?: ReactNode
 }): React.JSX.Element {
+  const handleToggleButton = useCallback(
+    (event: MouseEvent<HTMLButtonElement>) => {
+      event.stopPropagation()
+      onToggle?.()
+    },
+    [onToggle]
+  )
   return (
     <Box
       onClick={onToggle}
@@ -415,7 +430,7 @@ export function PlanTimelineHeader({
       {trailing ? (
         <Box
           data-phi-plan-header-actions="true"
-          onClick={(event) => event.stopPropagation()}
+          onClick={stopHeaderActionClick}
           sx={{ display: 'flex', flexShrink: 0 }}
         >
           {trailing}
@@ -425,10 +440,7 @@ export function PlanTimelineHeader({
         <IconButton
           size="small"
           aria-label={expandLabel}
-          onClick={(event) => {
-            event.stopPropagation()
-            onToggle()
-          }}
+          onClick={handleToggleButton}
           sx={{ color: 'text.secondary', flexShrink: 0 }}
         >
           {expanded ? (
@@ -440,4 +452,4 @@ export function PlanTimelineHeader({
       ) : null}
     </Box>
   )
-}
+})

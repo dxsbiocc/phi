@@ -5,6 +5,7 @@
  * Pure TypeScript module inside `phi-extension/lib`: zero disk/network I/O.
  */
 
+import { escapeRegExp } from '../../../../../shared/textEscaping'
 import {
   ASCII_STOPWORDS,
   CJK_STOP_BIGRAMS,
@@ -12,6 +13,8 @@ import {
   SYNONYM_GROUPS,
   WORKSPACE_EXTENSION_SIGNALS
 } from './capability-discovery-types'
+
+export { escapeRegExp }
 
 function computeAsciiCharMask(lower: string): number {
   let mask = 0
@@ -143,10 +146,6 @@ export function isPureAsciiTerm(term: string): boolean {
     if (!ok) return false
   }
   return true
-}
-
-export function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&')
 }
 
 function isAsciiAlnumCode(code: number): boolean {

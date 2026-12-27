@@ -15,6 +15,7 @@ import {
 import { dirname, isAbsolute, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 
+import { shellQuote } from '../../../../shared/textEscaping'
 import {
   fetchArtifact,
   installationSpecSha256,
@@ -173,10 +174,6 @@ function executableTarget(app: string, name: string, runtime: 'bun' | 'node'): s
       `Bun application: installed executable ${name} is missing, unsafe, or unsupported for ${runtime}`
     )
   }
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", "'\\''")}'`
 }
 
 /** Bun is the sole package manager; the declared runtime chooses Bun or managed Node at launch. */

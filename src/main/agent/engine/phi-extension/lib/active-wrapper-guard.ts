@@ -1,3 +1,4 @@
+import { escapeRegExp } from '../../../../../shared/textEscaping'
 import { normalizeToolFamilyAlias } from '../../../packages/capability-matcher'
 import { extractBashCommandTerms, extractEnvRequestPackageNames } from './midrun-wrapper-gate'
 
@@ -265,10 +266,6 @@ function extractConcreteFileListOutDirs(task: string): string[] {
   }
 
   return [...promoteSharedSiblingParents(fileParentDirs), ...fileParentDirs]
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 const MAX_OUTDIR_REGEX_CACHE = 256

@@ -1,5 +1,6 @@
 import { posix } from 'node:path'
 
+import { shellQuote } from '../../../shared/textEscaping'
 import type { RemoteSshSession } from '../wrappers/remote-ssh-session'
 
 export type RemoteDestination = Readonly<{
@@ -18,10 +19,6 @@ type ResolveRemoteDestinationOptions = Readonly<{
   sha256: string
   signal: AbortSignal
 }>
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
-}
 
 function checkedRelativePath(path: string): string {
   if (

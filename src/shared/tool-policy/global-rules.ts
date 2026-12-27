@@ -1,3 +1,4 @@
+import { escapeRegExp } from '../textEscaping'
 import {
   extractToolCallTargetPathsWithShell,
   matchesGlobalProtectedPath,
@@ -104,10 +105,6 @@ export function hasGlobalSecurityRules(policy: GlobalSecurityPolicy | undefined)
     policy.commandAllowlist.length > 0 ||
     policy.protectedPaths.length > 0
   )
-}
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function compileWildcardRegExp(pattern: string, caseInsensitive = false): RegExp {

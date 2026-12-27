@@ -95,6 +95,76 @@ function activeGroupIndex(
   return index < 0 ? index : historicalLength + index
 }
 
+function updateVirtualItemsForTail(
+  previous: ChatTranscriptProjection,
+  tailGroups: readonly RenderGroup[]
+): ChatVirtualItem[] {
+  if (sameGroupKeys(previous.tailGroups, tailGroups)) {
+    return previous.virtualItems
+  }
+  return [
+    ...previous.virtualItems.slice(0, previous.historicalGroups.length),
+    ...tailGroups.map((group) => ({ id: group.key }))
+  ]
+}
+
+/**
+ * O(|tail|) projection fast path when `messages` and `openPlanReviewId` are identical
+ * to `previous` and only transient run-lifecycle flags (`activeRun`, `awaitingUser`,
+ * or `lostAgentRuns`) changed. Preserves all historical group references, fork anchors,
+ * user message states, and todo snapshots without re-materializing or scanning history.
+ */
+function projectSameTranscriptOptionChange(
+  previous: ChatTranscriptProjection,
+  messages: ChatTranscriptSource,
+  options: ProjectionOptions
+): ChatTranscriptProjection {
+  const activeRunChanged = previous.options.activeRun !== options.activeRun
+  const awaitingUserChanged =
+    Boolean(previous.options.awaitingUser) !== Boolean(options.awaitingUser)
+  const lostAgentsChanged = previous.options.lostAgentRuns !== options.lostAgentRuns
+
+  if (!activeRunChanged && !awaitingUserChanged && !lostAgentsChanged) {
+    return previous
+  }
+
+  let tailGroups = previous.tailGroups
+  let virtualItems = previous.virtualItems
+  if (activeRunChanged) {
+    const tail = transcriptMessages(
+      chatTranscriptFrom(messages, previous.tailStart),
+      options.openPlanReviewId
+    )
+    tailGroups = groupMessages(tail, options)
+    virtualItems = updateVirtualItemsForTail(previous, tailGroups)
+  }
+
+  const todoRunState =
+    activeRunChanged || awaitingUserChanged
+      ? resolveTodoRunState(
+          previous.todoSnapshot !== undefined
+            ? materializeChatTranscript(messages)
+            : chatTranscriptFrom(messages, previous.tailStart),
+          options.activeRun,
+          { awaitingUser: options.awaitingUser }
+        )
+      : previous.todoRunState
+
+  return {
+    ...previous,
+    options,
+    tailGroups,
+    virtualItems,
+    activeProcessingIndex: activeRunChanged
+      ? activeGroupIndex(previous.historicalGroups.length, tailGroups, options.activeRun)
+      : previous.activeProcessingIndex,
+    todoRunState,
+    runningAgents: lostAgentsChanged
+      ? visibleRunningAgents(messages, options.lostAgentRuns)
+      : previous.runningAgents
+  }
+}
+
 function projectFullTranscript(
   previous: ChatTranscriptProjection | null,
   source: ChatTranscriptSource,
@@ -175,24 +245,21 @@ export function projectChatTranscript(
   messages: ChatTranscriptSource,
   options: ProjectionOptions
 ): ChatTranscriptProjection {
-  if (
-    !previous ||
-    previous.options.activeRun !== options.activeRun ||
-    Boolean(previous.options.awaitingUser) !== Boolean(options.awaitingUser) ||
-    previous.options.openPlanReviewId !== options.openPlanReviewId
-  ) {
+  if (!previous || previous.options.openPlanReviewId !== options.openPlanReviewId) {
     return projectFullTranscript(previous, messages, options)
   }
 
   if (previous.messages === messages) {
-    return previous.options.lostAgentRuns === options.lostAgentRuns
-      ? previous
-      : {
-          ...previous,
-          options,
-          runningAgents: visibleRunningAgents(messages, options.lostAgentRuns)
-        }
+    return projectSameTranscriptOptionChange(previous, messages, options)
   }
+
+  if (
+    previous.options.activeRun !== options.activeRun ||
+    Boolean(previous.options.awaitingUser) !== Boolean(options.awaitingUser)
+  ) {
+    return projectFullTranscript(previous, messages, options)
+  }
+
   const firstChanged = firstTranscriptContentChange(previous.messages, messages)
   const contentOnly = firstChanged !== undefined && firstChanged >= previous.tailStart
   if (
@@ -208,12 +275,7 @@ export function projectChatTranscript(
   )
   const tailGroups = groupMessages(tail, options)
   const marker = contentOnly ? previous.marker : tailScrollMarker(previous, tail)
-  const virtualItems = sameGroupKeys(previous.tailGroups, tailGroups)
-    ? previous.virtualItems
-    : [
-        ...previous.virtualItems.slice(0, previous.historicalGroups.length),
-        ...tailGroups.map((group) => ({ id: group.key }))
-      ]
+  const virtualItems = updateVirtualItemsForTail(previous, tailGroups)
   return {
     ...previous,
     messages,

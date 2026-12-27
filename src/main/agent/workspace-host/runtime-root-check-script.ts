@@ -1,9 +1,7 @@
+import { shellQuote } from '../../../shared/textEscaping'
+
 export const RUNTIME_ROOT_CHECK_START_SENTINEL = '__PHI_RUNTIME_ROOT_CHECK_V1_BEGIN__'
 export const RUNTIME_ROOT_CHECK_END_SENTINEL = '__PHI_RUNTIME_ROOT_CHECK_V1_END__'
-
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`
-}
 
 export type RemoteRuntimeRootCapacityProbeFailureMode =
   'edquot' | 'no-space' | 'read-only' | 'other'

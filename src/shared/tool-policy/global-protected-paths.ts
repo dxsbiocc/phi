@@ -1,3 +1,4 @@
+import { escapeRegExp } from '../textEscaping'
 import { stripReadSuffix } from './outside-project'
 import type { ToolPolicyCall } from './types'
 
@@ -20,10 +21,6 @@ const FILE_PATH_KEYS = ['path', 'file_path', 'filePath', 'target', 'destination'
 export interface ScopedTargetPath {
   readonly path: string
   readonly cwd?: string
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 function normalizePosixSlashes(value: string): string {

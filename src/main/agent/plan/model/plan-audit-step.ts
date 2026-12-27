@@ -1,3 +1,4 @@
+import { extractPhiAgentResultProseStrings } from '../../../../shared/phiAgentResult'
 import {
   PLAN_MAX_STEPS,
   PLAN_SPEC_VERSION,
@@ -191,35 +192,7 @@ const RUNTIME_QUANTITATIVE_COMPARATOR_RE =
 const RUNTIME_STATISTICAL_CLAIM_ZH_RE =
   /(?:显著差异|统计学显著|差异表达|差异分析|富集分析|假设检验|回归分析|相关性分析|生存分析|置信区间|效应量|拒绝零假设|支持假设|证实假设|因果关系)/u
 
-function extractAgentResultStrings(text: string): string[] {
-  const results: string[] = []
-  const re = /<phi_agent_result>\s*([\s\S]*?)\s*<\/phi_agent_result>/giu
-  let match: RegExpExecArray | null
-  while ((match = re.exec(text)) !== null) {
-    const rawJson = match[1]?.trim()
-    if (!rawJson) continue
-    try {
-      const parsed: unknown = JSON.parse(rawJson)
-      const visit = (val: unknown, depth: number): void => {
-        if (depth > 6 || val === null || val === undefined) return
-        if (typeof val === 'string') {
-          if (val.trim()) results.push(val.trim())
-        } else if (Array.isArray(val)) {
-          for (const item of val) visit(item, depth + 1)
-        } else if (typeof val === 'object') {
-          for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
-            if (k === 'evidence' || k === 'files' || k === 'paths' || k === 'status') continue
-            visit(v, depth + 1)
-          }
-        }
-      }
-      visit(parsed, 0)
-    } catch {
-      // Fall through to raw text scanning when JSON is malformed
-    }
-  }
-  return results
-}
+const extractAgentResultStrings = extractPhiAgentResultProseStrings
 
 function classifySingleRuntimeClaimText(
   text: string

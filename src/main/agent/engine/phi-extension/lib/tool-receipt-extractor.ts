@@ -6,6 +6,7 @@
  */
 
 import type { PlanCapabilityRef, PlanMethodIntent } from '../../../../../shared/planRunTypes'
+import { escapeRegExp } from '../../../../../shared/textEscaping'
 import { parseMcpToolName } from './capabilities-block'
 import type { CanonicalCapabilityRef } from './capability-discovery'
 import type {
@@ -16,10 +17,6 @@ import type {
 import { isBackgroundToolInvocation, isUserDeniedOrDeferredToolOutcome } from './execution-harness'
 import { capabilityRefsMatch } from './method-constraints'
 import { classifyXdevCall } from './rpc-xdev'
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-}
 
 const SHELL_LAUNCHER_PREFIXES = new Set([
   'env',

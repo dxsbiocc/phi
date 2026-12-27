@@ -79,15 +79,19 @@ function isManualInterruptedNotice(
  * unclosed error or interruption signal (e.g., a failed continuation after an earlier completion).
  * A denied approval is a per-tool-call error and does not fail a completed turn.
  */
-function turnItemsIndicateRunFailure(items: ChatItem[]): boolean {
+function turnItemsIndicateRunFailure(items: readonly ChatItem[]): boolean {
   const lastTerminalIndex = items.findLastIndex(isTerminalRunLifecycleItem)
   if (lastTerminalIndex >= 0 && isTerminalRunFailureItem(items[lastTerminalIndex])) {
     return true
   }
-  const tail = lastTerminalIndex >= 0 ? items.slice(lastTerminalIndex + 1) : items
-  return tail.some(
-    (item) => (item.role === 'error' && !isApprovalNotice(item)) || isInterruptedNotice(item)
-  )
+  const start = lastTerminalIndex >= 0 ? lastTerminalIndex + 1 : 0
+  for (let i = start; i < items.length; i += 1) {
+    const item = items[i]
+    if ((item.role === 'error' && !isApprovalNotice(item)) || isInterruptedNotice(item)) {
+      return true
+    }
+  }
+  return false
 }
 
 function isVisibleChatItem(message: ChatItem): message is VisibleChatItem {
@@ -151,54 +155,93 @@ function isBackgroundNotice(message: ChatItem): message is ChatMessage & { role:
   return message.role === 'warning' && Boolean(message.backgroundJobNotice)
 }
 
+function isFailedWrapperNoticeWithId(item: ChatItem): item is ChatMessage & {
+  role: 'warning'
+  backgroundJobNotice: NonNullable<ChatMessage['backgroundJobNotice']> & { wrapperId: string }
+} {
+  return (
+    isBackgroundNotice(item) &&
+    item.backgroundJobNotice?.state === 'failed' &&
+    Boolean(item.backgroundJobNotice.wrapperId)
+  )
+}
+
+function hasConsecutiveMergeableWrapperNotices(items: readonly ChatItem[]): boolean {
+  for (let i = 1; i < items.length; i += 1) {
+    const prev = items[i - 1]
+    const curr = items[i]
+    if (
+      isFailedWrapperNoticeWithId(prev) &&
+      isFailedWrapperNoticeWithId(curr) &&
+      prev.backgroundJobNotice.wrapperId === curr.backgroundJobNotice.wrapperId
+    ) {
+      return true
+    }
+  }
+  return false
+}
+
+function mergeWrapperNoticeItems<T extends ChatItem>(prev: T, item: T): T {
+  const prevNotice = (prev as ChatMessage).backgroundJobNotice!
+  const nextNotice = (item as ChatMessage).backgroundJobNotice!
+  const prevAttempts = prevNotice.attemptCount ?? 1
+  const nextAttempts = nextNotice.attemptCount ?? 1
+  const mergedNotice = Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(nextNotice),
+      attemptCount: {
+        value: prevAttempts + nextAttempts,
+        enumerable: true,
+        configurable: true,
+        writable: true
+      }
+    }
+  )
+  return Object.defineProperties(
+    {},
+    {
+      ...Object.getOwnPropertyDescriptors(item),
+      backgroundJobNotice: {
+        value: mergedNotice,
+        enumerable: true,
+        configurable: true,
+        writable: true
+      }
+    }
+  ) as T
+}
+
 /**
  * Collapses consecutive failed wrapper notices for the same `wrapperId` into a single
  * notice carrying the latest attempt metadata and the cumulative `attemptCount`.
  */
 export function collapseRepeatedWrapperNotices<T extends ChatItem>(items: readonly T[]): T[] {
+  if (items.length < 2 || !hasConsecutiveMergeableWrapperNotices(items)) {
+    return [...items]
+  }
   const result: T[] = []
   for (const item of items) {
     const prev = result[result.length - 1]
     if (
       prev &&
-      isBackgroundNotice(prev) &&
-      isBackgroundNotice(item) &&
-      prev.backgroundJobNotice?.state === 'failed' &&
-      item.backgroundJobNotice?.state === 'failed' &&
-      prev.backgroundJobNotice.wrapperId &&
+      isFailedWrapperNoticeWithId(prev) &&
+      isFailedWrapperNoticeWithId(item) &&
       prev.backgroundJobNotice.wrapperId === item.backgroundJobNotice.wrapperId
     ) {
-      const prevAttempts = prev.backgroundJobNotice.attemptCount ?? 1
-      const nextAttempts = item.backgroundJobNotice.attemptCount ?? 1
-      const mergedNotice = Object.defineProperties(
-        {},
-        {
-          ...Object.getOwnPropertyDescriptors(item.backgroundJobNotice),
-          attemptCount: {
-            value: prevAttempts + nextAttempts,
-            enumerable: true,
-            configurable: true,
-            writable: true
-          }
-        }
-      )
-      result[result.length - 1] = Object.defineProperties(
-        {},
-        {
-          ...Object.getOwnPropertyDescriptors(item),
-          backgroundJobNotice: {
-            value: mergedNotice,
-            enumerable: true,
-            configurable: true,
-            writable: true
-          }
-        }
-      ) as T
+      result[result.length - 1] = mergeWrapperNoticeItems(prev, item)
       continue
     }
     result.push(item)
   }
   return result
+}
+
+function collapseOwnedNoticeArray<T extends ChatItem>(items: T[]): T[] {
+  if (items.length < 2 || !hasConsecutiveMergeableWrapperNotices(items)) {
+    return items
+  }
+  return collapseRepeatedWrapperNotices(items)
 }
 
 function isTurnTailFileItem(
@@ -239,99 +282,122 @@ function itemStartedAtMs(item: ChatItem): number | null {
   return durationStart
 }
 
-function firstRunStartedAtMs(items: ChatItem[]): number | undefined {
-  const started = items.filter(
-    (item): item is RunLifecycleItem => isRunLifecycleItem(item) && item.event === 'started'
-  )
-  // Prefer actual execution start (non-queued run_started / run_dequeued) over queue enqueue time
-  // so queue wait time never inflates execution elapsed duration.
-  const executingTimestamps = started
-    .filter((item) => item.queued !== true)
-    .map((item) => timestampMs(item.createdAt))
-    .filter((value): value is number => value !== null)
-  if (executingTimestamps.length > 0) return Math.min(...executingTimestamps)
-  const queuedTimestamps = started
-    .map((item) => timestampMs(item.createdAt))
-    .filter((value): value is number => value !== null)
-  return queuedTimestamps.length > 0 ? Math.min(...queuedTimestamps) : undefined
-}
-
-function lastRunTerminalAtMs(items: ChatItem[]): number | undefined {
-  const timestamps = items
-    .filter(
-      (item): item is RunLifecycleItem => isRunLifecycleItem(item) && item.event !== 'started'
-    )
-    .map((item) => timestampMs(item.createdAt))
-    .filter((value): value is number => value !== null)
-  return timestamps.length > 0 ? Math.max(...timestamps) : undefined
-}
-
-function earliestRunStartMs(items: ChatItem[]): number | undefined {
-  const timestamps: number[] = []
-  for (const item of items) {
-    if (!isRunLifecycleItem(item)) continue
-    const createdAt = timestampMs(item.createdAt)
-    if (createdAt === null) continue
-    if (item.event === 'started') {
-      if (item.queued === true) continue
-      timestamps.push(createdAt)
-    } else if (typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)) {
-      timestamps.push(Math.max(0, createdAt - Math.max(0, item.durationMs)))
-    }
-  }
-  return timestamps.length > 0 ? Math.min(...timestamps) : undefined
-}
-
-function turnRunTiming(items: ChatItem[]): {
+interface TurnRunTimingSummary {
   startedAtMs?: number
   completedAtMs?: number
   durationMs?: number
   settled: boolean
-} {
-  const lifecycleItems = items.filter(isRunLifecycleItem)
-  const startedAtMs = firstRunStartedAtMs(lifecycleItems)
-  const earliestStart = earliestRunStartMs(lifecycleItems)
-  const terminalAtMs = lastRunTerminalAtMs(lifecycleItems)
-  const lastLifecycle = lifecycleItems.at(-1)
-  const hasUnclosedRun = lastLifecycle?.event === 'started'
-  const completedAtMs = hasUnclosedRun ? undefined : terminalAtMs
+}
 
+function computeLifecycleSpan(lifecycleItems: readonly RunLifecycleItem[]): {
+  startedAtMs?: number
+  earliestStart?: number
+  terminalAtMs?: number
+  startedCount: number
+  terminalCount: number
+  singleTerminalDuration?: number
+} {
+  let minExecutingStart: number | undefined
+  let minQueuedStart: number | undefined
+  let minEarliestStart: number | undefined
+  let maxTerminalAt: number | undefined
+  let startedCount = 0
+  let terminalCount = 0
+  let singleTerminalDuration: number | undefined
+
+  for (const item of lifecycleItems) {
+    const createdAt = timestampMs(item.createdAt)
+    if (item.event === 'started') {
+      if (item.queued !== true) {
+        startedCount += 1
+        if (createdAt !== null) {
+          minExecutingStart =
+            minExecutingStart === undefined ? createdAt : Math.min(minExecutingStart, createdAt)
+          minEarliestStart =
+            minEarliestStart === undefined ? createdAt : Math.min(minEarliestStart, createdAt)
+        }
+      } else if (createdAt !== null) {
+        minQueuedStart =
+          minQueuedStart === undefined ? createdAt : Math.min(minQueuedStart, createdAt)
+      }
+      continue
+    }
+    terminalCount += 1
+    singleTerminalDuration = item.durationMs
+    if (createdAt !== null) {
+      maxTerminalAt = maxTerminalAt === undefined ? createdAt : Math.max(maxTerminalAt, createdAt)
+      if (typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)) {
+        const derivedStart = Math.max(0, createdAt - Math.max(0, item.durationMs))
+        minEarliestStart =
+          minEarliestStart === undefined ? derivedStart : Math.min(minEarliestStart, derivedStart)
+      }
+    }
+  }
+
+  return {
+    startedAtMs: minExecutingStart ?? minQueuedStart,
+    earliestStart: minEarliestStart,
+    terminalAtMs: maxTerminalAt,
+    startedCount,
+    terminalCount,
+    singleTerminalDuration
+  }
+}
+
+function turnRunTiming(items: readonly ChatItem[]): TurnRunTimingSummary {
+  const lifecycleItems = items.filter(isRunLifecycleItem)
+  if (lifecycleItems.length === 0) {
+    return { settled: false }
+  }
+  const span = computeLifecycleSpan(lifecycleItems)
+  const lastLifecycle = lifecycleItems[lifecycleItems.length - 1]
+  const hasUnclosedRun = lastLifecycle?.event === 'started'
   if (hasUnclosedRun) {
     return {
-      startedAtMs: earliestStart ?? startedAtMs,
+      startedAtMs: span.earliestStart ?? span.startedAtMs,
       completedAtMs: undefined,
       durationMs: undefined,
       settled: false
     }
   }
 
-  const startedCount = lifecycleItems.filter(
-    (item) => item.event === 'started' && item.queued !== true
-  ).length
-  const terminalItems = lifecycleItems.filter((item) => item.event !== 'started')
-  const settled = !hasUnclosedRun && terminalItems.length > 0
-  if (terminalItems.length === 0) {
-    return { startedAtMs, completedAtMs, durationMs: undefined, settled }
+  const settled = span.terminalCount > 0
+  if (!settled) {
+    return {
+      startedAtMs: span.startedAtMs,
+      completedAtMs: span.terminalAtMs,
+      durationMs: undefined,
+      settled: false
+    }
   }
 
   // A single-run turn can trust its stored terminal durationMs directly (including when
-  // history pagination omitted the matching run_started event). Multi-run turns (for example
-  // plan execution or background-agent automatic continuations) span multiple runs and must
-  // report the full wall-clock span rather than only the final continuation's duration.
-  if (startedCount <= 1 && terminalItems.length === 1) {
-    const singleDuration = terminalItems[0].durationMs
+  // history pagination omitted the matching run_started event). Multi-run turns span multiple
+  // runs and must report the full wall-clock span rather than only the final continuation's duration.
+  if (span.startedCount <= 1 && span.terminalCount === 1) {
     const durationMs =
-      typeof singleDuration === 'number' && Number.isFinite(singleDuration)
-        ? Math.max(0, singleDuration)
+      typeof span.singleTerminalDuration === 'number' &&
+      Number.isFinite(span.singleTerminalDuration)
+        ? Math.max(0, span.singleTerminalDuration)
         : undefined
-    return { startedAtMs, completedAtMs, durationMs, settled }
+    return {
+      startedAtMs: span.startedAtMs,
+      completedAtMs: span.terminalAtMs,
+      durationMs,
+      settled: true
+    }
   }
 
   const durationMs =
-    earliestStart !== undefined && completedAtMs !== undefined
-      ? Math.max(0, completedAtMs - earliestStart)
+    span.earliestStart !== undefined && span.terminalAtMs !== undefined
+      ? Math.max(0, span.terminalAtMs - span.earliestStart)
       : undefined
-  return { startedAtMs: earliestStart ?? startedAtMs, completedAtMs, durationMs, settled }
+  return {
+    startedAtMs: span.earliestStart ?? span.startedAtMs,
+    completedAtMs: span.terminalAtMs,
+    durationMs,
+    settled: true
+  }
 }
 
 function itemCompletedAtMs(item: ChatItem): number | null {
@@ -342,23 +408,248 @@ function itemCompletedAtMs(item: ChatItem): number | null {
   )
 }
 
-function minTimestamp(items: ChatItem[]): number | undefined {
-  const timestamps = items
-    .map(itemStartedAtMs)
-    .filter((value): value is number => typeof value === 'number')
-  return timestamps.length > 0 ? Math.min(...timestamps) : undefined
+function minTimestamp(items: readonly ChatItem[]): number | undefined {
+  let minVal: number | undefined
+  for (const item of items) {
+    const value = itemStartedAtMs(item)
+    if (typeof value === 'number') {
+      minVal = minVal === undefined ? value : Math.min(minVal, value)
+    }
+  }
+  return minVal
 }
 
-function maxTimestamp(items: ChatItem[]): number | undefined {
-  const timestamps = items
-    .map(itemCompletedAtMs)
-    .filter((value): value is number => typeof value === 'number')
-  return timestamps.length > 0 ? Math.max(...timestamps) : undefined
+function maxTimestamp(items: readonly ChatItem[]): number | undefined {
+  let maxVal: number | undefined
+  for (const item of items) {
+    const value = itemCompletedAtMs(item)
+    if (typeof value === 'number') {
+      maxVal = maxVal === undefined ? value : Math.max(maxVal, value)
+    }
+  }
+  return maxVal
 }
 
-function processingGroupKey(turnItems: ChatItem[], processingItems: ProcessingItem[]): string {
+function processingGroupKey(
+  turnItems: readonly ChatItem[],
+  processingItems: readonly ProcessingItem[]
+): string {
   const lifecycle = turnItems.find(isRunLifecycleItem)
   return `processing-${lifecycle?.runId ?? lifecycle?.id ?? processingItems[0]?.id ?? turnItems[0].id}`
+}
+
+function buildNoArtifactTurnGroups(
+  turnItems: readonly ChatItem[],
+  timing: TurnRunTimingSummary,
+  runFailed: boolean,
+  turnTailFiles: readonly (PresentedFilesItem | WorkspaceChangeSummaryItem)[],
+  hasPriorGroups: boolean
+): RenderGroup[] {
+  const out: RenderGroup[] = []
+  let suppressManualInterrupted = false
+  if (timing.startedAtMs !== undefined) {
+    const hasVisible = hasPriorGroups || turnItems.some(isVisibleChatItem)
+    if (hasVisible) {
+      suppressManualInterrupted = runFailed
+      out.push({
+        kind: 'processing-group',
+        key: processingGroupKey(turnItems, []),
+        items: [],
+        ...(runFailed ? { failed: true } : {}),
+        ...(timing.settled ? { settled: true } : {}),
+        startedAtMs: timing.startedAtMs,
+        completedAtMs: timing.completedAtMs ?? maxTimestamp(turnItems),
+        durationMs: timing.durationMs
+      })
+    }
+  }
+  const filteredVisible: VisibleChatItem[] = []
+  for (const item of turnItems) {
+    if (
+      isVisibleChatItem(item) &&
+      !isTurnTailFileItem(item) &&
+      !(suppressManualInterrupted && isManualInterruptedNotice(item))
+    ) {
+      filteredVisible.push(item)
+    }
+  }
+  for (const item of collapseOwnedNoticeArray(filteredVisible)) {
+    out.push({ kind: 'single', key: item.id, item })
+  }
+  for (const item of turnTailFiles) {
+    out.push({ kind: 'single', key: item.id, item })
+  }
+  return out
+}
+
+function partitionArtifactTurnItems(
+  turnItems: readonly ChatItem[],
+  lastProcessingIndex: number,
+  keepStreamingTextInProcessing: boolean
+): {
+  earlyPersistentItems: VisibleChatItem[]
+  processingItems: ProcessingItem[]
+  trailingItems: VisibleChatItem[]
+} {
+  const earlyPersistentItems: VisibleChatItem[] = []
+  const processingItems: ProcessingItem[] = []
+  const trailingItems: VisibleChatItem[] = []
+
+  if (keepStreamingTextInProcessing) {
+    for (const item of turnItems) {
+      if (isProcessingItem(item)) {
+        processingItems.push(item)
+      } else if (isVisibleChatItem(item) && !isTurnTailFileItem(item)) {
+        trailingItems.push(item)
+      }
+    }
+    return { earlyPersistentItems, processingItems, trailingItems }
+  }
+
+  for (let i = 0; i <= lastProcessingIndex; i += 1) {
+    const item = turnItems[i]
+    if (isProcessingItem(item)) {
+      processingItems.push(item)
+    } else if (isVisibleChatItem(item) && !isTurnTailFileItem(item)) {
+      earlyPersistentItems.push(item)
+    }
+  }
+  for (let i = lastProcessingIndex + 1; i < turnItems.length; i += 1) {
+    const item = turnItems[i]
+    if (isVisibleChatItem(item) && !isTurnTailFileItem(item)) {
+      trailingItems.push(item)
+    }
+  }
+  return { earlyPersistentItems, processingItems, trailingItems }
+}
+
+function buildTurnRenderGroups(
+  turnItems: readonly ChatItem[],
+  activeTurn: boolean,
+  hasPriorGroups: boolean
+): RenderGroup[] {
+  const tailFileCandidates = turnItems.filter(isTurnTailFileItem)
+  const turnTailFiles =
+    tailFileCandidates.length > 0 ? mergeTurnFileItems(tailFileCandidates) : tailFileCandidates
+  const timing = turnRunTiming(turnItems)
+  const runFailed = turnItemsIndicateRunFailure(turnItems)
+  const lastProcessingIndex = turnItems.findLastIndex(isProcessingArtifact)
+
+  if (lastProcessingIndex < 0) {
+    return buildNoArtifactTurnGroups(turnItems, timing, runFailed, turnTailFiles, hasPriorGroups)
+  }
+
+  const keepStreaming = activeTurn && timing.completedAtMs === undefined
+  const { earlyPersistentItems, processingItems, trailingItems } = partitionArtifactTurnItems(
+    turnItems,
+    lastProcessingIndex,
+    keepStreaming
+  )
+  const foldedNotices = keepStreaming ? [] : trailingItems.filter(isBackgroundNotice)
+  const foldedNoticeSet = foldedNotices.length > 0 ? new Set<ChatItem>(foldedNotices) : undefined
+  const suppressManualInterrupted =
+    !keepStreaming &&
+    runFailed &&
+    (processingItems.length > 0 || foldedNotices.length > 0 || timing.startedAtMs !== undefined)
+
+  const out: RenderGroup[] = []
+  const foldedItems = collapseOwnedNoticeArray([...processingItems, ...foldedNotices])
+  if (foldedItems.length > 0 || timing.startedAtMs !== undefined) {
+    out.push({
+      kind: 'processing-group',
+      key: processingGroupKey(turnItems, processingItems),
+      items: foldedItems,
+      ...(runFailed ? { failed: true } : {}),
+      ...(timing.settled ? { settled: true } : {}),
+      startedAtMs: timing.startedAtMs ?? minTimestamp(processingItems),
+      completedAtMs: timing.completedAtMs ?? maxTimestamp(turnItems),
+      durationMs: timing.durationMs
+    })
+  }
+
+  const singlesBuffer: VisibleChatItem[] = []
+  for (const item of earlyPersistentItems) {
+    if (!(suppressManualInterrupted && isManualInterruptedNotice(item))) singlesBuffer.push(item)
+  }
+  for (const item of trailingItems) {
+    if (
+      !foldedNoticeSet?.has(item) &&
+      !(suppressManualInterrupted && isManualInterruptedNotice(item))
+    ) {
+      singlesBuffer.push(item)
+    }
+  }
+  for (const item of turnTailFiles) {
+    singlesBuffer.push(item)
+  }
+  for (const item of collapseOwnedNoticeArray(singlesBuffer)) {
+    out.push({ kind: 'single', key: item.id, item })
+  }
+  return out
+}
+
+interface CachedTurnGroupsEntry {
+  readonly items: readonly ChatItem[]
+  readonly hasPriorGroups: boolean
+  readonly groups: readonly RenderGroup[]
+}
+
+const completedTurnGroupsCache = new WeakMap<ChatItem, CachedTurnGroupsEntry>()
+const userSingleGroupCache = new WeakMap<ChatItem, RenderGroup>()
+
+function sameChatItemRefs(a: readonly ChatItem[], b: readonly ChatItem[]): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
+function getOrCreateUserSingleGroup(userMessage: ChatMessage): RenderGroup {
+  let group = userSingleGroupCache.get(userMessage)
+  if (!group) {
+    group = { kind: 'single', key: userMessage.id, item: userMessage }
+    userSingleGroupCache.set(userMessage, group)
+  }
+  return group
+}
+
+function flushTurnWithMemo(
+  turnItems: ChatItem[],
+  anchorUser: ChatItem | undefined,
+  activeTurn: boolean,
+  groups: RenderGroup[]
+): void {
+  if (turnItems.length === 0) return
+  const hasPriorGroups = groups.length > 0
+  if (activeTurn) {
+    const built = buildTurnRenderGroups(turnItems, true, hasPriorGroups)
+    for (const group of built) groups.push(group)
+    turnItems.length = 0
+    return
+  }
+
+  const cacheAnchor = anchorUser ?? turnItems[0]
+  const cached = completedTurnGroupsCache.get(cacheAnchor)
+  if (
+    cached &&
+    cached.hasPriorGroups === hasPriorGroups &&
+    sameChatItemRefs(cached.items, turnItems)
+  ) {
+    for (const group of cached.groups) groups.push(group)
+    turnItems.length = 0
+    return
+  }
+
+  const snapshot = turnItems.slice()
+  const built = buildTurnRenderGroups(snapshot, false, hasPriorGroups)
+  completedTurnGroupsCache.set(cacheAnchor, {
+    items: snapshot,
+    hasPriorGroups,
+    groups: built
+  })
+  for (const group of built) groups.push(group)
+  turnItems.length = 0
 }
 
 export function groupMessages(
@@ -366,141 +657,23 @@ export function groupMessages(
   options: { activeRun?: boolean } = {}
 ): RenderGroup[] {
   const groups: RenderGroup[] = []
-  let turnItems: ChatItem[] = []
-
-  const flushTurn = (activeTurn = false): void => {
-    if (turnItems.length === 0) return
-
-    const turnTailFiles = mergeTurnFileItems(turnItems.filter(isTurnTailFileItem))
-    const {
-      startedAtMs: runStartedAtMs,
-      completedAtMs: runCompletedAtMs,
-      durationMs: runDurationMs,
-      settled: runSettled
-    } = turnRunTiming(turnItems)
-    // A run that failed or was interrupted never produced a result, so the fold must not claim
-    // completion. The terminal lifecycle item and the error card both render outside the fold.
-    // A denied approval is only a per-tool-call error and must not fail a run that later completes.
-    const runFailed = turnItemsIndicateRunFailure(turnItems)
-    const lastProcessingIndex = turnItems.findLastIndex(isProcessingArtifact)
-    if (lastProcessingIndex < 0) {
-      let suppressManualInterrupted = false
-      if (runStartedAtMs !== undefined) {
-        const visibleItems = turnItems.filter(isVisibleChatItem)
-        if (visibleItems.length > 0 || groups.length > 0) {
-          suppressManualInterrupted = runFailed
-          groups.push({
-            kind: 'processing-group',
-            key: processingGroupKey(turnItems, []),
-            items: [],
-            ...(runFailed ? { failed: true } : {}),
-            ...(runSettled ? { settled: true } : {}),
-            startedAtMs: runStartedAtMs,
-            completedAtMs: runCompletedAtMs ?? maxTimestamp(turnItems),
-            durationMs: runDurationMs
-          })
-        }
-      }
-      const collapsedTurnItems = collapseRepeatedWrapperNotices(
-        turnItems.filter(
-          (item): item is VisibleChatItem =>
-            isVisibleChatItem(item) &&
-            !isTurnTailFileItem(item) &&
-            !(suppressManualInterrupted && isManualInterruptedNotice(item))
-        )
-      )
-      groups.push(
-        ...collapsedTurnItems.map((item) => ({ kind: 'single' as const, key: item.id, item }))
-      )
-      groups.push(...turnTailFiles.map((item) => ({ kind: 'single' as const, key: item.id, item })))
-      turnItems = []
-      return
-    }
-
-    const keepStreamingTextInProcessing = activeTurn && runCompletedAtMs === undefined
-    const earlyPersistentItems = keepStreamingTextInProcessing
-      ? []
-      : turnItems
-          .slice(0, lastProcessingIndex + 1)
-          .filter(
-            (item): item is VisibleChatItem =>
-              isVisibleChatItem(item) && !isProcessingItem(item) && !isTurnTailFileItem(item)
-          )
-    const processingItems = keepStreamingTextInProcessing
-      ? turnItems.filter(isProcessingItem)
-      : turnItems.slice(0, lastProcessingIndex + 1).filter(isProcessingItem)
-    const trailingItems = keepStreamingTextInProcessing
-      ? turnItems.filter(
-          (item): item is VisibleChatItem =>
-            isVisibleChatItem(item) && !isProcessingItem(item) && !isTurnTailFileItem(item)
-        )
-      : turnItems
-          .slice(lastProcessingIndex + 1)
-          .filter(
-            (item): item is VisibleChatItem => isVisibleChatItem(item) && !isTurnTailFileItem(item)
-          )
-    // Fold background run finish notices into the turn's processing group, and suppress
-    // redundant manual run_interrupted notices because the fold header already shows the
-    // interrupted icon and summary. Restart-recovery notices stay visible outside the fold
-    // so the user still sees why the run stopped.
-    const foldedNotices = keepStreamingTextInProcessing
-      ? []
-      : trailingItems.filter(isBackgroundNotice)
-    const suppressManualInterrupted =
-      !keepStreamingTextInProcessing &&
-      runFailed &&
-      (processingItems.length > 0 || foldedNotices.length > 0 || runStartedAtMs !== undefined)
-    const visibleEarlyItems = earlyPersistentItems.filter(
-      (item) => !(suppressManualInterrupted && isManualInterruptedNotice(item))
-    )
-    const answerItems = trailingItems.filter(
-      (item) =>
-        !foldedNotices.some((notice) => notice === item) &&
-        !(suppressManualInterrupted && isManualInterruptedNotice(item))
-    )
-    const foldedItems = collapseRepeatedWrapperNotices([...processingItems, ...foldedNotices])
-    if (foldedItems.length > 0 || runStartedAtMs !== undefined) {
-      groups.push({
-        kind: 'processing-group',
-        key: processingGroupKey(turnItems, processingItems),
-        items: foldedItems,
-        ...(runFailed ? { failed: true } : {}),
-        ...(runSettled ? { settled: true } : {}),
-        startedAtMs: runStartedAtMs ?? minTimestamp(processingItems),
-        completedAtMs: runCompletedAtMs ?? maxTimestamp(turnItems),
-        durationMs: runDurationMs
-      })
-    }
-
-    const collapsedSingles = collapseRepeatedWrapperNotices([
-      ...visibleEarlyItems,
-      ...answerItems,
-      ...turnTailFiles
-    ])
-    groups.push(
-      ...collapsedSingles.map((item) => ({
-        kind: 'single' as const,
-        key: item.id,
-        item
-      }))
-    )
-    turnItems = []
-  }
+  const turnItems: ChatItem[] = []
+  let currentUserAnchor: ChatItem | undefined
 
   for (const message of messages) {
     if (message.role === 'agent_execution' && message.hiddenFromTranscript) {
       continue
     }
     if (message.role === 'user') {
-      flushTurn()
-      groups.push({ kind: 'single', key: message.id, item: message })
+      flushTurnWithMemo(turnItems, currentUserAnchor, false, groups)
+      currentUserAnchor = message
+      groups.push(getOrCreateUserSingleGroup(message))
       continue
     }
-
     turnItems.push(message)
   }
 
-  flushTurn(Boolean(options.activeRun))
+  flushTurnWithMemo(turnItems, currentUserAnchor, Boolean(options.activeRun), groups)
   return groups
 }
 
@@ -518,20 +691,51 @@ export function groupProcessingItems(items: ProcessingItem[]): RenderGroup[] {
   return groupConsecutiveTools(items)
 }
 
+const agentTurnSettledIndexCache = new WeakMap<readonly ChatItem[], ReadonlyMap<string, boolean>>()
+
+function buildAgentTurnSettledIndex(messages: readonly ChatItem[]): ReadonlyMap<string, boolean> {
+  const settledById = new Map<string, boolean>()
+  let turnAgentIds: string[] | undefined
+  let lastRunEvent: RunLifecycleItem['event'] | undefined
+
+  const commitTurn = (): void => {
+    if (turnAgentIds && turnAgentIds.length > 0) {
+      const settled = lastRunEvent !== undefined && lastRunEvent !== 'started'
+      for (const id of turnAgentIds) {
+        settledById.set(id, settled)
+      }
+    }
+    turnAgentIds = undefined
+    lastRunEvent = undefined
+  }
+
+  for (const item of messages) {
+    if (item.role === 'user') {
+      commitTurn()
+      continue
+    }
+    if (item.role === 'run') {
+      lastRunEvent = item.event
+    } else if (item.role === 'agent_execution') {
+      if (!turnAgentIds) turnAgentIds = []
+      turnAgentIds.push(item.id)
+    }
+  }
+  commitTurn()
+  return settledById
+}
+
 export function isAgentExecutionTurnSettled(
   messages: readonly ChatItem[] | undefined,
   itemId: string
 ): boolean {
   if (!messages?.length) return false
-  const index = messages.findLastIndex(
-    (item) => item.role === 'agent_execution' && item.id === itemId
-  )
-  if (index < 0) return false
-  let start = index
-  while (start > 0 && messages[start - 1]?.role !== 'user') start -= 1
-  let end = index + 1
-  while (end < messages.length && messages[end]?.role !== 'user') end += 1
-  return turnRunTiming(messages.slice(start, end)).settled
+  let index = agentTurnSettledIndexCache.get(messages)
+  if (!index) {
+    index = buildAgentTurnSettledIndex(messages)
+    agentTurnSettledIndexCache.set(messages, index)
+  }
+  return index.get(itemId) ?? false
 }
 
 export function processingGroupStatus(
@@ -567,10 +771,15 @@ function formatProcessingDuration(durationMs: number): string {
 }
 
 function fallbackDurationMs(items: ProcessingItem[]): number | null {
-  const durations = items
-    .map((item) => item.durationMs)
-    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value))
-  return durations.length > 0 ? durations.reduce((sum, value) => sum + value, 0) : null
+  let sum = 0
+  let hasAny = false
+  for (const item of items) {
+    if (typeof item.durationMs === 'number' && Number.isFinite(item.durationMs)) {
+      sum += item.durationMs
+      hasAny = true
+    }
+  }
+  return hasAny ? sum : null
 }
 
 function processingElapsedMs({

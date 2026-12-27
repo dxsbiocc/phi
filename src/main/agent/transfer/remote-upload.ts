@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto'
 import { posix } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
+import { shellQuote } from '../../../shared/textEscaping'
 import type { RemoteSshSession } from '../wrappers/remote-ssh-session'
 import type { WorkspaceHost } from '../workspace-host/types'
 import {
@@ -86,10 +87,6 @@ export function remoteTransferHostKey(hostAlias: string): string {
     throw new Error('Remote transfer host identity is invalid')
   }
   return createHash('sha256').update(hostAlias).digest('hex')
-}
-
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
 export async function resolveRemoteUploadCanonicalRoot(

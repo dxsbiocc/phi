@@ -2,7 +2,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
-import { useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
 import { formatUserFacingError } from '../../../lib/userFacingError'
@@ -18,7 +18,10 @@ import { ConnectorIcon } from './ConnectorIcon'
 import { McpApiKeyDialog } from './McpApiKeyDialog'
 import type { ConnectorAuthStatus } from './McpFeaturedConnectorCard'
 import { McpFeaturedConnectorDetails } from './McpFeaturedConnectorDetails'
-import { isRemoteProjectMcpServer } from '../lib/remoteProjectMcpTrust'
+import {
+  isRemoteProjectMcpServer,
+  type TrustedRemoteProjectMcpServer
+} from '../lib/remoteProjectMcpTrust'
 import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackgroundJobsData'
 import { McpRemoveConfirmDialog, type McpRemoveConfirmTarget } from './McpRemoveConfirmDialog'
 import { RemoteProjectMcpTrustPanel } from './RemoteProjectMcpTrustPanel'
@@ -30,11 +33,158 @@ export interface McpDetailPanelProps {
   initialCatalog?: readonly FeaturedMcpConnector[]
 }
 
+const NOOP = (): void => undefined
+
 function commandLine(server: McpServerSummary): string {
   return [server.command, ...(server.args ?? [])].filter(Boolean).join(' ')
 }
 
-export function McpDetailPanel({
+/**
+ * Isolates character-by-character API key typing and inline validation errors
+ * inside the modal subtree so editing the secret never re-renders the heavy
+ * connector details, tool list, or trust panel underneath.
+ */
+const McpApiKeyDialogHost = memo(function McpApiKeyDialogHost({
+  connector,
+  verified,
+  installed,
+  busy,
+  onBusyChange,
+  onClose,
+  onSaved
+}: {
+  connector: FeaturedMcpConnector | null
+  verified: boolean
+  installed: boolean
+  busy: boolean
+  onBusyChange: (nextBusy: boolean) => void
+  onClose: () => void
+  onSaved: (connectorId: string) => void
+}): React.JSX.Element {
+  const [apiKeyInput, setApiKeyInput] = useState('')
+  const [apiKeyError, setApiKeyError] = useState<string | null>(null)
+
+  const handleClose = useCallback(() => {
+    setApiKeyInput('')
+    setApiKeyError(null)
+    onClose()
+  }, [onClose])
+
+  const handleSubmit = useCallback(async () => {
+    const trimmed = apiKeyInput.trim()
+    if (!connector?.apiKey || !trimmed) return
+    onBusyChange(true)
+    setApiKeyError(null)
+    try {
+      await window.api.setFeaturedMcpApiKey(connector.id, trimmed)
+      setApiKeyInput('')
+      onSaved(connector.id)
+    } catch (cause) {
+      setApiKeyError(formatUserFacingError(cause))
+    } finally {
+      onBusyChange(false)
+    }
+  }, [apiKeyInput, connector, onBusyChange, onSaved])
+
+  return (
+    <McpApiKeyDialog
+      connector={connector}
+      value={apiKeyInput}
+      verified={verified}
+      installed={installed}
+      busy={busy}
+      error={apiKeyError}
+      onChange={setApiKeyInput}
+      onClose={handleClose}
+      onSubmit={() => void handleSubmit()}
+    />
+  )
+})
+
+const McpCustomServerDetails = memo(function McpCustomServerDetails({
+  server,
+  remoteProjectServer,
+  busy,
+  canToggleEnabled,
+  canRemove,
+  onToggleEnabled,
+  onRequestRemove
+}: {
+  server: McpServerSummary
+  remoteProjectServer: TrustedRemoteProjectMcpServer | null
+  busy: boolean
+  canToggleEnabled: boolean
+  canRemove: boolean
+  onToggleEnabled: () => void
+  onRequestRemove: () => void
+}): React.JSX.Element {
+  useUiLanguage()
+  return (
+    <>
+      <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start' }}>
+        <ConnectorIcon icon={server.icon} size={72} />
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Typography variant="h4" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
+            {server.name}
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            {server.sourcePath ?? connectorCopy.localConfiguration}
+          </Typography>
+          <Chip
+            size="small"
+            variant="outlined"
+            label={
+              remoteProjectServer
+                ? connectorCopy.serverProject
+                : server.enabled === false
+                  ? resourceUi.disabled
+                  : connectorCopy.configured
+            }
+            sx={{ mt: 1.5 }}
+          />
+          {server.userStdio ? (
+            <Chip
+              size="small"
+              color="primary"
+              variant="outlined"
+              label={connectorCopy.customLocal}
+              sx={{ ml: 1 }}
+            />
+          ) : null}
+          {canToggleEnabled ? (
+            <Button variant="outlined" disabled={busy} onClick={onToggleEnabled}>
+              {server.enabled === false ? resourceUi.enable : resourceUi.disable}
+            </Button>
+          ) : null}
+        </Box>
+        {(server.userStdio || (server.managed && server.url)) && canRemove ? (
+          <Button color="error" variant="outlined" disabled={busy} onClick={onRequestRemove}>
+            {resourceUi.remove}
+          </Button>
+        ) : null}
+      </Stack>
+      <Divider sx={{ my: 4 }} />
+      <Typography variant="h6" sx={{ mb: 1, fontWeight: 700 }}>
+        {server.url ? connectorCopy.mcpUrl : connectorCopy.command}
+      </Typography>
+      <Typography
+        component="code"
+        sx={{ display: 'block', overflowWrap: 'anywhere', fontFamily: 'var(--font-mono)' }}
+      >
+        {server.url || commandLine(server) || connectorCopy.commandNotConfigured}
+      </Typography>
+      {server.envKeys?.length ? (
+        <Stack direction="row" spacing={1} sx={{ mt: 3, flexWrap: 'wrap' }}>
+          {server.envKeys.map((key) => (
+            <Chip key={key} size="small" variant="outlined" label={key} />
+          ))}
+        </Stack>
+      ) : null}
+    </>
+  )
+})
+
+export const McpDetailPanel = memo(function McpDetailPanel({
   selectedServer,
   onRemoveServer,
   onRefreshServers,
@@ -44,6 +194,7 @@ export function McpDetailPanel({
 
   const [catalog, setCatalog] = useState<FeaturedMcpConnector[]>(() => [...initialCatalog])
   useEffect(() => {
+    if (typeof window === 'undefined' || !window.api?.listMcpConnectorCatalog) return
     let active = true
     void window.api
       .listMcpConnectorCatalog()
@@ -55,14 +206,20 @@ export function McpDetailPanel({
       active = false
     }
   }, [selectedServer?.id])
-  const connector = selectedServer
-    ? catalog.find(
-        (entry) =>
-          entry.id === selectedServer.packageId ||
-          entry.id === selectedServer.connectorId ||
-          (entry.url === selectedServer.url && (!entry.apiKey || entry.id === selectedServer.name))
-      )
-    : undefined
+
+  const connector = useMemo(
+    () =>
+      selectedServer
+        ? catalog.find(
+            (entry) =>
+              entry.id === selectedServer.packageId ||
+              entry.id === selectedServer.connectorId ||
+              (entry.url === selectedServer.url &&
+                (!entry.apiKey || entry.id === selectedServer.name))
+          )
+        : undefined,
+    [catalog, selectedServer]
+  )
   const remoteProjectServer =
     selectedServer && isRemoteProjectMcpServer(selectedServer) ? selectedServer : null
   const [authStatusById, setAuthStatusById] = useState<Record<string, ConnectorAuthStatus>>({})
@@ -98,17 +255,17 @@ export function McpDetailPanel({
   const toolsLoading = canReadTools && toolNames === null && toolsError === null
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  useAppSnackbarMessage(error, 'error', () => setError(null))
+  const clearError = useCallback(() => setError(null), [])
+  useAppSnackbarMessage(error, 'error', clearError)
   const [pendingRemove, setPendingRemove] = useState<McpRemoveConfirmTarget | null>(null)
   const [apiKeyDialogOpen, setApiKeyDialogOpen] = useState(false)
-  const [apiKeyInput, setApiKeyInput] = useState('')
-  const [apiKeyError, setApiKeyError] = useState<string | null>(null)
   const toolRequestRef = useRef(0)
 
   useEffect(() => {
     if (!connector) return
     if (remoteProjectServer && !remoteProjectServer.available) return
     if (!connector.apiKey && !connector.oauthAuthorizationOrigin) return
+    if (typeof window === 'undefined' || !window.api) return
     let active = true
     const status = connector.apiKey
       ? window.api.getFeaturedMcpApiKeyStatus(connector.id)
@@ -140,6 +297,7 @@ export function McpDetailPanel({
   useEffect(() => {
     const request = ++toolRequestRef.current
     if (!connector || !canReadTools || cachedFeaturedToolNames(connector.id) !== null) return
+    if (typeof window === 'undefined' || !window.api?.listFeaturedMcpTools) return
     void window.api
       .listFeaturedMcpTools(connector.id)
       .then((names) => {
@@ -163,13 +321,13 @@ export function McpDetailPanel({
     }
   }, [connector, canReadTools, toolRefresh])
 
-  function refreshTools(): void {
+  const refreshTools = useCallback((): void => {
     if (!connector) return
     clearFeaturedToolNames(connector.id)
     setToolRefresh((current) => current + 1)
-  }
+  }, [connector])
 
-  function requestRemove(): void {
+  const requestRemove = useCallback((): void => {
     if (!selectedServer || !onRemoveServer) return
     setPendingRemove({
       id: selectedServer.id,
@@ -180,9 +338,9 @@ export function McpDetailPanel({
       ),
       location: selectedServer.url || commandLine(selectedServer) || undefined
     })
-  }
+  }, [connector, onRemoveServer, selectedServer])
 
-  function confirmRemove(): void {
+  const confirmRemove = useCallback((): void => {
     if (!selectedServer || !onRemoveServer) {
       setPendingRemove(null)
       return
@@ -209,62 +367,73 @@ export function McpDetailPanel({
         }
       }
     })
-  }
+  }, [connector, onRemoveServer, pendingRemove?.name, selectedServer])
 
-  async function authorize(): Promise<void> {
+  const handleAuthorize = useCallback((): void => {
     if (!connector?.oauthAuthorizationOrigin) return
     setBusy(true)
     setError(null)
-    try {
-      await window.api.authorizeFeaturedMcp(connector.id)
-      setAuthStatusById((current) => ({ ...current, [connector.id]: 'authenticated' }))
-      refreshTools()
-    } catch (cause) {
-      const message = formatUserFacingError(cause)
-      setError(featuredAuthFailureNotice(message))
-      setAuthStatusById((current) => ({
-        ...current,
-        [connector.id]: featuredOAuthStatusFromError(message, connector.name)
-      }))
-    } finally {
-      setBusy(false)
-    }
-  }
+    void window.api
+      .authorizeFeaturedMcp(connector.id)
+      .then(() => {
+        setAuthStatusById((current) => ({ ...current, [connector.id]: 'authenticated' }))
+        refreshTools()
+      })
+      .catch((cause: unknown) => {
+        const message = formatUserFacingError(cause)
+        setError(featuredAuthFailureNotice(message))
+        setAuthStatusById((current) => ({
+          ...current,
+          [connector.id]: featuredOAuthStatusFromError(message, connector.name)
+        }))
+      })
+      .finally(() => {
+        setBusy(false)
+      })
+  }, [connector, refreshTools])
 
-  async function setEnabled(enabled: boolean): Promise<void> {
-    if (!selectedServer || !onRefreshServers) return
-    setBusy(true)
-    setError(null)
-    try {
-      await window.api.setMcpConnectorEnabled(
-        selectedServer.name,
-        enabled,
-        selectedServer.sourcePath
-      )
-      await onRefreshServers()
-    } catch (cause) {
-      setError(formatUserFacingError(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
+  const setEnabled = useCallback(
+    async (enabled: boolean): Promise<void> => {
+      if (!selectedServer || !onRefreshServers) return
+      setBusy(true)
+      setError(null)
+      try {
+        await window.api.setMcpConnectorEnabled(
+          selectedServer.name,
+          enabled,
+          selectedServer.sourcePath
+        )
+        await onRefreshServers()
+      } catch (cause) {
+        setError(formatUserFacingError(cause))
+      } finally {
+        setBusy(false)
+      }
+    },
+    [onRefreshServers, selectedServer]
+  )
 
-  async function replaceApiKey(): Promise<void> {
-    if (!connector?.apiKey || !apiKeyInput.trim()) return
-    setBusy(true)
-    setApiKeyError(null)
-    try {
-      await window.api.setFeaturedMcpApiKey(connector.id, apiKeyInput.trim())
-      setAuthStatusById((current) => ({ ...current, [connector.id]: 'authenticated' }))
-      setApiKeyInput('')
+  const handleOpenApiKeyDialog = useCallback(() => setApiKeyDialogOpen(true), [])
+  const handleCloseApiKeyDialog = useCallback(() => setApiKeyDialogOpen(false), [])
+  const handleCancelRemove = useCallback(() => setPendingRemove(null), [])
+  const handleApiKeySaved = useCallback(
+    (connectorId: string) => {
+      setAuthStatusById((current) => ({ ...current, [connectorId]: 'authenticated' }))
       setApiKeyDialogOpen(false)
       refreshTools()
-    } catch (cause) {
-      setApiKeyError(formatUserFacingError(cause))
-    } finally {
-      setBusy(false)
-    }
-  }
+    },
+    [refreshTools]
+  )
+  const handleEnabledChange = useCallback(
+    (enabled: boolean) => {
+      void setEnabled(enabled)
+    },
+    [setEnabled]
+  )
+  const handleToggleCustomServer = useCallback(() => {
+    if (!selectedServer) return
+    void setEnabled(selectedServer.enabled === false)
+  }, [selectedServer, setEnabled])
 
   return (
     <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, overflow: 'auto' }}>
@@ -280,91 +449,25 @@ export function McpDetailPanel({
               toolsLoading={toolsLoading}
               toolsError={toolsError}
               iconSize={72}
-              onAdd={() => undefined}
-              onRemove={onRemoveServer && !remoteProjectServer ? () => requestRemove() : undefined}
-              onAuthorize={() => void authorize()}
-              onApiKey={() => setApiKeyDialogOpen(true)}
+              onAdd={NOOP}
+              onRemove={onRemoveServer && !remoteProjectServer ? requestRemove : undefined}
+              onAuthorize={handleAuthorize}
+              onApiKey={handleOpenApiKeyDialog}
               onEnabledChange={
-                onRefreshServers && !remoteProjectServer
-                  ? (enabled) => void setEnabled(enabled)
-                  : undefined
+                onRefreshServers && !remoteProjectServer ? handleEnabledChange : undefined
               }
               onRetry={refreshTools}
             />
           ) : (
-            <>
-              <Stack direction="row" spacing={2} sx={{ alignItems: 'flex-start' }}>
-                <ConnectorIcon icon={selectedServer.icon} size={72} />
-                <Box sx={{ minWidth: 0, flex: 1 }}>
-                  <Typography variant="h4" sx={{ fontWeight: 700, overflowWrap: 'anywhere' }}>
-                    {selectedServer.name}
-                  </Typography>
-                  <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-                    {selectedServer.sourcePath ?? connectorCopy.localConfiguration}
-                  </Typography>
-                  <Chip
-                    size="small"
-                    variant="outlined"
-                    label={
-                      remoteProjectServer
-                        ? connectorCopy.serverProject
-                        : selectedServer.enabled === false
-                          ? resourceUi.disabled
-                          : connectorCopy.configured
-                    }
-                    sx={{ mt: 1.5 }}
-                  />
-                  {selectedServer.userStdio ? (
-                    <Chip
-                      size="small"
-                      color="primary"
-                      variant="outlined"
-                      label={connectorCopy.customLocal}
-                      sx={{ ml: 1 }}
-                    />
-                  ) : null}
-                  {onRefreshServers && !remoteProjectServer && (
-                    <Button
-                      variant="outlined"
-                      disabled={busy}
-                      onClick={() => void setEnabled(selectedServer.enabled === false)}
-                    >
-                      {selectedServer.enabled === false ? resourceUi.enable : resourceUi.disable}
-                    </Button>
-                  )}
-                </Box>
-                {(selectedServer.userStdio || (selectedServer.managed && selectedServer.url)) &&
-                  onRemoveServer && (
-                    <Button
-                      color="error"
-                      variant="outlined"
-                      disabled={busy}
-                      onClick={requestRemove}
-                    >
-                      {resourceUi.remove}
-                    </Button>
-                  )}
-              </Stack>
-              <Divider sx={{ my: 4 }} />
-              <Typography variant="h6" sx={{ mb: 1, fontWeight: 700 }}>
-                {selectedServer.url ? connectorCopy.mcpUrl : connectorCopy.command}
-              </Typography>
-              <Typography
-                component="code"
-                sx={{ display: 'block', overflowWrap: 'anywhere', fontFamily: 'var(--font-mono)' }}
-              >
-                {selectedServer.url ||
-                  commandLine(selectedServer) ||
-                  connectorCopy.commandNotConfigured}
-              </Typography>
-              {selectedServer.envKeys?.length ? (
-                <Stack direction="row" spacing={1} sx={{ mt: 3, flexWrap: 'wrap' }}>
-                  {selectedServer.envKeys.map((key) => (
-                    <Chip key={key} size="small" variant="outlined" label={key} />
-                  ))}
-                </Stack>
-              ) : null}
-            </>
+            <McpCustomServerDetails
+              server={selectedServer}
+              remoteProjectServer={remoteProjectServer}
+              busy={busy}
+              canToggleEnabled={Boolean(onRefreshServers && !remoteProjectServer)}
+              canRemove={Boolean(onRemoveServer)}
+              onToggleEnabled={handleToggleCustomServer}
+              onRequestRemove={requestRemove}
+            />
           )}
           {remoteProjectServer ? (
             <RemoteProjectMcpTrustPanel server={remoteProjectServer} onChanged={onRefreshServers} />
@@ -376,26 +479,20 @@ export function McpDetailPanel({
           <Typography color="text.secondary">{connectorCopy.noServer}</Typography>
         </Stack>
       )}
-      <McpApiKeyDialog
+      <McpApiKeyDialogHost
         connector={apiKeyDialogOpen && connector?.apiKey ? connector : null}
-        value={apiKeyInput}
         verified={authStatus === 'authenticated'}
         installed={Boolean(selectedServer)}
         busy={busy}
-        error={apiKeyError}
-        onChange={setApiKeyInput}
-        onClose={() => {
-          setApiKeyDialogOpen(false)
-          setApiKeyInput('')
-          setApiKeyError(null)
-        }}
-        onSubmit={() => void replaceApiKey()}
+        onBusyChange={setBusy}
+        onClose={handleCloseApiKeyDialog}
+        onSaved={handleApiKeySaved}
       />
       <McpRemoveConfirmDialog
         target={pendingRemove}
-        onCancel={() => setPendingRemove(null)}
+        onCancel={handleCancelRemove}
         onConfirm={confirmRemove}
       />
     </Box>
   )
-}
+})

@@ -1,5 +1,6 @@
 import { homedir } from 'node:os'
 import { join, posix, resolve } from 'node:path'
+import { escapeRegExp } from '../../../../../shared/textEscaping'
 
 /**
  * Static lexical path & protected-home scanner for `eval` (Python / JavaScript).
@@ -486,10 +487,6 @@ function statementReferencesPath(statement: string, candidate: string): boolean 
   if (slashNorm !== candidate && statement.includes(slashNorm)) return true
   const backslashNorm = candidate.replace(/\//g, '\\')
   return backslashNorm !== candidate && statement.includes(backslashNorm)
-}
-
-function escapeRegExp(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
 const EVAL_READ_HINT_RE =
