@@ -361,8 +361,12 @@ export function computeEnvId(input: EnvIdInput): string {
   return `${input.scope}-${input.owner}-${input.name}-${hash12}`
 }
 
+const ENV_NAME_BODY = ENV_NAME.source.slice(1, -1)
+const PHI_ENV_REF_RE = new RegExp(`^phi:(${ENV_NAME_BODY})@(0|[1-9][0-9]*)$`)
+const NAMED_ENV_REF_RE = new RegExp(`^(plugin|project):(${ENV_NAME_BODY})$`)
+
 export function parseEnvironmentRef(ref: string): EnvironmentRef {
-  const phi = new RegExp(`^phi:(${ENV_NAME.source.slice(1, -1)})@(0|[1-9][0-9]*)$`).exec(ref)
+  const phi = PHI_ENV_REF_RE.exec(ref)
   if (phi) {
     return { kind: 'phi', name: phi[1], major: Number(phi[2]) }
   }
@@ -371,7 +375,7 @@ export function parseEnvironmentRef(ref: string): EnvironmentRef {
       `invalid environment reference '${ref}': phi references must be phi:<name>@<major>`
     )
   }
-  const named = new RegExp(`^(plugin|project):(${ENV_NAME.source.slice(1, -1)})$`).exec(ref)
+  const named = NAMED_ENV_REF_RE.exec(ref)
   if (named) {
     const scope = named[1]
     if (scope === 'plugin') return { kind: 'plugin', name: named[2] }

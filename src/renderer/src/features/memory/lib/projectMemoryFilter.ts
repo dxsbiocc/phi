@@ -1,3 +1,8 @@
+import {
+  buildBigramPostingCorpus,
+  queryBigramPostingCorpus,
+  type BigramPostingCorpus
+} from '../../../lib/fastSubstringFilter'
 import type { Project } from '../../../lib/projectTypes'
 import { projectMemorySettings } from './projectMemorySettings'
 
@@ -11,24 +16,80 @@ export interface ProjectMemorySummaryCounts {
   remote: number
 }
 
+interface PreparedMemoryProjectIndex {
+  readonly counts: ProjectMemorySummaryCounts
+  readonly buckets: Record<MemoryProjectFilter, readonly Project[]>
+  readonly corpora: Partial<Record<MemoryProjectFilter, BigramPostingCorpus<Project>>>
+}
+
+const preparedMemoryProjectIndexCache = new WeakMap<
+  readonly Project[],
+  PreparedMemoryProjectIndex
+>()
+
+function buildLowerProjectHaystack(project: Project): string {
+  return `${project.name}\n${project.workingDirectory}`.toLowerCase()
+}
+
+function getPreparedMemoryProjectIndex(projects: readonly Project[]): PreparedMemoryProjectIndex {
+  const existing = preparedMemoryProjectIndexCache.get(projects)
+  if (existing) return existing
+
+  const enabledList: Project[] = []
+  const disabledList: Project[] = []
+  const localList: Project[] = []
+  const remoteList: Project[] = []
+
+  for (let i = 0; i < projects.length; i += 1) {
+    const project = projects[i]
+    if (projectMemorySettings(project).enabled) {
+      enabledList.push(project)
+    } else {
+      disabledList.push(project)
+    }
+    if (project.location?.kind === 'ssh') {
+      remoteList.push(project)
+    } else {
+      localList.push(project)
+    }
+  }
+
+  const index: PreparedMemoryProjectIndex = {
+    counts: {
+      total: projects.length,
+      enabled: enabledList.length,
+      disabled: disabledList.length,
+      local: localList.length,
+      remote: remoteList.length
+    },
+    buckets: {
+      all: projects,
+      enabled: enabledList,
+      disabled: disabledList,
+      local: localList,
+      remote: remoteList
+    },
+    corpora: {}
+  }
+  preparedMemoryProjectIndexCache.set(projects, index)
+  return index
+}
+
+function getBucketCorpus(
+  index: PreparedMemoryProjectIndex,
+  filter: MemoryProjectFilter
+): BigramPostingCorpus<Project> {
+  const cached = index.corpora[filter]
+  if (cached) return cached
+  const built = buildBigramPostingCorpus(index.buckets[filter], buildLowerProjectHaystack)
+  index.corpora[filter] = built
+  return built
+}
+
 export function summarizeProjectMemoryCounts(
   projects: readonly Project[]
 ): ProjectMemorySummaryCounts {
-  let enabled = 0
-  let local = 0
-  let remote = 0
-  for (const project of projects) {
-    if (projectMemorySettings(project).enabled) enabled++
-    if (project.location?.kind === 'ssh') remote++
-    else local++
-  }
-  return {
-    total: projects.length,
-    enabled,
-    disabled: projects.length - enabled,
-    local,
-    remote
-  }
+  return getPreparedMemoryProjectIndex(projects).counts
 }
 
 export const DEFAULT_MEMORY_PAGE_SIZE = 10
@@ -68,16 +129,10 @@ export function filterMemoryProjects(
   filter: MemoryProjectFilter,
   query: string
 ): Project[] {
+  const index = getPreparedMemoryProjectIndex(projects)
+  const bucket = index.buckets[filter]
+  if (bucket.length === 0) return []
   const normalizedQuery = query.trim().toLowerCase()
-  return projects.filter((project) => {
-    const settings = projectMemorySettings(project)
-    const isRemote = project.location?.kind === 'ssh'
-    if (filter === 'enabled' && !settings.enabled) return false
-    if (filter === 'disabled' && settings.enabled) return false
-    if (filter === 'local' && isRemote) return false
-    if (filter === 'remote' && !isRemote) return false
-    if (!normalizedQuery) return true
-    const haystack = `${project.name} ${project.workingDirectory}`.toLowerCase()
-    return haystack.includes(normalizedQuery)
-  })
+  if (!normalizedQuery) return [...bucket]
+  return queryBigramPostingCorpus(getBucketCorpus(index, filter), normalizedQuery)
 }

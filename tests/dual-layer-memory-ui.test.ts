@@ -60,6 +60,12 @@ function loadEmpiricalMemoryList(): (props: {
     module,
     exports: module.exports,
     require(specifier: string): unknown {
+      if (specifier === 'react')
+        return {
+          memo: <T>(component: T): T => component,
+          useMemo: <T>(factory: () => T): T => factory(),
+          useCallback: <T>(callback: T): T => callback
+        }
       if (specifier === 'react/jsx-runtime') return jsxRuntime
       if (specifier === '@mui/material') return new Proxy({}, { get: (_, key) => key })
       if (specifier.endsWith('/lib/i18n')) return { useUiLanguage: getUiLanguage, getUiLocale }

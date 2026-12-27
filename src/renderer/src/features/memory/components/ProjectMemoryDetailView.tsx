@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState } from 'react'
 import {
   Box,
   Button,
@@ -41,6 +41,8 @@ const BackArrowIcon = PhiIcons.action.arrowLeft
 const DeleteIcon = PhiIcons.action.delete
 const PromoteIcon = PhiIcons.action.quick
 
+const EMPTY_EMPIRICAL_ENTRIES: readonly EmpiricalMemoryEntry[] = []
+
 type ProjectMemoryDetailViewProps = {
   project: Project
   settings: ProjectMemorySettings
@@ -50,7 +52,125 @@ type ProjectMemoryDetailViewProps = {
   onBack: () => void
 }
 
-export function ProjectMemoryDetailView({
+const ProceduralLessonsList = memo(function ProceduralLessonsList({
+  lessons,
+  loading,
+  onDelete,
+  onPromote
+}: {
+  lessons: readonly ProjectMemoryLesson[]
+  loading: boolean
+  onDelete: (lesson: ProjectMemoryLesson) => void
+  onPromote?: (lesson: ProjectMemoryLesson) => void
+}): React.JSX.Element {
+  useUiLanguage()
+  if (lessons.length === 0) {
+    return (
+      <Typography variant="body2" color="text.secondary" sx={{ py: 0.5 }}>
+        {memoryUi.noProceduralLessons}
+      </Typography>
+    )
+  }
+
+  return (
+    <Stack spacing={0.75}>
+      {lessons.map((lesson) => (
+        <Stack
+          key={`${lesson.index}:${lesson.text}`}
+          direction="row"
+          spacing={1}
+          sx={{ alignItems: 'flex-start' }}
+        >
+          <Typography variant="body2" sx={{ flex: 1, overflowWrap: 'anywhere' }}>
+            {lesson.text}
+          </Typography>
+          <Stack direction="row" spacing={0.25} sx={{ flexShrink: 0 }}>
+            {onPromote && (
+              <Tooltip title={memoryUi.promoteToCapabilityTooltip}>
+                <span>
+                  <IconButton
+                    size="small"
+                    aria-label={memoryUi.promoteToCapability}
+                    disabled={loading}
+                    onClick={() => onPromote(lesson)}
+                  >
+                    <PromoteIcon fontSize="small" />
+                  </IconButton>
+                </span>
+              </Tooltip>
+            )}
+            <Tooltip title={memoryUi.deleteThisLesson}>
+              <span>
+                <IconButton
+                  size="small"
+                  aria-label={memoryUi.deleteThisLesson}
+                  disabled={loading}
+                  onClick={() => onDelete(lesson)}
+                >
+                  <DeleteIcon fontSize="small" />
+                </IconButton>
+              </span>
+            </Tooltip>
+          </Stack>
+        </Stack>
+      ))}
+    </Stack>
+  )
+})
+
+const ProjectMemoryClearBar = memo(function ProjectMemoryClearBar({
+  loading,
+  onConfirmClear
+}: {
+  loading: boolean
+  onConfirmClear: () => void
+}): React.JSX.Element {
+  useUiLanguage()
+  const [confirmingClear, setConfirmingClear] = useState(false)
+
+  return (
+    <Stack
+      direction="row"
+      spacing={1}
+      sx={{ pt: 1, alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}
+    >
+      {confirmingClear ? (
+        <>
+          <Typography variant="body2" color="error.main">
+            {memoryUi.clearingMemoryExcludesExistingConversationsFromFutureSummaries}
+          </Typography>
+          <Button size="small" onClick={() => setConfirmingClear(false)}>
+            {memoryUi.cancel}
+          </Button>
+          <Button
+            size="small"
+            color="error"
+            variant="contained"
+            disabled={loading}
+            onClick={() => {
+              setConfirmingClear(false)
+              onConfirmClear()
+            }}
+          >
+            {memoryUi.confirmClear}
+          </Button>
+        </>
+      ) : (
+        <Button
+          size="small"
+          color="error"
+          variant="outlined"
+          disabled={loading}
+          onClick={() => setConfirmingClear(true)}
+        >
+          {memoryUi.clearMemory}
+        </Button>
+      )}
+    </Stack>
+  )
+})
+
+export const ProjectMemoryDetailView = memo(function ProjectMemoryDetailView({
   project,
   settings,
   globalPaused = false,
@@ -63,7 +183,6 @@ export function ProjectMemoryDetailView({
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [selectedTab, setSelectedTab] = useState<MemoryLayerTab | null>(null)
-  const [confirmingClear, setConfirmingClear] = useState(false)
   const operationRef = useRef(false)
   const savingRef = useRef(false)
 
@@ -123,9 +242,59 @@ export function ProjectMemoryDetailView({
 
   const remote = project.location?.kind === 'ssh'
   const canPromote = Boolean(onPromoteMemory) && project.pathAvailable !== false
+
+  const handleDeleteEmpirical = useCallback(
+    (entry: EmpiricalMemoryEntry): void => {
+      void run(() => window.api.deleteProjectMemoryEmpirical(project.id, entry.id))
+    },
+    [project.id, run]
+  )
+
+  const handlePromoteEmpirical = useCallback(
+    (entry: EmpiricalMemoryEntry): void => {
+      if (!onPromoteMemory) return
+      onPromoteMemory(
+        buildPromoteMemoryPrompt({
+          projectName: project.name,
+          kind: 'empirical',
+          text: entry.statement,
+          evidencePaths: entry.evidencePaths,
+          stalePaths: entry.stalePaths
+        })
+      )
+    },
+    [onPromoteMemory, project.name]
+  )
+
+  const handleDeleteLesson = useCallback(
+    (lesson: ProjectMemoryLesson): void => {
+      void run(() => window.api.deleteProjectMemoryLesson(project.id, lesson.index, lesson.text))
+    },
+    [project.id, run]
+  )
+
+  const handlePromoteLesson = useCallback(
+    (lesson: ProjectMemoryLesson): void => {
+      if (!onPromoteMemory) return
+      onPromoteMemory(
+        buildPromoteMemoryPrompt({
+          projectName: project.name,
+          kind: 'procedural',
+          text: lesson.text
+        })
+      )
+    },
+    [onPromoteMemory, project.name]
+  )
+
+  const handleConfirmClear = useCallback((): void => {
+    setSelectedTab(null)
+    void run(() => window.api.clearProjectMemory(project.id))
+  }, [project.id, run])
+
   const empty = isProjectMemorySnapshotEmpty(snapshot)
   const activeTab = snapshot ? resolveMemoryLayerTab(selectedTab, snapshot) : 'empirical'
-  const empiricalEntries = snapshot?.empirical ?? []
+  const empiricalEntries = snapshot?.empirical ?? EMPTY_EMPIRICAL_ENTRIES
 
   return (
     <Stack spacing={2.5}>
@@ -267,134 +436,24 @@ export function ProjectMemoryDetailView({
                   <EmpiricalMemoryList
                     entries={empiricalEntries}
                     loading={loading}
-                    onDelete={(entry: EmpiricalMemoryEntry) => {
-                      void run(() => window.api.deleteProjectMemoryEmpirical(project.id, entry.id))
-                    }}
-                    onPromote={
-                      canPromote && onPromoteMemory
-                        ? (entry: EmpiricalMemoryEntry) => {
-                            onPromoteMemory(
-                              buildPromoteMemoryPrompt({
-                                projectName: project.name,
-                                kind: 'empirical',
-                                text: entry.statement,
-                                evidencePaths: entry.evidencePaths,
-                                stalePaths: entry.stalePaths
-                              })
-                            )
-                          }
-                        : undefined
-                    }
+                    onDelete={handleDeleteEmpirical}
+                    onPromote={canPromote ? handlePromoteEmpirical : undefined}
                   />
-                ) : snapshot.lessons.length === 0 ? (
-                  <Typography variant="body2" color="text.secondary" sx={{ py: 0.5 }}>
-                    {memoryUi.noProceduralLessons}
-                  </Typography>
                 ) : (
-                  <Stack spacing={0.75}>
-                    {snapshot.lessons.map((lesson: ProjectMemoryLesson) => (
-                      <Stack
-                        key={`${lesson.index}:${lesson.text}`}
-                        direction="row"
-                        spacing={1}
-                        sx={{ alignItems: 'flex-start' }}
-                      >
-                        <Typography variant="body2" sx={{ flex: 1, overflowWrap: 'anywhere' }}>
-                          {lesson.text}
-                        </Typography>
-                        <Stack direction="row" spacing={0.25} sx={{ flexShrink: 0 }}>
-                          {canPromote && onPromoteMemory && (
-                            <Tooltip title={memoryUi.promoteToCapabilityTooltip}>
-                              <span>
-                                <IconButton
-                                  size="small"
-                                  aria-label={memoryUi.promoteToCapability}
-                                  disabled={loading}
-                                  onClick={() => {
-                                    onPromoteMemory(
-                                      buildPromoteMemoryPrompt({
-                                        projectName: project.name,
-                                        kind: 'procedural',
-                                        text: lesson.text
-                                      })
-                                    )
-                                  }}
-                                >
-                                  <PromoteIcon fontSize="small" />
-                                </IconButton>
-                              </span>
-                            </Tooltip>
-                          )}
-                          <Tooltip title={memoryUi.deleteThisLesson}>
-                            <span>
-                              <IconButton
-                                size="small"
-                                aria-label={memoryUi.deleteThisLesson}
-                                disabled={loading}
-                                onClick={() => {
-                                  void run(() =>
-                                    window.api.deleteProjectMemoryLesson(
-                                      project.id,
-                                      lesson.index,
-                                      lesson.text
-                                    )
-                                  )
-                                }}
-                              >
-                                <DeleteIcon fontSize="small" />
-                              </IconButton>
-                            </span>
-                          </Tooltip>
-                        </Stack>
-                      </Stack>
-                    ))}
-                  </Stack>
+                  <ProceduralLessonsList
+                    lessons={snapshot.lessons}
+                    loading={loading}
+                    onDelete={handleDeleteLesson}
+                    onPromote={canPromote ? handlePromoteLesson : undefined}
+                  />
                 )}
               </Box>
             </Box>
 
-            <Stack
-              direction="row"
-              spacing={1}
-              sx={{ pt: 1, alignItems: 'center', flexWrap: 'wrap', rowGap: 1 }}
-            >
-              {confirmingClear ? (
-                <>
-                  <Typography variant="body2" color="error.main">
-                    {memoryUi.clearingMemoryExcludesExistingConversationsFromFutureSummaries}
-                  </Typography>
-                  <Button size="small" onClick={() => setConfirmingClear(false)}>
-                    {memoryUi.cancel}
-                  </Button>
-                  <Button
-                    size="small"
-                    color="error"
-                    variant="contained"
-                    disabled={loading}
-                    onClick={() => {
-                      setConfirmingClear(false)
-                      setSelectedTab(null)
-                      void run(() => window.api.clearProjectMemory(project.id))
-                    }}
-                  >
-                    {memoryUi.confirmClear}
-                  </Button>
-                </>
-              ) : (
-                <Button
-                  size="small"
-                  color="error"
-                  variant="outlined"
-                  disabled={loading}
-                  onClick={() => setConfirmingClear(true)}
-                >
-                  {memoryUi.clearMemory}
-                </Button>
-              )}
-            </Stack>
+            <ProjectMemoryClearBar loading={loading} onConfirmClear={handleConfirmClear} />
           </Stack>
         ) : null}
       </Paper>
     </Stack>
   )
-}
+})

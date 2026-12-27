@@ -266,6 +266,52 @@ function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
 
+const MAX_CACHED_WRAPPER_REGEXES = 256
+const wordBoundaryTokenRegexCache = new Map<string, RegExp>()
+const prohibitedTokenIdRegexCache = new Map<string, RegExp>()
+
+function getWordBoundaryTokenRegex(token: string): RegExp {
+  let cached = wordBoundaryTokenRegexCache.get(token)
+  if (!cached) {
+    if (wordBoundaryTokenRegexCache.size >= MAX_CACHED_WRAPPER_REGEXES) {
+      wordBoundaryTokenRegexCache.clear()
+    }
+    cached = new RegExp(`\\b${escapeRegExp(token)}\\b`, 'g')
+    wordBoundaryTokenRegexCache.set(token, cached)
+  }
+  cached.lastIndex = 0
+  return cached
+}
+
+function getProhibitedTokenIdRegex(token: string): RegExp {
+  let cached = prohibitedTokenIdRegexCache.get(token)
+  if (!cached) {
+    if (prohibitedTokenIdRegexCache.size >= MAX_CACHED_WRAPPER_REGEXES) {
+      prohibitedTokenIdRegexCache.clear()
+    }
+    cached = new RegExp(`(?:^|[-_/])${escapeRegExp(token)}(?:[-_/]|$)`, 'i')
+    prohibitedTokenIdRegexCache.set(token, cached)
+  }
+  return cached
+}
+
+export function hasNonFamilyQueryTerms(
+  positiveQuery: string,
+  matchedFamilyToken?: string,
+  lockedFamily?: string
+): boolean {
+  const normalizedToken = matchedFamilyToken?.trim().toLowerCase() ?? ''
+  const lowered = positiveQuery.toLowerCase()
+  const cleaned = (
+    normalizedToken.length > 0
+      ? lowered.replace(getWordBoundaryTokenRegex(normalizedToken), ' ')
+      : lowered
+  ).trim()
+  if (/[\u4e00-\u9fff]{2,}/.test(cleaned)) return true
+  if (lockedFamily !== undefined && /[a-z0-9]{2,}/.test(cleaned)) return true
+  return false
+}
+
 export function extractProhibitedTools(query: string): {
   prohibitedTokens: Set<string>
   positiveQuery: string
@@ -674,19 +720,11 @@ export function rankTypedWrappers<T>(
         )
       : []
 
-  const hasNonFamilyQueryTerms = (() => {
-    const cleaned = analyzed.positiveQuery
-      .toLowerCase()
-      .replace(
-        new RegExp(
-          `\\b${(detectedFamily?.matchedToken ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
-          'g'
-        ),
-        ' '
-      )
-      .trim()
-    return /[\u4e00-\u9fff]{2,}/.test(cleaned)
-  })()
+  const hasNonFamilyTerms = hasNonFamilyQueryTerms(
+    analyzed.positiveQuery,
+    detectedFamily?.matchedToken,
+    explicitFamily
+  )
 
   const shouldAttachFamilyOverview =
     detectedFamily !== undefined &&
@@ -701,42 +739,55 @@ export function rankTypedWrappers<T>(
     !signals.wantsFastqc &&
     (params.outputs?.length ?? 0) === 0
 
-  const familyOverview = shouldAttachFamilyOverview
-    ? (() => {
-        const sortedFamily = [...familyMembers].sort((a, b) => a.id.localeCompare(b.id, 'en'))
-        const operations = sortedFamily
-          .map((m) => m.operation || m.id)
-          .filter((op, idx, arr) => arr.indexOf(op) === idx)
-        return {
-          familyId: detectedFamily!.familyId,
-          totalVisible: sortedFamily.length,
-          operations: operations.slice(0, 60)
-        }
-      })()
+  const sortedFamilyMembers = shouldAttachFamilyOverview
+    ? [...familyMembers].sort((a, b) => a.id.localeCompare(b.id, 'en'))
     : undefined
 
-  const isFamilyBrowse = shouldAttachFamilyOverview && !hasNonFamilyQueryTerms
+  const familyOverview =
+    shouldAttachFamilyOverview && sortedFamilyMembers
+      ? (() => {
+          const seenOps = new Set<string>()
+          const operations: string[] = []
+          for (const m of sortedFamilyMembers) {
+            const op = m.operation || m.id
+            if (!seenOps.has(op)) {
+              seenOps.add(op)
+              operations.push(op)
+              if (operations.length >= 60) break
+            }
+          }
+          return {
+            familyId: detectedFamily!.familyId,
+            totalVisible: sortedFamilyMembers.length,
+            operations
+          }
+        })()
+      : undefined
 
-  if (isFamilyBrowse && familyOverview) {
-    const sortedFamily = [...familyMembers].sort((a, b) => a.id.localeCompare(b.id, 'en'))
+  const isFamilyBrowse = shouldAttachFamilyOverview && !hasNonFamilyTerms
+
+  if (isFamilyBrowse && familyOverview && sortedFamilyMembers) {
     return {
-      ranked: sortedFamily.map((m) => ({
+      ranked: sortedFamilyMembers.map((m) => ({
         item: m.item,
         wrapperKind: m.wrapperKind,
         ...(m.familyId ? { familyId: m.familyId } : {})
       })),
       familyOverview,
       ...(didYouMeanFamily ? { didYouMeanFamily } : {}),
-      totalMatched: sortedFamily.length
+      totalMatched: sortedFamilyMembers.length
     }
   }
 
   const scored: Array<{ entry: TypedWrapperItem<T>; score: number }> = []
   const qNorm = params.query.trim().toLowerCase()
-  const prohibitedPatterns = [...signals.prohibitedTokens].map((tok) => ({
-    tok,
-    idRegex: new RegExp(`(?:^|[-_/])${escapeRegExp(tok)}(?:[-_/]|$)`, 'i')
-  }))
+  const prohibitedPatterns =
+    signals.prohibitedTokens.size > 0
+      ? [...signals.prohibitedTokens].map((tok) => ({
+          tok,
+          idRegex: getProhibitedTokenIdRegex(tok)
+        }))
+      : []
   const tokenizedOutputs =
     params.outputs && params.outputs.length > 0
       ? params.outputs.map((out) => tokenizeAscii(out)).filter((toks) => toks.length > 0)

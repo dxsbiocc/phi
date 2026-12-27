@@ -178,13 +178,28 @@ function parseAttributes(raw: string | undefined): Record<string, string> {
   return attrs
 }
 
+const CLOSING_TAG_RE_CACHE = new Map<string, RegExp>()
+const MAX_CLOSING_TAG_RE_CACHE_SIZE = 64
+
+function getBalancedClosingTagRegex(tag: string): RegExp {
+  let cached = CLOSING_TAG_RE_CACHE.get(tag)
+  if (!cached) {
+    if (CLOSING_TAG_RE_CACHE.size >= MAX_CLOSING_TAG_RE_CACHE_SIZE) {
+      CLOSING_TAG_RE_CACHE.clear()
+    }
+    cached = new RegExp(`<(/?)${tag}(?:\\s+[^<>]*?)?\\s*(/?)>`, 'gi')
+    CLOSING_TAG_RE_CACHE.set(tag, cached)
+  }
+  return cached
+}
+
 function findBalancedClosingTag(
   text: string,
   tag: string,
   fromOffset: number,
   fences: readonly CharRange[]
 ): { closeStart: number; closeEnd: number } | null {
-  const tokenRe = new RegExp(`<(/?)${tag}(?:\\s+[^<>]*?)?\\s*(/?)>`, 'gi')
+  const tokenRe = getBalancedClosingTagRegex(tag)
   tokenRe.lastIndex = fromOffset
   let depth = 1
   let match: RegExpExecArray | null

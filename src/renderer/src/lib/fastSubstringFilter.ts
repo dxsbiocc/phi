@@ -41,13 +41,13 @@ export function buildBigramPostingCorpus<T>(
   const charBuckets = new Map<number, number[]>()
   const bigramBuckets = new Map<number, number[]>()
 
+  const asciiCharStamp = new Int32Array(128).fill(-1)
+
   for (let idx = 0; idx < count; idx += 1) {
     const haystack = buildLowerHaystack(items[idx], idx)
     haystacks[idx] = haystack
     asciiMasks[idx] = computeAsciiSearchMask(haystack)
 
-    const seenChars = new Set<number>()
-    const seenBigrams = new Set<number>()
     let prev = -1
 
     for (let i = 0; i < haystack.length; i += 1) {
@@ -56,24 +56,33 @@ export function buildBigramPostingCorpus<T>(
         prev = -1
         continue
       }
-      if (!seenChars.has(code)) {
-        seenChars.add(code)
+      if (code < 128) {
+        if (asciiCharStamp[code] !== idx) {
+          asciiCharStamp[code] = idx
+          let list = charBuckets.get(code)
+          if (!list) {
+            list = [idx]
+            charBuckets.set(code, list)
+          } else {
+            list.push(idx)
+          }
+        }
+      } else {
         let list = charBuckets.get(code)
         if (!list) {
-          list = []
+          list = [idx]
           charBuckets.set(code, list)
+        } else if (list[list.length - 1] !== idx) {
+          list.push(idx)
         }
-        list.push(idx)
       }
       if (prev !== -1) {
         const bg = ((prev & 0xffff) << 16) | (code & 0xffff)
-        if (!seenBigrams.has(bg)) {
-          seenBigrams.add(bg)
-          let list = bigramBuckets.get(bg)
-          if (!list) {
-            list = []
-            bigramBuckets.set(bg, list)
-          }
+        let list = bigramBuckets.get(bg)
+        if (!list) {
+          list = [idx]
+          bigramBuckets.set(bg, list)
+        } else if (list[list.length - 1] !== idx) {
           list.push(idx)
         }
       }
@@ -159,7 +168,7 @@ export function selectNarrowestPosting<T>(
   }
 
   if (narrowest) {
-    if (narrowest.length > 128 && secondNarrowest && secondNarrowest.length < corpus.items.length) {
+    if (narrowest.length > 16 && secondNarrowest && secondNarrowest.length < corpus.items.length) {
       return intersectSortedPostings(narrowest, secondNarrowest)
     }
     return narrowest

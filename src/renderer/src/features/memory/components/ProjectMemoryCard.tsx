@@ -98,27 +98,55 @@ function useProjectMemoryCardState(
     }
   }, [])
 
-  const updateSettings = async (
-    key: keyof ProjectMemorySettings,
-    value: boolean
-  ): Promise<void> => {
-    if (savingRef.current) return
-    savingRef.current = true
-    setSaving(true)
-    try {
-      onSettingsSaved(
-        await window.api.updateProjectMemory(
-          project.id,
-          nextProjectMemorySettings(settings, key, value)
+  const updateSettings = useCallback(
+    async (key: keyof ProjectMemorySettings, value: boolean): Promise<void> => {
+      if (savingRef.current) return
+      savingRef.current = true
+      setSaving(true)
+      try {
+        onSettingsSaved(
+          await window.api.updateProjectMemory(
+            project.id,
+            nextProjectMemorySettings(settings, key, value)
+          )
         )
-      )
-    } catch (failure) {
-      showAppSnackbar(formatUserFacingError(failure), 'error')
-    } finally {
-      savingRef.current = false
-      setSaving(false)
-    }
-  }
+      } catch (failure) {
+        showAppSnackbar(formatUserFacingError(failure), 'error')
+      } finally {
+        savingRef.current = false
+        setSaving(false)
+      }
+    },
+    [onSettingsSaved, project.id, settings]
+  )
+
+  const toggleExpanded = useCallback((): void => {
+    setExpanded((prev) => {
+      const next = !prev
+      if (next) void run(() => window.api.getProjectMemory(project.id))
+      return next
+    })
+  }, [project.id, run])
+
+  const deleteLesson = useCallback(
+    (lesson: ProjectMemoryLesson): void => {
+      void run(() => window.api.deleteProjectMemoryLesson(project.id, lesson.index, lesson.text))
+    },
+    [project.id, run]
+  )
+
+  const deleteEmpirical = useCallback(
+    (entry: EmpiricalMemoryEntry): void => {
+      void run(() => window.api.deleteProjectMemoryEmpirical(project.id, entry.id))
+    },
+    [project.id, run]
+  )
+
+  const clearMemory = useCallback((): void => {
+    setConfirmingClear(false)
+    setSelectedTab(null)
+    void run(() => window.api.clearProjectMemory(project.id))
+  }, [project.id, run])
 
   return {
     saving,
@@ -130,23 +158,11 @@ function useProjectMemoryCardState(
     empty: isProjectMemorySnapshotEmpty(snapshot),
     setSelectedTab,
     setConfirmingClear,
-    toggleExpanded: () => {
-      const next = !expanded
-      setExpanded(next)
-      if (next) void run(() => window.api.getProjectMemory(project.id))
-    },
+    toggleExpanded,
     updateSettings,
-    deleteLesson: (lesson) => {
-      void run(() => window.api.deleteProjectMemoryLesson(project.id, lesson.index, lesson.text))
-    },
-    deleteEmpirical: (entry) => {
-      void run(() => window.api.deleteProjectMemoryEmpirical(project.id, entry.id))
-    },
-    clearMemory: () => {
-      setConfirmingClear(false)
-      setSelectedTab(null)
-      void run(() => window.api.clearProjectMemory(project.id))
-    }
+    deleteLesson,
+    deleteEmpirical,
+    clearMemory
   }
 }
 

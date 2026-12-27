@@ -1,4 +1,5 @@
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
+import { createLiteralSearchRegExp } from '../lib/textFileSearch'
 import { useUiLanguage } from '../../../lib/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -76,7 +77,7 @@ function sourceLanguage(path: string): Extension {
 function searchHighlights(query: string, caseSensitive: boolean): Extension {
   if (!query || query.includes('\n')) return []
   const matcher = new MatchDecorator({
-    regexp: new RegExp(query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), caseSensitive ? 'gu' : 'giu'),
+    regexp: createLiteralSearchRegExp(query, caseSensitive),
     decoration: (match, view, from) =>
       Decoration.mark({
         class:

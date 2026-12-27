@@ -30,6 +30,7 @@ import type { PackageType } from './manifest'
 import {
   analyzeWrapperQuery,
   extractWrapperMeta,
+  hasNonFamilyQueryTerms,
   precomputeWrapperFlags,
   rankTypedWrappers,
   type PrecomputedWrapperFlags,
@@ -269,21 +270,11 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
     Boolean(input.outputs && input.outputs.length > 0)
   const needsWorkflows = signals.asksSingleCell || input.wrapperKind === 'workflow'
 
-  const hasNonFamilyQueryTerms = (() => {
-    const cleaned = analyzed.positiveQuery
-      .toLowerCase()
-      .replace(
-        new RegExp(
-          `\\b${(detectedFamily?.matchedToken ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`,
-          'g'
-        ),
-        ' '
-      )
-      .trim()
-    if (/[\u4e00-\u9fff]{2,}/.test(cleaned)) return true
-    if (lockedFamily !== undefined && /[a-z0-9]{2,}/.test(cleaned)) return true
-    return false
-  })()
+  const hasNonFamilyTerms = hasNonFamilyQueryTerms(
+    analyzed.positiveQuery,
+    detectedFamily?.matchedToken,
+    lockedFamily
+  )
 
   const detectedFamilyEntries =
     detectedFamily !== undefined ? catalog.byFamily.get(detectedFamily.familyId) : undefined
@@ -306,7 +297,7 @@ export function selectFromPreindexedWrapperCatalog<TCore, TOut>(params: {
 
   const canSkipBm25 =
     exactFamilyOpHit ||
-    (!hasNonFamilyQueryTerms &&
+    (!hasNonFamilyTerms &&
       (lockedFamily !== undefined ||
         (detectedFamily !== undefined &&
           detectedFamily.exact &&

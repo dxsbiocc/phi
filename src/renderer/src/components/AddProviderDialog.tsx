@@ -319,7 +319,7 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
   )
 })
 
-function ProviderPromptSection({
+const ProviderPromptSection = memo(function ProviderPromptSection({
   activePrompts,
   onSubmitPrompt,
   onUpdatePromptValue
@@ -397,9 +397,9 @@ function ProviderPromptSection({
       </Stack>
     </Box>
   )
-}
+})
 
-function AddProviderDialog({
+const AddProviderDialog = memo(function AddProviderDialog({
   open,
   providers,
   initialProviderId,
@@ -489,6 +489,14 @@ function AddProviderDialog({
     },
     [onSubmitApiKey]
   )
+
+  const handleStartCustomSubmit = useCallback((): void => {
+    setPendingAction('custom')
+  }, [])
+
+  const handleCustomSubmitFailed = useCallback((): void => {
+    setPendingAction(null)
+  }, [])
 
   return (
     <Dialog
@@ -602,8 +610,8 @@ function AddProviderDialog({
           <CustomProviderForm
             key={`${openSeq}:${activeSessionKey}`}
             editingCustomProvider={editingCustomProvider}
-            onStartSubmit={() => setPendingAction('custom')}
-            onSubmitFailed={() => setPendingAction(null)}
+            onStartSubmit={handleStartCustomSubmit}
+            onSubmitFailed={handleCustomSubmitFailed}
             onSaveCustomProvider={onSaveCustomProvider}
             onCanSubmitChange={setCanSubmitCustom}
           />
@@ -703,6 +711,6 @@ function AddProviderDialog({
       </DialogActions>
     </Dialog>
   )
-}
+})
 
 export default AddProviderDialog

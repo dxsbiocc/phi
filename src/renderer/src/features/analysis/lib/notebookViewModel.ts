@@ -1,6 +1,5 @@
 import { analysisCopy } from './analysisUiCopy'
 import { getUiLocale } from '../../../lib/i18n'
-import { parseHtmlTable } from './notebookHtmlTable'
 import { notebookExecutionCompletedAt } from './notebookExecutionTime'
 import { type SyntaxLanguage } from '../../../lib/syntaxHighlight'
 import {
@@ -19,6 +18,25 @@ import type {
   AnalysisNotebookSessionStatus,
   AnalysisNotebookSummary
 } from '../../../types'
+
+export {
+  buildNotebookAiContextOptions,
+  dataframeColumnsFromOutputs,
+  dataframeColumnTypeLabel,
+  dataframePreviewFromCells,
+  dataframeShapeFromOutputs,
+  importContextPreviewValue,
+  markdownHeadingTitle,
+  notebookOutline,
+  notebookOutputDataKind,
+  notebookOutputPreview,
+  notebookOutputTextChunks,
+  plainMarkdownInlineText,
+  previewTextValue,
+  sourceMentionsVariable,
+  stripHtmlPreview,
+  truncateContextPreview
+} from './notebookCellAnalysis'
 
 export type CellState = 'idle' | 'running' | 'error' | 'stale'
 
@@ -73,322 +91,6 @@ export function contextReferenceForFilePath(path: string): AnalysisNotebookConte
     detail: path,
     preview: { source: path }
   }
-}
-
-export function truncateContextPreview(value: string, maxLength = 360): string {
-  const trimmed = value.trim()
-  if (trimmed.length <= maxLength) return trimmed
-  return `${trimmed.slice(0, maxLength - 1).trimEnd()}…`
-}
-
-export function previewTextValue(value: unknown): string {
-  if (typeof value === 'string') return value
-  if (Array.isArray(value)) return value.map((item) => previewTextValue(item)).join('')
-  if (value === null || value === undefined) return ''
-  try {
-    return JSON.stringify(value)
-  } catch {
-    return String(value)
-  }
-}
-
-export function stripHtmlPreview(value: string): string {
-  return value
-    .replace(/<style[\s\S]*?<\/style>/gi, '')
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-export function notebookOutputPreview(
-  outputs: NotebookOutput[],
-  maxLength = 360
-): string | undefined {
-  const chunks: string[] = []
-
-  for (const output of outputs) {
-    if (output.text) {
-      chunks.push(output.text)
-    }
-
-    if (output.ename || output.evalue) {
-      chunks.push([output.ename, output.evalue].filter(Boolean).join(': '))
-    } else if (output.traceback?.length) {
-      chunks.push(output.traceback.join('\n'))
-    }
-
-    const data = output.data
-    const preferredMime = ['text/markdown', 'text/plain', 'text/html'].find(
-      (key) => data[key] !== undefined
-    )
-
-    if (preferredMime) {
-      const raw = previewTextValue(data[preferredMime])
-      const text = preferredMime === 'text/html' ? stripHtmlPreview(raw) : raw
-      if (text) chunks.push(text)
-    } else {
-      const mime = Object.keys(data)[0]
-      if (mime) chunks.push(`[${notebookOutputDataKind(mime)} output]`)
-    }
-  }
-
-  const preview = truncateContextPreview(chunks.filter(Boolean).join('\n\n'), maxLength)
-  return preview || undefined
-}
-
-export function notebookOutputTextChunks(outputs: NotebookOutput[]): string[] {
-  const chunks: string[] = []
-  for (const output of outputs) {
-    if (output.text) chunks.push(output.text)
-    if (output.traceback?.length) chunks.push(output.traceback.join('\n'))
-    for (const value of Object.values(output.data)) {
-      const text = previewTextValue(value)
-      if (text) chunks.push(text)
-    }
-  }
-  return chunks
-}
-
-export function dataframeShapeFromOutputs(outputs: NotebookOutput[]): string | undefined {
-  for (const text of notebookOutputTextChunks(outputs)) {
-    const explicitShape = text.match(/shape:\s*\((\d+)\s*,\s*(\d+)\)/i)
-    if (explicitShape) return analysisCopy.tableShape(explicitShape[1], explicitShape[2])
-
-    const pandasSummary = text.match(/\[(\d+)\s+rows?\s+x\s+(\d+)\s+columns?\]/i)
-    if (pandasSummary) return analysisCopy.tableShape(pandasSummary[1], pandasSummary[2])
-  }
-  return undefined
-}
-
-export function dataframeColumnTypeLabel(type: string): string {
-  if (type === 'float64' || type === 'int64') return 'number'
-  if (type === 'bool') return 'boolean'
-  if (type === 'object') return 'string'
-  return type
-}
-
-export function dataframeColumnsFromOutputs(
-  outputs: NotebookOutput[]
-): Array<{ name: string; type?: string }> | undefined {
-  for (const output of outputs) {
-    const html = output.data['text/html']
-    const htmlText = previewTextValue(html)
-    if (!htmlText) continue
-
-    const table = parseHtmlTable(htmlText)
-    if (!table) continue
-
-    return table.headers.map((name, index) => ({
-      name,
-      type: dataframeColumnTypeLabel(table.columnTypes[index] ?? 'object')
-    }))
-  }
-  return undefined
-}
-
-export function sourceMentionsVariable(source: string, name: string): boolean {
-  return new RegExp(`\\b${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`).test(source)
-}
-
-export function dataframePreviewFromCells(
-  name: string,
-  cells: CanvasCell[],
-  startIndex: number
-): Pick<NonNullable<AnalysisNotebookContextReference['preview']>, 'shape' | 'columns'> {
-  for (const cell of cells.slice(startIndex)) {
-    if (
-      cell.type !== 'code' ||
-      cell.outputs.length === 0 ||
-      !sourceMentionsVariable(cell.source, name)
-    ) {
-      continue
-    }
-
-    const shape = dataframeShapeFromOutputs(cell.outputs)
-    const columns = dataframeColumnsFromOutputs(cell.outputs)
-    if (shape || columns?.length) {
-      return { shape, columns }
-    }
-  }
-  return {}
-}
-
-export function importContextPreviewValue(match: RegExpMatchArray): string | undefined {
-  const importedModule = match[1] ?? match[3]
-  const importedName = match[4]
-  if (!importedModule) return undefined
-  return importedName ? `${importedModule}.${importedName}` : importedModule
-}
-
-function pushNotebookContextReference(
-  references: AnalysisNotebookContextReference[],
-  seen: Set<string>,
-  reference: AnalysisNotebookContextReference
-): void {
-  if (seen.has(reference.id)) return
-  seen.add(reference.id)
-  references.push(reference)
-}
-
-const PYTHON_IDENTIFIER_SOURCE = '[A-Za-z_][A-Za-z0-9_]*'
-const R_IDENTIFIER_SOURCE = '(?:[A-Za-z]|\\.(?!\\d))[A-Za-z0-9._]*'
-const R_DATAFRAME_CALL_SOURCE =
-  '(?:read(?:\\.csv2?|\\.delim|\\.table)|readr::read_(?:csv|csv2|tsv|delim)|readxl::read_excel|arrow::read_parquet|data\\.table::fread|vroom::vroom|data\\.frame|as\\.data\\.frame|tibble(?:::tibble)?|dplyr::as_tibble|jsonlite::fromJSON|readRDS)'
-
-const R_DATAFRAME_ASSIGNMENT_PATTERN = new RegExp(
-  `(?:^|\\n)\\s*(${R_IDENTIFIER_SOURCE})\\s*(?:<-|=)\\s*([^\\n#]*(?:${R_DATAFRAME_CALL_SOURCE})[^\\n#]*)`,
-  'g'
-)
-const PYTHON_DATAFRAME_ASSIGNMENT_PATTERN = new RegExp(
-  `(?:^|\\n)\\s*(${PYTHON_IDENTIFIER_SOURCE})\\s*=\\s*([^\\n#]*(?:read_csv|read_json|read_excel|read_parquet|DataFrame|scanpy\\.read|sc\\.read|anndata\\.read)[^\\n#]*)`,
-  'g'
-)
-const R_SIMPLE_ASSIGNMENT_PATTERN = new RegExp(
-  `(?:^|\\n)\\s*(${R_IDENTIFIER_SOURCE})\\s*(?:<-|=)\\s*([^\\n#]+)`,
-  'g'
-)
-const PYTHON_SIMPLE_ASSIGNMENT_PATTERN = new RegExp(
-  `(?:^|\\n)\\s*(${PYTHON_IDENTIFIER_SOURCE})\\s*=\\s*([^\\n#]+)`,
-  'g'
-)
-const PYTHON_IMPORT_PATTERN = new RegExp(
-  `(?:^|\\n)\\s*(?:import\\s+([A-Za-z_][A-Za-z0-9_.]*)\\s+as\\s+(${PYTHON_IDENTIFIER_SOURCE})|from\\s+([A-Za-z_][A-Za-z0-9_.]*)\\s+import\\s+(${PYTHON_IDENTIFIER_SOURCE}))`,
-  'g'
-)
-const DATA_PATH_PATTERN =
-  /['"]([^'"]+\.(?:csv|tsv|json|jsonl|xlsx|xls|parquet|h5ad|loom|rds|rda|rdata|feather|fst))['"]/gi
-
-function dataframeAssignmentPatternForCell(cell: CanvasCell): RegExp {
-  return cell.language === 'r'
-    ? R_DATAFRAME_ASSIGNMENT_PATTERN
-    : PYTHON_DATAFRAME_ASSIGNMENT_PATTERN
-}
-
-function simpleAssignmentPatternForCell(cell: CanvasCell): RegExp {
-  return cell.language === 'r' ? R_SIMPLE_ASSIGNMENT_PATTERN : PYTHON_SIMPLE_ASSIGNMENT_PATTERN
-}
-
-function importPatternForCell(cell: CanvasCell): RegExp | null {
-  return cell.language === 'r' ? null : PYTHON_IMPORT_PATTERN
-}
-
-export function buildNotebookAiContextOptions(
-  cells: CanvasCell[]
-): AnalysisNotebookContextReference[] {
-  const references: AnalysisNotebookContextReference[] = []
-  const seen = new Set<string>()
-  const dataframeNames = new Set<string>()
-  const dataframeSourcePaths = new Set<string>()
-  const dataPathPattern = DATA_PATH_PATTERN
-
-  for (const cell of cells) {
-    if (cell.type !== 'code') continue
-
-    const assignmentPattern = dataframeAssignmentPatternForCell(cell)
-    for (const match of cell.source.matchAll(assignmentPattern)) {
-      const name = match[1]
-      const expression = match[2]?.trim() ?? ''
-      if (name) dataframeNames.add(name)
-      for (const pathMatch of expression.matchAll(dataPathPattern)) {
-        dataframeSourcePaths.add(pathMatch[1])
-      }
-    }
-  }
-
-  cells.forEach((cell, index) => {
-    if (cell.type === 'code') {
-      const assignmentPattern = dataframeAssignmentPatternForCell(cell)
-      for (const match of cell.source.matchAll(assignmentPattern)) {
-        const name = match[1]
-        const expression = match[2]?.trim()
-        const dataframePreview = dataframePreviewFromCells(name, cells, index)
-        pushNotebookContextReference(references, seen, {
-          id: `dataframe:${name}`,
-          kind: 'dataframe',
-          name,
-          detail: expression ? expression.slice(0, 80) : 'in-memory',
-          cellId: cell.id,
-          preview: {
-            source: expression ? truncateContextPreview(expression, 180) : 'in-memory',
-            ...dataframePreview
-          }
-        })
-      }
-
-      const importPattern = importPatternForCell(cell)
-      if (importPattern) {
-        for (const match of cell.source.matchAll(importPattern)) {
-          const name = match[2] ?? match[4]
-          if (!name) continue
-          pushNotebookContextReference(references, seen, {
-            id: `variable:${name}`,
-            kind: 'variable',
-            name,
-            detail: 'module',
-            cellId: cell.id,
-            preview: {
-              value: importContextPreviewValue(match)
-            }
-          })
-        }
-      }
-
-      const simpleAssignmentPattern = simpleAssignmentPatternForCell(cell)
-      for (const match of cell.source.matchAll(simpleAssignmentPattern)) {
-        const name = match[1]
-        const expression = match[2]?.trim()
-        if (!name) continue
-        if (dataframeNames.has(name)) continue
-        pushNotebookContextReference(references, seen, {
-          id: `variable:${name}`,
-          kind: 'variable',
-          name,
-          detail: 'in-memory',
-          cellId: cell.id,
-          preview: expression
-            ? {
-                value: truncateContextPreview(expression, 180)
-              }
-            : undefined
-        })
-      }
-
-      for (const match of cell.source.matchAll(dataPathPattern)) {
-        const name = match[1]
-        if (dataframeSourcePaths.has(name)) continue
-        pushNotebookContextReference(references, seen, {
-          id: `data_source:${name}`,
-          kind: 'data_source',
-          name,
-          detail: 'file path',
-          cellId: cell.id,
-          preview: {
-            source: name
-          }
-        })
-      }
-    }
-
-    if (cell.outputs.length > 0) {
-      const output = notebookOutputPreview(cell.outputs)
-      pushNotebookContextReference(references, seen, {
-        id: `cell_output:${cell.id}`,
-        kind: 'cell_output',
-        name: `cell-${index + 1}`,
-        detail: output
-          ? 'output preview'
-          : `${cell.outputs.length} output${cell.outputs.length === 1 ? '' : 's'}`,
-        cellId: cell.id,
-        preview: {
-          code: truncateContextPreview(cell.source, 420),
-          output
-        }
-      })
-    }
-  })
-
-  return references
 }
 
 export function notebookCellAccent(cell: CanvasCell): NotebookCellAccent {
@@ -569,18 +271,6 @@ export function notebookSessionStateColor(
   return 'default'
 }
 
-export function notebookOutputDataKind(key: string): string {
-  if (key === 'text/html') return 'HTML'
-  if (key === 'image/png') return 'PNG'
-  if (key === 'image/jpeg') return 'JPEG'
-  if (key === 'image/svg+xml') return 'SVG'
-  if (key === 'application/vnd.plotly.v1+json') return 'Plotly'
-  if (key === 'application/javascript' || key === 'text/javascript') return 'JavaScript'
-  if (key === 'application/json') return 'JSON'
-  if (key.startsWith('text/')) return key.slice('text/'.length).toUpperCase()
-  return key
-}
-
 export function localizedKernelDisplayName(
   kernelName: string | undefined,
   displayName: string | undefined
@@ -674,46 +364,6 @@ export function documentCells(
       canvasCell
     })
     return canvasCell
-  })
-}
-
-export function markdownHeadingTitle(line: string): { level: number; title: string } | null {
-  const match = /^(#{1,6})\s+(.+?)\s*#*$/.exec(line.trim())
-  if (!match) return null
-  const title = match[2].trim()
-  if (!title) return null
-  return { level: match[1].length, title }
-}
-
-export function plainMarkdownInlineText(text: string): string {
-  return text
-    .replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1')
-    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/\*([^*]+)\*/g, '$1')
-    .replace(/_([^_]+)_/g, '$1')
-    .replace(/~~([^~]+)~~/g, '$1')
-    .trim()
-}
-
-export function notebookOutline(cells: CanvasCell[]): NotebookOutlineItem[] {
-  return cells.flatMap((cell) => {
-    if (cell.type !== 'markdown') return []
-    return cell.source
-      .split(/\r?\n/)
-      .map((line, lineIndex) => {
-        const heading = markdownHeadingTitle(line)
-        if (!heading) return null
-        return {
-          id: `${cell.id}:heading-${lineIndex}`,
-          cellId: cell.id,
-          level: heading.level,
-          title: heading.title
-        }
-      })
-      .filter((item): item is NotebookOutlineItem => Boolean(item))
   })
 }
 

@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { Box, Chip, IconButton, Stack, Tooltip, Typography } from '@mui/material'
 
 import { PhiIcons } from '../../../icons'
@@ -9,6 +10,9 @@ import { empiricalStatusChipColor, formatMemoryTimestamp } from '../lib/projectM
 const DeleteIcon = PhiIcons.action.delete
 const PromoteIcon = PhiIcons.action.quick
 const WarningIcon = PhiIcons.state.warning
+
+const EMPTY_STALE_PATHS: readonly string[] = []
+const EMPTY_STALE_SET: ReadonlySet<string> = new Set()
 
 type EmpiricalMemoryListProps = {
   entries: readonly EmpiricalMemoryEntry[]
@@ -61,8 +65,9 @@ function renderEmpiricalEntry(
   onDelete: (entry: EmpiricalMemoryEntry) => void,
   onPromote?: (entry: EmpiricalMemoryEntry) => void
 ): React.JSX.Element {
-  const stalePaths = entry.stalePaths ?? []
+  const stalePaths = entry.stalePaths ?? EMPTY_STALE_PATHS
   const hasStale = stalePaths.length > 0
+  const staleSet = hasStale ? new Set(stalePaths) : EMPTY_STALE_SET
   const updated = formatMemoryTimestamp(entry.updatedAt)
 
   return (
@@ -111,7 +116,7 @@ function renderEmpiricalEntry(
             {entry.statement}
           </Typography>
 
-          {renderEvidencePaths(entry.evidencePaths, new Set(stalePaths))}
+          {renderEvidencePaths(entry.evidencePaths, staleSet)}
 
           {updated && (
             <Typography variant="caption" color="text.secondary">
@@ -153,7 +158,7 @@ function renderEmpiricalEntry(
   )
 }
 
-export function EmpiricalMemoryList({
+export const EmpiricalMemoryList = memo(function EmpiricalMemoryList({
   entries,
   loading,
   onDelete,
@@ -174,4 +179,4 @@ export function EmpiricalMemoryList({
       {entries.map((entry) => renderEmpiricalEntry(entry, loading, onDelete, onPromote))}
     </Stack>
   )
-}
+})
