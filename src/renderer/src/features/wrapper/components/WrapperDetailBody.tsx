@@ -8,6 +8,10 @@ import type { WrapperCompositionManifest } from '../../../../../shared/wrapperCo
 import type { WrapperModuleDetails } from '../../../../../shared/wrapperModuleDetailsTypes'
 import type { ResourceIconRef } from '../../../../../shared/resourceIconTypes'
 import { highlightLine } from '../../../lib/syntaxHighlight'
+import {
+  workspaceChromeDividerColor,
+  workspacePanelCardBorderColor
+} from '../../../lib/workspaceAtmosphere'
 import { syntaxTokenColor } from '../../../lib/syntaxTheme'
 import type { WrapperFlowGraph } from '../lib/wrapperFlow'
 import { WrapperContractSections, WrapperIdentity } from './WrapperContract'
@@ -26,9 +30,9 @@ function WrapperYamlBlock({ yaml }: { yaml: string }): React.JSX.Element {
     <Box
       sx={(theme) => ({
         bgcolor:
-          theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.03)' : 'rgba(15, 42, 48, 0.025)',
-        border: 1,
-        borderColor: 'divider',
+          theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.024)' : 'rgba(15, 42, 48, 0.018)',
+        border: '1px solid',
+        borderColor: workspacePanelCardBorderColor(theme),
         borderRadius: 1,
         p: 1.5,
         overflow: 'auto',
@@ -125,7 +129,7 @@ export function WrapperDetailBody({
       </WrapperIdentity>
       {afterIdentity}
 
-      <Divider sx={{ my: 3.5 }} />
+      <Divider sx={(theme) => ({ my: 3.5, borderColor: workspaceChromeDividerColor(theme) })} />
 
       <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>
         {wrapperCopy.structure}
@@ -144,7 +148,7 @@ export function WrapperDetailBody({
         />
       )}
 
-      <Divider sx={{ my: 3.5 }} />
+      <Divider sx={(theme) => ({ my: 3.5, borderColor: workspaceChromeDividerColor(theme) })} />
 
       <WrapperContractSections
         key={manifest.id}
@@ -155,7 +159,7 @@ export function WrapperDetailBody({
 
       {moduleDetails?.meta && (
         <>
-          <Divider sx={{ my: 4 }} />
+          <Divider sx={(theme) => ({ my: 4, borderColor: workspaceChromeDividerColor(theme) })} />
           <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>
             {wrapperCopy.about}
           </Typography>
@@ -232,7 +236,7 @@ export function WrapperDetailBody({
 
       {moduleDetails?.environment && (
         <>
-          <Divider sx={{ my: 4 }} />
+          <Divider sx={(theme) => ({ my: 4, borderColor: workspaceChromeDividerColor(theme) })} />
           <Typography variant="h6" sx={{ fontWeight: 700, mb: 1.5 }}>
             {wrapperCopy.environment}
           </Typography>

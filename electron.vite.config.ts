@@ -1,8 +1,22 @@
 import { execSync } from 'node:child_process'
+import { realpathSync } from 'node:fs'
 import { resolve } from 'path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
-import { normalizePath, type Plugin } from 'vite'
+import { normalizePath, searchForWorkspaceRoot, type Plugin } from 'vite'
+
+export function resolveRendererFsAllow(workspaceDir = resolve()): string[] {
+  const rootDir = resolve(workspaceDir)
+  const allowed = new Set<string>([searchForWorkspaceRoot(rootDir), rootDir])
+  for (const candidate of [rootDir, resolve(rootDir, 'node_modules')]) {
+    try {
+      allowed.add(realpathSync(candidate))
+    } catch {
+      // Missing node_modules before install can be skipped safely.
+    }
+  }
+  return [...allowed]
+}
 
 function resolveBuildCommit(): string {
   try {
@@ -262,6 +276,11 @@ export default defineConfig({
     }
   },
   renderer: {
+    server: {
+      fs: {
+        allow: resolveRendererFsAllow()
+      }
+    },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src')

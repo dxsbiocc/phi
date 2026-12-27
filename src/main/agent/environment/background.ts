@@ -19,6 +19,12 @@ export type EnvironmentWorkerResponse =
   | { result: EnvironmentGetResult | EnvironmentSnapshot }
   | { error: { name: string; message: string; stack?: string } }
 
+export const ENVIRONMENT_SERVICE_DISPOSED_MESSAGE = 'Environment service is disposed'
+
+export function isEnvironmentServiceDisposedError(error: unknown): boolean {
+  return error instanceof Error && error.message === ENVIRONMENT_SERVICE_DISPOSED_MESSAGE
+}
+
 function terminateScan(child: ChildProcess): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return Promise.resolve()
   if (process.platform !== 'win32') {
@@ -131,11 +137,11 @@ export function createBackgroundEnvironment({
   }
 
   function enqueue<T>(operation: EnvironmentOperation): Promise<T> {
-    if (disposed) return Promise.reject(new Error('Environment service is disposed'))
+    if (disposed) return Promise.reject(new Error(ENVIRONMENT_SERVICE_DISPOSED_MESSAGE))
     pendingCount += 1
     const result = queue
       .then(() => {
-        if (disposed) throw new Error('Environment service is disposed')
+        if (disposed) throw new Error(ENVIRONMENT_SERVICE_DISPOSED_MESSAGE)
         return run<T>({ ...operation, agentDir })
       })
       .finally(() => {
@@ -190,7 +196,7 @@ export function createBackgroundEnvironment({
       disposed = true
       inFlightGet = null
       const current = active
-      current?.reject(new Error('Environment service is disposed'))
+      current?.reject(new Error(ENVIRONMENT_SERVICE_DISPOSED_MESSAGE))
       disposal = current
         ? terminateScan(current.child).then(() => current.exited)
         : Promise.resolve()

@@ -16,6 +16,34 @@ export type PluginInstallState = 'running' | 'succeeded' | 'failed'
  */
 export type PluginInstallFailure = 'install-failed' | 'upgrade-failed' | 'uninstall-failed'
 
+/**
+ * Structured lifecycle phases emitted while installing, upgrading, or removing a
+ * plugin/package so the renderer localizes every step dynamically at display time.
+ */
+export type PluginInstallStepCode =
+  | 'preparing'
+  | 'downloading'
+  | 'cached_archive'
+  | 'queued'
+  | 'unpacking'
+  | 'building_environment'
+  | 'installing'
+  | 'uninstalling'
+  | 'cleaning_up'
+  | 'activating'
+
+export interface PluginInstallActivityEntry {
+  code: PluginInstallStepCode
+  at: string
+  /** Optional safe display detail (e.g. archive filename, environment ref, or size summary). */
+  detail?: string
+}
+
+export interface PluginInstallProgress {
+  bytesDone: number
+  bytesTotal: number
+}
+
 export interface PluginInstallJob {
   id: string
   pluginId: string
@@ -30,4 +58,8 @@ export interface PluginInstallJob {
   startedAt: string
   finishedAt?: string
   failure?: PluginInstallFailure
+  /** Chronological step entries recorded during the attempt. */
+  entries?: PluginInstallActivityEntry[]
+  /** Live archive download byte progress while `state === 'running'`. */
+  progress?: PluginInstallProgress
 }

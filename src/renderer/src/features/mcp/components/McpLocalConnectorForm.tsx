@@ -2,7 +2,6 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import {
-  Alert,
   Box,
   Button,
   FormControl,
@@ -20,6 +19,7 @@ import type {
   LocalMcpRuntimeOption
 } from '../../../../../shared/mcpConnectorCatalog'
 import { PhiIcons } from '../../../icons'
+import { McpInlineNote } from './McpInlineNote'
 import {
   formatLocalConnectorArgv,
   parseLocalConnectorArgs,
@@ -143,9 +143,9 @@ export function McpLocalConnectorForm({
         </FormHelperText>
       </FormControl>
       {draft.runtime.kind === 'host' ? (
-        <Alert severity="warning">{connectorCopy.hostWarning}</Alert>
+        <McpInlineNote tone="warning">{connectorCopy.hostWarning}</McpInlineNote>
       ) : null}
-      {bunRuntime ? <Alert severity="warning">{connectorCopy.bunWarning}</Alert> : null}
+      {bunRuntime ? <McpInlineNote tone="warning">{connectorCopy.bunWarning}</McpInlineNote> : null}
       {bunRuntime ? (
         <FormControl fullWidth disabled={disabled}>
           <InputLabel id="mcp-local-bun-command-label">{connectorCopy.command}</InputLabel>

@@ -6,9 +6,11 @@ import {
   visibleVisualizationTemplates
 } from './lib/visualizationTemplates'
 import { OverlayScroll } from '../../components/OverlayScroll'
+import { PhiIcons } from '../../icons'
+import { workspaceChromeDividerColor } from '../../lib/workspaceAtmosphere'
 import { useVisualizationTemplates } from './hooks/useVisualizationTemplates'
 import { useState } from 'react'
-import { Alert, Box, CircularProgress, TextField, Typography } from '@mui/material'
+import { Alert, Box, CircularProgress, InputAdornment, TextField, Typography } from '@mui/material'
 
 import type {
   VisualizationTemplate,
@@ -142,18 +144,27 @@ export function VisualizationPanel({
           value={query}
           placeholder={visualizationCopy.searchTemplates}
           onChange={(event) => setQuery(event.target.value)}
-          slotProps={{ htmlInput: { 'aria-label': visualizationCopy.searchTemplates } }}
+          slotProps={{
+            htmlInput: { 'aria-label': visualizationCopy.searchTemplates },
+            input: {
+              startAdornment: (
+                <InputAdornment position="start">
+                  <PhiIcons.action.search size={16} />
+                </InputAdornment>
+              )
+            }
+          }}
         />
       </Box>
       <Box
-        sx={{
+        sx={(theme) => ({
           flex: 1,
           minHeight: 0,
           minWidth: 0,
           display: 'flex',
-          borderTop: 1,
-          borderColor: 'divider'
-        }}
+          borderTop: '1px solid',
+          borderColor: workspaceChromeDividerColor(theme)
+        })}
       >
         <VisualizationGroupPanel
           groups={filteredGroups}

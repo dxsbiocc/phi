@@ -456,6 +456,7 @@ export function WrapperCatalogDialog({
       else removal.clearError()
     }
   )
+  useAppSnackbarMessage(sourceNotice, 'info', () => setSourceNotice(null))
 
   return (
     <Dialog
@@ -491,24 +492,7 @@ export function WrapperCatalogDialog({
               onClick={() => void chooseDirectory()}
             />
           }
-          feedback={
-            <>
-              {(error ?? (!onNotify ? removal.error : null)) ? (
-                <Alert
-                  severity="error"
-                  sx={{ mb: 2 }}
-                  onClose={error ? undefined : removal.clearError}
-                >
-                  {localizeWrapperMessage(error ?? removal.error ?? '')}
-                </Alert>
-              ) : null}
-              {sourceNotice ? (
-                <Alert severity="info" sx={{ mb: 2 }}>
-                  {sourceNotice}
-                </Alert>
-              ) : null}
-            </>
-          }
+          feedback={undefined}
           renderSuiteAction={renderSuiteAction}
           onInstallSuite={(suite, suiteChoices) => suiteActions.install(suite, suiteChoices)}
           onUnavailable={showRegistryFallback}
@@ -566,11 +550,6 @@ export function WrapperCatalogDialog({
           <Alert severity="info" variant="outlined" sx={{ mb: 2 }}>
             {wrapperCopy.websiteCatalogUnavailable}
           </Alert>
-          {sourceNotice ? (
-            <Alert severity="info" sx={{ mb: 2 }}>
-              {sourceNotice}
-            </Alert>
-          ) : null}
           <CatalogResultsTable
             label={wrapperCopy.catalogList}
             nameLabel={resourceUi.tools}

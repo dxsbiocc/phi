@@ -314,16 +314,21 @@ export function BackgroundJobDetail({
         {title}
       </Typography>
 
-      {(item.kind === 'environment' || item.kind === 'upload') && item.active && (
-        <LinearProgress
-          variant={percent === undefined ? 'indeterminate' : 'determinate'}
-          value={percent ?? 0}
-          aria-label={
-            item.kind === 'upload' ? jobsCopy.fileUploadProgress : jobsCopy.environmentBuildProgress
-          }
-          sx={{ mb: 1, height: 2, borderRadius: 1, flexShrink: 0 }}
-        />
-      )}
+      {(item.kind === 'environment' || item.kind === 'upload' || item.kind === 'plugin') &&
+        item.active && (
+          <LinearProgress
+            variant={percent === undefined ? 'indeterminate' : 'determinate'}
+            value={percent ?? 0}
+            aria-label={
+              item.kind === 'upload'
+                ? jobsCopy.fileUploadProgress
+                : item.kind === 'plugin'
+                  ? jobsCopy.pluginInstallProgress
+                  : jobsCopy.environmentBuildProgress
+            }
+            sx={{ mb: 1, height: 2, borderRadius: 1, flexShrink: 0 }}
+          />
+        )}
 
       {item.kind === 'connector' ? (
         <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>

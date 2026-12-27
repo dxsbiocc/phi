@@ -1,7 +1,9 @@
 import { Box, Typography } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { useLayoutEffect, useRef } from 'react'
 
 import { getUiLocale, useUiLanguage } from '../../../lib/i18n'
+import { workspacePanelCardBorderColor } from '../../../lib/workspaceAtmosphere'
 import { workspacePanelText } from '../../../layout'
 import { scrollJupyterLogToEnd } from '../lib/jupyterLogScroll'
 import type { JobActivityEntry, JobActivityEntryStatus } from '../lib/jobActivity'
@@ -262,19 +264,24 @@ export function JobActivityStream({
             viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight <= 24
         }}
         {...viewportAttributes}
-        sx={{
+        sx={(theme) => ({
           minWidth: 0,
           minHeight: 0,
           maxHeight,
           flex: 1,
           overflowY: 'auto',
           overflowX: 'hidden',
-          px: 1,
-          py: 0.85,
-          borderRadius: 1,
-          bgcolor: 'action.hover',
+          px: 1.125,
+          py: 0.9,
+          borderRadius: 1.5,
+          border: '1px solid',
+          borderColor: workspacePanelCardBorderColor(theme),
+          bgcolor:
+            theme.palette.mode === 'dark'
+              ? alpha(theme.palette.common.white, 0.028)
+              : alpha(theme.palette.text.primary, 0.02),
           userSelect: 'text'
-        }}
+        })}
       >
         {entries.length === 0 ? (
           <Typography variant="caption" color="text.secondary" sx={workspacePanelText.body}>

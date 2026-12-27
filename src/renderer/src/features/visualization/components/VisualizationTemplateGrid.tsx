@@ -1,7 +1,23 @@
 import { visualizationCopy } from '../lib/visualizationCopy'
 import { useUiLanguage } from '../../../lib/i18n'
+import {
+  workspaceChromeDividerColor,
+  workspaceGlassBackdropSx,
+  workspaceGlassDialogSurface,
+  workspacePanelCardBorderColor
+} from '../../../lib/workspaceAtmosphere'
+import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
 import { useEffect, useRef, useState } from 'react'
-import { Box, Dialog, DialogContent, DialogTitle, IconButton, Typography } from '@mui/material'
+import {
+  Box,
+  Dialog,
+  DialogContent,
+  DialogTitle,
+  Divider,
+  IconButton,
+  Typography
+} from '@mui/material'
+import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { FiChevronLeft, FiChevronRight } from 'react-icons/fi'
 
 import { PhiIcons } from '../../../icons'
@@ -79,12 +95,12 @@ export function VisualizationTemplateGrid({
       sx={{
         display: 'grid',
         gridTemplateColumns: 'repeat(3, minmax(0, 1fr))',
-        gap: 1.5,
+        gap: 1.75,
         alignContent: 'start',
         pt: 2,
-        pb: 2,
+        pb: 2.5,
         pl: 2,
-        pr: 0
+        pr: 0.5
       }}
     >
       {templates.map((template) => (
@@ -148,35 +164,65 @@ function TemplateCard({
   )
 }
 
-const templateCardSx = {
-  display: 'flex',
-  flexDirection: 'column',
-  width: '100%',
-  minWidth: 0,
-  p: 0,
-  border: 1,
-  borderColor: 'divider',
-  borderRadius: 1.5,
-  overflow: 'hidden',
-  bgcolor: 'background.paper',
-  color: 'text.primary',
-  cursor: 'pointer',
-  textAlign: 'left',
-  '&:hover': { borderColor: 'primary.main' },
-  '&:focus-visible': {
-    outline: '2px solid',
-    outlineColor: 'primary.main',
-    outlineOffset: 2
+/**
+ * Translucent atmospheric glass passe-partout frame around each scientific figure sheet.
+ * Avoids a wall of stark edge-to-edge `#FFFFFF` bricks while keeping the inner publication
+ * paper mat crisp and readable for dark-ink transparent plot PNGs in both light and dark modes.
+ */
+const templateCardSx: SxProps<Theme> = (theme) => {
+  const isDark = theme.palette.mode === 'dark'
+  return {
+    display: 'flex',
+    flexDirection: 'column',
+    width: '100%',
+    minWidth: 0,
+    p: 0.75,
+    border: '1px solid',
+    borderColor: workspacePanelCardBorderColor(theme),
+    borderRadius: 2,
+    overflow: 'hidden',
+    bgcolor: isDark
+      ? alpha(theme.palette.common.white, 0.04)
+      : alpha(theme.palette.common.white, 0.28),
+    color: 'text.primary',
+    cursor: 'pointer',
+    textAlign: 'left',
+    transition:
+      'transform 180ms cubic-bezier(0.22, 1, 0.36, 1), border-color 150ms ease, background-color 150ms ease, box-shadow 180ms ease',
+    '&:hover': {
+      transform: 'translateY(-2px)',
+      borderColor: alpha(theme.palette.primary.main, isDark ? 0.55 : 0.45),
+      bgcolor: isDark
+        ? alpha(theme.palette.common.white, 0.065)
+        : alpha(theme.palette.common.white, 0.42),
+      boxShadow: isDark
+        ? '0 10px 24px -8px rgba(0, 0, 0, 0.5)'
+        : '0 10px 24px -8px rgba(15, 23, 42, 0.12)'
+    },
+    '&:active': {
+      transform: 'translateY(0) scale(0.99)'
+    },
+    '&:focus-visible': {
+      outline: '2px solid',
+      outlineColor: 'primary.main',
+      outlineOffset: 2
+    },
+    '@media (prefers-reduced-motion: reduce)': {
+      transition: 'none',
+      '&:hover, &:active': { transform: 'none' }
+    }
   }
-} as const
+}
 
-const previewDialogPaperSx = {
+const previewDialogPaperSx: SxProps<Theme> = (theme) => ({
+  ...workspaceGlassDialogSurface(theme),
   width: 'min(800px, calc(100% - 32px))',
   maxWidth: 800,
-  maxHeight: 'calc(100% - 32px)'
-} as const
+  maxHeight: 'calc(100% - 32px)',
+  borderRadius: '18px'
+})
 
-const previewFrameSx = {
+const previewFrameSx: SxProps<Theme> = (theme) => ({
   width: 'min(640px, 100%)',
   maxWidth: 640,
   height: 'min(480px, 56vh)',
@@ -184,8 +230,15 @@ const previewFrameSx = {
   minWidth: 0,
   position: 'relative',
   overflow: 'hidden',
+  borderRadius: '12px',
+  border: '1px solid',
+  borderColor: workspacePanelCardBorderColor(theme),
+  boxShadow:
+    theme.palette.mode === 'dark'
+      ? '0 14px 36px -8px rgba(0, 0, 0, 0.48)'
+      : '0 12px 30px -8px rgba(15, 23, 42, 0.12)',
   flexShrink: 0
-} as const
+})
 
 function TemplatePreview({ dataUrl }: { dataUrl: string | null }): React.JSX.Element {
   return (
@@ -194,8 +247,10 @@ function TemplatePreview({ dataUrl }: { dataUrl: string | null }): React.JSX.Ele
         position: 'relative',
         width: '100%',
         aspectRatio: '4 / 3',
+        borderRadius: 1.25,
         overflow: 'hidden',
-        bgcolor: '#fff'
+        bgcolor: '#fff',
+        boxShadow: 'inset 0 0 0 1px rgba(15, 23, 42, 0.06)'
       }}
     >
       {dataUrl ? (
@@ -255,7 +310,10 @@ export function VisualizationTemplateDialog({
       open={template !== null}
       onClose={onClose}
       maxWidth={false}
-      slotProps={{ paper: { sx: previewDialogPaperSx } }}
+      slotProps={{
+        backdrop: { sx: workspaceGlassBackdropSx },
+        paper: { sx: previewDialogPaperSx }
+      }}
       onKeyDown={(event) => {
         if (event.key === 'ArrowLeft' && hasPrevious) onPrevious()
         if (event.key === 'ArrowRight' && hasNext) onNext()
@@ -266,8 +324,10 @@ export function VisualizationTemplateDialog({
           position: 'relative',
           height: 56,
           px: 6,
+          py: 2,
           overflow: 'hidden',
           lineHeight: '24px',
+          fontWeight: 700,
           textAlign: 'center',
           whiteSpace: 'nowrap',
           textOverflow: 'ellipsis'
@@ -277,12 +337,13 @@ export function VisualizationTemplateDialog({
         <IconButton
           aria-label={visualizationCopy.closePreview}
           onClick={onClose}
-          sx={{ position: 'absolute', right: 8, top: 8 }}
+          sx={{ position: 'absolute', right: 10, top: 10 }}
         >
           <PhiIcons.action.close size={18} />
         </IconButton>
       </DialogTitle>
-      <DialogContent sx={{ overflow: 'hidden' }}>
+      <Divider sx={(theme) => ({ borderColor: workspaceChromeDividerColor(theme) })} />
+      <DialogContent sx={{ overflow: 'hidden', py: 2.5 }}>
         <VisualizationPreviewStage
           title={template?.title ?? ''}
           dataUrl={dataUrl}
@@ -321,14 +382,14 @@ export function VisualizationPreviewStage({
         alignItems: 'center',
         justifyContent: 'center',
         gap: 1.5,
-        borderRadius: 1,
+        borderRadius: 1.5,
         minHeight: 240,
         '&:hover .phi-carousel-nav, &:focus-within .phi-carousel-nav': {
-          opacity: 0.7,
+          opacity: 0.88,
           pointerEvents: 'auto'
         },
         '&:hover .phi-carousel-nav.Mui-disabled, &:focus-within .phi-carousel-nav.Mui-disabled': {
-          opacity: 0.4
+          opacity: 0.36
         }
       }}
     >
@@ -472,7 +533,7 @@ function PreviewFrame({
           if (node?.complete && node.naturalWidth > 0) revealDecodedImage(node, onReady)
         }}
         onLoad={(event) => revealDecodedImage(event.currentTarget, onReady)}
-        sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain' }}
+        sx={{ display: 'block', width: '100%', height: '100%', objectFit: 'contain', p: 1.5 }}
       />
     </Box>
   )
@@ -495,30 +556,40 @@ function CarouselButton({
       aria-label={label}
       disabled={disabled}
       onClick={onClick}
-      sx={{
-        flexShrink: 0,
-        width: 40,
-        height: 40,
-        opacity: 0,
-        pointerEvents: 'none',
-        color: 'text.primary',
-        bgcolor: 'background.default',
-        border: 1,
-        borderColor: 'divider',
-        boxShadow: (theme) =>
-          theme.palette.mode === 'dark'
+      sx={(theme) => {
+        const isDark = theme.palette.mode === 'dark'
+        return {
+          flexShrink: 0,
+          width: 40,
+          height: 40,
+          opacity: 0,
+          pointerEvents: 'none',
+          color: 'text.primary',
+          bgcolor: isDark
+            ? alpha(theme.palette.common.black, 0.42)
+            : alpha(theme.palette.common.white, 0.62),
+          backdropFilter: GLASS_BACKDROP.subtle,
+          WebkitBackdropFilter: GLASS_BACKDROP.subtle,
+          border: '1px solid',
+          borderColor: workspacePanelCardBorderColor(theme),
+          boxShadow: isDark
             ? '0 8px 24px rgba(0, 0, 0, 0.45)'
-            : '0 8px 24px rgba(0, 0, 0, 0.16)',
-        transition: 'opacity 180ms ease, transform 180ms ease',
-        '&:hover': {
-          bgcolor: 'background.default',
-          opacity: 1,
-          transform: 'scale(1.1)'
-        },
-        '&.Mui-disabled': {
-          color: 'text.disabled',
-          bgcolor: 'background.default',
-          borderColor: 'divider'
+            : '0 8px 24px rgba(15, 23, 42, 0.14)',
+          transition: 'opacity 180ms ease, transform 180ms ease, background-color 150ms ease',
+          '&:hover': {
+            bgcolor: isDark
+              ? alpha(theme.palette.common.black, 0.56)
+              : alpha(theme.palette.common.white, 0.8),
+            opacity: 1,
+            transform: 'scale(1.08)'
+          },
+          '&.Mui-disabled': {
+            color: 'text.disabled',
+            bgcolor: isDark
+              ? alpha(theme.palette.common.black, 0.24)
+              : alpha(theme.palette.common.white, 0.36),
+            borderColor: workspacePanelCardBorderColor(theme)
+          }
         }
       }}
     >

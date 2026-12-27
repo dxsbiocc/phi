@@ -320,11 +320,12 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
     },
     MuiDialog: {
       styleOverrides: {
-        // Lighter, grey-tinted scrim — scoped to Dialog's own backdrop so
-        // menus/popovers keep their transparent click-capture layer.
+        // Unblurred, low-density scrim aligned with `workspaceGlassBackdropSx` so
+        // the dialog's own `backdrop-filter` refracts the underlying workspace
+        // color temperature without muddy grey double-darkening.
         root: {
           '& .MuiBackdrop-root': {
-            backgroundColor: isDark ? alpha('#000000', 0.4) : alpha(MINIMAL_GREY[900], 0.32)
+            backgroundColor: isDark ? 'rgba(4, 10, 20, 0.34)' : 'rgba(15, 23, 42, 0.16)'
           }
         },
         paper: ({ theme }) => {
@@ -333,16 +334,18 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
             // Modal content must override window drag regions behind it.
             WebkitAppRegion: 'no-drag',
             borderRadius: 16,
-            boxShadow: theme.customShadows.dialog,
+            boxShadow: isDark
+              ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 24px 60px -12px rgba(0, 0, 0, 0.72), 0 8px 22px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
+              : '0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 22px 56px -12px rgba(15, 23, 42, 0.18), 0 6px 18px -4px rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.92)',
             backgroundImage: 'none',
             backgroundColor: isDark
-              ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 58%, #101622) 72%, transparent)`
-              : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 36%, #ffffff) 76%, transparent)`,
+              ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 56%, #121622) 64%, transparent)`
+              : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 38%, #ffffff) 66%, transparent)`,
             backdropFilter: GLASS_BACKDROP.heavy,
             WebkitBackdropFilter: GLASS_BACKDROP.heavy,
             border: isDark
               ? '1px solid rgba(255, 255, 255, 0.18)'
-              : '1px solid rgba(255, 255, 255, 0.76)'
+              : '1px solid rgba(255, 255, 255, 0.78)'
           }
         }
       }
@@ -419,22 +422,56 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
 
     MuiAlert: {
       styleOverrides: {
-        root: { borderRadius: 8 }
-      },
-      // Alert only supports the four feedback colors.
-      variants: (['success', 'info', 'warning', 'error'] as const).map((color) => ({
-        props: { variant: 'standard' as const, color },
-        style: ({ theme }: { theme: Theme }) => {
-          const scale = paletteScale(theme, color)
+        root: ({ theme, ownerState }) => {
+          const variant = ownerState.variant ?? 'standard'
+          const semantic = (ownerState.color ?? ownerState.severity ?? 'info') as SemanticColor
+          const scale = paletteScale(theme, semantic)
+          // MUI Alert callers pass `severity="..."` while leaving `color` undefined;
+          // resolving `color ?? severity` here ensures every standard and outlined
+          // Alert uses translucent tinting + hairline borders instead of falling back
+          // to MUI's built-in opaque `rgb(239, 253, 253)` pastel fills.
+          const variantStyles =
+            variant === 'standard'
+              ? {
+                  backgroundColor: alpha(scale.main, isDark ? 0.13 : 0.075),
+                  border: `1px solid ${alpha(scale.main, isDark ? 0.26 : 0.18)}`,
+                  color: isDark ? scale.light : scale.darker,
+                  '& .MuiAlert-icon': {
+                    color: isDark ? scale.light : scale.main
+                  }
+                }
+              : variant === 'outlined'
+                ? {
+                    backgroundColor: alpha(scale.main, isDark ? 0.07 : 0.035),
+                    border: `1px solid ${alpha(scale.main, isDark ? 0.34 : 0.24)}`,
+                    color: isDark ? scale.light : scale.darker,
+                    '& .MuiAlert-icon': {
+                      color: isDark ? scale.light : scale.main
+                    }
+                  }
+                : {}
           return {
-            backgroundColor: isDark ? alpha(scale.main, 0.16) : scale.lighter,
-            color: isDark ? scale.light : scale.darker,
-            '& .MuiAlert-icon': {
-              color: isDark ? scale.light : scale.main
-            }
+            borderRadius: 10,
+            padding: '8px 14px',
+            alignItems: 'center',
+            fontSize: pxToRem(13.5),
+            lineHeight: 1.5,
+            ...variantStyles
           }
+        },
+        icon: {
+          padding: '4px 0',
+          marginRight: 10,
+          opacity: 0.92
+        },
+        message: {
+          padding: '2px 0'
+        },
+        action: {
+          paddingTop: 0,
+          marginRight: -4
         }
-      }))
+      }
     },
     MuiLinearProgress: {
       styleOverrides: {

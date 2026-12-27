@@ -20,7 +20,13 @@ import {
   safeRegistryDirectory,
   type RegistryAsset
 } from './registry-assets'
-import { boundedMap, ensureArchive, fetchBytes } from './registry-download'
+import {
+  boundedMap,
+  createAggregateArchiveProgress,
+  ensureArchive,
+  fetchBytes,
+  type RegistryArchiveProgress
+} from './registry-download'
 import { TRUSTED_REGISTRY_KEYS } from './trusted-keys'
 import type { TrustedRegistryKey } from './signature'
 
@@ -46,6 +52,7 @@ export interface OfficialRegistryOptions {
   timeoutMs?: number
   now?: () => Date
   forceRefresh?: boolean
+  onArchiveProgress?: (progress: RegistryArchiveProgress) => void
 }
 
 export function officialRegistryDirectory(agentDir = getPhiAgentDir()): string {
@@ -253,8 +260,10 @@ export async function prepareOfficialPackageInstall(
     generation
   )
   const plan = planInstall(verified, request, options)
+  const onArchiveProgress = createAggregateArchiveProgress(plan.packages, options.onArchiveProgress)
+  const downloadOptions = onArchiveProgress ? { ...options, onArchiveProgress } : options
   await boundedMap(plan.packages, 3, async (entry) => {
-    await ensureArchive(verified.dir, archiveAsset(entry), options, endpoint)
+    await ensureArchive(verified.dir, archiveAsset(entry), downloadOptions, endpoint)
   })
   planInstall(verified, request, options)
   return {

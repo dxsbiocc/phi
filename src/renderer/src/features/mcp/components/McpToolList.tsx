@@ -2,10 +2,11 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import { useState } from 'react'
-import { Alert, Box, Button, Chip, IconButton, Stack, Tooltip, Typography } from '@mui/material'
+import { Box, Button, Chip, IconButton, Stack, Tooltip, Typography } from '@mui/material'
 import { PhiIcons } from '../../../icons'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
 import { mcpToolFailureText } from '../../../../../shared/mcpToolFailureText'
+import { McpInlineNote } from './McpInlineNote'
 
 const COLLAPSED_TOOL_COUNT = 9
 
@@ -83,8 +84,10 @@ export function McpToolList({
           {signInMessage ?? connectorCopy.unverifiedToolsHint}
         </Typography>
       ) : error && !loading ? (
-        <Alert
-          severity="warning"
+        <McpInlineNote
+          variant="inset"
+          tone="warning"
+          role="status"
           action={
             <LabeledIconButton label={resourceUi.retry} size="small" onClick={onRetry}>
               <PhiIcons.action.refresh size={16} aria-hidden />
@@ -93,7 +96,7 @@ export function McpToolList({
           sx={{ mb: 4 }}
         >
           {connectorCopy.readToolsFailure(mcpToolFailureText(error))}
-        </Alert>
+        </McpInlineNote>
       ) : (
         <Box sx={{ mb: 4 }}>
           {names === null ? (

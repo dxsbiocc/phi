@@ -14,6 +14,7 @@ import {
   Typography
 } from '@mui/material'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
+import { McpInlineNote } from './McpInlineNote'
 
 export const McpApiKeyDialog = memo(function McpApiKeyDialog({
   connector,
@@ -99,7 +100,7 @@ export const McpApiKeyDialog = memo(function McpApiKeyDialog({
             </Button>
           )}
           {connector?.id === 'serpapi' && (
-            <Alert severity="info">{connectorCopy.serpApiDisclosure}</Alert>
+            <McpInlineNote>{connectorCopy.serpApiDisclosure}</McpInlineNote>
           )}
           <TextField
             autoFocus

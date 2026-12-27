@@ -439,6 +439,9 @@ export function SkillCatalogDialog({
     setActionError(null)
     removal.clearError()
   })
+  useAppSnackbarMessage(!websiteUnavailable ? sourceNotice : null, 'info', () =>
+    setSourceNotice(null)
+  )
 
   return (
     <Dialog
@@ -523,12 +526,8 @@ export function SkillCatalogDialog({
           }
         >
           {websiteUnavailable ? (
-            <Alert severity="info" sx={{ mb: 2 }}>
+            <Alert severity="info" variant="outlined" sx={{ mb: 2 }}>
               {skillCopy.websiteUnavailableFallback}
-            </Alert>
-          ) : sourceNotice ? (
-            <Alert severity="info" sx={{ mb: 2 }}>
-              {sourceNotice}
             </Alert>
           ) : null}
           <CatalogResultsTable

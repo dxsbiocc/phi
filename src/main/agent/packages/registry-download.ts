@@ -8,10 +8,18 @@ import {
 } from './registry-assets'
 import type { RegistryAsset } from './registry-assets'
 
+export interface RegistryArchiveProgress {
+  path: string
+  bytesDone: number
+  bytesTotal: number
+  cached?: boolean
+}
+
 export interface RegistryDownloadOptions {
   fetch?: typeof fetch
   baseUrl?: string
   timeoutMs?: number
+  onArchiveProgress?: (progress: RegistryArchiveProgress) => void
 }
 
 export interface RegistryDownloadEndpoint {
@@ -25,7 +33,21 @@ type ReadRegistryChunk = (
 ) => Promise<ReadableStreamReadResult<Uint8Array>>
 
 const DEFAULT_TIMEOUT_MS = 30_000
+const PROGRESS_EMIT_INTERVAL_MS = 100
 const archiveDownloads = new Map<string, Promise<void>>()
+const archiveProgressListeners = new Map<string, Set<(progress: RegistryArchiveProgress) => void>>()
+
+function notifyArchiveProgress(key: string, progress: RegistryArchiveProgress): void {
+  const listeners = archiveProgressListeners.get(key)
+  if (!listeners) return
+  for (const listener of listeners) {
+    try {
+      listener(progress)
+    } catch {
+      // Progress observers must never abort verified archive downloads.
+    }
+  }
+}
 
 export async function fetchBytes(
   path: string,
@@ -62,23 +84,46 @@ export async function ensureArchive(
 ): Promise<void> {
   try {
     readRegistryAsset(dir, asset)
+    options.onArchiveProgress?.({
+      path: asset.path,
+      bytesDone: asset.size,
+      bytesTotal: asset.size,
+      cached: true
+    })
     return
   } catch {
     // Missing and corrupt payloads are both replaced only after a verified download.
   }
   const path = registryAssetPath(dir, asset.path, true)
-  let download = archiveDownloads.get(path)
-  if (!download) {
-    download = downloadAsset(dir, asset, options, endpoint).finally(() =>
-      archiveDownloads.delete(path)
-    )
-    archiveDownloads.set(path, download)
+  const listener = options.onArchiveProgress
+  if (listener) {
+    let listeners = archiveProgressListeners.get(path)
+    if (!listeners) {
+      listeners = new Set()
+      archiveProgressListeners.set(path, listeners)
+    }
+    listeners.add(listener)
   }
-  await download
+  try {
+    let download = archiveDownloads.get(path)
+    if (!download) {
+      download = downloadAsset(dir, path, asset, options, endpoint).finally(() => {
+        archiveDownloads.delete(path)
+        archiveProgressListeners.delete(path)
+      })
+      archiveDownloads.set(path, download)
+    }
+    await download
+  } finally {
+    if (listener) {
+      archiveProgressListeners.get(path)?.delete(listener)
+    }
+  }
 }
 
 async function downloadAsset(
   dir: string,
+  progressKey: string,
   asset: RegistryAsset,
   options: RegistryDownloadOptions,
   endpoint: RegistryDownloadEndpoint
@@ -95,7 +140,13 @@ async function downloadAsset(
       const reader = response.body.getReader()
       const hash = createHash('sha256')
       let size = 0
+      let lastEmitAt = 0
       let descriptor: number | undefined
+      notifyArchiveProgress(progressKey, {
+        path: asset.path,
+        bytesDone: 0,
+        bytesTotal: asset.size
+      })
       try {
         descriptor = openSync(temporaryPath, 'wx')
         while (true) {
@@ -109,6 +160,15 @@ async function downloadAsset(
           hash.update(bytes)
           let offset = 0
           while (offset < bytes.length) offset += writeSync(descriptor, bytes, offset)
+          const now = Date.now()
+          if (size === asset.size || now - lastEmitAt >= PROGRESS_EMIT_INTERVAL_MS) {
+            lastEmitAt = now
+            notifyArchiveProgress(progressKey, {
+              path: asset.path,
+              bytesDone: size,
+              bytesTotal: asset.size
+            })
+          }
         }
         closeSync(descriptor)
         descriptor = undefined
@@ -244,4 +304,27 @@ export async function boundedMap<T>(
   )
   const rejected = outcomes.find((result) => result.status === 'rejected')
   if (rejected?.status === 'rejected') throw rejected.reason
+}
+
+export function createAggregateArchiveProgress(
+  packages: readonly { archive: string; size: number }[],
+  onArchiveProgress?: (progress: RegistryArchiveProgress) => void
+): ((progress: RegistryArchiveProgress) => void) | undefined {
+  if (!onArchiveProgress || packages.length === 0) return undefined
+  const totalBytes = packages.reduce((sum, entry) => sum + Math.max(0, entry.size), 0)
+  if (totalBytes <= 0) return undefined
+  const doneByPath = new Map<string, number>()
+  let sawNetworkDownload = false
+  return (event: RegistryArchiveProgress): void => {
+    if (!event.cached) sawNetworkDownload = true
+    doneByPath.set(event.path, Math.max(0, Math.min(event.bytesTotal, event.bytesDone)))
+    let sumDone = 0
+    for (const value of doneByPath.values()) sumDone += value
+    onArchiveProgress({
+      path: event.path,
+      bytesDone: Math.min(totalBytes, sumDone),
+      bytesTotal: totalBytes,
+      cached: !sawNetworkDownload && doneByPath.size === packages.length
+    })
+  }
 }

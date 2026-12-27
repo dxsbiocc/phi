@@ -22,7 +22,12 @@ import {
   publishOfficialWebsiteRegistry,
   readOfficialWebsiteRegistry
 } from './official-website-cache'
-import { boundedMap, ensureArchive, fetchBytes } from './registry-download'
+import {
+  boundedMap,
+  createAggregateArchiveProgress,
+  ensureArchive,
+  fetchBytes
+} from './registry-download'
 import { parseRegistryEntry } from './registry'
 import { planInstall } from './planning'
 import {
@@ -102,8 +107,10 @@ export async function prepareOfficialWebsitePackageInstall(
   if (!isWebsiteRegistry(registry, agentDir)) return registry
   const verified = readOfficialWebsiteRegistry(registry.dir, { agentDir })
   const plan = planInstall(verified, request, options)
+  const onArchiveProgress = createAggregateArchiveProgress(plan.packages, options.onArchiveProgress)
+  const downloadOptions = onArchiveProgress ? { ...options, onArchiveProgress } : options
   await boundedMap(plan.packages, 3, async (entry) => {
-    await ensureArchive(verified.dir, websiteArchiveAsset(entry), options, endpoint)
+    await ensureArchive(verified.dir, websiteArchiveAsset(entry), downloadOptions, endpoint)
   })
   planInstall(verified, request, options)
   return {

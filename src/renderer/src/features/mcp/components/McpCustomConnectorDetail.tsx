@@ -2,6 +2,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { resourceUi } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import { Alert, Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
+import { workspaceChromeDividerColor } from '../../../lib/workspaceAtmosphere'
 import type { CustomConnectorServerEntry } from '../lib/customConnectorGroup'
 import { ConnectorIcon } from './ConnectorIcon'
 
@@ -74,7 +75,7 @@ export function McpCustomConnectorDetail({
         </Alert>
       ) : null}
 
-      <Divider sx={{ my: 4 }} />
+      <Divider sx={(theme) => ({ my: 4, borderColor: workspaceChromeDividerColor(theme) })} />
       <Typography variant="h6" sx={{ mb: 1, fontWeight: 700 }}>
         {server.url ? connectorCopy.mcpUrl : connectorCopy.command}
       </Typography>

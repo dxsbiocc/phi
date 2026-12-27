@@ -5,9 +5,11 @@ import {
   type UnifiedBackgroundJob
 } from './backgroundJobs'
 import {
+  formatPluginInstallProgress,
   jobStatus,
   notebookAiPhaseLabel,
   pluginInstallError,
+  pluginInstallStepLabel,
   remoteJupyterEntryLabel,
   remoteJupyterPhaseLabel,
   type JobTone
@@ -411,15 +413,55 @@ function pluginActivity(
   item: Extract<UnifiedBackgroundJob, { kind: 'plugin' }>
 ): JobActivityEntry[] {
   const status = jobStatus(item)
+  const stepEntries = item.install.entries ?? []
+  const hasSteps = stepEntries.length > 0
+  const targetLabel = `${item.install.title}${item.install.version ? ` v${item.install.version}` : ''}`
   const entries: JobActivityEntry[] = [
     {
       id: 'plugin:start',
       at: item.install.startedAt,
       kind: 'step',
-      text: `${item.install.title}${item.install.version ? ` v${item.install.version}` : ''}`,
-      status: item.active ? 'running' : item.install.state === 'succeeded' ? 'completed' : 'failed'
+      ...(hasSteps ? { label: jobsCopy.startedRunning } : {}),
+      text: targetLabel,
+      status: hasSteps
+        ? 'completed'
+        : item.active
+          ? 'running'
+          : item.install.state === 'succeeded'
+            ? 'completed'
+            : 'failed'
     }
   ]
+
+  for (const [index, step] of stepEntries.entries()) {
+    const isLast = index === stepEntries.length - 1
+    const stepStatus: JobActivityEntryStatus = !isLast
+      ? 'completed'
+      : item.active
+        ? 'running'
+        : item.install.state === 'failed'
+          ? 'failed'
+          : 'completed'
+    const liveBytes =
+      isLast && item.active && step.code === 'downloading'
+        ? formatPluginInstallProgress(item.install.progress)
+        : undefined
+    const detailParts = [step.detail, liveBytes].filter(Boolean)
+    entries.push({
+      id: `plugin:step:${index}:${step.code}`,
+      at: step.at,
+      kind: stepStatus === 'failed' ? 'error' : 'step',
+      label: pluginInstallStepLabel(step.code),
+      ...(detailParts.length > 0
+        ? {
+            text: detailParts.join(' · '),
+            mono: Boolean(step.detail)
+          }
+        : {}),
+      status: stepStatus
+    })
+  }
+
   if (item.install.state === 'failed') {
     entries.push({
       id: 'plugin:error',

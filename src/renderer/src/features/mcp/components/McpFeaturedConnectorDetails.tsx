@@ -3,8 +3,9 @@ import { resourceUi } from '../../../lib/resourceUi'
 import { resourceCategoryLabel } from '../../../lib/resourceUi'
 import MarkdownContent from '../../../components/MarkdownContent'
 import { connectorCopy, connectorSignInLabel } from '../lib/connectorCopy'
-import { Alert, Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
+import { Box, Button, Chip, Divider, Stack, Typography } from '@mui/material'
 import type { FeaturedMcpConnector } from '../../../../../shared/mcpConnectorCatalog'
+import { workspaceChromeDividerColor } from '../../../lib/workspaceAtmosphere'
 import type { McpServerSummary } from '../../../types'
 import { ConnectorIcon } from './ConnectorIcon'
 import type { ConnectorAuthStatus } from './McpFeaturedConnectorCard'
@@ -12,6 +13,7 @@ import { McpToolList } from './McpToolList'
 import { McpConnectorSetupStatus } from './McpConnectorSetupStatus'
 import { localConnectorToolsPrerequisite } from '../lib/connectorSetupPresentation'
 import { McpConnectorSourceBadges } from './McpConnectorSourceBadges'
+import { McpInlineNote } from './McpInlineNote'
 
 export function McpFeaturedConnectorDetails({
   connector,
@@ -223,14 +225,12 @@ export function McpFeaturedConnectorDetails({
         </Stack>
       </Stack>
       {connector.signIn === '需要登录' && !connector.oauthAuthorizationOrigin && (
-        <Alert severity="warning" sx={{ mb: 3 }}>
+        <McpInlineNote variant="inset" tone="warning" sx={{ mb: 2.5 }}>
           {connectorCopy.oauthUnavailable}
-        </Alert>
+        </McpInlineNote>
       )}
       {connector.id === 'composio' && (
-        <Alert severity="info" sx={{ mb: 3 }}>
-          {connectorCopy.composioAuthHint}
-        </Alert>
+        <McpInlineNote sx={{ mb: 2.5 }}>{connectorCopy.composioAuthHint}</McpInlineNote>
       )}
       {/* The summary already sits under the name; only a distinct overview earns its own section. */}
       {connector.overview?.trim() && connector.overview.trim() !== connector.description.trim() ? (
@@ -250,7 +250,19 @@ export function McpFeaturedConnectorDetails({
         </Box>
       ) : null}
       {connector.apiKey && (
-        <Alert severity="info" sx={{ mb: 3 }}>
+        <McpInlineNote
+          variant={
+            authStatus === 'unavailable' || (Boolean(server) && authStatus === 'unauthenticated')
+              ? 'inset'
+              : 'plain'
+          }
+          tone={
+            authStatus === 'unavailable' || (Boolean(server) && authStatus === 'unauthenticated')
+              ? 'warning'
+              : 'neutral'
+          }
+          sx={{ mb: 2.5 }}
+        >
           {authStatus === 'authenticated'
             ? server
               ? connectorCopy.verifiedKeyReplaceHint
@@ -262,13 +274,11 @@ export function McpFeaturedConnectorDetails({
                 : server
                   ? connectorCopy.unverifiedKeyHint
                   : connectorCopy.keyNeededHint}
-        </Alert>
+        </McpInlineNote>
       )}
       <McpConnectorSetupStatus setup={connector.setup} />
       {connector.transport === 'stdio' && !connector.added && !connector.setup && (
-        <Alert severity="info" sx={{ mb: 3 }}>
-          {connectorCopy.localStartHint}
-        </Alert>
+        <McpInlineNote sx={{ mb: 2.5 }}>{connectorCopy.localStartHint}</McpInlineNote>
       )}
       <McpToolList
         requiresSignIn={
@@ -290,7 +300,7 @@ export function McpFeaturedConnectorDetails({
         error={toolsError}
         onRetry={onRetry}
       />
-      <Divider sx={{ mb: 3 }} />
+      <Divider sx={(theme) => ({ mb: 3, borderColor: workspaceChromeDividerColor(theme) })} />
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' }, gap: 2 }}>
         <Box>
           <Typography variant="overline" color="text.secondary">

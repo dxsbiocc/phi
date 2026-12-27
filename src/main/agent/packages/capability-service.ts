@@ -789,12 +789,22 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       if (deps.installJobs && !installJob) {
         throw new Error(`${candidate.entry.title || candidate.entry.id} 正在安装或更新中。`)
       }
+      installJob?.step?.('preparing', candidate.entry.archive)
       let installSucceeded = false
       try {
         const callerOptions = await deps.installerOptions?.(context)
+        const baseBuild = callerOptions?.build
         const options: InstallerOptions = {
           ...callerOptions,
           ...planningOptions,
+          ...(baseBuild
+            ? {
+                build: (descriptor, buildOpts) => {
+                  installJob?.step?.('building_environment', descriptor.ref)
+                  return baseBuild(descriptor, buildOpts)
+                }
+              }
+            : {}),
           beforeCommit: () => {
             assertCurrent(context)
             callerOptions?.beforeCommit?.()
@@ -812,6 +822,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
           let nextPrepared = candidate.registry
           try {
             for (const req of requestsToPrepare) {
+              installJob?.step?.('downloading', `${req.type}:${req.id}`)
               nextPrepared = await prepare(nextPrepared, req, options, context.signal)
             }
             return nextPrepared
@@ -831,6 +842,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         const currentPlan = checkPlan(prepared)
         const beforeInstall = listInstalled()
         if (currentPlan.packages.length > 0) {
+          installJob?.step?.('unpacking', candidate.entry.archive)
+          installJob?.step?.('installing')
           const installOk = await (deps.installPackages ?? installPackages)(currentPlan, options)
             .then(() => true)
             .catch((error: unknown) => {
@@ -874,6 +887,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
             }))
         }
         assertCurrent(context)
+        installJob?.step?.('activating')
         await deps.afterInstall?.(result, context)
         installSucceeded = true
         installJob?.succeed()

@@ -36,7 +36,24 @@ import { readSkillPackageDetail } from '../agent/packages/skill-detail'
 import { syncPreferredOfficialRegistry } from '../agent/packages/official-website-registry'
 import { readWrapperPackageDetail } from '../agent/packages/wrapper-detail'
 import type { PluginNamespace } from '../agent/plugins/loader'
-import type { PluginInstallJobs } from '../agent/plugins/plugin-install-jobs'
+import type { RegistryArchiveProgress } from '../agent/packages/registry-download'
+import type {
+  PluginInstallJobHandle,
+  PluginInstallJobs
+} from '../agent/plugins/plugin-install-jobs'
+
+function reportArchiveProgress(
+  job: PluginInstallJobHandle | undefined,
+  event: RegistryArchiveProgress
+): void {
+  if (!job) return
+  if (event.cached) {
+    job.step?.('cached_archive', event.path)
+    return
+  }
+  job.step?.('downloading', event.path)
+  job.progress?.(event.bytesDone, event.bytesTotal)
+}
 import { readResourceIcon } from '../agent/resource-icons'
 import { resetWrapperCompositionCatalogCache } from '../agent/wrappers/composition/discovery'
 import { nativeUiCopy } from '../native-ui-copy'
@@ -287,11 +304,17 @@ function registerPackageInstallIpc(context: PackagesIpcContext): void {
           if (!job) {
             throw new Error('This Plugin is already being installed or upgraded.')
           }
+          job.step?.('preparing', entry?.archive)
         }
         const request: PackageRequest = { type, id, ...(version ? { version } : {}) }
         // Fetch remote archives concurrently outside the registry write lock.
-        await prepareContentPackageInstall(registry, request, officialContentSourceOptions())
+        await prepareContentPackageInstall(registry, request, {
+          ...officialContentSourceOptions(),
+          ...(job ? { onArchiveProgress: (event) => reportArchiveProgress(job, event) } : {})
+        })
+        job?.step?.('queued')
         return await runPackageMutation(async () => {
+          job?.step?.('unpacking', entry?.archive)
           const installedBefore = new Set(
             listRegistryPackages({ agentDir: AGENT_DIR }).map((item) => `${item.type}:${item.id}`)
           )
@@ -300,11 +323,16 @@ function registerPackageInstallIpc(context: PackagesIpcContext): void {
             { type, id, ...(version ? { version } : {}) },
             { agentDir: AGENT_DIR, appVersion: app.getVersion() }
           )
+          const names = await installedPluginNamespace()
+          job?.step?.('installing')
           const result = await installRegistryPackages(plan, {
             agentDir: AGENT_DIR,
             runtimeRoot: getRuntimeRoot(),
-            names: await installedPluginNamespace(),
-            build: (descriptor, buildOptions) => environmentBuilds.start(descriptor, buildOptions)
+            names,
+            build: (descriptor, buildOptions) => {
+              job?.step?.('building_environment', descriptor.ref)
+              return environmentBuilds.start(descriptor, buildOptions)
+            }
           })
           for (const installed of result) {
             if (
@@ -324,8 +352,9 @@ function registerPackageInstallIpc(context: PackagesIpcContext): void {
           if (result.some((installed) => installed.type === 'wrapper')) {
             resetWrapperCompositionCatalogCache()
           }
-          job?.succeed()
+          job?.step?.('activating')
           await invalidateAgentSession()
+          job?.succeed()
           options.lifecycle.notifyResourcesChanged?.()
           return result
         })
@@ -370,8 +399,10 @@ async function executeTrackedPackageUninstall(
     throw new Error('This Plugin is already being modified.')
   }
   try {
+    job?.step?.('queued')
     let pendingGc: Promise<unknown> | undefined
     const result = await runPackageMutation(async () => {
+      job?.step?.('uninstalling')
       const remaining = uninstallRegistryPackage(type, id, {
         agentDir: AGENT_DIR,
         runtimeRoot: getRuntimeRoot(),
@@ -384,9 +415,13 @@ async function executeTrackedPackageUninstall(
       if (type === 'mcp') setEnabled(`mcp:${id}`, null, { agentDir: AGENT_DIR })
       return remaining
     })
-    if (pendingGc) await pendingGc
-    job?.succeed()
+    if (pendingGc) {
+      job?.step?.('cleaning_up')
+      await pendingGc
+    }
+    job?.step?.('activating')
     await options.lifecycle.invalidateAgentSession()
+    job?.succeed()
     options.lifecycle.notifyResourcesChanged?.()
     return result
   } catch (error) {
@@ -568,6 +603,7 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
     if (type === 'plugin' && !job) {
       throw new Error('This Plugin is already being installed or upgraded.')
     }
+    job?.step?.('preparing')
     try {
       const preRegistry = preloaded.registries.find(
         (candidate) =>
@@ -577,28 +613,40 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
         await prepareContentPackageInstall(
           preRegistry,
           { type, id, version: preUpdate.newVersion },
-          { ...officialContentSourceOptions(), allowDependencyUpgrades: true }
+          {
+            ...officialContentSourceOptions(),
+            allowDependencyUpgrades: true,
+            ...(job ? { onArchiveProgress: (event) => reportArchiveProgress(job, event) } : {})
+          }
         )
       }
+      job?.step?.('queued')
       return await runPackageMutation(async () => {
+        job?.step?.('unpacking')
         const updates = listPackageUpdates(preloaded.registries, {
           agentDir: AGENT_DIR,
           appVersion: app.getVersion()
         })
         const update = updates.find((candidate) => candidate.type === type && candidate.id === id)
         if (!update) throw new Error(`No update available: ${type}:${id}`)
+        const names = await installedPluginNamespace()
+        job?.step?.('installing')
         const result = await applyPackageUpdate(update, preloaded.registries, {
           preparePackage: async (registry, request) => {
             await prepareContentPackageInstall(registry, request, {
               ...officialContentSourceOptions(),
-              allowDependencyUpgrades: true
+              allowDependencyUpgrades: true,
+              ...(job ? { onArchiveProgress: (event) => reportArchiveProgress(job, event) } : {})
             })
           },
           agentDir: AGENT_DIR,
           appVersion: app.getVersion(),
           runtimeRoot: getRuntimeRoot(),
-          names: await installedPluginNamespace(),
-          build: (descriptor, buildOptions) => environmentBuilds.start(descriptor, buildOptions)
+          names,
+          build: (descriptor, buildOptions) => {
+            job?.step?.('building_environment', descriptor.ref)
+            return environmentBuilds.start(descriptor, buildOptions)
+          }
         })
         if (type === 'wrapper') resetWrapperCompositionCatalogCache()
         replaceCachedPackageUpdates(
@@ -607,8 +655,9 @@ function registerPackageUpdateIpc(context: PackagesIpcContext): void {
             appVersion: app.getVersion()
           })
         )
-        job?.succeed()
+        job?.step?.('activating')
         await invalidateAgentSession()
+        job?.succeed()
         options.lifecycle.notifyResourcesChanged?.()
         return result
       })

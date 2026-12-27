@@ -13,6 +13,10 @@ import type {
   RemoteJupyterStartJobTextParams
 } from '../../../../../shared/remoteJupyterJobTypes'
 import type { NotebookAiGenerationJob } from '../../../../../shared/notebookAiJobTypes'
+import type {
+  PluginInstallProgress,
+  PluginInstallStepCode
+} from '../../../../../shared/pluginInstallJobTypes'
 import type { RemoteProjectUploadJob } from '../../../../../shared/remoteProjectUploadTypes'
 import { formatAgentDuration } from '../../../lib/agentRunsOverview'
 import { runProgressLabel, runStateLabel } from '../../wrapper/lib/wrapperView'
@@ -70,6 +74,44 @@ function pluginActionLabel(install: PluginInstall): string {
 export function pluginInstallError(install: PluginInstall): string {
   if (install.action === 'uninstall') return jobsCopy.pluginUninstallFailed
   return install.action === 'upgrade' ? jobsCopy.pluginUpgradeFailed : jobsCopy.pluginInstallFailed
+}
+
+const PLUGIN_STEP_LABELS: Record<PluginInstallStepCode, () => string> = {
+  preparing: () => jobsCopy.pluginStepPreparing,
+  downloading: () => jobsCopy.pluginStepDownloading,
+  cached_archive: () => jobsCopy.pluginStepCachedArchive,
+  queued: () => jobsCopy.pluginStepQueued,
+  unpacking: () => jobsCopy.pluginStepUnpacking,
+  building_environment: () => jobsCopy.pluginStepBuildingEnv,
+  installing: () => jobsCopy.pluginStepInstalling,
+  uninstalling: () => jobsCopy.pluginStepUninstalling,
+  cleaning_up: () => jobsCopy.pluginStepCleaningUp,
+  activating: () => jobsCopy.pluginStepActivating
+}
+
+export function pluginInstallStepLabel(code: PluginInstallStepCode): string {
+  return PLUGIN_STEP_LABELS[code]()
+}
+
+export function formatPluginInstallProgress(
+  progress: PluginInstallProgress | undefined
+): string | undefined {
+  if (!progress || progress.bytesTotal <= 0) return undefined
+  const mb = 1024 ** 2
+  const doneMb = (progress.bytesDone / mb).toFixed(1)
+  const totalMb = (progress.bytesTotal / mb).toFixed(1)
+  const pct = Math.min(
+    100,
+    Math.max(0, Math.round((progress.bytesDone / progress.bytesTotal) * 100))
+  )
+  return `${doneMb} / ${totalMb} MB (${pct}%)`
+}
+
+export function pluginInstallPercent(
+  progress: PluginInstallProgress | undefined
+): number | undefined {
+  if (!progress || progress.bytesTotal <= 0) return undefined
+  return Math.min(100, Math.max(0, (progress.bytesDone / progress.bytesTotal) * 100))
 }
 
 type RemoteJupyterPhase = Pick<RemoteJupyterStartJob, 'phase'> & {
@@ -274,6 +316,7 @@ export function uploadPercent(upload: RemoteProjectUploadJob): number | undefine
 export function jobPercent(item: UnifiedBackgroundJob): number | undefined {
   if (item.kind === 'environment') return environmentBuildPercent(item.build)
   if (item.kind === 'upload') return uploadPercent(item.upload)
+  if (item.kind === 'plugin') return pluginInstallPercent(item.install.progress)
   return undefined
 }
 
@@ -566,10 +609,17 @@ const JOB_DETAIL_BY_KIND: Record<
     uploadDetail((item as Extract<UnifiedBackgroundJob, { kind: 'upload' }>).upload),
   plugin: (item) => {
     const { install } = item as Extract<UnifiedBackgroundJob, { kind: 'plugin' }>
+    const latestStep =
+      install.state === 'running' && install.entries?.length
+        ? pluginInstallStepLabel(install.entries[install.entries.length - 1]!.code)
+        : undefined
+    const progressText =
+      install.state === 'running' ? formatPluginInstallProgress(install.progress) : undefined
     return [
       pluginActionLabel(install),
       install.version ? `v${install.version}` : undefined,
-      stateText(install.state),
+      latestStep ?? stateText(install.state),
+      progressText,
       install.state === 'failed' ? pluginInstallError(install) : undefined
     ]
       .filter(Boolean)

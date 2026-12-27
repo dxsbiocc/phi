@@ -2,7 +2,8 @@ import type {
   InstallPackageType,
   PluginInstallAction,
   PluginInstallFailure,
-  PluginInstallJob
+  PluginInstallJob,
+  PluginInstallStepCode
 } from '../../../shared/pluginInstallJobTypes'
 
 export interface PluginInstallStartInput {
@@ -15,6 +16,8 @@ export interface PluginInstallStartInput {
 
 export interface PluginInstallJobHandle {
   readonly job: PluginInstallJob
+  step(code: PluginInstallStepCode, detail?: string): void
+  progress(bytesDone: number, bytesTotal: number): void
   succeed(): void
   fail(failure: PluginInstallFailure): void
 }
@@ -47,7 +50,11 @@ export class PluginInstallJobs {
   }
 
   list(): PluginInstallJob[] {
-    return this.jobs.map((job) => ({ ...job }))
+    return this.jobs.map((job) => ({
+      ...job,
+      ...(job.entries ? { entries: job.entries.map((entry) => ({ ...entry })) } : {}),
+      ...(job.progress ? { progress: { ...job.progress } } : {})
+    }))
   }
 
   /** Returns `undefined` when the same package is already installing or upgrading. */
@@ -73,8 +80,38 @@ export class PluginInstallJobs {
     this.jobs.unshift(job)
     return {
       job,
+      step: (code, detail) => this.recordStep(job, code, detail),
+      progress: (bytesDone, bytesTotal) => this.recordProgress(job, bytesDone, bytesTotal),
       succeed: () => this.finish(job, 'succeeded'),
       fail: (failure) => this.finish(job, 'failed', failure)
+    }
+  }
+
+  private recordStep(job: PluginInstallJob, code: PluginInstallStepCode, detail?: string): void {
+    if (job.state !== 'running') return
+    const trimmed = detail?.trim() || undefined
+    if (code !== 'downloading') {
+      delete job.progress
+    }
+    const entries = (job.entries ??= [])
+    const last = entries[entries.length - 1]
+    if (last && last.code === code) {
+      if (trimmed !== undefined) last.detail = trimmed
+      return
+    }
+    entries.push({
+      code,
+      at: this.now().toISOString(),
+      ...(trimmed ? { detail: trimmed } : {})
+    })
+  }
+
+  private recordProgress(job: PluginInstallJob, bytesDone: number, bytesTotal: number): void {
+    if (job.state !== 'running') return
+    if (!Number.isFinite(bytesDone) || !Number.isFinite(bytesTotal) || bytesTotal <= 0) return
+    job.progress = {
+      bytesDone: Math.max(0, Math.min(bytesTotal, bytesDone)),
+      bytesTotal
     }
   }
 
@@ -84,6 +121,7 @@ export class PluginInstallJobs {
     failure?: PluginInstallFailure
   ): void {
     if (job.state !== 'running') return
+    delete job.progress
     job.state = state
     job.finishedAt = this.now().toISOString()
     if (failure) job.failure = failure

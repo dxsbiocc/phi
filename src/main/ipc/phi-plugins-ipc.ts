@@ -184,6 +184,8 @@ function registerPhiPluginInstallIpc(context: PhiPluginIpcContext): void {
         )
       }
       tracked = job
+      job.step?.('preparing')
+      job.step?.('queued')
       return await runPackageMutation(async () => {
         // Re-check installed state inside the serialized queue in case an earlier queued
         // install or upgrade modified the same plugin before this turn started.
@@ -199,6 +201,7 @@ function registerPhiPluginInstallIpc(context: PhiPluginIpcContext): void {
         }
         const action = existing ? 'upgrade' : 'install'
         const names = await installedPluginNamespace()
+        job.step?.('installing')
         let result: PluginLifecycleResult
         if (!existing) {
           result = installPhiPlugin(path, {
@@ -213,12 +216,16 @@ function registerPhiPluginInstallIpc(context: PhiPluginIpcContext): void {
             runtimeRoot: getRuntimeRoot(),
             names,
             source: 'local',
-            build: (descriptor, options) => environmentBuilds.start(descriptor, options)
+            build: (descriptor, buildOpts) => {
+              job.step?.('building_environment', descriptor.ref)
+              return environmentBuilds.start(descriptor, buildOpts)
+            }
           })
         }
         if (result.ok) {
-          job.succeed()
+          job.step?.('activating')
           await invalidateAgentSession()
+          job.succeed()
           options.lifecycle.notifyResourcesChanged?.()
         } else {
           job.fail(action === 'upgrade' ? 'upgrade-failed' : 'install-failed')
@@ -266,9 +273,11 @@ async function executeTrackedPluginUninstall(
     )
   }
   try {
+    job?.step?.('queued')
     let pendingGc: Promise<unknown> | undefined
-    const result = await runPackageMutation(async () =>
-      uninstallPhiPlugin(id, {
+    const result = await runPackageMutation(async () => {
+      job?.step?.('uninstalling')
+      return uninstallPhiPlugin(id, {
         agentDir: AGENT_DIR,
         runtimeRoot: getRuntimeRoot(),
         garbageCollect: (runtimeRoot) => {
@@ -276,11 +285,15 @@ async function executeTrackedPluginUninstall(
           return { removed: [], orphans: [], skipped: [], logsRemoved: 0 }
         }
       })
-    )
-    if (pendingGc) await pendingGc
+    })
+    if (pendingGc) {
+      job?.step?.('cleaning_up')
+      await pendingGc
+    }
     if (result.ok) {
-      job?.succeed()
+      job?.step?.('activating')
       await options.lifecycle.invalidateAgentSession()
+      job?.succeed()
       options.lifecycle.notifyResourcesChanged?.()
     } else {
       job?.fail('uninstall-failed')

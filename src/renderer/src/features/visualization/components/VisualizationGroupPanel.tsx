@@ -1,5 +1,6 @@
 import { OverlayScroll } from '../../../components/OverlayScroll'
 import { useUiLanguage } from '../../../lib/i18n'
+import { workspaceChromeDividerColor } from '../../../lib/workspaceAtmosphere'
 import { visualizationCopy, visualizationGroupLabel } from '../lib/visualizationCopy'
 import { ButtonBase, Typography } from '@mui/material'
 import { alpha } from '@mui/material/styles'
@@ -24,8 +25,13 @@ export function VisualizationGroupPanel({
       component="nav"
       aria-label={visualizationCopy.groups}
       data-phi-visualization-groups="true"
-      sx={{ width: 168, flexShrink: 0, borderRight: 1, borderColor: 'divider' }}
-      contentSx={{ py: 1 }}
+      sx={(theme) => ({
+        width: 168,
+        flexShrink: 0,
+        borderRight: '1px solid',
+        borderColor: workspaceChromeDividerColor(theme)
+      })}
+      contentSx={{ py: 1, pr: 1 }}
     >
       <GroupButton
         label={visualizationCopy.allGroups}

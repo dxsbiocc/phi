@@ -3,7 +3,7 @@ import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
-import { Alert, Button, Dialog, Typography } from '@mui/material'
+import { Button, Dialog, Typography } from '@mui/material'
 import {
   mcpConnectorCategories,
   type McpConnectorSetupProgress,
@@ -692,11 +692,9 @@ export function McpConnectorCatalogDialog({
     setConnectorEnabled
   })
 
-  useAppSnackbarMessage(
-    error && !(page === 'detail' && group === CUSTOM_CONNECTOR_GROUP) ? error : null,
-    'error',
-    () => setError(null)
-  )
+  useAppSnackbarMessage(error, 'error', () => setError(null))
+  useAppSnackbarMessage(sourceError, 'error', () => setSourceError(null))
+  useAppSnackbarMessage(sourceNotice, 'info', () => setSourceNotice(null))
   return (
     <Dialog
       open={open}
@@ -765,21 +763,11 @@ export function McpConnectorCatalogDialog({
           ) : undefined
         }
       >
-        {sourceError ? (
-          <Alert severity="error" sx={{ mb: 2 }}>
-            {sourceError}
-          </Alert>
-        ) : null}
-        {sourceNotice ? (
-          <Alert severity="info" sx={{ mb: 2 }}>
-            {sourceNotice}
-          </Alert>
-        ) : null}
         {page === 'detail' && group === CUSTOM_CONNECTOR_GROUP && selectedCustom ? (
           <McpCustomConnectorDetail
             entry={selectedCustom}
             busy={busy !== null}
-            error={error}
+            error={null}
             confirmingRemove={false}
             onEnabledChange={(enabled) => void setConnectorEnabled(selectedCustom.server, enabled)}
             onRequestRemove={() =>

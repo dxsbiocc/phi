@@ -1,8 +1,12 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import {
+  workspaceChromeDividerColor,
+  workspacePanelCardBorderColor
+} from '../../../lib/workspaceAtmosphere'
 import { wrapperCopy } from '../lib/wrapperCopy'
 import { useMemo, useState } from 'react'
 import { Box, Button, Chip, InputBase, Stack, Typography } from '@mui/material'
-import { alpha, useTheme } from '@mui/material/styles'
+import { alpha, type SxProps, type Theme, useTheme } from '@mui/material/styles'
 import { FiChevronDown, FiChevronUp, FiSearch } from 'react-icons/fi'
 
 import type {
@@ -20,6 +24,41 @@ import {
 import { WrapperResourceIcon } from './WrapperResourceIcon'
 
 const COLLAPSED_OPTIONS_LIMIT = 6
+
+const CONTRACT_LIST_SURFACE_SX: SxProps<Theme> = (theme) => ({
+  border: '1px solid',
+  borderColor: workspacePanelCardBorderColor(theme),
+  borderRadius: 1.5,
+  overflow: 'hidden',
+  bgcolor:
+    theme.palette.mode === 'dark'
+      ? alpha(theme.palette.common.white, 0.024)
+      : alpha(theme.palette.text.primary, 0.018)
+})
+
+const OPTIONS_FILTER_SURFACE_SX: SxProps<Theme> = (theme) => {
+  const isDark = theme.palette.mode === 'dark'
+  return {
+    display: 'inline-flex',
+    alignItems: 'center',
+    gap: 0.75,
+    px: 1.125,
+    py: 0.375,
+    borderRadius: 1,
+    border: '1px solid',
+    borderColor: workspacePanelCardBorderColor(theme),
+    bgcolor: 'transparent',
+    transition: 'border-color 150ms ease, background-color 150ms ease',
+    '&:hover': {
+      borderColor: alpha(theme.palette.primary.main, isDark ? 0.44 : 0.38)
+    },
+    '&:focus-within': {
+      borderColor: 'primary.main',
+      bgcolor: alpha(theme.palette.primary.main, isDark ? 0.06 : 0.025)
+    },
+    width: { xs: '100%', sm: 210 }
+  }
+}
 
 /** The wrapper's identity block: icon, name, canonical id, summary and provider/tier chips. */
 export function WrapperIdentity({
@@ -114,9 +153,9 @@ function TypeBadge({ label }: { label: string }): React.JSX.Element {
         fontSize: '0.7rem',
         lineHeight: 1.35,
         color: 'text.secondary',
-        bgcolor: alpha(theme.palette.text.primary, isDark ? 0.1 : 0.055),
+        bgcolor: alpha(theme.palette.text.primary, isDark ? 0.08 : 0.04),
         border: '1px solid',
-        borderColor: alpha(theme.palette.text.primary, isDark ? 0.12 : 0.08)
+        borderColor: workspacePanelCardBorderColor(theme)
       }}
     >
       {label}
@@ -147,7 +186,9 @@ function AccentBadge({
         fontWeight: 600,
         lineHeight: 1.35,
         color: paletteColor,
-        bgcolor: alpha(paletteColor, isDark ? 0.18 : 0.1)
+        bgcolor: alpha(paletteColor, isDark ? 0.15 : 0.08),
+        border: '1px solid',
+        borderColor: alpha(paletteColor, isDark ? 0.28 : 0.2)
       }}
     >
       {label}
@@ -172,6 +213,7 @@ function ParamRow({
   const theme = useTheme()
   const constraint = wrapperParamConstraint(param)
   const isDark = theme.palette.mode === 'dark'
+  const accent = theme.palette.primary.main
 
   return (
     <Box
@@ -187,18 +229,17 @@ function ParamRow({
         alignItems: { xs: 'stretch', sm: 'center' },
         columnGap: { sm: 2.5 },
         rowGap: { xs: 0.5, sm: 0 },
-        bgcolor: highlighted
-          ? alpha(theme.palette.primary.main, isDark ? 0.14 : 0.07)
-          : 'transparent',
-        transition: 'background-color 140ms ease',
+        bgcolor: highlighted ? alpha(accent, isDark ? 0.13 : 0.065) : 'transparent',
+        boxShadow: highlighted ? `inset 2.5px 0 0 ${accent}` : 'none',
+        transition: 'background-color 140ms ease, box-shadow 140ms ease',
         '&:hover': {
           bgcolor: highlighted
-            ? alpha(theme.palette.primary.main, isDark ? 0.16 : 0.08)
-            : alpha(theme.palette.action.hover, isDark ? 0.5 : 0.65)
+            ? alpha(accent, isDark ? 0.15 : 0.075)
+            : alpha(accent, isDark ? 0.075 : 0.04)
         },
         '&:not(:last-child)': {
           borderBottom: '1px solid',
-          borderColor: 'divider'
+          borderColor: workspaceChromeDividerColor(theme)
         }
       }}
     >
@@ -275,6 +316,7 @@ function OutputRow({
   useUiLanguage()
   const theme = useTheme()
   const isDark = theme.palette.mode === 'dark'
+  const accent = theme.palette.info.main
 
   return (
     <Box
@@ -290,16 +332,17 @@ function OutputRow({
         alignItems: { xs: 'stretch', sm: 'center' },
         columnGap: { sm: 2.5 },
         rowGap: { xs: 0.5, sm: 0 },
-        bgcolor: highlighted ? alpha(theme.palette.info.main, isDark ? 0.14 : 0.07) : 'transparent',
-        transition: 'background-color 140ms ease',
+        bgcolor: highlighted ? alpha(accent, isDark ? 0.13 : 0.065) : 'transparent',
+        boxShadow: highlighted ? `inset 2.5px 0 0 ${accent}` : 'none',
+        transition: 'background-color 140ms ease, box-shadow 140ms ease',
         '&:hover': {
           bgcolor: highlighted
-            ? alpha(theme.palette.info.main, isDark ? 0.16 : 0.08)
-            : alpha(theme.palette.action.hover, isDark ? 0.5 : 0.65)
+            ? alpha(accent, isDark ? 0.15 : 0.075)
+            : alpha(theme.palette.primary.main, isDark ? 0.075 : 0.04)
         },
         '&:not(:last-child)': {
           borderBottom: '1px solid',
-          borderColor: 'divider'
+          borderColor: workspaceChromeDividerColor(theme)
         }
       }}
     >
@@ -378,14 +421,19 @@ function SectionHeading({
           <Typography
             variant="caption"
             color="text.secondary"
-            sx={{
-              px: 0.75,
+            sx={(theme) => ({
+              px: 0.85,
               py: 0.15,
               borderRadius: '999px',
-              bgcolor: 'action.hover',
+              bgcolor: alpha(
+                theme.palette.text.primary,
+                theme.palette.mode === 'dark' ? 0.08 : 0.045
+              ),
+              border: '1px solid',
+              borderColor: workspacePanelCardBorderColor(theme),
               fontVariantNumeric: 'tabular-nums',
               fontWeight: 600
-            }}
+            })}
           >
             {count}
           </Typography>
@@ -440,18 +488,7 @@ export function WrapperContractSections({
           {wrapperCopy.none}
         </Typography>
       ) : (
-        <Box
-          sx={(theme) => ({
-            border: '1px solid',
-            borderColor: 'divider',
-            borderRadius: 1.5,
-            overflow: 'hidden',
-            bgcolor:
-              theme.palette.mode === 'dark'
-                ? alpha(theme.palette.common.white, 0.028)
-                : alpha(theme.palette.common.white, 0.62)
-          })}
-        >
+        <Box data-phi-wrapper-contract-list="inputs" sx={CONTRACT_LIST_SURFACE_SX}>
           {inputs.map(([key, param]) => {
             const scopedKey = `input:${key}`
             return (
@@ -475,23 +512,7 @@ export function WrapperContractSections({
             count={options.length}
             extra={
               options.length > COLLAPSED_OPTIONS_LIMIT ? (
-                <Box
-                  sx={{
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    gap: 0.75,
-                    px: 1,
-                    py: 0.3,
-                    borderRadius: 1,
-                    border: '1px solid',
-                    borderColor: 'divider',
-                    bgcolor: (theme) =>
-                      theme.palette.mode === 'dark'
-                        ? alpha(theme.palette.common.white, 0.03)
-                        : alpha(theme.palette.common.white, 0.62),
-                    width: { xs: '100%', sm: 210 }
-                  }}
-                >
+                <Box data-phi-wrapper-options-filter="true" sx={OPTIONS_FILTER_SURFACE_SX}>
                   <FiSearch size={13} style={{ opacity: 0.55, flexShrink: 0 }} />
                   <InputBase
                     value={optionsQuery}
@@ -509,32 +530,24 @@ export function WrapperContractSections({
               {wrapperCopy.noMatchingOptions}
             </Typography>
           ) : (
-            <Box
-              sx={(theme) => ({
-                border: '1px solid',
-                borderColor: 'divider',
-                borderRadius: 1.5,
-                overflow: 'hidden',
-                bgcolor:
-                  theme.palette.mode === 'dark'
-                    ? alpha(theme.palette.common.white, 0.028)
-                    : alpha(theme.palette.common.white, 0.62)
-              })}
-            >
+            <Box data-phi-wrapper-contract-list="options" sx={CONTRACT_LIST_SURFACE_SX}>
               {visibleOptions.map(([key, param]) => (
                 <ParamRow key={key} name={key} param={param} />
               ))}
               {canCollapseOptions && (
                 <Box
-                  sx={{
+                  sx={(theme) => ({
                     borderTop: '1px solid',
-                    borderColor: 'divider',
+                    borderColor: workspaceChromeDividerColor(theme),
                     px: 1.5,
                     py: 0.5,
                     display: 'flex',
                     justifyContent: 'center',
-                    bgcolor: 'action.hover'
-                  }}
+                    bgcolor: alpha(
+                      theme.palette.text.primary,
+                      theme.palette.mode === 'dark' ? 0.03 : 0.018
+                    )
+                  })}
                 >
                   <Button
                     size="small"
@@ -563,18 +576,7 @@ export function WrapperContractSections({
             {wrapperCopy.none}
           </Typography>
         ) : (
-          <Box
-            sx={(theme) => ({
-              border: '1px solid',
-              borderColor: 'divider',
-              borderRadius: 1.5,
-              overflow: 'hidden',
-              bgcolor:
-                theme.palette.mode === 'dark'
-                  ? alpha(theme.palette.common.white, 0.028)
-                  : alpha(theme.palette.common.white, 0.62)
-            })}
-          >
+          <Box data-phi-wrapper-contract-list="outputs" sx={CONTRACT_LIST_SURFACE_SX}>
             {outputs.map(([key, output]) => {
               const scopedKey = `output:${key}`
               return (

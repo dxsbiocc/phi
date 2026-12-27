@@ -470,6 +470,7 @@ export function PhiPluginCatalogContent({
 
   useAppSnackbarMessage(showingDetail ? null : error, 'error', () => onClearError())
   useAppSnackbarMessage(showingDetail ? null : notice, 'success', () => onClearNotice())
+  useAppSnackbarMessage(showingDetail ? null : (sourceNotice ?? null), 'info')
 
   return (
     <CatalogBrowseLayout
@@ -533,11 +534,6 @@ export function PhiPluginCatalogContent({
         </Box>
       ) : (
         <>
-          {sourceNotice ? (
-            <Alert severity="info" sx={{ mb: 2 }}>
-              {sourceNotice}
-            </Alert>
-          ) : null}
           {showCardSkeleton ? (
             <CatalogCardGridSkeleton />
           ) : (

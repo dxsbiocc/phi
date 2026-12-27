@@ -2,11 +2,16 @@ import type { BrowserWindow, Dialog, IpcMain } from 'electron'
 
 import { IPC } from '../../shared/ipcChannels'
 import type { readAppSettings } from '../agent/app-settings'
-import type { createBackgroundEnvironment } from '../agent/environment/background'
+import {
+  isEnvironmentServiceDisposedError,
+  type createBackgroundEnvironment
+} from '../agent/environment/background'
+import { readEnvironmentSnapshot } from '../agent/environment/store'
 import { nativeUiCopy } from '../native-ui-copy'
 
 export interface EnvironmentIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
+  agentDir?: string
   environment: Pick<
     ReturnType<typeof createBackgroundEnvironment>,
     'get' | 'redetect' | 'dismissSummary' | 'setToolPath'
@@ -19,14 +24,36 @@ export interface EnvironmentIpcOptions {
 export function registerEnvironmentIpc(registrationOptions: EnvironmentIpcOptions): void {
   const {
     ipcMain,
+    agentDir,
     environment: backgroundEnvironment,
     getActiveWindow,
     dialog,
     getUiLanguage
   } = registrationOptions
-  ipcMain.handle(IPC.environment.get, () => backgroundEnvironment.get())
+  ipcMain.handle(IPC.environment.get, async () => {
+    try {
+      return await backgroundEnvironment.get()
+    } catch (error) {
+      if (isEnvironmentServiceDisposedError(error)) {
+        return {
+          snapshot: readEnvironmentSnapshot(agentDir),
+          showSummary: false
+        }
+      }
+      throw error
+    }
+  })
   ipcMain.handle(IPC.environment.redetect, () => backgroundEnvironment.redetect())
-  ipcMain.handle(IPC.environment.dismissSummary, () => backgroundEnvironment.dismissSummary())
+  ipcMain.handle(IPC.environment.dismissSummary, async () => {
+    try {
+      return await backgroundEnvironment.dismissSummary()
+    } catch (error) {
+      if (isEnvironmentServiceDisposedError(error)) {
+        return readEnvironmentSnapshot(agentDir)
+      }
+      throw error
+    }
+  })
   ipcMain.handle(IPC.environment.setToolPath, async (_, toolId: unknown, path: unknown) => {
     if (typeof toolId !== 'string' || !toolId.trim()) {
       throw new Error('工具 id 无效')

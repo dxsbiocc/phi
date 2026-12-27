@@ -25,6 +25,7 @@ import type {
 } from '../../../../../shared/githubSourceTypes'
 import { formatUserFacingError } from '../../../lib/userFacingError'
 import { githubImportUrlError } from '../lib/githubImportDraft'
+import { McpInlineNote } from './McpInlineNote'
 import { McpProjectHintPanel } from './McpProjectHintPanel'
 
 function message(cause: unknown): string {
@@ -180,9 +181,9 @@ export function McpGithubImportDialog({
                     ))}
                   </List>
                   {preview.skipped.map((item) => (
-                    <Alert key={`${item.type}:${item.id ?? item.reason}`} severity="info">
+                    <McpInlineNote key={`${item.type}:${item.id ?? item.reason}`}>
                       {item.reason}
-                    </Alert>
+                    </McpInlineNote>
                   ))}
                   {preview.warnings.map((warning) => (
                     <Alert key={warning} severity="warning">

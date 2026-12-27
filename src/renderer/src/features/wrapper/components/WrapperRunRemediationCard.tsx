@@ -1,4 +1,5 @@
 import { Box, Button, Collapse, Stack, Typography } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { useEffect, useRef, useState } from 'react'
 
 import type { EnvironmentRemediationOption } from '../../../../../shared/environmentTypes'
@@ -40,7 +41,16 @@ function RemediationOptionItem({
         <Stack direction="row" spacing={1} sx={{ alignItems: 'center', mt: 0.25 }}>
           <Typography
             variant="caption"
-            sx={{ fontFamily: 'var(--font-mono)', bgcolor: 'background.paper', px: 0.75 }}
+            sx={(theme) => ({
+              fontFamily: 'var(--font-mono)',
+              bgcolor: alpha(
+                theme.palette.text.primary,
+                theme.palette.mode === 'dark' ? 0.1 : 0.055
+              ),
+              borderRadius: 0.75,
+              px: 0.75,
+              py: 0.15
+            })}
           >
             {option.commands.join(' && ')}
           </Typography>
@@ -85,13 +95,13 @@ export function WrapperRunRemediationCard({ run }: { run: WrapperRun }): React.J
   return (
     <Stack
       spacing={0.75}
-      sx={{
-        border: 1,
-        borderColor: 'error.main',
-        borderRadius: 1,
+      sx={(theme) => ({
+        border: '1px solid',
+        borderColor: alpha(theme.palette.error.main, theme.palette.mode === 'dark' ? 0.3 : 0.22),
+        borderRadius: 1.25,
         p: 1.25,
-        bgcolor: 'action.hover'
-      }}
+        bgcolor: alpha(theme.palette.error.main, theme.palette.mode === 'dark' ? 0.1 : 0.055)
+      })}
     >
       <Typography variant="caption" sx={{ fontWeight: 700, color: 'error.main' }}>
         {guidance.summary}

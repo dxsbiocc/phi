@@ -1,4 +1,5 @@
 import { useUiLanguage } from '../../../lib/i18n'
+import { workspacePanelCardBorderColor } from '../../../lib/workspaceAtmosphere'
 import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
 import { wrapperCopy } from '../lib/wrapperCopy'
 import {
@@ -111,22 +112,26 @@ const WrapperFlowStepNode = memo(function WrapperFlowStepNode({
     : isHighlighted && activeNodeIds
       ? alpha(accentColor, 0.7)
       : isIo
-        ? theme.palette.divider
+        ? workspacePanelCardBorderColor(theme)
         : mode === 'runtime'
           ? runtimeColor
-          : alpha(theme.palette.text.primary, isDark ? 0.22 : 0.16)
+          : alpha(theme.palette.text.primary, isDark ? 0.2 : 0.14)
 
   const backgroundColor = isHovered
-    ? alpha(accentColor, isDark ? 0.16 : 0.08)
+    ? alpha(accentColor, isDark ? 0.16 : 0.09)
     : hasLeftAccent || hasRightAccent
-      ? alpha(accentColor, isDark ? 0.08 : 0.035)
-      : theme.palette.background.paper
+      ? alpha(accentColor, isDark ? 0.1 : 0.055)
+      : isDark
+        ? alpha(theme.palette.common.white, 0.055)
+        : alpha(theme.palette.common.white, 0.32)
 
   const handleStyle = {
     width: 6,
     height: 6,
     border: `1.5px solid ${isHovered || isHighlighted ? accentColor : theme.palette.divider}`,
-    background: theme.palette.background.paper,
+    background: isDark
+      ? alpha(theme.palette.common.white, 0.78)
+      : alpha(theme.palette.common.white, 0.88),
     opacity: isDimmed ? 0.25 : 0.9
   }
 
@@ -261,8 +266,10 @@ function DiagramControlsToolbar({ padding }: { padding: number }): React.JSX.Ele
         p: 0.35,
         borderRadius: 1.25,
         border: '1px solid',
-        borderColor: 'divider',
-        bgcolor: alpha(theme.palette.background.paper, isDark ? 0.88 : 0.92),
+        borderColor: workspacePanelCardBorderColor(theme),
+        bgcolor: isDark
+          ? alpha(theme.palette.common.black, 0.3)
+          : alpha(theme.palette.common.white, 0.32),
         backdropFilter: GLASS_BACKDROP.subtle,
         boxShadow: `0 1px 4px ${alpha(theme.palette.common.black, isDark ? 0.3 : 0.06)}`
       }}
@@ -434,10 +441,10 @@ export function WrapperFlowDiagram({
         borderRadius: 1.5,
         overflow: 'hidden',
         border: '1px solid',
-        borderColor: 'divider',
+        borderColor: workspacePanelCardBorderColor(theme),
         bgcolor: isDark
-          ? alpha(theme.palette.background.paper, 0.65)
-          : alpha(theme.palette.background.default, 0.55),
+          ? alpha(theme.palette.common.white, 0.024)
+          : alpha(theme.palette.text.primary, 0.018),
         '& .react-flow__node-default, & .react-flow__node-input, & .react-flow__node-output': {
           padding: 0,
           border: 'none',
@@ -499,8 +506,10 @@ export function WrapperFlowDiagram({
                   py: 0.35,
                   borderRadius: 1,
                   border: '1px solid',
-                  borderColor: 'divider',
-                  bgcolor: alpha(theme.palette.background.paper, isDark ? 0.85 : 0.9),
+                  borderColor: workspacePanelCardBorderColor(theme),
+                  bgcolor: isDark
+                    ? alpha(theme.palette.common.black, 0.3)
+                    : alpha(theme.palette.common.white, 0.32),
                   backdropFilter: GLASS_BACKDROP.subtle,
                   pointerEvents: 'none'
                 }}
