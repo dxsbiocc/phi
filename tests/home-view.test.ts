@@ -169,7 +169,7 @@ test('home screen renders full-viewport atmospheric sky, dynamic greeting, and l
   assert.match(appSource, /const showHomeWorkspace =/)
   assert.match(
     appSource,
-    /models=\{availableModels\}\s+selectedModel=\{selectedModel\}\s+thinkingLevel=\{thinkingLevel\}\s+busy=\{isSessionChanging\}/
+    /models=\{availableModels\}\s+selectedModel=\{selectedModel\}\s+(?:savedSelectedModel=\{savedSelectedModel\}\s+)?thinkingLevel=\{thinkingLevel\}\s+busy=\{isSessionChanging\}/
   )
   assert.match(appSource, /hideTitle=\{showHomeWorkspace\}/)
   assert.match(

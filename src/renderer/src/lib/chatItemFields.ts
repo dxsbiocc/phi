@@ -36,3 +36,40 @@ export function findMessageIndexReverse(messages: readonly ChatItem[], id: strin
   }
   return -1
 }
+
+interface FirstIndexCacheEntry {
+  readonly byId: Map<string, number>
+  indexedLength: number
+}
+
+const firstMessageIndexCache = new WeakMap<readonly ChatItem[], FirstIndexCacheEntry>()
+
+/**
+ * O(1) amortized strict first-match lookup by ChatItem.id.
+ * Preserves Array.prototype.findIndex semantics when duplicate IDs exist in history,
+ * while incrementally indexing any appended tail items on the same array reference.
+ */
+export function findMessageIndexFirst(messages: readonly ChatItem[], id: string): number {
+  let entry = firstMessageIndexCache.get(messages)
+  if (!entry || entry.indexedLength > messages.length) {
+    entry = { byId: new Map(), indexedLength: 0 }
+    firstMessageIndexCache.set(messages, entry)
+  }
+  const { byId } = entry
+  if (entry.indexedLength < messages.length) {
+    for (let i = entry.indexedLength; i < messages.length; i += 1) {
+      const itemId = messages[i].id
+      if (!byId.has(itemId)) byId.set(itemId, i)
+    }
+    entry.indexedLength = messages.length
+  }
+  const cached = byId.get(id)
+  if (cached !== undefined && cached < messages.length && messages[cached].id === id) {
+    return cached
+  }
+  // Fallback if an earlier slot's id was mutated in place
+  for (let i = 0; i < messages.length; i += 1) {
+    if (messages[i].id === id) return i
+  }
+  return -1
+}

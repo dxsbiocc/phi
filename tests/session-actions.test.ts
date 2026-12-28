@@ -50,7 +50,11 @@ test('conversation actions have a separate menu trigger beside the row', () => {
   assert.ok(
     rowSource.indexOf('className="session-actions"') > rowSource.indexOf('</ListItemButton>')
   )
-  assert.match(rowSource, /onPointerDown=\{\(event\) => event\.stopPropagation\(\)\}/)
+  assert.match(
+    rowSource,
+    /const stopPointerDown = \(event: PointerEvent<HTMLButtonElement>\): void => event\.stopPropagation\(\)/
+  )
+  assert.match(rowSource, /onPointerDown=\{stopPointerDown\}/)
   const triggerStyles = rowSource
     .split('const sessionActionButtonSx = {')[1]
     ?.split('const sessionMenuItemSx')[0]

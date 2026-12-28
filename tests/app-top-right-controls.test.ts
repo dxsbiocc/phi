@@ -666,7 +666,7 @@ test('docked conversation state is decoupled from the conversations list and sid
   )
   assert.doesNotMatch(appSource, /projectSidebarSelectionRequestRef/)
   assert.match(sidebarSource, /data-phi-show-conversation-list="true"/)
-  assert.match(sidebarSource, /memo\(AppWorkspaceSidebarImpl\)/)
+  assert.match(sidebarSource, /memo\((?:AppWorkspaceSidebarImpl|function AppWorkspaceSidebar\()/)
 })
 
 test('active env setup telemetry shows top-bar indicator without inflating background job badge count', () => {

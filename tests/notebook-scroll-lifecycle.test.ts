@@ -34,7 +34,7 @@ test('StrictMode effect replay releases the cancelled scroll frame and refreshes
     (node) =>
       ts.isCallExpression(node) &&
       node.expression.getText(source) === 'useEffect' &&
-      node.arguments[0]?.getText(source).includes('virtualRowObserversRef.current')
+      node.arguments[0]?.getText(source).includes('sharedRowResizeObserverRef.current')
   ) as ts.CallExpression
   const schedulerDeclaration = findExpression(
     (node) =>
@@ -50,13 +50,21 @@ test('StrictMode effect replay releases the cancelled scroll frame and refreshes
   let disconnected = 0
   const frames = new Map<number, () => void>()
   const scrollFrameRef: { current: number | null } = { current: null }
-  const virtualRowObserversRef = {
-    current: new Map([['cell', { element: {}, observer: { disconnect: () => disconnected++ } }]])
+  const sharedRowResizeObserverRef: { current: { disconnect: () => void } | null } = {
+    current: { disconnect: () => disconnected++ }
+  }
+  const virtualRowElementsRef = {
+    current: new Map([['cell', {}]])
+  }
+  const pendingFallbackRowsRef = {
+    current: new Map([['cell', {}]])
   }
   const updateNotebookScrollStateRef = { current: () => staleRefreshed++ }
   const bindings = {
     scrollFrameRef,
-    virtualRowObserversRef,
+    sharedRowResizeObserverRef,
+    virtualRowElementsRef,
+    pendingFallbackRowsRef,
     updateNotebookScrollStateRef,
     window: {
       requestAnimationFrame: (handler: () => void): number => {
@@ -83,7 +91,9 @@ test('StrictMode effect replay releases the cancelled scroll frame and refreshes
   schedule()
   assert.equal(requested, 2, 'a cancelled frame must not permanently block later scroll updates')
   assert.equal(disconnected, 1)
-  assert.equal(virtualRowObserversRef.current.size, 0)
+  assert.equal(sharedRowResizeObserverRef.current, null)
+  assert.equal(virtualRowElementsRef.current.size, 0)
+  assert.equal(pendingFallbackRowsRef.current.size, 0)
   // A committed view change must refresh the latest geometry, not the one that
   // scheduled the frame.
   updateNotebookScrollStateRef.current = () => refreshed++

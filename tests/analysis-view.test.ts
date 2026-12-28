@@ -983,12 +983,25 @@ test('analysis notebook AI generation opens a positional prompt cell and calls t
     resolve(process.cwd(), 'src/renderer/src/features/analysis/notebook/NotebookCanvas.tsx'),
     'utf8'
   )
-  const notebookViewModelSource = readFileSync(
-    resolve(process.cwd(), 'src/renderer/src/features/analysis/lib/notebookViewModel.ts'),
-    'utf8'
-  )
+  const notebookViewModelSource =
+    readFileSync(
+      resolve(process.cwd(), 'src/renderer/src/features/analysis/lib/notebookViewModel.ts'),
+      'utf8'
+    ) +
+    '\n' +
+    readFileSync(
+      resolve(process.cwd(), 'src/renderer/src/features/analysis/lib/notebookCellAnalysis.ts'),
+      'utf8'
+    )
   const aiPromptSource = readFileSync(
     resolve(process.cwd(), 'src/renderer/src/features/analysis/notebook/NotebookAiPromptCell.tsx'),
+    'utf8'
+  )
+  const contextPreviewSource = readFileSync(
+    resolve(
+      process.cwd(),
+      'src/renderer/src/features/analysis/notebook/NotebookContextPreview.tsx'
+    ),
     'utf8'
   )
   const composerEditorSource = readFileSync(
@@ -1079,19 +1092,25 @@ test('analysis notebook AI generation opens a positional prompt cell and calls t
   assert.match(notebookCellSource, /application\/x-phi-notebook-ai-prompt/)
   assert.match(analysisSource, /onMoveAiPrompt=\{isAiPreviewCell \? undefined : onMoveAiPrompt\}/)
   assert.match(analysisSource, /aiPromptDraft\?\.afterCellId === null/)
-  assert.match(aiPromptSource, /function NotebookContextPreview\(/)
+  assert.match(contextPreviewSource, /function NotebookContextPreview\(/)
   assert.match(analysisSource, /buildNotebookAiContextOptions\(cells\)/)
-  assert.match(notebookViewModelSource, /notebookOutputPreview\(cell\.outputs\)/)
-  assert.match(notebookViewModelSource, /dataframePreviewFromCells\(name, cells, index\)/)
+  assert.match(notebookViewModelSource, /notebookOutputPreview\((?:cell\.outputs|mutableOutputs)\)/)
+  assert.match(notebookViewModelSource, /dataframePreviewFromCells\(/)
   assert.match(notebookViewModelSource, /const dataframeNames = new Set<string>\(\)/)
   assert.match(notebookViewModelSource, /const dataframeSourcePaths = new Set<string>\(\)/)
-  assert.match(notebookViewModelSource, /if \(dataframeNames\.has\(name\)\) continue/)
-  assert.match(notebookViewModelSource, /if \(dataframeSourcePaths\.has\(name\)\) continue/)
+  assert.match(
+    notebookViewModelSource,
+    /if \(dataframeNames\.has\((?:name|assign\.name)\)\) continue/
+  )
+  assert.match(
+    notebookViewModelSource,
+    /if \(dataframeSourcePaths\.has\((?:name|pathName)\)\) continue/
+  )
   assert.match(notebookViewModelSource, /dataframeShapeFromOutputs/)
   assert.match(notebookViewModelSource, /dataframeColumnsFromOutputs/)
   assert.match(notebookViewModelSource, /parseHtmlTable\(htmlText\)/)
-  assert.match(aiPromptSource, /data-phi-notebook-ai-context-preview-code=/)
-  assert.match(aiPromptSource, /data-phi-notebook-ai-context-preview-output=/)
+  assert.match(contextPreviewSource, /data-phi-notebook-ai-context-preview-code=/)
+  assert.match(contextPreviewSource, /data-phi-notebook-ai-context-preview-output=/)
   assert.match(notebookViewModelSource, /stripHtmlPreview\(raw\)/)
   assert.doesNotMatch(analysisSource, /可作为上下文引用/)
   assert.match(aiPromptSource, /const promptCellRef = useRef<HTMLDivElement \| null>\(null\)/)
@@ -1108,7 +1127,7 @@ test('analysis notebook AI generation opens a positional prompt cell and calls t
   )
   assert.match(
     aiPromptSource,
-    /const visibleContextOptions = Array\.from\(groupedContextOptions\.values\(\)\)\.flat\(\)/
+    /const visibleContextOptions = (?:useMemo\(\(\) => \{[\s\S]*?return )?Array\.from\(groupedContextOptions\.values\(\)\)\.flat\(\)/
   )
   assert.match(aiPromptSource, /optionRect\.bottom > listRect\.bottom/)
   assert.match(aiPromptSource, /list\.scrollTop \+= optionRect\.bottom - listRect\.bottom/)

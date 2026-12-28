@@ -7,10 +7,8 @@ import MacWindowControls from '../src/renderer/src/components/MacWindowControls'
 import WindowNavigationControls from '../src/renderer/src/components/WindowNavigationControls'
 import AppSnackbarCard from '../src/renderer/src/components/AppSnackbarCard'
 import { AppErrorBoundary } from '../src/renderer/src/components/AppErrorBoundary'
-import {
-  WorkspaceFilesPane,
-  WorkspaceSidePanel
-} from '../src/renderer/src/components/WorkspaceSidePanel'
+import { WorkspaceFilesPane } from '../src/renderer/src/components/WorkspaceFilesPane'
+import { WorkspaceSidePanel } from '../src/renderer/src/components/WorkspaceSidePanel'
 import {
   FILE_TYPE_ICON_META,
   PHI_ICON_META,

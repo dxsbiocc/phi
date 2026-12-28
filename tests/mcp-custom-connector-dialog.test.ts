@@ -6,6 +6,10 @@ const dialog = readFileSync(
   'src/renderer/src/features/mcp/components/McpConnectorCatalogDialog.tsx',
   'utf8'
 )
+const catalogHelpers = readFileSync(
+  'src/renderer/src/features/mcp/lib/connectorCatalogHelpers.ts',
+  'utf8'
+)
 const customGroup = readFileSync(
   'src/renderer/src/features/mcp/components/McpCustomConnectorGroup.tsx',
   'utf8'
@@ -26,10 +30,12 @@ test('catalog dialog appends a counted 自建 group with custom-only search and 
   assert.match(dialog, /type CatalogGroup = [^\n]*\| typeof CUSTOM_CONNECTOR_GROUP/)
   assert.match(customHook, /customConnectorEntries\(servers, jobs\)/)
   assert.ok(
-    dialog.indexOf('mcpConnectorCategories') < dialog.indexOf('id: CUSTOM_CONNECTOR_GROUP'),
+    catalogHelpers.indexOf('mcpConnectorCategories') <
+      catalogHelpers.indexOf('id: CUSTOM_CONNECTOR_GROUP'),
     'the custom group should render after catalog categories'
   )
-  assert.match(dialog, /count: customEntries\.length/)
+  assert.match(catalogHelpers, /count: customCount/)
+  assert.match(dialog, /customEntries\.length/)
   assert.match(dialog, /group === CUSTOM_CONNECTOR_GROUP \? \([\s\S]*?McpCustomConnectorGroup/)
   assert.match(dialog, /McpCustomConnectorDetail/)
   assert.match(customGroup, /McpCustomConnectorCard/)

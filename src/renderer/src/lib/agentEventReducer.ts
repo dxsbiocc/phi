@@ -1,7 +1,7 @@
 import { chatCopy } from '../features/chat/lib/chatCopy'
 import { chatEventCopy } from '../features/chat/lib/chatEventCopy'
 import type { AgentEventSummary, ChatItem } from '../types'
-import { createBlockId, findMessageIndexReverse, runIdField } from './chatItemFields'
+import { createBlockId, findMessageIndexFirst, runIdField } from './chatItemFields'
 import {
   chatItemFromPhiTimelineEvent,
   extractToolText,
@@ -280,7 +280,7 @@ function reduceAgentEvent(
       'details' in pr &&
       Boolean((pr as { details?: unknown }).details)
     if (!hasDetails) {
-      const index = findMessageIndexReverse(next, event.toolCallId)
+      const index = findMessageIndexFirst(next, event.toolCallId)
       const current = index >= 0 ? next[index] : null
       if (current?.role === 'tool') {
         const partial = extractToolText(pr)
@@ -431,7 +431,7 @@ function reduceAgentEvent(
 
   if (event.type === 'tool_execution_start' && typeof event.toolCallId === 'string') {
     const toolName = typeof event.toolName === 'string' ? event.toolName : 'tool'
-    const existingIndex = findMessageIndexReverse(next, event.toolCallId)
+    const existingIndex = findMessageIndexFirst(next, event.toolCallId)
     if (existingIndex >= 0 && next[existingIndex].role === 'agent_execution') {
       return finish()
     }
@@ -462,7 +462,7 @@ function reduceAgentEvent(
     (event.type === 'tool_execution_update' || event.type === 'tool_execution_end') &&
     typeof event.toolCallId === 'string'
   ) {
-    const index = findMessageIndexReverse(next, event.toolCallId)
+    const index = findMessageIndexFirst(next, event.toolCallId)
     const current = index >= 0 ? next[index] : null
     if (current && current.role === 'wrapper_plan') {
       if (event.type === 'tool_execution_end') {
