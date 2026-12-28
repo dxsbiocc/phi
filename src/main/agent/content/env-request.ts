@@ -19,6 +19,13 @@ import {
   type EnvironmentIssueGuidance
 } from '../environment/diagnose'
 import { getRuntimeRoot } from '../envs/runtime'
+import { localCranFallbackTransport } from '../envs/cran-local-transport'
+import {
+  buildWithCranFallback,
+  cranExtraSourceQuestion,
+  formatCranFallbackNotice
+} from '../envs/cran-source-fallback'
+import { missingCondaSpecsOf } from '../remote-runtime/cran-fallback'
 import { solveExplicitLock, type SolveExplicitLockInput } from '../envs/solve'
 import {
   applyOverrides,
@@ -331,6 +338,7 @@ export async function requestProjectEnvironment(
   if (plan.kind === 'blocked') return plan.result
 
   if (!deps.confirm) return { declined: true }
+  const confirm = deps.confirm
   const question = environmentRequestQuestion({
     packages: plan.packages,
     reason: request.reason,
@@ -338,7 +346,7 @@ export async function requestProjectEnvironment(
     runtime: plan.base.runtime,
     ...(plan.note ? { note: plan.note } : {})
   })
-  const accepted = await deps.confirm({
+  const accepted = await confirm({
     runtimeSessionId: request.runtimeSessionId,
     packages: plan.packages,
     reason: request.reason,
@@ -355,8 +363,39 @@ export async function requestProjectEnvironment(
     packages: plan.packages
   }
   try {
-    const result = await extendProjectEnvironment(effectiveRequest, plan.base, builds, deps)
-    return plan.notice && 'ref' in result ? { ...result, notice: plan.notice } : result
+    const signal = deps.signal ?? new AbortController().signal
+    const outcome = await buildWithCranFallback({
+      requestedPackages: effectiveRequest.packages,
+      ...(plan.base.spec.sourcePackages
+        ? { baseSourcePackages: plan.base.spec.sourcePackages }
+        : {}),
+      transport: localCranFallbackTransport(deps.root ?? getRuntimeRoot()),
+      signal,
+      missingSpecsOf: missingCondaSpecsOf,
+      build: (attempt) =>
+        extendProjectEnvironment(
+          { ...effectiveRequest, packages: attempt.packages },
+          { ...plan.base, spec: { ...plan.base.spec, sourcePackages: attempt.sourcePackages } },
+          builds,
+          deps
+        ),
+      confirmExtraSource: (extra) =>
+        confirm({
+          runtimeSessionId: request.runtimeSessionId,
+          packages: extra.map((entry) => `${entry.name}=${entry.version}`),
+          reason: request.reason,
+          environment: plan.baseRef,
+          question: cranExtraSourceQuestion(extra)
+        })
+    })
+    if (outcome.kind === 'declined') return { declined: true }
+    const { result, fallback } = outcome
+    const notices = [plan.notice, fallback ? formatCranFallbackNotice(fallback) : undefined].filter(
+      (item): item is string => Boolean(item)
+    )
+    return notices.length > 0 && 'ref' in result
+      ? { ...result, notice: notices.join('. ') }
+      : result
   } catch (error) {
     return formatRequestExecutionError(error, { request, appliedRef: applied.ref, plan, deps })
   }

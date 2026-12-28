@@ -76,14 +76,17 @@ class NonRetryableHttpError extends Error {
   }
 }
 
+/** CRAN `src/contrib` root used for source archives and the `PACKAGES` index. */
+export const CRAN_CONTRIB_URL = 'https://cran.r-project.org/src/contrib'
+
 export function sourceArchiveUrls(pkg: SourcePackage): string[] {
   if (pkg.source === 'github') {
     if (!pkg.repo) throw new Error(`source package ${pkg.name}: github source requires repo`)
     return [`https://codeload.github.com/${pkg.repo}/tar.gz/${pkg.ref}`]
   }
   return [
-    `https://cran.r-project.org/src/contrib/${pkg.name}_${pkg.ref}.tar.gz`,
-    `https://cran.r-project.org/src/contrib/Archive/${pkg.name}/${pkg.name}_${pkg.ref}.tar.gz`
+    `${CRAN_CONTRIB_URL}/${pkg.name}_${pkg.ref}.tar.gz`,
+    `${CRAN_CONTRIB_URL}/Archive/${pkg.name}/${pkg.name}_${pkg.ref}.tar.gz`
   ]
 }
 

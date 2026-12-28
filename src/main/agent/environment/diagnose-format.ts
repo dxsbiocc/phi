@@ -293,7 +293,7 @@ function formatMultiPackageRemoteEnvs(
   const queryLabel = queries.join(', ')
   if (scored.length === 0) {
     return [
-      `远程受管理环境（匹配包 "${queryLabel}"：0/${remote.managedEnvironments.length}；可调用 env_request 一次性打包安装预编译包，R/Bioconductor 包请使用 r-<小写> 或 bioconductor-<小写> 命名）`
+      `远程受管理环境（匹配包 "${queryLabel}"：0/${remote.managedEnvironments.length}；可调用 env_request 一次性打包安装预编译包，R/Bioconductor 包请使用 r-<小写> 或 bioconductor-<小写> 命名；仅 CRAN 提供的 R 包同样按 r-<小写> 请求，Phi 会自动改为 CRAN 源码安装）`
     ]
   }
   const lines = [
@@ -344,7 +344,7 @@ function formatRemoteManagedEnvLines(
     : remote.managedEnvironments
   if (singleQuery && entries.length === 0) {
     return [
-      `远程受管理环境（匹配包 "${singleQuery}"：0/${remote.managedEnvironments.length}；可调用 env_request 安装预编译包，R/Bioconductor 包请使用 r-<小写> 或 bioconductor-<小写> 命名，Phi 会自动复用兼容环境）`
+      `远程受管理环境（匹配包 "${singleQuery}"：0/${remote.managedEnvironments.length}；可调用 env_request 安装预编译包，R/Bioconductor 包请使用 r-<小写> 或 bioconductor-<小写> 命名，仅 CRAN 提供的 R 包同样按 r-<小写> 请求（Phi 会自动改为 CRAN 源码安装），Phi 会自动复用兼容环境）`
     ]
   }
   const header = singleQuery

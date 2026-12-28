@@ -9,14 +9,33 @@ export interface RemoteBuildFailureDiagnosis {
   category: RemoteBuildFailureCategory
   retryable: boolean
   offendingSpec?: string
+  /** Every missing spec reported by the solver, in output order (deduplicated). */
+  offendingSpecs?: string[]
   guidance: string
+}
+
+/** Error thrown for a failed remote build, carrying the structured diagnosis. */
+export class RemoteBuildFailureError extends Error {
+  readonly diagnosis: RemoteBuildFailureDiagnosis
+
+  constructor(message: string, diagnosis: RemoteBuildFailureDiagnosis) {
+    super(message)
+    this.name = 'RemoteBuildFailureError'
+    this.diagnosis = diagnosis
+  }
 }
 
 const CAPACITY_OR_PERMISSION_RE =
   /disk quota exceeded|\bedquot\b|quota exceeded|no space left|\benospc\b|not enough space|read-only file system|\berofs\b|permission denied|\beacces\b|\beperm\b/iu
 
+// micromamba 2.x prints the missing spec on its own tree line, separate from
+// "The following package could not be installed", e.g.
+//     └─ r-omicwas =* * does not exist (perhaps a typo or a missing channel).
+const MAMBA_MISSING_SPEC_LINE_RE =
+  /^[ \t│├└─]*(?!package\b)([A-Za-z0-9_][A-Za-z0-9_.+:-]*)\b[^\n]*?\bdoes not exist\b/gmu
+
 const PACKAGE_NOT_FOUND_RE =
-  /nothing provides requested\b|could not find package\b|package .+ does not exist|no matching distribution found|was not found in the package registry|packagesnotfounderror|cannot find package/iu
+  /nothing provides requested\b|could not find package\b|package .+ does not exist|does not exist \(perhaps a typo or a missing channel\)|no matching distribution found|was not found in the package registry|packagesnotfounderror|cannot find package/iu
 
 const SOLVER_CONFLICT_RE =
   /could not solve for environment specs|unsatisfiable|no solution found when resolving dependencies|cannot be installed because there are no viable options|conflicting dependencies|(?:version|package|dependency)\s+conflict|conflicts?\s+with\b|incompatible\s+with\b|because .+ depends on/iu
@@ -31,12 +50,15 @@ const OFFENDING_SPEC_PATTERNS = [
   /could not find package\s+['"`]?([^\s,;:'"`]+)['"`]?/iu
 ] as const
 
-function extractOffendingSpec(output: string): string | undefined {
-  for (const pattern of OFFENDING_SPEC_PATTERNS) {
-    const match = pattern.exec(output)
-    if (match?.[1]) return match[1].trim()
+function extractOffendingSpecs(output: string): string[] {
+  const specs: string[] = []
+  const add = (value: string | undefined): void => {
+    const spec = value?.trim()
+    if (spec && !specs.includes(spec)) specs.push(spec)
   }
-  return undefined
+  for (const match of output.matchAll(MAMBA_MISSING_SPEC_LINE_RE)) add(match[1])
+  for (const pattern of OFFENDING_SPEC_PATTERNS) add(pattern.exec(output)?.[1])
+  return specs
 }
 
 export function classifyRemoteBuildFailure(
@@ -53,16 +75,17 @@ export function classifyRemoteBuildFailure(
   }
 
   if (PACKAGE_NOT_FOUND_RE.test(output)) {
-    const offendingSpec = extractOffendingSpec(output)
-    const specHint = offendingSpec ? ` (${offendingSpec})` : ''
+    const offendingSpecs = extractOffendingSpecs(output)
+    const offendingSpec = offendingSpecs[0]
+    const specHint = offendingSpecs.length > 0 ? ` (${offendingSpecs.join(', ')})` : ''
     const namingGuidance =
       backend === 'conda'
-        ? 'Do not retry with identical specs. On conda-forge/bioconda, R packages use `r-<lowercase>` (CRAN) or `bioconductor-<lowercase>` (Bioconductor), e.g. `r-wgcna`, `bioconductor-deseq2`; verify exact package names before calling env_request again.'
+        ? 'Do not retry with identical specs. On conda-forge/bioconda, R packages use `r-<lowercase>` (CRAN) or `bioconductor-<lowercase>` (Bioconductor), e.g. `r-wgcna`, `bioconductor-deseq2`; verify exact package names before calling env_request again. A requested `r-*` package that exists only on CRAN is installed from CRAN source automatically, so this error means the name is not on CRAN either (or it is a Bioconductor/GitHub package).'
         : 'Do not retry with identical specs. Verify the exact PyPI package name and version constraint before calling env_request again.'
     return {
       category: 'package_not_found',
       retryable: false,
-      ...(offendingSpec ? { offendingSpec } : {}),
+      ...(offendingSpec ? { offendingSpec, offendingSpecs } : {}),
       guidance: `Requested package was not found${specHint}. ${namingGuidance}`
     }
   }

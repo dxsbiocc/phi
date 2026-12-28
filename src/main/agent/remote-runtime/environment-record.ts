@@ -11,7 +11,11 @@ import type { EnvSetupRuntimeKind } from '../../../shared/envSetupTypes'
 import { errorMessage } from '../../../shared/errorCodes'
 import type { CommandResult } from '../workspace-host/types'
 import type { RemoteEnvironmentBackend, ResolvedRemoteBaseEnvironment } from './base-environment'
-import { classifyRemoteBuildFailure, formatRemoteBuildFailure } from './build-failure-diagnostics'
+import {
+  classifyRemoteBuildFailure,
+  formatRemoteBuildFailure,
+  RemoteBuildFailureError
+} from './build-failure-diagnostics'
 import type { ValidRemoteEnvironmentRequest } from './environment-request-validation'
 import {
   parseRemoteRSpecPlan,
@@ -346,12 +350,10 @@ export function throwCondaConnectivityFailure(): never {
 }
 
 export function throwCreateFailure(result: CommandResult): never {
-  throw new Error(
-    formatRemoteBuildFailure({
-      backend: 'conda',
-      detail: `${result.stderr}\n${result.stdout}`,
-      exitCode: result.code
-    })
+  const detail = `${result.stderr}\n${result.stdout}`
+  throw new RemoteBuildFailureError(
+    formatRemoteBuildFailure({ backend: 'conda', detail, exitCode: result.code }),
+    classifyRemoteBuildFailure(detail.trim(), 'conda')
   )
 }
 

@@ -60,6 +60,12 @@ import {
 } from './environment-transport'
 import type { RemoteWriteProbeFailure } from './write-diagnostics'
 import { findReusableRemoteSuperset, formatSupersetReuseNotice } from './superset-reuse'
+import {
+  buildWithCranFallback,
+  cranExtraSourceQuestion,
+  formatCranFallbackNotice
+} from '../envs/cran-source-fallback'
+import { missingCondaSpecsOf, remoteCranFallbackTransport } from './cran-fallback'
 
 export interface RemoteEnvironmentBuildConfirm {
   runtimeSessionId: string
@@ -151,7 +157,10 @@ export class RemoteEnvironmentService {
             current && !input.environment.startsWith('plugin:')
               ? await storedRecordAsBase(target, current, signal)
               : base
-          return this.createOrReuse(target, input, current, activeBase, signal)
+          if (activeBase.backend === 'uv') {
+            return this.createOrReuse(target, input, current, activeBase, signal)
+          }
+          return this.createOrReuseWithCranFallback(target, input, current, activeBase, signal)
         }
       )
     } catch (error) {
@@ -834,6 +843,47 @@ export class RemoteEnvironmentService {
       added: reusedNotice ? [...input.packages] : activeRecord.added,
       ...(notice ? { notice } : {})
     }
+  }
+
+  /** Conda build that moves `r-*` specs conda lacks to CRAN source installs (see cran-fallback.ts). */
+  private async createOrReuseWithCranFallback(
+    workspace: RemoteRuntimeWorkspace,
+    input: ValidRemoteEnvironmentRequest,
+    previous: EnvironmentRecord | undefined,
+    base: ResolvedRemoteBaseEnvironment,
+    signal: AbortSignal
+  ): Promise<EnvRequestResult> {
+    const outcome = await buildWithCranFallback({
+      requestedPackages: input.packages,
+      ...(base.sourcePackages ? { baseSourcePackages: base.sourcePackages } : {}),
+      transport: remoteCranFallbackTransport(workspace),
+      signal,
+      missingSpecsOf: missingCondaSpecsOf,
+      build: (attempt) =>
+        this.createOrReuse(
+          workspace,
+          { ...input, packages: attempt.packages },
+          previous,
+          { ...base, sourcePackages: attempt.sourcePackages },
+          signal
+        ),
+      confirmExtraSource: (extra) =>
+        untilAbort(
+          this.options.confirm({
+            runtimeSessionId: input.runtimeSessionId,
+            packages: extra.map((entry) => `${entry.name}=${entry.version}`),
+            reason: input.reason,
+            environment: input.environment,
+            question: cranExtraSourceQuestion(extra)
+          }),
+          signal
+        )
+    })
+    if (outcome.kind === 'declined') return { declined: true }
+    const { result, fallback } = outcome
+    if (!fallback || !('ref' in result)) return result
+    const notice = formatCranFallbackNotice(fallback)
+    return { ...result, notice: result.notice ? `${result.notice}. ${notice}` : notice }
   }
 
   private async baseEnvironment(

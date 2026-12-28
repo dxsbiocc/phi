@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import {
   cpSync,
   existsSync,
@@ -909,6 +910,72 @@ test('local env_request normalizes allowlisted channel prefixes and whitespace a
       'numpy=1.26'
     ])
   } finally {
+    remove(state.project)
+  }
+})
+
+test('local env_request production entry falls back to a CRAN source package when conda lacks it', async () => {
+  const state = harness()
+  const root = mkdtempSync(join(tmpdir(), 'phi-cran-local-root-'))
+  const originalFetch = globalThis.fetch
+  const fetched: string[] = []
+  const archive = Buffer.from('fake omicwas tarball bytes')
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input instanceof Request ? input.url : input)
+    fetched.push(url)
+    if (url === 'https://cran.r-project.org/src/contrib/PACKAGES') {
+      return new Response(
+        'Package: omicwas\nVersion: 0.8.0\nImports: glmnet, dplyr, MASS\nNeedsCompilation: no\n'
+      )
+    }
+    if (url === 'https://cran.r-project.org/src/contrib/omicwas_0.8.0.tar.gz') {
+      return new Response(archive)
+    }
+    return new Response('missing', { status: 404 })
+  }) as typeof fetch
+  try {
+    const result = await request(
+      state,
+      { packages: ['r-omicwas'], reason: 'run omicwas::ctcisQTL' },
+      {
+        root,
+        solve: async (input) => {
+          state.solved.push(input)
+          if (input.spec.dependencies.includes('r-omicwas')) {
+            throw new Error(
+              'error    libmamba Could not solve for environment specs\n    The following package could not be installed\n    └─ r-omicwas =* * does not exist (perhaps a typo or a missing channel).'
+            )
+          }
+          return lockText(input.platform === 'win32-x64' ? 'linux-x64' : input.platform)
+        }
+      }
+    )
+    assert.ok('ref' in result, JSON.stringify(result))
+    assert.equal(state.questions.length, 1, 'the approved package needs no second prompt')
+    assert.equal(state.solved.length, 2)
+    assert.equal(state.started.length, 1)
+    assert.match(result.notice ?? '', /built from CRAN source: omicwas 0\.8\.0/)
+
+    const spec = readProjectSpec(state.project, result.name)
+    assert.ok(!spec.dependencies.includes('r-omicwas'))
+    assert.ok(spec.dependencies.includes('r-glmnet') && spec.dependencies.includes('r-dplyr'))
+    assert.ok(!spec.dependencies.includes('r-mass'))
+    const sha = createHash('sha256').update(archive).digest('hex')
+    assert.deepEqual(
+      spec.sourcePackages?.map((pkg) => `${pkg.name}@${pkg.ref}:${pkg.sha256}`),
+      [
+        'ggplot2@3.5.0:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+        `omicwas@0.8.0:${sha}`
+      ]
+    )
+    assert.ok(existsSync(join(root, 'sources', sha)), 'archive is cached for the source installer')
+    assert.deepEqual(fetched, [
+      'https://cran.r-project.org/src/contrib/PACKAGES',
+      'https://cran.r-project.org/src/contrib/omicwas_0.8.0.tar.gz'
+    ])
+  } finally {
+    globalThis.fetch = originalFetch
+    remove(root)
     remove(state.project)
   }
 })

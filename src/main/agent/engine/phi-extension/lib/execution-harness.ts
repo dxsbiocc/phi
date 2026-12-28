@@ -332,9 +332,13 @@ function unmanagedInstallMessage(activeTools: ReadonlySet<string>): string {
     alternatives.length > 0
       ? `Use ${alternatives.join(' / ')} instead.`
       : 'Use Phi-managed environment tools instead.'
+  const rClause = activeTools.has('env_request')
+    ? ' For R packages request `r-<lowercase>` names (e.g. `env_request(packages=["r-omicwas"], environment="phi:r@1")`); packages that exist only on CRAN are built from CRAN source automatically.'
+    : ''
   return (
     'Phi blocked unmanaged host package installation (`pip`/`conda`/`mamba`/`install.packages`). ' +
-    altClause
+    altClause +
+    rClause
   )
 }
 
