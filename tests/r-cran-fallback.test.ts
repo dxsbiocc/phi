@@ -121,6 +121,7 @@ test('CRAN index parsing and source plan: deps via conda, builtins skipped, topo
     'r-ff',
     'r-glmnet',
     'r-magrittr',
+    'r-mass',
     'r-matrixstats',
     'r-purrr',
     'r-rlang',
@@ -327,7 +328,9 @@ fi`
     for (const dep of ['r-glmnet', 'r-dplyr', 'r-data.table', 'r-ff', 'r-matrixstats']) {
       assert.ok(second.includes(dep), `${dep} must come from conda`)
     }
-    assert.ok(!second.includes('r-mass') && !second.includes('r-parallel'))
+    // conda-forge r-base omits recommended packages, so MASS must come from conda;
+    // base-priority packages such as parallel ship with R itself.
+    assert.ok(second.includes('r-mass') && !second.includes('r-parallel'))
 
     assert.equal(readFileSync(rLog, 'utf8').trim(), 'INSTALL omicwas 0.8.0')
     assert.equal(

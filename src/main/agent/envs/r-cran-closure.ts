@@ -8,9 +8,13 @@
  * availability from naming conventions.
  */
 
-/** Packages shipped with every R installation (base + recommended); never requested. */
+/**
+ * Base-priority packages ship inside every R build (including conda-forge `r-base`) and are
+ * never requested. Recommended packages (MASS, Matrix, survival, ...) are NOT bundled by
+ * conda-forge `r-base`; they are separate `r-mass`, `r-matrix`, ... packages, so they stay
+ * regular conda dependencies.
+ */
 export const R_BUILTIN_PACKAGES: ReadonlySet<string> = new Set([
-  // base priority
   'base',
   'compiler',
   'datasets',
@@ -24,23 +28,7 @@ export const R_BUILTIN_PACKAGES: ReadonlySet<string> = new Set([
   'stats4',
   'tcltk',
   'tools',
-  'utils',
-  // recommended priority
-  'boot',
-  'class',
-  'cluster',
-  'codetools',
-  'foreign',
-  'KernSmooth',
-  'lattice',
-  'MASS',
-  'Matrix',
-  'mgcv',
-  'nlme',
-  'nnet',
-  'rpart',
-  'spatial',
-  'survival'
+  'utils'
 ])
 
 /** Upper bound on packages Phi will compile from source without a narrower request. */

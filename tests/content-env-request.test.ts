@@ -959,7 +959,7 @@ test('local env_request production entry falls back to a CRAN source package whe
     const spec = readProjectSpec(state.project, result.name)
     assert.ok(!spec.dependencies.includes('r-omicwas'))
     assert.ok(spec.dependencies.includes('r-glmnet') && spec.dependencies.includes('r-dplyr'))
-    assert.ok(!spec.dependencies.includes('r-mass'))
+    assert.ok(spec.dependencies.includes('r-mass'), 'recommended packages are conda deps')
     const sha = createHash('sha256').update(archive).digest('hex')
     assert.deepEqual(
       spec.sourcePackages?.map((pkg) => `${pkg.name}@${pkg.ref}:${pkg.sha256}`),

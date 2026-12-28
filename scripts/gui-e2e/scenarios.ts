@@ -945,6 +945,106 @@ async function notebookSwitch(context: HarnessContext): Promise<ScenarioOutcome>
   })
 }
 
+/** Answers every env_request "添加" question until `signal` aborts; returns how many it answered. */
+async function answerEnvironmentQuestions(
+  context: HarnessContext,
+  signal: AbortSignal
+): Promise<string[]> {
+  const answered: string[] = []
+  const page = context.page
+  while (!signal.aborted) {
+    const option = page.getByText('添加', { exact: true }).last()
+    if (await option.isVisible().catch(() => false)) {
+      const card = page.locator('text=环境').last()
+      answered.push((await card.innerText().catch(() => '')).slice(0, 300))
+      await saveScenarioScreenshot(
+        page,
+        context.reportDir,
+        `cran-fallback-approval-${answered.length}`
+      )
+      await option.click().catch(() => undefined)
+      const submit = page.getByRole('button', { name: /^(提交|Submit)$/ }).last()
+      if (await submit.isVisible().catch(() => false)) await submit.click().catch(() => undefined)
+      await page.waitForTimeout(2_000)
+      continue
+    }
+    await page.waitForTimeout(1_000)
+  }
+  return answered
+}
+
+/** Real env_request for a CRAN-only R package on the remote server (omicwas is not on conda-forge). */
+async function cranFallback(context: HarnessContext): Promise<ScenarioOutcome> {
+  const project = projectA(context)
+  await openProjectHome(context.page, project)
+  const prompt = [
+    'Environment check, do exactly this and nothing else:',
+    '1. Call env_request once with packages ["r-omicwas"], environment "phi:r@1", reason "CRAN fallback acceptance".',
+    '2. In the new environment run: Rscript -e \'library(omicwas); cat(exists("ctcisQTL"))\'',
+    '3. If it prints TRUE reply with exactly CRAN_OK, otherwise reply CRAN_FAIL and the error.',
+    'Do not use install.packages, do not download or re-implement the package.'
+  ].join('\n')
+  const answering = new AbortController()
+  const answeredPromise = answerEnvironmentQuestions(context, answering.signal)
+  let runId: string
+  let terminal: Awaited<ReturnType<typeof waitForRunTerminal>>
+  try {
+    runId = await startObservedRun(
+      context,
+      () => submitHomePrompt(context.page, prompt, context.model),
+      12
+    )
+    terminal = await waitForRunTerminal(context, runId)
+  } finally {
+    answering.abort()
+  }
+  const answered = await answeredPromise
+  const finalShot = await saveScenarioScreenshot(
+    context.page,
+    context.reportDir,
+    'cran-fallback-final'
+  )
+  const records = terminal.sessionId ? sessionLedgerRecords(context.home, terminal.sessionId) : []
+  const runRecords = records.filter((item) => item.runId === runId)
+  const envResults = runRecords.filter(
+    (item) => item.type === 'tool_call_completed' && item.toolName === 'env_request'
+  )
+  const envOutputs = envResults.map((item) => String(item.output ?? ''))
+  const fallbackUsed = envResults.some(
+    (item) =>
+      item.isError !== true && /built from CRAN source: omicwas/.test(String(item.output ?? ''))
+  )
+  const blockedInstall = runRecords.some(
+    (item) =>
+      item.type === 'tool_call_completed' &&
+      /blocked unmanaged host package installation/.test(String(item.output ?? ''))
+  )
+  const reply = assistantTextForRun(records, runId)
+  const loaded = /CRAN_OK/.test(reply)
+  const passed =
+    terminal.terminalEvent === 'run_completed' && fallbackUsed && loaded && envResults.length === 1
+  return {
+    passed,
+    ...(passed
+      ? {}
+      : {
+          reason: !fallbackUsed
+            ? 'env_request did not report a CRAN source build for omicwas'
+            : !loaded
+              ? 'omicwas did not load in the new environment'
+              : `run ended with ${terminal.terminalEvent}, env_request calls=${envResults.length}`
+        }),
+    evidence: [
+      `sessionId=${terminal.sessionId ?? ''} runId=${runId} terminal=${terminal.terminalEvent}`,
+      `env_request calls=${envResults.length} approvals answered=${answered.length} blockedInstall=${blockedInstall}`,
+      ...envOutputs.map((text) => `env_request output: ${text.slice(0, 600)}`),
+      `reply: ${reply.slice(-400)}`,
+      `ledger tail: [${ledgerTailSummary(records, runId).join(' | ')}]`,
+      `screenshot: ${finalShot}`
+    ]
+  }
+}
+
 const runners: Record<ScenarioName, (context: HarnessContext) => Promise<ScenarioOutcome>> = {
   'notebook-switch': notebookSwitch,
   'plan-mode': planMode,
@@ -954,7 +1054,8 @@ const runners: Record<ScenarioName, (context: HarnessContext) => Promise<Scenari
   'outside-read-approval': outsideReadApproval,
   'install-during-turn': installDuringTurn,
   'install-during-approval': installDuringApproval,
-  'install-during-async-job': installDuringAsyncJob
+  'install-during-async-job': installDuringAsyncJob,
+  'cran-fallback': cranFallback
 }
 
 export function runScenario(name: ScenarioName, context: HarnessContext): Promise<ScenarioOutcome> {
