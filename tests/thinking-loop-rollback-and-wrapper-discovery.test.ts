@@ -754,10 +754,6 @@ bunTest(
       await import('../src/main/agent/engine/in-process/session-resource-input')
     const { capabilityCatalogSnapshotSchema } =
       await import('../src/shared/kernel-protocol/methods')
-    const { rpcPromptPolicy } =
-      await import('../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy')
-    const { buildRemoteCatalogEntriesFromProjection } =
-      await import('../src/main/agent/engine/phi-extension/lib/catalog-projection')
     const { createThinkingLoopGuardStreamFn } =
       await import('../src/main/agent/engine/phi-extension/lib/thinking-loop-stream')
 
@@ -895,44 +891,6 @@ bunTest(
         installedWrappers: clonedInKernel?.installedWrappers
       })
       assert.match(l0, /nf-core\/modules\/diann \(module-nf-core-diann\)/)
-
-      // Remote SSH RPC policy & projection parity
-      const policy = rpcPromptPolicy({
-        schema: 1,
-        nonce: 'nonce-1',
-        phiSessionId: 'sess-1',
-        projectId: 'proj-1',
-        projectRoot: '/workspace/a-7-8',
-        contextRoot: '/workspace/a-7-8',
-        hostAlias: 'gpu',
-        generation: 1,
-        contextFiles: [],
-        capabilities: {
-          wrappers: [
-            {
-              id: diann.id,
-              entry: diann.entry,
-              title: diann.title,
-              summary: diann.summary,
-              wrapperKind: 'module',
-              inputs: diann.inputs,
-              outputs: diann.outputs
-            }
-          ],
-          catalogPackages: []
-        }
-      })
-      const remoteProjected = buildRemoteCatalogEntriesFromProjection(
-        policy.capabilities,
-        [],
-        'gen-rpc'
-      )
-      assert.equal(remoteProjected.length, 1)
-      assert.ok(remoteProjected[0]?.aliases?.includes('nf-core/modules/diann'))
-      assert.deepEqual(remoteProjected[0]?.inputs, [
-        'ms_files (mzml_files)',
-        'fasta (protein_fasta)'
-      ])
 
       // 2. Persistent-reload pure-thinking message (without in-memory WeakMap or custom field, stopReason: 'stop') rolls back cleanly
       const reloadedMsgs: Array<Record<string, unknown>> = [

@@ -10,28 +10,51 @@ const rememberedDirectoryListings = new Map<string, CachedDirectoryEntry>()
 const warmDirectoryInFlight = new Set<string>()
 const MAX_CACHED_DIRECTORIES = 80
 export const DIRECTORY_CACHE_REVALIDATE_MS = 4_000
+const DEFAULT_SCOPE_KEY = 'local'
 
-export function getRememberedDirectoryListing(path: string): CachedDirectoryEntry | undefined {
-  return rememberedDirectoryListings.get(path)
+function cacheKey(scopeKey: string, path: string): string {
+  return `${scopeKey}\0${path}`
 }
 
-export function rememberDirectoryListing(path: string, listing: DirectoryListing): void {
-  rememberedDirectoryListings.delete(path)
-  rememberedDirectoryListings.set(path, { listing, updatedAt: Date.now() })
+export function getRememberedDirectoryListing(
+  path: string,
+  scopeKey: string = DEFAULT_SCOPE_KEY
+): CachedDirectoryEntry | undefined {
+  return rememberedDirectoryListings.get(cacheKey(scopeKey, path))
+}
+
+export function rememberDirectoryListing(
+  path: string,
+  listing: DirectoryListing,
+  scopeKey: string = DEFAULT_SCOPE_KEY
+): void {
+  const key = cacheKey(scopeKey, path)
+  rememberedDirectoryListings.delete(key)
+  rememberedDirectoryListings.set(key, { listing, updatedAt: Date.now() })
   if (rememberedDirectoryListings.size > MAX_CACHED_DIRECTORIES) {
     rememberedDirectoryListings.delete(rememberedDirectoryListings.keys().next().value!)
   }
 }
 
-export function forgetRememberedDirectoryListing(path: string): void {
-  rememberedDirectoryListings.delete(path)
+export function forgetRememberedDirectoryListing(
+  path: string,
+  scopeKey: string = DEFAULT_SCOPE_KEY
+): void {
+  rememberedDirectoryListings.delete(cacheKey(scopeKey, path))
 }
 
-export function invalidateDirectoryCacheForSubtree(targetPath: string): void {
+export function invalidateDirectoryCacheForSubtree(
+  targetPath: string,
+  scopeKey?: string
+): void {
   if (!targetPath) return
-  for (const cachedPath of [...rememberedDirectoryListings.keys()]) {
+  const prefix = scopeKey !== undefined ? `${scopeKey}\0` : undefined
+  for (const key of [...rememberedDirectoryListings.keys()]) {
+    if (prefix !== undefined && !key.startsWith(prefix)) continue
+    const sep = key.indexOf('\0')
+    const cachedPath = sep >= 0 ? key.slice(sep + 1) : key
     if (cachedPath === targetPath || fileTreePathInSubtree(cachedPath, targetPath)) {
-      rememberedDirectoryListings.delete(cachedPath)
+      rememberedDirectoryListings.delete(key)
     }
   }
 }
@@ -42,20 +65,23 @@ export function invalidateDirectoryCacheForSubtree(targetPath: string): void {
  */
 export function warmProjectFileTreeRoot(
   rootPath: string,
-  listDirectory: (path: string) => Promise<DirectoryListing>
+  listDirectory: (path: string) => Promise<DirectoryListing>,
+  scopeKey: string = rootPath || DEFAULT_SCOPE_KEY
 ): void {
-  if (!rootPath || warmDirectoryInFlight.has(rootPath)) return
-  const cached = rememberedDirectoryListings.get(rootPath)
+  if (!rootPath) return
+  const key = cacheKey(scopeKey, rootPath)
+  if (warmDirectoryInFlight.has(key)) return
+  const cached = rememberedDirectoryListings.get(key)
   if (cached && Date.now() - cached.updatedAt < DIRECTORY_CACHE_REVALIDATE_MS) return
-  warmDirectoryInFlight.add(rootPath)
+  warmDirectoryInFlight.add(key)
   void listDirectory(rootPath)
     .then((listing) => {
-      rememberDirectoryListing(rootPath, listing)
+      rememberDirectoryListing(rootPath, listing, scopeKey)
     })
     .catch(() => {
       // Best-effort warmup; live mount will surface errors cleanly.
     })
     .finally(() => {
-      warmDirectoryInFlight.delete(rootPath)
+      warmDirectoryInFlight.delete(key)
     })
 }

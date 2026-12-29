@@ -8,7 +8,7 @@ import { renderCapabilitiesBlock } from '../src/main/agent/engine/phi-extension/
 import {
   computeRoutingBaselineMetrics,
   type SubtaskAttributionRecord
-} from '../src/main/agent/engine/phi-extension/lib/capability-routing-metrics'
+} from './helpers/capability-routing-metrics'
 import { createCapabilityService } from '../src/main/agent/packages/capability-service'
 import { listLocalInstalledCapabilities } from '../src/main/agent/packages/local-installed-capabilities'
 import { resetWrapperCompositionCatalogCache } from '../src/main/agent/wrappers/composition/discovery'

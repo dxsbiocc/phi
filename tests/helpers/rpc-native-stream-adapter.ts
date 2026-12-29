@@ -6,10 +6,10 @@ import {
   NativeSseCapture,
   NativeStreamIntegrityError,
   NATIVE_EVENT_BYTES
-} from './rpc-native-sse'
-import { repairNativeTerminal } from './rpc-native-repair'
-import { projectNativeWireBody } from './rpc-native-wire'
-import { RPC_CHILD_MODEL_HEADER } from './rpc-child-model-authority'
+} from '../../src/main/agent/engine/phi-extension/lib/rpc-native-sse'
+import { repairNativeTerminal } from '../../src/main/agent/engine/phi-extension/lib/rpc-native-repair'
+import { projectNativeWireBody } from '../../src/main/agent/engine/phi-extension/lib/rpc-native-wire'
+import { RPC_CHILD_MODEL_HEADER } from '../../src/main/agent/engine/phi-extension/lib/rpc-child-model-authority'
 
 export interface TrustedNativeStreamScope {
   readonly generation: number

@@ -39,10 +39,6 @@ import {
   buildPhiRemoteProjectSystemPrompt
 } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
 import {
-  RPC_PROMPT_POLICY_MAX_BYTES,
-  rpcPromptPolicy
-} from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
-import {
   invalidateCapabilityIndex,
   loadOrBuildCapabilityIndex
 } from '../src/main/agent/packages/capability-index-store'
@@ -341,38 +337,7 @@ async function main(): Promise<void> {
             ...(p.aliases ? { aliases: p.aliases.slice(0, 8) } : {}),
             ...(p.tools ? { tools: p.tools.slice(0, 8) } : {})
           }))
-        const validatedPolicy = rpcPromptPolicy({
-          schema: 1,
-          nonce: 'bench-nonce-1',
-          phiSessionId: 'phi-ssh-bench',
-          projectId: 'proj-ssh-bench',
-          projectRoot: '/data/work/project',
-          contextRoot: '/data/work/project',
-          hostAlias: 'gpu-cluster',
-          generation: 1,
-          workMode: 'direct',
-          contextFiles: [],
-          capabilities: {
-            wrappers: allInstalledWrappers.map((w) => ({
-              id: w.id,
-              title: w.title.slice(0, 80),
-              summary: w.summary.slice(0, 160),
-              ...(w.tools ? { tools: w.tools.slice(0, 8) } : {})
-            })),
-            skills: installedSkills.map((s) => ({
-              name: s.id,
-              description: s.summary.slice(0, 160)
-            })),
-            specialists: specialists.map((sp) => ({
-              name: sp.name,
-              description: sp.description.slice(0, 160),
-              delegation: sp.delegation.slice(0, 160)
-            })),
-            catalogPackages: sshCatalogPackages
-          }
-        })
-        const policyBytes = Buffer.byteLength(JSON.stringify(validatedPolicy), 'utf8')
-        extraNote = `RpcPromptPolicy=${policyBytes} B / ${RPC_PROMPT_POLICY_MAX_BYTES} B (${((policyBytes / RPC_PROMPT_POLICY_MAX_BYTES) * 100).toFixed(1)}%), pkgs=${sshCatalogPackages.length}`
+        extraNote = `pkgs=${sshCatalogPackages.length}`
         baseBlocks = buildPhiRemoteProjectSystemPrompt(
           ['BASE_DEFAULT_PROMPT'],
           '/Users/local/anchor',
@@ -381,10 +346,22 @@ async function main(): Promise<void> {
         )
         liveText = renderGroupedCapabilitiesBlock({
           executionProfile: profile,
-          installedPlugins: validatedPolicy.capabilities?.specialists,
-          installedSkills: validatedPolicy.capabilities?.skills,
+          installedPlugins: specialists.map((sp) => ({
+            name: sp.name,
+            description: sp.description.slice(0, 160),
+            delegation: sp.delegation.slice(0, 160)
+          })),
+          installedSkills: installedSkills.map((s) => ({
+            name: s.id,
+            description: s.summary.slice(0, 160)
+          })),
           mcpTools: mcpTools.filter((m) => m.executionLocality !== 'desktop_host_bound'),
-          installedWorkflows: validatedPolicy.capabilities?.wrappers,
+          installedWorkflows: allInstalledWrappers.map((w) => ({
+            id: w.id,
+            title: w.title.slice(0, 80),
+            summary: w.summary.slice(0, 160),
+            ...(w.tools ? { tools: w.tools.slice(0, 8) } : {})
+          })),
           ...projectCatalogPackagesForGroupedBlock(sshCatalogPackages)
         })
       } else {

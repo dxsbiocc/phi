@@ -78,6 +78,20 @@ export function resolveRemoteEnvPythonPath(input: {
   return posix.join(input.prefix, 'bin', 'python')
 }
 
+export function resolveEnvironmentPrefix(
+  workspace: RemoteRuntimeWorkspace,
+  env: Pick<EnvironmentRecord, 'envId' | 'prefix'>
+): string {
+  const defaultPrefix = posix.join(workspace.runtimeRoot, 'envs', env.envId)
+  if (!env.prefix) return defaultPrefix
+  const normalized = posix.normalize(env.prefix)
+  if (normalized === defaultPrefix) return defaultPrefix
+  for (const root of workspace.sharedEnvRoots ?? []) {
+    if (normalized === posix.join(root, 'envs', env.envId)) return normalized
+  }
+  return defaultPrefix
+}
+
 export function handleFromRecord(
   workspace: RemoteRuntimeWorkspace,
   env: EnvironmentRecord
@@ -88,7 +102,7 @@ export function handleFromRecord(
     ref: env.ref,
     envId: env.envId,
     name: env.name,
-    prefix: posix.join(workspace.runtimeRoot, 'envs', env.envId),
+    prefix: resolveEnvironmentPrefix(workspace, env),
     packages: [...env.packages],
     channels: [...env.channels],
     ...(env.sourcePackages?.length

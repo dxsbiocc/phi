@@ -8,7 +8,6 @@ import {
   planModeToolDecision
 } from '../src/main/agent/engine/phi-extension/lib/plan-mode'
 import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
-import { rpcPlanningToolDecision } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
 import {
   enterPlanReviewMode,
   type PlanReviewSession
@@ -77,20 +76,6 @@ test('planning allowlists admit resource_search and never resource_store_configu
   assert.equal(entered, true)
   assert.equal(session.activeTools.includes('resource_search'), true)
   assert.equal(session.activeTools.includes('resource_store_configure'), false)
-})
-
-test('rpcPlanningToolDecision admits resource_search and rejects resource_store_configure in plan modes', () => {
-  for (const mode of ['plan', 'plan_execute'] as const) {
-    assert.equal(
-      rpcPlanningToolDecision(mode, 'resource_search', { kind: 'star_index' }).allowed,
-      true
-    )
-    assert.equal(
-      rpcPlanningToolDecision(mode, 'resource_store_configure', { writableRoot: '/work/ref' })
-        .allowed,
-      false
-    )
-  }
 })
 
 test('buildPhiMainSystemPrompt gates resource_search and resource_store_configure on activeTools', () => {

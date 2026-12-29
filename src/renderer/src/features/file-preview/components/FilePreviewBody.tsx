@@ -87,6 +87,7 @@ export function FilePreviewBody({
         key={`${state.directory.path}:${treeRevision}`}
         rootPath={state.directory.path}
         activePath={state.directory.path}
+        cacheRevision={treeRevision}
         initialListing={treeRevision === 0 ? state.directory : undefined}
         fileActions={fileActions}
         variant="standalone"

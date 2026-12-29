@@ -160,14 +160,21 @@ export function useMcpConnectorCatalogState({
 
   const refreshCatalog = useCallback(async (): Promise<void> => {
     const request = ++catalogRequestRef.current
-    const [nextConnectors, nextUpdates] = await Promise.all([
-      window.api.listMcpConnectorCatalog(),
-      window.api.listPackageUpdates().catch(() => [])
-    ])
-    if (!mountedRef.current || request !== catalogRequestRef.current) return
-    setConnectors(nextConnectors)
-    setUpdates(nextUpdates)
-  }, [])
+    const isCurrent = (): boolean =>
+      mountedRef.current && openRef.current && request === catalogRequestRef.current
+    try {
+      const [nextConnectors, nextUpdates] = await Promise.all([
+        window.api.listMcpConnectorCatalog(),
+        window.api.listPackageUpdates().catch(() => [])
+      ])
+      if (!isCurrent()) return
+      setConnectors(nextConnectors)
+      setUpdates(nextUpdates)
+      probeConnectorAuthStatuses(nextConnectors, isCurrent)
+    } finally {
+      if (isCurrent()) setSettledForOpen(true)
+    }
+  }, [probeConnectorAuthStatuses])
 
   const manualRefreshCatalog = useCallback(async (): Promise<void> => {
     if (catalogLoading) return

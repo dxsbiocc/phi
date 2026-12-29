@@ -111,19 +111,15 @@ function locateSpecNameBounds(raw: string): { start: number; end: number } | und
   while (start < len && raw.charCodeAt(start) <= 32) start += 1
   if (start >= len) return undefined
 
+  const channelSep = raw.indexOf('::', start)
+  if (channelSep > start) {
+    start = channelSep + 2
+    while (start < len && raw.charCodeAt(start) <= 32) start += 1
+    if (start >= len) return undefined
+  }
+
   let end = start
   while (end < len && isSpecNameChar(raw.charCodeAt(end))) end += 1
-  if (
-    end > start &&
-    end + 1 < len &&
-    raw.charCodeAt(end) === 58 &&
-    raw.charCodeAt(end + 1) === 58
-  ) {
-    start = end + 2
-    while (start < len && raw.charCodeAt(start) <= 32) start += 1
-    end = start
-    while (end < len && isSpecNameChar(raw.charCodeAt(end))) end += 1
-  }
   if (end === start) return undefined
   if (end < len && !isSpecDelimiterChar(raw.charCodeAt(end))) return undefined
   return { start, end }
@@ -430,10 +426,11 @@ function evalParsedRClause(version: string, clause: ParsedRClause): boolean {
       return clause.isPrefix
         ? hasRVersionPrefix(version, clause.cleanRhs)
         : compareRVersion(version, clause.cleanRhs) === 0
-    case 'neq':
-      return !(clause.isPrefix
-        ? hasRVersionPrefix(version, clause.cleanRhs)
-        : compareRVersion(version, clause.cleanRhs) === 0)
+    case 'neq': {
+      if (clause.isPrefix) return !hasRVersionPrefix(version, clause.cleanRhs)
+      const cmp = compareRVersion(version, clause.cleanRhs)
+      return !Number.isNaN(cmp) && cmp !== 0
+    }
     case 'ord': {
       const cmp = compareRVersion(version, clause.rhs)
       if (Number.isNaN(cmp)) return false

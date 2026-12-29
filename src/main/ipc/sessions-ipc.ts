@@ -177,7 +177,8 @@ export interface SessionsIpcOptions {
   status: {
     runnerGetActiveRun: (sessionId: string) => unknown
     runnerGetQueuePosition?: (sessionId: string) => number | undefined
-    activePromptEntries: () => Array<[string, { phiSessionId: string; cancelled?: boolean }]>
+    activePromptEntries: () =>
+      Array<[string, { phiSessionId: string; cancelled?: boolean; done?: Promise<unknown> }]>
     stopPromptRun: (sessionKey: string, run: unknown) => Promise<void>
     getSessionStatusPayload: (sessionKey: string, path: string | undefined, cwd: string) => object
     notifySessionChanged: () => void
@@ -604,15 +605,31 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
         const activeEntry = status
           .activePromptEntries()
           .find(([, run]) => run.phiSessionId === manifest?.sessionId)
-        if (activeEntry) await status.stopPromptRun(activeEntry[0], activeEntry[1])
+        const activeRunnerRun = manifest?.sessionId
+          ? (status.runnerGetActiveRun(manifest.sessionId) as
+              | { done?: Promise<unknown> }
+              | undefined)
+          : undefined
+        if (activeEntry) {
+          await status.stopPromptRun(activeEntry[0], activeEntry[1])
+          if (activeEntry[1].done) {
+            await activeEntry[1].done.catch(() => undefined)
+          }
+        }
+        if (activeRunnerRun?.done) {
+          await activeRunnerRun.done.catch(() => undefined)
+        }
         if (manifest?.sessionId) {
           lifecycle.cancelPendingRunWaits?.({ sessionId: manifest.sessionId })
         }
+        const currentCwdBeforeSwitch = state.getCurrentCwd()
         if (state.getCurrentSessionPath() === path) {
           await lifecycle.disposeAndSwitchSession(undefined)
           disposedCurrent = true
-        } else if (manifest) {
-          const key = identity.resolveSessionKeyAlias(identity.createSessionKey(path, manifest.cwd))
+        }
+        const cleanupCwd = manifest?.cwd ?? (disposedCurrent ? currentCwdBeforeSwitch : undefined)
+        if (cleanupCwd !== undefined) {
+          const key = identity.resolveSessionKeyAlias(identity.createSessionKey(path, cleanupCwd))
           const record = lifecycle.getLifecycleForKey(key).advance()
           await lifecycle.cleanupSessionRecord(record, { cancelApprovals: true })
         }
@@ -620,7 +637,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
         // the final SDK write can recreate a conversation the user just deleted.
         await lifecycle.waitForSessionCleanup({
           path: manifest?.runtimeSessionPath ?? identity.runtimeSessionPath(path),
-          cwd: manifest?.cwd ?? state.getCurrentCwd(),
+          cwd: cleanupCwd ?? state.getCurrentCwd(),
           permissionMode: state.getCurrentPermissionMode()
         })
         if (manifest?.sessionId && options.browser.getRegistry()) {

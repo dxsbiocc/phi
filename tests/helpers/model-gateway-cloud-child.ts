@@ -47,7 +47,7 @@ globalThis.fetch = Object.assign(async (input: string | URL | Request, init?: Re
 }, {})
 const { AuthStorage, streamSimple } = await import('@oh-my-pi/pi-ai')
 const { createNativeStreamIntegrityAdapter } =
-  await import('../../src/main/agent/engine/phi-extension/lib/rpc-native-stream-adapter')
+  await import('./rpc-native-stream-adapter')
 const { AssistantMessageEventStream } = await import('@oh-my-pi/pi-ai/utils/event-stream')
 const { ModelRegistry } = await import('@oh-my-pi/pi-coding-agent')
 const { createPhiAuth } = await import('../../src/main/agent/engine/in-process/auth')

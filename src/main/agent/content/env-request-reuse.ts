@@ -131,8 +131,10 @@ export function findReusableEnvironment(
       continue
     }
     if (candidate.platform !== base.platform || candidate.runtime !== base.runtime) continue
-    const candidateChannels = new Set(candidate.spec.channels)
-    if (!channels.every((channel) => candidateChannels.has(channel))) continue
+    const candidateChannels = new Set(
+      candidate.spec.channels.map((channel) => channel.trim().toLowerCase())
+    )
+    if (!channels.every((channel) => candidateChannels.has(channel.trim().toLowerCase()))) continue
     if (!containsSourcePackages(candidate.spec.sourcePackages, base.spec.sourcePackages)) continue
     const candidateCondaSpecs = condaStringSpecs(candidate)
     if (!environmentProvidesCompiled(candidate, compiledRequested, candidateCondaSpecs)) continue
@@ -213,6 +215,17 @@ function condaStringSpecs(descriptor: EnvironmentDescriptor): string[] {
   )
 }
 
+function sourcePackageKey(item: SourcePackage): string {
+  return [
+    item.language,
+    item.name.toLowerCase(),
+    item.source,
+    item.repo ?? '',
+    item.ref,
+    (item.sha256 ?? '').toLowerCase()
+  ].join('\0')
+}
+
 function containsSourcePackages(
   available: readonly SourcePackage[] | undefined,
   required: readonly SourcePackage[] | undefined
@@ -221,11 +234,9 @@ function containsSourcePackages(
   if (!available || available.length === 0) return false
   const availableKeys = new Set<string>()
   for (const item of available) {
-    availableKeys.add(`${item.language}\0${item.name}\0${item.ref}\0${item.sha256}`)
+    availableKeys.add(sourcePackageKey(item))
   }
-  return required.every((pkg) =>
-    availableKeys.has(`${pkg.language}\0${pkg.name}\0${pkg.ref}\0${pkg.sha256}`)
-  )
+  return required.every((pkg) => availableKeys.has(sourcePackageKey(pkg)))
 }
 
 function isMaterialized(

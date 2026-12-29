@@ -193,9 +193,12 @@ export async function buildWithCranFallback<T>(
   const requestedConstraints = collectRequestedRConstraints(options.requestedPackages)
   const rBaseSources = (options.baseSourcePackages ?? []).filter((pkg) => pkg.language === 'r')
   const satisfiedSourceLower = new Set(rBaseSources.map((pkg) => pkg.name.toLowerCase()))
-  const satisfiedSourceVersions = new Map(
-    rBaseSources.map((pkg) => [pkg.name.toLowerCase(), pkg.ref])
-  )
+  const satisfiedSourceVersions = new Map<string, string>()
+  for (const pkg of rBaseSources) {
+    if (pkg.source === 'cran' || /^\d+(?:[.-]\d+)*$/u.test(pkg.ref)) {
+      satisfiedSourceVersions.set(pkg.name.toLowerCase(), pkg.ref)
+    }
+  }
   const isSatisfiedByBaseSource = (spec: string): boolean =>
     satisfiedSourceLower.size > 0 &&
     specsSatisfied([spec], [], {

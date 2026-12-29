@@ -3729,7 +3729,10 @@ function registerProjectAndAnalysisIpc(): void {
       switchTo: disposeAndSwitchSession,
       getQueuePosition: (sessionId) => runnerRegistry.getQueuePosition(sessionId)
     },
-    notebooks: { disposeRemoteBackend: disposeRemoteNotebookBackend },
+    notebooks: {
+      disposeRemoteBackend: disposeRemoteNotebookBackend,
+      unwatchLocalProject: (projectCwd) => notebookFileWatcher.unwatchProject(projectCwd)
+    },
     remote: {
       checkConnection: (sessionId, projectId, options) =>
         remoteConnectionTracker.check(sessionId, projectId, options),

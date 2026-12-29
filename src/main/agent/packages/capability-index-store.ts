@@ -270,7 +270,11 @@ function applyPersistedOptionalFields(
   }
   const authKind = validAuthKind(raw.authKind)
   if (authKind) out.authKind = authKind
-  if (authKind === 'oauth' && typeof raw.authUrl === 'string' && /^https:\/\//i.test(raw.authUrl)) {
+  if (
+    (authKind === 'oauth' || authKind === 'api-key') &&
+    typeof raw.authUrl === 'string' &&
+    /^https:\/\//i.test(raw.authUrl)
+  ) {
     const url = clampText(raw.authUrl, 256)
     if (url) out.authUrl = url
   }

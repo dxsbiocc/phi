@@ -469,11 +469,10 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         trackRevisionChange(cwd, deps.localCapabilitiesRevision(cwd), input.runtimeSessionId)
       }
       const cap = parseCapDetailRef(input.detailRef!)
-      if (cap && shouldUseUnifiedIndex()) {
+      if (shouldUseUnifiedIndex()) {
         const snapshot = loadOrBuildCapabilityIndex(deps.agentDir, cwd ? { cwd } : {})
         currentIndexGeneration = snapshot.metadata.indexGeneration
-        const expectedGen = sanitizeDetailRefGeneration(snapshot.metadata.indexGeneration)
-        if (cap.generation !== expectedGen) {
+        if (cap && cap.generation !== sanitizeDetailRefGeneration(currentIndexGeneration)) {
           throw new Error(
             '能力详情引用已过期（目录已更新），请重新调用 capability_search 获取最新候选后再查 detail'
           )
@@ -511,6 +510,10 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
       if (cwd && deps.localCapabilitiesRevision) {
         trackRevisionChange(cwd, deps.localCapabilitiesRevision(cwd), input.runtimeSessionId)
+      }
+      if (shouldUseUnifiedIndex()) {
+        currentIndexGeneration = loadOrBuildCapabilityIndex(deps.agentDir, cwd ? { cwd } : {})
+          .metadata.indexGeneration
       }
       const page = searchState.consumeCursor(input.runtimeSessionId, input.cursor!)
       if (!page) throw new Error('分页游标已失效或不存在，请重新发起 capability_search')

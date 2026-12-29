@@ -16,7 +16,6 @@ import {
   buildPhiRemoteProjectSystemPrompt,
   buildPhiSpecialistSystemPrompt
 } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
-import { rpcPromptPolicy } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
 import { formatDiagnosticReportSummary } from '../src/main/agent/environment/diagnose-format'
 import {
   parseRemoteHostProbeOutput,
@@ -285,7 +284,7 @@ test('production-default wiring injects <phi_execution_env> into Main, Remote RP
     )
     assert.match(mainPrompt, /Do not run heavy CPU\/memory computation directly in shell/)
 
-    // 2. Remote RPC Main session (resolveRemoteRuntimePromptContext -> rpcPromptPolicy -> buildPhiRemoteProjectSystemPrompt)
+    // 2. Remote Main session (resolveRemoteRuntimePromptContext -> buildPhiRemoteProjectSystemPrompt)
     const runtimeCtx = resolveRemoteRuntimePromptContext(
       {
         hostProfileId: 'host-hpc',
@@ -309,23 +308,11 @@ test('production-default wiring injects <phi_execution_env> into Main, Remote RP
       }
     )
     assert.ok(runtimeCtx.clusterExecutionEnvBlock)
-    const validatedPolicy = rpcPromptPolicy({
-      schema: 1,
-      nonce: 'nonce123',
-      phiSessionId: 'sess-1',
-      projectId: 'proj-1',
-      projectRoot: '/scratch/lab/proj',
-      contextRoot: '/scratch/lab/proj',
-      hostAlias: 'hpc-cluster',
-      generation: 1,
-      contextFiles: [],
-      runtime: runtimeCtx
-    })
     const remoteMainPrompt = buildPhiRemoteProjectSystemPrompt(
       ['base'],
       '/local/anchor',
       '/scratch/lab/proj',
-      { runtime: validatedPolicy.runtime }
+      { runtime: runtimeCtx }
     ).join('\n\n')
     assert.match(
       remoteMainPrompt,

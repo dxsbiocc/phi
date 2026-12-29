@@ -73,13 +73,20 @@ export function parsePromptTarget(
   }
 }
 
+export interface AlignedPromptTarget {
+  sessionKey: string
+  path: string | undefined
+  cwd: string
+  permissionMode: PermissionMode
+}
+
 // eslint-disable-next-line complexity, max-lines-per-function -- Preserves the target-alignment branches verbatim.
 export async function alignCurrentSessionToPromptTarget(
   input: unknown,
   options: PromptTargetControlOptions
-): Promise<void> {
+): Promise<AlignedPromptTarget | undefined> {
   const target = parsePromptTarget(input, options.state.getCurrentCwd)
-  if (!target) return
+  if (!target) return undefined
 
   if (target.phiSessionId) {
     const manifest = findPhiSessionById(target.phiSessionId)
@@ -87,29 +94,31 @@ export async function alignCurrentSessionToPromptTarget(
     const stablePath = phiOnlySessionPath(manifest.sessionId)
     const targetKey = options.identity.createPhiSessionKey(manifest.sessionId, manifest.cwd)
     options.identity.linkPhiManagedSessionKey(targetKey, manifest.cwd, manifest.sessionId)
-    options.state.sessionPermissionModes.set(
-      options.identity.resolveSessionKeyAlias(targetKey),
-      manifest.permissionMode
-    )
+    const resolvedKey = options.identity.resolveSessionKeyAlias(targetKey)
+    options.state.sessionPermissionModes.set(resolvedKey, manifest.permissionMode)
     const generationMatches =
       typeof target.sessionGeneration !== 'number' ||
       target.sessionGeneration === options.lifecycle.getLifecycleForKey(targetKey).currentGeneration
     if (
-      options.state.getCurrentSessionPath() === stablePath &&
-      options.state.getCurrentCwd() === manifest.cwd &&
-      generationMatches
+      options.state.getCurrentSessionPath() !== stablePath ||
+      options.state.getCurrentCwd() !== manifest.cwd ||
+      !generationMatches
     ) {
-      return
+      await options.lifecycle.disposeAndSwitchSession(
+        stablePath,
+        manifest.cwd,
+        manifest.permissionMode,
+        {
+          notify: false
+        }
+      )
     }
-    await options.lifecycle.disposeAndSwitchSession(
-      stablePath,
-      manifest.cwd,
-      manifest.permissionMode,
-      {
-        notify: false
-      }
-    )
-    return
+    return {
+      sessionKey: options.identity.resolveSessionKeyAlias(targetKey),
+      path: stablePath,
+      cwd: manifest.cwd,
+      permissionMode: manifest.permissionMode
+    }
   }
 
   if (target.path === null) {
@@ -120,8 +129,9 @@ export async function alignCurrentSessionToPromptTarget(
       options.state.getCurrentSessionPath() === undefined &&
       options.state.getCurrentCwd() === target.cwd &&
       generationMatches
-    )
-      return
+    ) {
+      return undefined
+    }
     throw new Error('当前会话已切换，请重新发送')
   }
 
@@ -146,11 +156,16 @@ export async function alignCurrentSessionToPromptTarget(
         { notify: false }
       )
     }
-    return
+    return {
+      sessionKey: options.identity.resolveSessionKeyAlias(targetKey),
+      path: target.path,
+      cwd: manifest.cwd,
+      permissionMode: manifest.permissionMode
+    }
   }
 
   if (options.state.getCurrentSessionPath() === target.path) {
-    return
+    return undefined
   }
 
   const cwd = (await options.lifecycle.openRuntimeSessionManager(target.path)).getCwd()
@@ -166,5 +181,11 @@ export async function alignCurrentSessionToPromptTarget(
     await options.lifecycle.disposeAndSwitchSession(target.path, cwd, permissionMode, {
       notify: false
     })
+  }
+  return {
+    sessionKey: options.identity.resolveSessionKeyAlias(targetKey),
+    path: target.path,
+    cwd,
+    permissionMode
   }
 }

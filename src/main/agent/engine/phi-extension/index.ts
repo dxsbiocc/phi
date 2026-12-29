@@ -284,6 +284,7 @@ export {
   resolveBindingPrefix,
   resolveBoundPythonInterpreter,
   resolveSubagentEcosystemRef,
+  splitCrossEcosystemSshBinding,
   type EvalEnvIdentityResolverSource
 } from './lib/eval-env-guard'
 export {

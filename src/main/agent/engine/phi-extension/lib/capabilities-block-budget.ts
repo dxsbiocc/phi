@@ -70,11 +70,11 @@ export function enforceGroupedL0Budget(
     if (groupBytes <= budgetBytes) return
     for (const idx of order) {
       if (groupBytes <= budgetBytes) return
-      groupBytes += replaceSection(idx, compactGroupedSectionText(sections[idx]), false)
+      groupBytes += replaceSection(idx, compactGroupedSectionText(sections[idx]), true)
     }
     for (const idx of order) {
       if (groupBytes <= budgetBytes) return
-      groupBytes += replaceSection(idx, foldGroupedSectionText(sections[idx]), false)
+      groupBytes += replaceSection(idx, foldGroupedSectionText(sections[idx]), true)
     }
   }
 
@@ -89,7 +89,7 @@ export function enforceGroupedL0Budget(
     }
     for (const idx of overflowOrder) {
       if (totalBytes <= maxChars) break
-      replaceSection(idx, foldGroupedSectionText(sections[idx]), false)
+      replaceSection(idx, foldGroupedSectionText(sections[idx]), true)
     }
   }
 

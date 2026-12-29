@@ -299,11 +299,13 @@
       "plan": "keep"
     },
     {
-      "file": "src/main/agent/engine/phi-extension/lib/rpc-native-stream-adapter.ts",
+      "file": "tests/helpers/rpc-native-stream-adapter.ts",
       "specifiers": [
+        "@oh-my-pi/pi-agent-core",
+        "@oh-my-pi/pi-ai",
         "@oh-my-pi/pi-ai/utils/event-stream"
       ],
-      "purpose": "Pinned OMP 18.10.3 compiled extension host supplies its canonical event-stream class for selective lossless native gateway adaptation; this single public runtime subpath is verified by actual private CLI oracle",
+      "purpose": "T11b private model-gateway parity oracle helper for selective lossless native stream adaptation; no production SDK import outside engine",
       "plan": "keep"
     },
     {
@@ -340,6 +342,22 @@
         "@oh-my-pi/pi-ai/utils/event-stream"
       ],
       "purpose": "Regression and linear-scaling benchmark oracle verifying compact-v1 pi-native projection, getStreamingPartialJson fidelity, and AssistantMessageEventStream reconstruction; no production SDK import outside the engine",
+      "plan": "keep"
+    },
+    {
+      "file": "src/main/agent/engine/providers/adapters/workbuddy.ts",
+      "specifiers": [
+        "@oh-my-pi/pi-ai/error"
+      ],
+      "purpose": "Maps WorkBuddy refresh failures to OMP canonical OAuthError({ definitive }) so transient APISIX HTML 401s never permanently disable credentials while business code 12153 cleanly revokes them",
+      "plan": "keep"
+    },
+    {
+      "file": "tests/workbuddy-runtime-wiring.test.ts",
+      "specifiers": [
+        "@oh-my-pi/pi-ai/error"
+      ],
+      "purpose": "Bun-only runtime wiring test verifying WorkBuddy OAuthError definitive verdicts against OMP isDefinitiveOAuthFailure; no production SDK import outside the engine",
       "plan": "keep"
     }
   ]

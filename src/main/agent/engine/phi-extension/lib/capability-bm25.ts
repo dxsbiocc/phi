@@ -159,18 +159,3 @@ export function getPreparedCatalog(
   preparedCatalogCache.set(catalog, prepared)
   return prepared
 }
-
-export function selectBm25CandidateDocIdxs(
-  index: CatalogBm25Index,
-  directTokens: readonly string[],
-  synonymGroups: readonly (readonly string[])[]
-): Set<number> {
-  const hitSet = new Set<number>()
-  const collect = (tok: string): void => {
-    const posting = index.postings.get(tok)
-    if (posting) for (const idx of posting.keys()) hitSet.add(idx)
-  }
-  for (const tok of directTokens) collect(tok)
-  for (const group of synonymGroups) for (const tok of group) collect(tok)
-  return hitSet
-}

@@ -36,7 +36,6 @@ import {
   activePlanReadOnlyToolDecision,
   CORE_PLANNING_READ_ONLY_TOOLS
 } from '../src/main/agent/engine/phi-extension/lib/plan-mode'
-import { rpcPlanningToolDecision } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
 import {
   isPollingOrStatusTool,
   ToolLoopGuard
@@ -958,8 +957,6 @@ test('Suite 4.1: full host interaction bridge round-trip (ask_user_form -> creat
     ).allowed,
     true
   )
-  assert.equal(rpcPlanningToolDecision('plan', 'ask_user_form', surface).allowed, true)
-  assert.equal(rpcPlanningToolDecision('plan_execute', 'ask_user_form', surface).allowed, true)
 
   // PlanReviewSession retains ask_user_form during Plan Mode
   let planTools = ['read', 'write', 'bash', 'ask_user_question', 'ask_user_form']

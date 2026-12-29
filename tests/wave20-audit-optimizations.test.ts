@@ -36,7 +36,7 @@ import {
   type PairedComparisonMetrics,
   type RoutingBaselineMetrics,
   type SubtaskAttributionRecord
-} from '../src/main/agent/engine/phi-extension/lib/capability-routing-metrics'
+} from './helpers/capability-routing-metrics'
 import { extractBashCommandTerms } from '../src/main/agent/engine/phi-extension/lib/midrun-wrapper-gate'
 import {
   parseCapabilitiesBlock,

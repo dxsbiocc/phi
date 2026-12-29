@@ -56,14 +56,14 @@ function seedDirectories(
     rememberedTree?.cacheRevision !== undefined &&
     rememberedTree.cacheRevision !== cacheRevision
   ) {
-    invalidateDirectoryCacheForSubtree(rootPath)
+    invalidateDirectoryCacheForSubtree(rootPath, treeStateKey)
   }
   const seeded: Record<string, DirectoryLoadState> = {}
   if (initialListing && initialListing.path === rootPath) {
-    rememberDirectoryListing(rootPath, initialListing)
+    rememberDirectoryListing(rootPath, initialListing, treeStateKey)
     seeded[rootPath] = { status: 'ready', listing: initialListing }
   } else {
-    const cachedRoot = getRememberedDirectoryListing(rootPath)
+    const cachedRoot = getRememberedDirectoryListing(rootPath, treeStateKey)
     seeded[rootPath] = cachedRoot
       ? { status: 'ready', listing: cachedRoot.listing }
       : { status: 'loading' }
@@ -72,7 +72,7 @@ function seedDirectories(
   if (rememberedExpanded) {
     for (const path of rememberedExpanded) {
       if (path === rootPath) continue
-      const cachedSub = getRememberedDirectoryListing(path)
+      const cachedSub = getRememberedDirectoryListing(path, treeStateKey)
       if (cachedSub) {
         seeded[path] = { status: 'ready', listing: cachedSub.listing }
       }
@@ -82,6 +82,7 @@ function seedDirectories(
 }
 
 function useDirectoryReloadEffect(
+  treeStateKey: string,
   reloadRequest: { path: string; token: number } | null | undefined,
   loadDirectory: (path: string) => void,
   setExpandedPaths: Dispatch<SetStateAction<Set<string>>>,
@@ -90,7 +91,7 @@ function useDirectoryReloadEffect(
   useEffect(() => {
     if (!reloadRequest?.path || !reloadRequest.token) return
     const target = reloadRequest.path
-    invalidateDirectoryCacheForSubtree(target)
+    invalidateDirectoryCacheForSubtree(target, treeStateKey)
     let cancelled = false
     queueMicrotask(() => {
       if (cancelled) return
@@ -101,7 +102,7 @@ function useDirectoryReloadEffect(
     return () => {
       cancelled = true
     }
-  }, [loadDirectory, reloadRequest, setDirectories, setExpandedPaths])
+  }, [loadDirectory, reloadRequest, setDirectories, setExpandedPaths, treeStateKey])
 }
 
 export type ProjectFileTreeDataResult = {
@@ -197,9 +198,9 @@ export function useProjectFileTreeData({
       if (path === rootPath) inFlightRootScopeRef.current = scope
       void onListDirectory(path)
         .then((listing) => {
-          rememberDirectoryListing(path, listing)
           if (currentTreeScope.current !== scope || directoryVersions.current.get(path) !== version)
             return
+          rememberDirectoryListing(path, listing, treeStateKey)
           setDirectories((prev) => ({ ...prev, [path]: { status: 'ready', listing } }))
         })
         .catch((error) => {
@@ -220,16 +221,16 @@ export function useProjectFileTreeData({
           }
         })
     },
-    [onListDirectory, rootPath, treeScope]
+    [onListDirectory, rootPath, treeScope, treeStateKey]
   )
 
   const retryDirectory = useCallback(
     (path: string): void => {
-      invalidateDirectoryCacheForSubtree(path)
+      invalidateDirectoryCacheForSubtree(path, treeStateKey)
       setDirectories((prev) => ({ ...prev, [path]: { status: 'loading' } }))
       loadDirectory(path)
     },
-    [loadDirectory]
+    [loadDirectory, treeStateKey]
   )
 
   const ensureDirectoryLoaded = useCallback(
@@ -245,12 +246,15 @@ export function useProjectFileTreeData({
   const backgroundRevalidatedScopeRef = useRef<string | null>(null)
   useEffect(() => {
     const wasUnavailable = wasRemoteUnavailableRef.current
-    wasRemoteUnavailableRef.current = remoteConnectionUnavailable
-    if (remoteConnectionUnavailable) return
+    if (remoteConnectionUnavailable) {
+      wasRemoteUnavailableRef.current = true
+      return
+    }
     if (wasUnavailable && rootStatus === 'error') {
       let cancelled = false
       queueMicrotask(() => {
         if (cancelled) return
+        wasRemoteUnavailableRef.current = false
         setDirectories((prev) => ({ ...prev, [rootPath]: { status: 'loading' } }))
         loadDirectory(rootPath)
       })
@@ -258,6 +262,7 @@ export function useProjectFileTreeData({
         cancelled = true
       }
     }
+    wasRemoteUnavailableRef.current = false
     if (rootStatus && rootStatus !== 'loading') {
       if (
         rootStatus === 'ready' &&
@@ -265,7 +270,7 @@ export function useProjectFileTreeData({
         backgroundRevalidatedScopeRef.current !== treeScope
       ) {
         backgroundRevalidatedScopeRef.current = treeScope
-        const cached = getRememberedDirectoryListing(rootPath)
+        const cached = getRememberedDirectoryListing(rootPath, treeStateKey)
         if (!cached || Date.now() - cached.updatedAt >= DIRECTORY_CACHE_REVALIDATE_MS) {
           loadDirectory(rootPath)
         }
@@ -283,10 +288,17 @@ export function useProjectFileTreeData({
     remoteConnectionUnavailable,
     rootPath,
     rootStatus,
-    treeScope
+    treeScope,
+    treeStateKey
   ])
 
-  useDirectoryReloadEffect(reloadRequest, loadDirectory, setExpandedPaths, setDirectories)
+  useDirectoryReloadEffect(
+    treeStateKey,
+    reloadRequest,
+    loadDirectory,
+    setExpandedPaths,
+    setDirectories
+  )
 
   useEffect(() => {
     if (remoteConnectionUnavailable) return
@@ -322,8 +334,8 @@ export function useProjectFileTreeData({
   const handleMutation = useCallback(
     (entryPath: string): void => {
       const parent = fileTreeParentPath(entryPath)
-      invalidateDirectoryCacheForSubtree(entryPath)
-      forgetRememberedDirectoryListing(parent)
+      invalidateDirectoryCacheForSubtree(entryPath, treeStateKey)
+      forgetRememberedDirectoryListing(parent, treeStateKey)
       for (const [path, version] of directoryVersions.current) {
         if (path === parent || fileTreePathInSubtree(path, entryPath)) {
           directoryVersions.current.set(path, version + 1)
@@ -340,7 +352,7 @@ export function useProjectFileTreeData({
       }))
       loadDirectory(parent)
     },
-    [loadDirectory]
+    [loadDirectory, treeStateKey]
   )
 
   return {

@@ -357,6 +357,11 @@ function sortStoredProjects(projects: readonly Project[]): Project[] {
   })
 }
 
+/** Fast stat-cached project records without spawning `git status` or `realpathSync`. */
+export function listStoredProjects(): Project[] {
+  return readProjects()
+}
+
 /** Fast O(1) stat-cached project metadata lookup without spawning `git status` or `realpathSync`. */
 export function listStoredProjectSummaries(): Array<{
   id: string
@@ -721,7 +726,7 @@ export function getRemoteProjectConnectionState(
 }
 
 export function markServerProjectsReachable(hostProfileId: string): void {
-  for (const project of listProjects()) {
+  for (const project of readProjects()) {
     if (project.location.kind !== 'ssh' || project.location.hostProfileId !== hostProfileId)
       continue
     const current = remoteConnectionByProjectId.get(project.id)

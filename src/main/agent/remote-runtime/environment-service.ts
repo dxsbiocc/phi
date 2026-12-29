@@ -38,6 +38,7 @@ import {
   optionalText,
   parsedRecord,
   recordDigest,
+  resolveEnvironmentPrefix,
   requestedRecord,
   requireRecord,
   requireText,
@@ -55,7 +56,8 @@ import {
 import {
   probeEnvironmentAlias,
   probeEnvironmentAliasStatus,
-  probeEnvironmentMarker
+  probeEnvironmentMarker,
+  probeEnvironmentMarkerInRoots
 } from './environment-transport'
 import type { RemoteWriteProbeFailure } from './write-diagnostics'
 import { findReusableRemoteSuperset, formatSupersetReuseNotice } from './superset-reuse'
@@ -680,7 +682,7 @@ export class RemoteEnvironmentService {
     const lockSha256 = recordDigest(record)
     if (record.envId !== lockSha256) return undefined
     signal?.throwIfAborted()
-    const prefixPath = posix.join(workspace.runtimeRoot, 'envs', record.envId)
+    const prefixPath = resolveEnvironmentPrefix(workspace, record)
     const markerPath = posix.join(prefixPath, '.phi-remote-env.json')
     const markerSha256 = digest(state.marker)
     return {
@@ -731,7 +733,11 @@ export class RemoteEnvironmentService {
     if (!alias || !marker || !safeId(alias.envId) || alias.ref !== ref) return undefined
     if (typeof alias.name !== 'string' || marker.envId !== alias.envId) return undefined
     if (!sameEnvironmentMetadata(marker, alias)) return undefined
-    return { record: alias, marker: state.marker }
+    const effectivePrefix = alias.prefix ?? marker.prefix
+    return {
+      record: effectivePrefix ? { ...alias, prefix: effectivePrefix } : alias,
+      marker: state.marker
+    }
   }
 
   micromambaPath(workspace: RemoteRuntimeWorkspace): string {
@@ -937,7 +943,18 @@ export class RemoteEnvironmentService {
     const stored = parsedRecord(
       (await probeEnvironmentMarker(workspace, record.envId, signal)) ?? ''
     )
-    return Boolean(stored && sameEnvironmentMetadata(stored, record))
+    if (stored && sameEnvironmentMetadata(stored, record)) return true
+    if (workspace.sharedEnvRoots?.length) {
+      const sharedHit = await probeEnvironmentMarkerInRoots(
+        workspace,
+        workspace.sharedEnvRoots,
+        record.envId,
+        signal
+      )
+      const parsedShared = sharedHit ? parsedRecord(sharedHit.marker) : undefined
+      if (parsedShared && sameEnvironmentMetadata(parsedShared, record)) return true
+    }
+    return false
   }
 
   private async createEnvironment(

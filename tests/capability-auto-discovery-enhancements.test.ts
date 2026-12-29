@@ -21,7 +21,6 @@ import {
 import { toCatalogEntriesFromSnapshot } from '../src/main/agent/engine/in-process/live-resource-prompt'
 import { sessionCapabilityCatalog } from '../src/main/agent/engine/in-process/session-resource-input'
 import { renderCapabilitiesBlock } from '../src/main/agent/engine/phi-extension/lib/capabilities-block'
-import { rpcPromptPolicy } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
 import {
   createCapabilitySearchIndex,
   searchCapabilityIndex
@@ -116,36 +115,6 @@ test('Step 1: workspaceFileExtensions surfaces matching official capabilities on
     mode: 'inject'
   })
   assert.equal(discussion.delivered.length, 0)
-})
-
-test('Step 2: rpcPromptPolicy validates capabilities.catalogPackages for remote SSH discovery', () => {
-  const validated = rpcPromptPolicy({
-    schema: 1,
-    nonce: 'a'.repeat(32),
-    phiSessionId: 'sess-ssh-1',
-    projectId: 'proj-ssh-1',
-    projectRoot: '/cluster/study',
-    contextRoot: '/cluster/study',
-    hostAlias: 'hpc-1',
-    generation: 1,
-    workMode: 'auto',
-    contextFiles: [],
-    capabilities: {
-      wrappers: [{ id: 'nf-core/modules/fastqc', title: 'FastQC' }],
-      catalogPackages: [
-        {
-          id: 'single-cell',
-          type: 'plugin',
-          title: 'Single-Cell',
-          summary: 'scRNA-seq workflows',
-          installed: false
-        }
-      ]
-    }
-  })
-  assert.equal(validated.capabilities?.catalogPackages?.length, 1)
-  assert.equal(validated.capabilities?.catalogPackages?.[0]?.id, 'single-cell')
-  assert.equal(validated.capabilities?.catalogPackages?.[0]?.installed, false)
 })
 
 test('Step 3: capability_install resolves official:<type>:<id> authoritatively from official registry and requires user approval', async (t) => {
@@ -1015,64 +984,6 @@ test('Adversarial: BM25 cache hits on stable catalog reference, invalidates on m
   })
   assert.equal(delivery.delivered[0]?.capability.id, 'nf-core/modules/samtools-sort')
   assert.ok(!delivery.delivered[0]?.matchedBy.includes('go'))
-
-  // 3. rpcPromptPolicy accepts and freezes capabilities.wrappers[].tools and rejects malformed tools
-  const rpcBase = {
-    schema: 1,
-    nonce: 'b'.repeat(32),
-    phiSessionId: 'sess-ssh-adv',
-    projectId: 'proj-ssh-adv',
-    projectRoot: '/cluster/study',
-    contextRoot: '/cluster/study',
-    hostAlias: 'hpc-1',
-    generation: 1,
-    workMode: 'auto',
-    contextFiles: []
-  }
-  const validPolicy = rpcPromptPolicy({
-    ...rpcBase,
-    capabilities: {
-      wrappers: [
-        {
-          id: 'nf-core/workflows/scrnaseq',
-          title: 'nf-core/scrnaseq',
-          summary: '10x single-cell workflow',
-          tools: ['starsolo', 'cellranger']
-        }
-      ],
-      catalogPackages: [
-        {
-          id: 'workflow-nf-core-scrnaseq',
-          type: 'wrapper',
-          title: 'scRNA-seq',
-          summary: 'Single-cell quantification pipeline',
-          installed: false,
-          tags: ['scrnaseq'],
-          aliases: ['nf-core/scrnaseq'],
-          tools: ['starsolo', 'salmon']
-        }
-      ]
-    }
-  })
-  assert.deepEqual(validPolicy.capabilities?.wrappers?.[0]?.tools, ['starsolo', 'cellranger'])
-  assert.deepEqual(validPolicy.capabilities?.catalogPackages?.[0]?.tools, ['starsolo', 'salmon'])
-  assert.deepEqual(validPolicy.capabilities?.catalogPackages?.[0]?.tags, ['scrnaseq'])
-  assert.deepEqual(validPolicy.capabilities?.catalogPackages?.[0]?.aliases, ['nf-core/scrnaseq'])
-  assert.throws(
-    () =>
-      rpcPromptPolicy({
-        ...rpcBase,
-        capabilities: {
-          wrappers: [
-            {
-              id: 'nf-core/workflows/scrnaseq',
-              tools: ['']
-            }
-          ]
-        }
-      }),
-    /Invalid trusted Phi prompt capabilities/
-  )
 })
 
 test('extractWrapperManifestTools reads sibling nextflow_schema.json enums and tool *_options sections', async () => {

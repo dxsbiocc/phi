@@ -9,7 +9,7 @@ import type {
 } from '../../shared/personaTypes'
 import { getPhiAgentDir } from './runtime-paths'
 
-/** Matches rpc-prompt-policy.ts 64 KiB cap so local and remote sessions enforce one contract. */
+/** Shared 64 KiB persona cap across local and remote sessions. */
 export const MAX_PERSONA_BYTES = 64 * 1024
 export const MAX_PERSONA_PRESETS = 20
 export const MAX_PERSONA_PRESET_NAME_CHARS = 48

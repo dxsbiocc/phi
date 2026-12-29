@@ -264,6 +264,31 @@ export function registerBindingOnShimController(
   return true
 }
 
+export function splitCrossEcosystemSshBinding(
+  binding: PhiExtensionEnvironmentBinding
+): Partial<Record<'python' | 'r', PhiExtensionEnvironmentBinding>> {
+  const primaryEco = classifyBindingEcosystem(binding.ref, binding.variables)
+  const vars = binding.variables
+  const venv = vars.VIRTUAL_ENV
+  const condaPrefix = vars.CONDA_PREFIX
+  if (!venv || !condaPrefix) {
+    return { [primaryEco]: binding }
+  }
+  const pathEntries = (vars.PATH ?? '').split(':').filter((entry) => entry.length > 0)
+  const venvBinPrefix = `${venv}/`
+  const condaBinPrefix = `${condaPrefix}/`
+  const pyPath = pathEntries.filter((entry) => !entry.startsWith(condaBinPrefix)).join(':')
+  const rPath = pathEntries.filter((entry) => !entry.startsWith(venvBinPrefix)).join(':')
+  const pyVars: Record<string, string> = { ...vars, PHI_ENV_RUNTIME: 'python', PATH: pyPath }
+  delete pyVars.CONDA_PREFIX
+  const rVars: Record<string, string> = { ...vars, PHI_ENV_RUNTIME: 'r', PATH: rPath }
+  delete rVars.VIRTUAL_ENV
+  return {
+    python: { ...binding, variables: pyVars },
+    r: { ...binding, variables: rVars }
+  }
+}
+
 export function mergeCrossEcosystemSshBinding<
   T extends { ref: string; variables: Record<string, string>; pluginId?: string }
 >(
@@ -275,12 +300,25 @@ export function mergeCrossEcosystemSshBinding<
   if (primaryEco === secondaryEco) return primary
   const pyVars = primaryEco === 'python' ? primary.variables : secondary.variables
   const rVars = primaryEco === 'r' ? primary.variables : secondary.variables
-  const collectEnvBins = (pathValue: string | undefined): string[] =>
+  const staleCondaPrefix =
+    pyVars.CONDA_PREFIX && pyVars.CONDA_PREFIX !== rVars.CONDA_PREFIX
+      ? `${pyVars.CONDA_PREFIX}/`
+      : undefined
+  const staleVenvPrefix =
+    rVars.VIRTUAL_ENV && rVars.VIRTUAL_ENV !== pyVars.VIRTUAL_ENV
+      ? `${rVars.VIRTUAL_ENV}/`
+      : undefined
+  const collectEnvBins = (pathValue: string | undefined, excludePrefix?: string): string[] =>
     (pathValue ?? '')
       .split(':')
-      .filter((entry) => entry.length > 0 && !SYSTEM_POSIX_BINS.has(entry))
-  const pyBins = collectEnvBins(pyVars.PATH)
-  const rBins = collectEnvBins(rVars.PATH)
+      .filter(
+        (entry) =>
+          entry.length > 0 &&
+          !SYSTEM_POSIX_BINS.has(entry) &&
+          (!excludePrefix || !entry.startsWith(excludePrefix))
+      )
+  const pyBins = collectEnvBins(pyVars.PATH, staleCondaPrefix)
+  const rBins = collectEnvBins(rVars.PATH, staleVenvPrefix)
   const orderedBins = pyVars.VIRTUAL_ENV
     ? [...pyBins, ...rBins]
     : primaryEco === 'r'

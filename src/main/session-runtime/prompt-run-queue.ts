@@ -170,6 +170,11 @@ async function runQueuedPrompt(
 
   const loadedSkills = await resolveLoadedSkillsForPrompt(deps, context)
 
+  if (isStaleOrCancelledPromptRun(deps, context)) {
+    if (context.promptRun.cancelled) context.input.onCancelledBeforeStart?.()
+    return null
+  }
+
   const registryRun = deps.execution.runner.startRun({
     sessionId: context.phiSessionId,
     runId: context.runId,

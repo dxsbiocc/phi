@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { planModeToolDecision } from '../src/main/agent/engine/phi-extension/lib/plan-mode'
-import { rpcPlanningToolDecision } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
 import {
   parseCitationReference,
   verifyPlanLiteratureCitations
@@ -48,17 +47,6 @@ test('all three planning allowlists admit web_search and read-only custom tools 
     false
   )
   assert.equal(planModeToolDecision(true, 'bash', {}, true, isReadOnlyCustom).allowed, false)
-
-  assert.equal(rpcPlanningToolDecision('plan_execute', 'web_search', {}).allowed, true)
-  assert.equal(
-    rpcPlanningToolDecision('plan_execute', 'lit_pubmed_search', {}, false, isReadOnlyCustom)
-      .allowed,
-    true
-  )
-  assert.equal(
-    rpcPlanningToolDecision('plan_execute', 'bash', {}, false, isReadOnlyCustom).allowed,
-    false
-  )
 
   let activeTools = ['read', 'bash', 'web_search', 'lit_pubmed_search', 'mutating_script']
   let state: { enabled: boolean } | undefined

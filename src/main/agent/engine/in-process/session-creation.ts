@@ -626,7 +626,7 @@ async function createSessionBody(input: {
         }
       : {}),
     resolveDefaultEnvIdentity: (ecosystem) => {
-      const hostLabel = record.executionHost === 'ssh' ? 'ssh' : 'local'
+      const hostLabel = isSshHost ? 'ssh' : 'local'
       const synced = managedShimController?.sync()
       const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
       if (!eco) return undefined
@@ -837,7 +837,7 @@ async function createSessionBody(input: {
         return guard
       }
       const resolveEvalEnvIdentity = createEvalEnvIdentityResolver({
-        hostLabel: record.executionHost === 'ssh' ? 'ssh' : 'local',
+        hostLabel: isSshHost ? 'ssh' : 'local',
         getEnvironmentBinding: () => extensionHost.environmentBinding(),
         ...(managedShimController ? { syncManagedShims: () => managedShimController.sync() } : {})
       })
@@ -929,7 +929,7 @@ async function createSessionBody(input: {
       capabilityController,
       ...(resources ? { resourceLoader: resources } : {}),
       resourceSnapshot,
-      executionHost: record.executionHost === 'ssh' ? 'ssh' : 'local',
+      executionHost: isSshHost ? 'ssh' : 'local',
       mcpEgressAuthorized: record.mcpEgressAuthorized === true,
       ...(typeof record.remoteTargetHostId === 'string' && record.remoteTargetHostId.trim()
         ? { remoteTargetHostId: record.remoteTargetHostId.trim() }

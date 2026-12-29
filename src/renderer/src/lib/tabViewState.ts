@@ -123,17 +123,20 @@ export function usePersistedExpanded(
 
   const setExpanded = useCallback(
     (next: boolean | ((current: boolean) => boolean)): void => {
-      const base =
-        scopeKey && store && itemKey
-          ? (store.getExpanded(scopeKey, itemKey) ?? defaultExpanded)
-          : currentValue
-      const resolved = typeof next === 'function' ? next(base) : next
       if (scopeKey && store && itemKey) {
+        const base = store.getExpanded(scopeKey, itemKey) ?? defaultExpanded
+        const resolved = typeof next === 'function' ? next(base) : next
         store.setExpanded(scopeKey, itemKey, resolved, defaultExpanded)
+        setState({ key: lookupKey, value: resolved })
+        return
       }
-      setState({ key: lookupKey, value: resolved })
+      setState((prev) => {
+        const base = prev.key === lookupKey ? prev.value : defaultExpanded
+        const resolved = typeof next === 'function' ? next(base) : next
+        return { key: lookupKey, value: resolved }
+      })
     },
-    [currentValue, defaultExpanded, itemKey, lookupKey, scopeKey, store]
+    [defaultExpanded, itemKey, lookupKey, scopeKey, store]
   )
 
   return [currentValue, setExpanded]

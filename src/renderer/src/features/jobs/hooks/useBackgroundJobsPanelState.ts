@@ -30,10 +30,6 @@ export type CategoryExpansionOverrideMap = Partial<
  */
 let persistedPanelCategoryOverrides: CategoryExpansionOverrideMap = {}
 
-export function resetPersistedBackgroundJobCategoryOverrides(): void {
-  persistedPanelCategoryOverrides = {}
-}
-
 export function filterSectionBusyKeys(
   section: BackgroundJobCategorySection,
   busyKeys: ReadonlySet<string>

@@ -170,9 +170,20 @@ async function runMutation(
 
 function aliasProbeScript(workspace: RemoteRuntimeWorkspace, relativeAlias: string): string {
   const alias = posix.join(workspace.runtimeRoot, relativeAlias)
+  const allowedRoots = [
+    workspace.runtimeRoot,
+    ...(workspace.sharedEnvRoots ?? []).filter((root) => root && root !== workspace.runtimeRoot)
+  ]
+  const rootMatchLines = allowedRoots.map(
+    (root) =>
+      `  if [ "$phi_alias_prefix" = ${shellQuote(root)}"/envs/$phi_env_id" ]; then phi_env_dir="$phi_alias_prefix"; fi`
+  )
+  const fallbackProbeLines = allowedRoots.map(
+    (root) =>
+      `  if [ -z "$phi_env_dir" ]; then phi_cand=${shellQuote(root)}"/envs/$phi_env_id"; if phi_regular "$phi_cand/.phi-remote-env.json" && phi_small "$phi_cand/.phi-remote-env.json" && phi_check_witness "$phi_cand" "$phi_cand/.phi-remote-env.json"; then phi_env_dir="$phi_cand"; fi; fi`
+  )
   const lines = [
     'set -u',
-    `phi_root=${shellQuote(workspace.runtimeRoot)}`,
     `phi_alias=${shellQuote(alias)}`,
     ...probeFunctions(),
     'phi_broken() { printf \'{"status":"broken"}\\n\'; exit 0; }',
@@ -181,7 +192,13 @@ function aliasProbeScript(workspace: RemoteRuntimeWorkspace, relativeAlias: stri
     'phi_small "$phi_alias" || phi_broken',
     'phi_env_id=$(sed -n \'s/.*"envId":"\\([a-f0-9]\\{64\\}\\)".*/\\1/p\' "$phi_alias")',
     'case "$phi_env_id" in [a-f0-9][a-f0-9]*) [ "${#phi_env_id}" = 64 ] || phi_broken ;; *) phi_broken ;; esac',
-    'phi_env_dir="$phi_root/envs/$phi_env_id"',
+    'phi_alias_prefix=$(sed -n \'s/.*"prefix":"\\([^"]*\\)".*/\\1/p\' "$phi_alias")',
+    'phi_env_dir=""',
+    'if [ -n "$phi_alias_prefix" ]; then',
+    ...rootMatchLines,
+    'fi',
+    ...fallbackProbeLines,
+    '[ -n "$phi_env_dir" ] || phi_broken',
     'phi_marker="$phi_env_dir/.phi-remote-env.json"',
     'phi_regular "$phi_marker" && phi_small "$phi_marker" || phi_broken',
     'phi_check_witness "$phi_env_dir" "$phi_marker" || phi_broken',

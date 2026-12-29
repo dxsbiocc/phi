@@ -30,7 +30,7 @@ import {
   type PreInstallItem,
   type RuntimeEnvironmentIdentity
 } from '../src/main/agent/engine/phi-extension'
-import { computeRoutingBaselineMetrics } from '../src/main/agent/engine/phi-extension/lib/capability-routing-metrics'
+import { computeRoutingBaselineMetrics } from './helpers/capability-routing-metrics'
 import {
   stripLeadingBashOwnershipHeaders,
   stripLeadingPowershellOwnershipHeaders

@@ -15,6 +15,7 @@ import {
   deleteProject,
   getProject,
   listProjects,
+  listStoredProjects,
   reorderProjects,
   updateProjectDefaults,
   updateProjectMemory,
@@ -100,6 +101,7 @@ export interface ProjectsIpcOptions {
   }
   notebooks: {
     disposeRemoteBackend: (projectId: string) => Promise<void>
+    unwatchLocalProject?: (projectCwd: string) => void
   }
   remote: {
     checkConnection: (
@@ -168,6 +170,9 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
       })
     await disposeRemoteNotebookBackend(id)
     const project = getProject(id)
+    if (project?.location.kind === 'local') {
+      options.notebooks.unwatchLocalProject?.(project.workingDirectory)
+    }
     if (project?.memory) {
       // Memory lives under Phi's own directory, so it would outlive the project otherwise.
       await getPhiEngine()
@@ -273,7 +278,7 @@ export function registerProjectsRemoteHostsIpc(options: ProjectsIpcOptions): voi
     if (!input || typeof input !== 'object') throw new Error('SSH 服务器配置无效')
     if (input.originalAlias) {
       const id = sshConfigHostId(input.originalAlias)
-      const inUse = listProjects().some(
+      const inUse = listStoredProjects().some(
         (project) =>
           (project.location.kind === 'ssh' && project.location.hostProfileId === id) ||
           project.remoteConnections?.some((connection) => connection.hostProfileId === id)
@@ -313,7 +318,7 @@ export function registerProjectsRemoteHostsIpc(options: ProjectsIpcOptions): voi
       const saved = input.id ? getRemoteHostProfile(input.id) : undefined
       const inUse =
         input.id &&
-        listProjects().some(
+        listStoredProjects().some(
           (project) =>
             (project.location.kind === 'ssh' && project.location.hostProfileId === input.id) ||
             project.remoteConnections?.some((connection) => connection.hostProfileId === input.id)
@@ -332,7 +337,7 @@ export function registerProjectsRemoteHostsIpc(options: ProjectsIpcOptions): voi
   )
   ipcMain.handle(IPC.projects.deleteRemoteHost, async (_, id: string) => {
     if (
-      listProjects().some(
+      listStoredProjects().some(
         (project) =>
           (project.location.kind === 'ssh' && project.location.hostProfileId === id) ||
           project.remoteConnections?.some((connection) => connection.hostProfileId === id)
@@ -375,7 +380,7 @@ export function registerProjectsSessionsIpc(options: ProjectsIpcOptions): void {
     if (typeof workingDirectory !== 'string' || !workingDirectory.trim()) {
       throw new Error('无效的项目目录')
     }
-    const matched = listProjects().find(
+    const matched = listStoredProjects().find(
       (project) => project.workingDirectory === workingDirectory
     )
     if (!matched) {

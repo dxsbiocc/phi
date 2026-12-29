@@ -379,7 +379,7 @@ export function useAnalysisNotebookRuntime({
         scopeCwdRef.current ??= cwd
         setAnalysisNotebookRegistry(registry)
       } catch (error) {
-        if (request !== analysisNotebooksRequestRef.current) return
+        if (request !== analysisNotebooksRequestRef.current || cwd !== getActiveCwd()) return
         setAnalysisNotebookError(formatUserFacingError(error, analysisCopy.readNotebooksFailed))
       } finally {
         if (inFlightNotebooksRefreshRef.current?.request === request) {
@@ -749,7 +749,7 @@ export function useAnalysisNotebookRuntime({
         if (request !== analysisKernelsRequestRef.current || cwd !== getActiveCwd()) return
         setAnalysisKernelDiagnostics(diagnostics)
       } catch (error) {
-        if (request !== analysisKernelsRequestRef.current) return
+        if (request !== analysisKernelsRequestRef.current || cwd !== getActiveCwd()) return
         setAnalysisKernelError(formatUserFacingError(error, analysisCopy.checkKernelsFailed))
       } finally {
         if (inFlightKernelsRefreshRef.current?.request === request) {
@@ -1443,12 +1443,18 @@ export function useAnalysisNotebookRuntime({
     scopeCwdRef.current = null
     revalidateRestoredScopeRef.current = false
     notebookRegistryCwdRef.current = null
+    analysisNotebooksRequestRef.current += 1
+    analysisKernelsRequestRef.current += 1
     analysisJupyterRuntimeRequestRef.current += 1
     analysisJupyterRequestRef.current += 1
     analysisNotebookSessionRequestRef.current += 1
     analysisCellExecutionRequestRef.current += 1
     isStartingNotebookSessionRef.current = false
     analysisNotebookFileCacheRef.current = new Map()
+    setIsLoadingAnalysisNotebooks(false)
+    setIsLoadingAnalysisKernels(false)
+    setAnalysisNotebookError(null)
+    setAnalysisKernelError(null)
     setIsOpeningAnalysisNotebook(false)
     setIsLoadingAnalysisJupyterRuntime(false)
     setIsStartingAnalysisNotebookSession(false)

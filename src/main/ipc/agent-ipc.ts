@@ -53,7 +53,12 @@ export interface AgentIpcOptions {
   }
   prompt: {
     parseTarget: (input: unknown) => PromptTargetInput | null
-    alignCurrentSessionToTarget: (input: unknown) => Promise<void>
+    alignCurrentSessionToTarget: (input: unknown) => Promise<{
+      sessionKey: string
+      path: string | undefined
+      cwd: string
+      permissionMode: PermissionMode
+    } | void>
     submit: (input: PromptRunInput) => Promise<unknown>
   }
   stop: Omit<ActivePromptStopOptions, 'getCurrentSessionKey'>
@@ -101,16 +106,26 @@ export function registerAgentPromptIpc(options: AgentIpcOptions): void {
     )
     if (!normalizedText && images.length === 0) return null
     const promptTarget = options.prompt.parseTarget(targetInput)
-    if (targetInput !== undefined) {
-      await options.prompt.alignCurrentSessionToTarget(targetInput)
-    }
+    const aligned =
+      targetInput !== undefined
+        ? await options.prompt.alignCurrentSessionToTarget(targetInput)
+        : undefined
+
+    const sessionKey = aligned
+      ? options.state.resolveSessionKeyAlias(aligned.sessionKey)
+      : options.state.resolveSessionKeyAlias(options.state.getCurrentSessionKey())
+    const snapshotPath = aligned ? aligned.path : options.state.getCurrentSessionPath()
+    const snapshotCwd = aligned ? aligned.cwd : options.state.getCurrentCwd()
+    const snapshotPermissionMode = aligned
+      ? aligned.permissionMode
+      : options.state.getCurrentPermissionMode()
 
     return options.prompt.submit({
-      sessionKey: options.state.resolveSessionKeyAlias(options.state.getCurrentSessionKey()),
+      sessionKey,
       snapshot: {
-        path: options.state.runtimeSessionPath(options.state.getCurrentSessionPath()),
-        cwd: options.state.getCurrentCwd(),
-        permissionMode: options.state.getCurrentPermissionMode()
+        path: options.state.runtimeSessionPath(snapshotPath),
+        cwd: snapshotCwd,
+        permissionMode: snapshotPermissionMode
       },
       text: normalizedText,
       images,
@@ -273,7 +288,10 @@ export function registerSubagentTranscriptIpc(options: SubagentTranscriptIpcOpti
       if (!subs) {
         subs = new Map()
         subscriptionsByWebContents.set(webContentsId, subs)
-        sender.once('destroyed', () => cleanupWebContents(webContentsId))
+        const cleanup = (): void => cleanupWebContents(webContentsId)
+        sender.once('destroyed', cleanup)
+        sender.once('did-start-navigation', cleanup)
+        sender.once('render-process-gone', cleanup)
       }
 
       const key = subagentSubscriptionKey(parentSessionId, childRunKey)

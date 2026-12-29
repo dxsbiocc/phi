@@ -3,7 +3,6 @@ import { join } from 'node:path'
 import { SessionManager, Settings, type CreateAgentSessionResult } from '@oh-my-pi/pi-coding-agent'
 import {
   ManagedEnvShimController,
-  classifyBindingEcosystem,
   createEvalEnvGuardPool,
   createEvalEnvIdentityResolver,
   createOsSandboxRuntime,
@@ -13,6 +12,7 @@ import {
   deriveSandboxOverrideFromApproval,
   installAtomicWriteToolWrapper,
   installProcessOwnershipToolWrapper,
+  splitCrossEcosystemSshBinding,
   type ExecutionEvidenceRecord,
   type PhiExtensionConfig,
   type PhiExtensionEnvironmentBinding,
@@ -614,8 +614,7 @@ export async function createPhiAgentSession(
   const initiallyBound = Boolean(liveBinding)
   const sshSubagentBindings: Partial<Record<'python' | 'r', PhiExtensionEnvironmentBinding>> = {}
   if (deps.executionHost === 'ssh' && liveBinding) {
-    sshSubagentBindings[classifyBindingEcosystem(liveBinding.ref, liveBinding.variables)] =
-      liveBinding
+    Object.assign(sshSubagentBindings, splitCrossEcosystemSshBinding(liveBinding))
   }
   const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
     const step = computeNextSubagentBinding({
