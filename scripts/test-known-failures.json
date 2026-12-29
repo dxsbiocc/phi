@@ -15,7 +15,10 @@
   "profiles": {
     "rpc-launch": {
       "kind": "environment",
-      "probes": ["ps", "flock"],
+      "probes": [
+        "ps",
+        "flock"
+      ],
       "owner": "engine / RPC",
       "reviewBy": "2027-01-31",
       "reason": "These suites execute the real RPC launch wrapper, which takes the run lock with flock and proves the launch process is its own group leader with 'ps -o pgid='. A host without the flock binary (stock macOS) or without permission to call ps cannot run them. Verified on 2026-10-19: with flock/ps shims on PATH these suites pass, and the only one that still needs a real flock is engine-rpc-run-guard.test.ts, because it tests lock contention and TERM/KILL takeover."
@@ -45,10 +48,6 @@
   "entries": [
     {
       "file": "tests/engine-rpc-real-world-shapes.test.ts",
-      "profile": "rpc-launch"
-    },
-    {
-      "file": "tests/engine-rpc-xdev-host-tools.test.ts",
       "profile": "rpc-launch"
     },
     {

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
-import { rpcWorkModePrompt } from '../src/main/agent/engine/phi-extension/lib/rpc-plan-prompt'
 import { buildStepPrompt } from '../src/main/agent/plan/execution/step-prompt'
 import { createPlanRunState } from '../src/main/agent/plan/model/plan-run-state'
 import { validatePlanSpec } from '../src/main/agent/plan/model/plan-spec'
@@ -182,17 +181,4 @@ test('system and RPC work-mode prompts share one scientific research workflow ac
   assert.match(planExecuteBlocks, /pseudoreplication/iu)
   assert.match(planExecuteBlocks, /ask_user_question/u)
   assert.match(planExecuteBlocks, /hypothesisIds/u)
-
-  const rpcAuto = rpcWorkModePrompt('auto', ['enter_plan_mode'], ['enter_plan_mode']) ?? ''
-  assert.match(rpcAuto, /never enter plan mode just to produce a 1-step plan/iu)
-  assert.match(rpcAuto, /competing scientific hypotheses/iu)
-  assert.match(rpcAuto, /fixed-method scientific analyses/iu)
-  assert.match(rpcAuto, /failure backtracking\/hypothesis revision/iu)
-
-  const rpcPlanExec =
-    rpcWorkModePrompt('plan_execute', ['propose_plan_steps'], ['propose_plan_steps']) ?? ''
-  assert.match(rpcPlanExec, /synthesize thematically/u)
-  assert.match(rpcPlanExec, /falsificationCriteria/u)
-  assert.match(rpcPlanExec, /ask_user_question/u)
-  assert.match(rpcPlanExec, /hypothesisIds/u)
 })

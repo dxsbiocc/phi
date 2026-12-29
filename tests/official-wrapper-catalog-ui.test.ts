@@ -39,7 +39,6 @@ import {
   OfficialWrapperGroupsView,
   OfficialWrapperSuiteView
 } from '../src/renderer/src/features/wrapper/components/OfficialWrapperCatalog'
-import { OfficialWrapperDetailPage } from '../src/renderer/src/features/wrapper/components/OfficialWrapperDetailPage'
 
 afterEach(() => setUiLanguage('en'))
 
@@ -354,22 +353,6 @@ test('suite split view renders the tool list and the first tool detail', () => {
   assert.equal(manifest.params.bam?.kind, 'input')
   assert.equal(manifest.params.threads?.kind, 'option')
   assert.equal(manifest.outputs.sorted_bam?.type, 'file')
-  const detailMarkup = themed(
-    createElement(OfficialWrapperDetailPage, {
-      detail: detail(),
-      choice: choice[0]!.choice,
-      action: createElement('span', null, 'Install'),
-      onBack: () => undefined
-    })
-  )
-  assert.match(detailMarkup, /data-phi-official-wrapper-detail="nf-core\/modules\/samtools-sort"/)
-  assert.match(detailMarkup, /SAMtools sort/)
-  assert.match(detailMarkup, />Phi</)
-  assert.doesNotMatch(detailMarkup, /Phi Website/)
-  assert.doesNotMatch(detailMarkup, /Phi Packages/)
-  assert.match(detailMarkup, /Input BAM/)
-  assert.match(detailMarkup, />Inputs</)
-  assert.match(detailMarkup, />Outputs</)
 })
 
 test('suite header shows the group name, tool count and exactly one group action', () => {
@@ -473,20 +456,6 @@ test('suite search filters the list and selecting another tool renders its detai
     selected,
     /data-phi-official-wrapper-detail="nf-core\/modules\/samtools-sort"/
   )
-})
-
-test('the wrapper detail shows the module tier once when the website category matches it', () => {
-  setUiLanguage('zh-CN')
-  const choice = officialWrapperToolChoices([tool()], [registryChoice()])
-  const markup = themed(
-    createElement(OfficialWrapperDetailPage, {
-      detail: detail(),
-      choice: choice[0]!.choice,
-      action: createElement('span', null, 'Install'),
-      onBack: () => undefined
-    })
-  )
-  assert.equal(markup.match(/>模块</g)?.length, 1)
 })
 
 test('new Chinese Wrapper catalog copy includes the required group and tool wording', () => {

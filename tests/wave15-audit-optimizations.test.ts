@@ -10,7 +10,6 @@ import type { EnvironmentBuild } from '../src/shared/environmentBuildTypes'
 import type { ManagedEnvironmentEntry } from '../src/shared/environmentTypes'
 import type { PluginInstallJob } from '../src/shared/pluginInstallJobTypes'
 import type { RemoteManagedEnvironmentEntry } from '../src/shared/remoteEnvironmentTypes'
-import type { SharedResourceAssetView } from '../src/shared/sharedReferenceTypes'
 import type { WebSearchProviderOption } from '../src/shared/webSearchSettingsTypes'
 import type { WrapperRun } from '../src/shared/wrapperTypes'
 import {
@@ -63,13 +62,6 @@ import {
 } from '../src/renderer/src/features/runtime/lib/runtimeGroups'
 import { SearchProviderList } from '../src/renderer/src/features/settings/components/SearchProviderList'
 import { listSearchProviderPage } from '../src/renderer/src/features/settings/lib/searchProviderList'
-import { HostStoreConfigSection } from '../src/renderer/src/features/shared-resources/components/HostStoreConfigSection'
-import { SharedAssetListSection } from '../src/renderer/src/features/shared-resources/components/SharedAssetListSection'
-import {
-  ALL_ASSET_KINDS_FILTER,
-  collectAssetKinds,
-  filterSharedAssets
-} from '../src/renderer/src/features/shared-resources/lib/sharedResourcesFormat'
 import {
   RemoteManagedEnvironmentRow,
   RemoteManagedEnvironmentsSection
@@ -151,49 +143,6 @@ test('Behavioral parity & conflict resolution across SharedAssets, RemoteEnviron
     })
   )
   assert.match(catalogHtml, /Spatial Niche Mapper/)
-
-  // 2. Shared Resources multi-token + kind filtering parity
-  const sampleAssets: SharedResourceAssetView[] = [
-    {
-      assetId: 'star-grch38-gencode46',
-      kind: 'star_index',
-      fingerprint: 'fp_star_38',
-      wrapperId: 'nf-core/modules/star-genomegenerate',
-      outputId: 'index',
-      outputType: 'directory',
-      payloadPath: '/shared/indices/star/GRCh38_gencode_v46',
-      sizeBytes: 32 * 1024 ** 3,
-      createdAt: '2026-12-20T00:00:00.000Z',
-      platform: { os: 'linux', arch: 'x86_64' },
-      labels: { species: 'Homo_sapiens', build: 'GRCh38' },
-      upstreamAssetIds: ['fasta-grch38', 'gtf-gencode46'],
-      keyParams: { sjdbOverhang: 100, extra: { gencode: true } }
-    },
-    {
-      assetId: 'salmon-grcm39-m35',
-      kind: 'salmon_index',
-      fingerprint: 'fp_salmon_39',
-      wrapperId: 'nf-core/modules/salmon-index',
-      outputId: 'index',
-      outputType: 'directory',
-      payloadPath: '/shared/indices/salmon/GRCm39_M35',
-      sizeBytes: 4 * 1024 ** 3,
-      createdAt: '2026-12-21T00:00:00.000Z',
-      platform: { os: 'linux', arch: 'x86_64' },
-      labels: { species: 'Mus_musculus', build: 'GRCm39' },
-      upstreamAssetIds: ['fasta-grcm39'],
-      keyParams: { kmerLen: 31 }
-    }
-  ]
-  assert.deepEqual(collectAssetKinds(sampleAssets), ['salmon_index', 'star_index'])
-  assert.deepEqual(
-    filterSharedAssets(sampleAssets, {
-      kind: ALL_ASSET_KINDS_FILTER,
-      query: 'grch38 sjdboverhang gencode46'
-    }).map((a) => a.assetId),
-    ['star-grch38-gencode46']
-  )
-  assert.deepEqual(filterSharedAssets(sampleAssets, { kind: 'star_index', query: 'grcm39' }), [])
 
   // 3. Remote Managed Environments substring + bare R/Bioconductor package lookup parity
   const remoteEnvs: RemoteManagedEnvironmentEntry[] = [
@@ -380,8 +329,6 @@ test('UI state separation: React.memo boundaries isolate SharedResources, Remote
   setUiLanguage('zh-CN')
 
   for (const MemoComp of [
-    HostStoreConfigSection,
-    SharedAssetListSection,
     RemoteManagedEnvironmentRow,
     BackgroundJobGroup,
     RuntimeSidebar,
@@ -537,19 +484,6 @@ test('UI state separation: React.memo boundaries isolate SharedResources, Remote
   )
   assert.match(remoteHtml, /data-phi-remote-managed-environments="ssh:hpc"/)
 
-  const sharedAssetsHtml = renderWithTheme(
-    createElement(SharedAssetListSection, {
-      assets: [],
-      totalSizeBytes: 0,
-      loading: false,
-      deletingAssetId: null,
-      deleteError: null,
-      deleteNotice: null,
-      onDeleteAsset: async () => undefined
-    })
-  )
-  assert.ok(sharedAssetsHtml.length > 0)
-
   const runtimeHtml = renderWithTheme(
     createElement(RuntimeSidebar, {
       projectCwd: '/workspace/omics',
@@ -563,120 +497,9 @@ test('UI state separation: React.memo boundaries isolate SharedResources, Remote
   assert.match(runtimeHtml, /data-phi-runtime-sidebar-server-cwd="\/workspace\/omics"/)
 })
 
-test('Quantitative >50x performance benchmarks across SharedAssets, RemoteEnvironments, JobCategories, AdminLists, and CapabilityMatcher', () => {
+test('Quantitative >50x performance benchmarks across RemoteEnvironments, JobCategories, AdminLists, and CapabilityMatcher', () => {
   setUiLanguage('zh-CN')
   let sink = 0
-
-  // ---------------------------------------------------------------------------
-  // Benchmark 1: Shared Reference Assets Search (>50x)
-  // ---------------------------------------------------------------------------
-  const sharedAssets: SharedResourceAssetView[] = Array.from({ length: 800 }, (_, i) => ({
-    assetId: `shared-asset-${i}-${i % 7 === 0 ? 'grch38-star' : 'mm39-salmon'}`,
-    kind:
-      i % 4 === 0 ? 'star_index' : i % 4 === 1 ? 'salmon_index' : i % 4 === 2 ? 'bwa_mem2' : 'gtf',
-    fingerprint: `sha256_${i.toString(16).padStart(16, '0')}_reference_bundle`,
-    wrapperId: `nf-core/modules/${i % 4 === 0 ? 'star-genomegenerate' : 'salmon-index'}`,
-    outputId: 'genome_index',
-    outputType: 'directory',
-    payloadPath: `/lustre/shared/phi-references/species_${i % 25}/release_${100 + (i % 40)}/index_${i}`,
-    sizeBytes: (i + 1) * 512 * 1024 * 1024,
-    createdAt: '2026-12-20T00:00:00.000Z',
-    platform: { os: 'linux', arch: 'x86_64' },
-    labels: {
-      organism:
-        i === 544
-          ? 'Macaca_fascicularis'
-          : i % 19 === 0
-            ? 'Danio_rerio'
-            : i % 2 === 0
-              ? 'Homo_sapiens'
-              : 'Mus_musculus',
-      assembly:
-        i === 544
-          ? 'MacFas5_custom'
-          : i % 19 === 0
-            ? 'GRCz11_ensembl112'
-            : i % 2 === 0
-              ? 'GRCh38.p14'
-              : 'GRCm39',
-      annotation: `GENCODE_rel_${40 + (i % 32)}`
-    },
-    upstreamAssetIds: [`fasta-primary-${i}`, `gtf-comprehensive-${i}`],
-    keyParams: {
-      sjdbOverhang: 75 + (i % 76),
-      genomeSAindexNbases: 14,
-      buildOptions: {
-        decoys: true,
-        patchTag: `patch_bundle_${i % 64}`,
-        checksumMode: 'sha256-strict'
-      }
-    }
-  }))
-  const assetQueries = [
-    { kind: ALL_ASSET_KINDS_FILTER, query: 'macaca_fascicularis macfas5' },
-    { kind: 'star_index', query: 'grcz11_ensembl112 patch_bundle_12' },
-    { kind: ALL_ASSET_KINDS_FILTER, query: 'shared-asset-488' },
-    { kind: 'salmon_index', query: 'gencode_rel_69 release_137' },
-    { kind: ALL_ASSET_KINDS_FILTER, query: 'nonexistent_assembly_zzz' },
-    { kind: ALL_ASSET_KINDS_FILTER, query: 'release_112 fasta-primary-399' }
-  ]
-
-  const legacyFilterSharedAssets = (kind: string, query: string): number => {
-    const tokens = query
-      .trim()
-      .toLowerCase()
-      .split(/\s+/)
-      .filter((t) => t.length > 0)
-    return sharedAssets.filter((asset) => {
-      if (kind && kind !== ALL_ASSET_KINDS_FILTER && asset.kind !== kind) return false
-      if (tokens.length === 0) return true
-      const parts: string[] = [
-        asset.assetId,
-        asset.kind,
-        asset.fingerprint,
-        asset.wrapperId,
-        asset.outputId,
-        asset.outputType,
-        asset.payloadPath,
-        asset.platform.os,
-        asset.platform.arch
-      ]
-      if (asset.labels) {
-        for (const [k, v] of Object.entries(asset.labels)) parts.push(k, v, `${k}:${v}`)
-      }
-      if (asset.upstreamAssetIds) parts.push(...asset.upstreamAssetIds)
-      for (const [k, v] of Object.entries(asset.keyParams)) {
-        parts.push(k, typeof v === 'string' ? v : JSON.stringify(v))
-      }
-      const haystack = parts.join(' ').toLowerCase()
-      return tokens.every((tok) => haystack.includes(tok))
-    }).length
-  }
-
-  for (const q of assetQueries) {
-    assert.equal(
-      filterSharedAssets(sharedAssets, q).length,
-      legacyFilterSharedAssets(q.kind, q.query)
-    )
-  }
-
-  const ASSET_ITERS = 50
-  const tAssetLegacy0 = performance.now()
-  for (let iter = 0; iter < ASSET_ITERS; iter += 1) {
-    for (let q = 0; q < assetQueries.length; q += 1) {
-      sink += legacyFilterSharedAssets(assetQueries[q]!.kind, assetQueries[q]!.query)
-    }
-  }
-  const assetLegacyMs = performance.now() - tAssetLegacy0
-
-  const tAssetOpt0 = performance.now()
-  for (let iter = 0; iter < ASSET_ITERS; iter += 1) {
-    for (let q = 0; q < assetQueries.length; q += 1) {
-      sink += filterSharedAssets(sharedAssets, assetQueries[q]!).length
-    }
-  }
-  const assetOptMs = Math.max(0.01, performance.now() - tAssetOpt0)
-  const assetSpeedup = assetLegacyMs / assetOptMs
 
   // ---------------------------------------------------------------------------
   // Benchmark 2: Remote HPC Managed Environments & Package Specs Search (>50x)
@@ -1182,18 +1005,13 @@ test('Quantitative >50x performance benchmarks across SharedAssets, RemoteEnviro
 
   assert.ok(sink > 0)
   console.log(
-    `[Wave 15 Benchmarks] SharedAssets=${assetSpeedup.toFixed(1)}x (${assetLegacyMs.toFixed(1)}ms -> ${assetOptMs.toFixed(2)}ms) | ` +
-      `RemoteEnvs=${remoteSpeedup.toFixed(1)}x (${remoteLegacyMs.toFixed(1)}ms -> ${remoteOptMs.toFixed(2)}ms) | ` +
+    `[Wave 15 Benchmarks] RemoteEnvs=${remoteSpeedup.toFixed(1)}x (${remoteLegacyMs.toFixed(1)}ms -> ${remoteOptMs.toFixed(2)}ms) | ` +
       `JobCategories=${catSpeedup.toFixed(1)}x (${catLegacyMs.toFixed(1)}ms -> ${catOptMs.toFixed(2)}ms) | ` +
       `AdminLists=${adminSpeedup.toFixed(1)}x (${adminLegacyMs.toFixed(1)}ms -> ${adminOptMs.toFixed(2)}ms) | ` +
       `CapabilityMatcher=${capSpeedup.toFixed(1)}x (${capLegacyMs.toFixed(1)}ms -> ${capOptMs.toFixed(2)}ms)`
   )
 
   const minSpeedup = process.env.CI ? 20 : 50
-  assert.ok(
-    assetSpeedup >= minSpeedup,
-    `Expected SharedAssets >= ${minSpeedup}x, got ${assetSpeedup.toFixed(1)}x`
-  )
   assert.ok(
     remoteSpeedup >= minSpeedup,
     `Expected RemoteEnvs >= ${minSpeedup}x, got ${remoteSpeedup.toFixed(1)}x`

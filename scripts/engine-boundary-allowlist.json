@@ -235,32 +235,6 @@
       "plan": "keep"
     },
     {
-      "file": "tests/fixtures/rpc-native-stream-pre-wire-projection/lib/rpc-native-repair.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-ai"
-      ],
-      "purpose": "Frozen pre-native-wire-projection negative-control fixture; preserves the exact historical adapter dependency graph without a Git-history or developer-local baseline",
-      "plan": "keep"
-    },
-    {
-      "file": "tests/fixtures/rpc-native-stream-pre-wire-projection/lib/rpc-native-sse.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-ai"
-      ],
-      "purpose": "Frozen pre-native-wire-projection negative-control fixture; preserves the exact historical adapter dependency graph without a Git-history or developer-local baseline",
-      "plan": "keep"
-    },
-    {
-      "file": "tests/fixtures/rpc-native-stream-pre-wire-projection/lib/rpc-native-stream-adapter.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-agent-core",
-        "@oh-my-pi/pi-ai",
-        "@oh-my-pi/pi-ai/utils/event-stream"
-      ],
-      "purpose": "Frozen pre-native-wire-projection negative-control fixture loaded by the real CLI probe; preserves exact historical imports without making tests depend on Git history",
-      "plan": "keep"
-    },
-    {
       "file": "tests/helpers/ownedStdioScopeFixture.ts",
       "specifiers": [
         "@oh-my-pi/pi-coding-agent/daemon/children",
@@ -333,65 +307,6 @@
       "plan": "keep"
     },
     {
-      "file": "tests/helpers/rpcNativeStreamCli.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-coding-agent"
-      ],
-      "purpose": "T11b test-only ExtensionFactory type for actual private CLI native stream installer and lifecycle oracle through the public host registry",
-      "plan": "keep"
-    },
-    {
-      "file": "tests/helpers/rpcNativeStreamUnit.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-ai/utils/event-stream",
-        "@oh-my-pi/pi-ai",
-        "@oh-my-pi/pi-agent-core"
-      ],
-      "purpose": "T11b private Bun harness uses the canonical public event-stream class and erased SDK types to exercise selective native adapter parser, repair, bounds and cancellation before actual vendor/CLI oracles",
-      "plan": "keep"
-    },
-    {
-      "file": "tests/helpers/rpcNativeWireCli.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-coding-agent"
-      ],
-      "purpose": "T11c private actual CLI ExtensionFactory type for native wire DTO projection; real SDK tools/speculative execution remain local while synthetic loopback captures the official transport surface",
-      "plan": "keep"
-    },
-    {
-      "file": "src/main/agent/engine/phi-extension/extensions/rpc-subagents.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-coding-agent/internal-urls"
-      ],
-      "purpose": "R6a native child authority uses the exact shared host InternalUrlRouter export; verified against pinned source and the official18.10.3 macOS single-file runtime in an isolated no-node_modules private extension tree",
-      "plan": "keep"
-    },
-    {
-      "file": "src/main/agent/engine/phi-extension/extensions/rpc-task-definition-verifier.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-coding-agent/task",
-        "@oh-my-pi/pi-coding-agent/task/agents"
-      ],
-      "purpose": "Pinned OMP 18.10.3 dispatch guard uses OMP's own public discovery selection and parser so the checked AgentDefinition is the source/content record native TaskTool will run; verified by actual compiled-CLI shadow and negative-control tests",
-      "plan": "keep"
-    },
-    {
-      "file": "src/main/agent/engine/phi-extension/rpc-entry.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle"
-      ],
-      "purpose": "T11 pinned 18.10.3 canonical public lifecycle release for an authenticated owned Cursor continuation excluded by the RPC live-ref guard; exact module/global identity verified on the official compiled Linux runtime. Revalidate queued cancellation and reference CAS on every SDK upgrade.",
-      "plan": "keep"
-    },
-    {
-      "file": "src/main/agent/engine/phi-extension/extensions/rpc-child-control.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-coding-agent/registry/agent-lifecycle"
-      ],
-      "purpose": "Erased public lifecycle type for the pinned owned queued-cancellation adapter; runtime mutation remains behind the canonical release plus real session.abort and exact reference checks.",
-      "plan": "keep"
-    },
-    {
       "file": "tests/approval-wait-handler-timeout.test.ts",
       "specifiers": [
         "@oh-my-pi/pi-coding-agent",
@@ -406,24 +321,6 @@
         "@oh-my-pi/pi-coding-agent"
       ],
       "purpose": "Bun-only regression oracle: real Settings and AuthStorage for leasedProfileMcpManager with a managed MCP whose environment was never built; no production SDK import outside the engine",
-      "plan": "keep"
-    },
-    {
-      "file": "tests/helpers/rpcSessionVerificationExtension.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-coding-agent",
-        "@oh-my-pi/pi-agent-core/compaction"
-      ],
-      "purpose": "R7 private actual CLI oracle uses ExtensionFactory types and the public pinned compaction preserve-data serializer to prove production verification against SDK-created native compaction journals",
-      "plan": "keep"
-    },
-    {
-      "file": "tests/helpers/rpcSessionShakeExtension.ts",
-      "specifiers": [
-        "@oh-my-pi/pi-coding-agent",
-        "@oh-my-pi/pi-agent-core/compaction"
-      ],
-      "purpose": "R7 private actual CLI oracle uses ExtensionAPI types and public DEFAULT_SHAKE_CONFIG to create genuine SDK-pruned messages and shake artifacts for strict restoration validation",
       "plan": "keep"
     },
     {

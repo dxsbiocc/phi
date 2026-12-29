@@ -1,15 +1,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync
-} from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -21,16 +13,9 @@ import { KERNEL_HOST_CAPABILITY_REGISTRY } from '../src/shared/kernel-protocol/h
 import type { EnvSetupState } from '../src/shared/envSetupTypes'
 import { setEnvSetupBroadcaster } from '../src/main/agent/envs/env-setup-events'
 import { pluginVersionDir, writePluginRegistry } from '../src/main/agent/plugins/store'
-import {
-  assertRpcChildEnvironment,
-  rpcChildEnvironmentCommand
-} from '../src/main/agent/engine/phi-extension/extensions/rpc-child-environment'
 import { rewriteBoundBashInput } from '../src/main/agent/engine/phi-extension/lib/environment'
 import { resolveBoundPythonInterpreter } from '../src/main/agent/engine/phi-extension/lib/eval-env-guard'
-import {
-  validateChildEnvironmentExecution,
-  type RpcChildEnvironmentResource
-} from '../src/main/agent/engine/phi-extension/lib/rpc-child-resources'
+import { validateChildEnvironmentExecution } from '../src/main/agent/engine/phi-extension/lib/rpc-child-resources'
 import { buildRemoteHostProbeScript } from '../src/main/agent/environment/remote-diagnose'
 import { RemoteKernelspecAdapter } from '../src/main/agent/notebook/remote-kernelspec-adapter'
 import { resolveRemoteBaseEnvironment } from '../src/main/agent/remote-runtime/base-environment'
@@ -465,35 +450,6 @@ if (process.env.PHI_REMOTE_UV_PROD_ONLY !== '1')
       assert.equal(readyDesc.execution.micromambaPath, undefined)
       const validatedExec = validateChildEnvironmentExecution(readyDesc.execution)
       assert.equal(validatedExec.backend, 'uv')
-
-      const childResource: RpcChildEnvironmentResource = {
-        ...readyDesc,
-        execution: validatedExec,
-        binding: {
-          serverId: 'srv-1',
-          serverIdentitySha256: 'a'.repeat(64),
-          projectId: 'proj-1',
-          projectRoot: fixture.projectRoot
-        }
-      }
-      assertRpcChildEnvironment(childResource)
-      const wrappedShellCmd = rpcChildEnvironmentCommand(
-        childResource,
-        'printf "%s|%s" "$VIRTUAL_ENV" "$(command -v python)"'
-      )
-      const childOut = execFileSync('/bin/sh', ['-c', wrappedShellCmd], { encoding: 'utf8' })
-      assert.equal(childOut, `${expectedVenv}|${join(expectedVenv, 'bin', 'python')}`)
-
-      // Symlink escape test: pointing venv/bin/python outside runtimeRoot must fail closed!
-      const pythonLink = join(expectedVenv, 'bin', 'python')
-      const originalTarget = readFileSync(join(expectedVenv, 'pyvenv.cfg'), 'utf8')
-        .trim()
-        .replace(/^home = /, '')
-      rmSync(pythonLink)
-      symlinkSync('/bin/sh', pythonLink)
-      assert.throws(() => assertRpcChildEnvironment(childResource), /cannot be verified/)
-      rmSync(pythonLink)
-      symlinkSync(join(originalTarget, 'python3'), pythonLink)
 
       // 4. Surface D: Remote Notebook KernelSpec points argv & VIRTUAL_ENV to <prefix>/venv
       // Create an alias for phi:jupyter@1 pointing to our uv environment to verify kernelspec generation

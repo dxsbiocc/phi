@@ -9,9 +9,7 @@ import { createTheme, ThemeProvider } from '@mui/material'
 import { HomeView } from '../src/renderer/src/features/home/HomeView'
 import { HomePromptComposer } from '../src/renderer/src/features/home/components/HomePromptComposer'
 import { resolveHomePromptModel } from '../src/renderer/src/features/home/lib/homePromptModel'
-import { HomeOverviewCards } from '../src/renderer/src/features/home/components/HomeOverviewCards'
 import { HomeResourceCategoryIcon } from '../src/renderer/src/features/home/components/HomeResourceCategoryIcon'
-import { HomePeriodSummary } from '../src/renderer/src/features/home/components/HomePeriodSummary'
 import {
   rankHomeWrapperRuns,
   selectHomeRecentWork
@@ -179,122 +177,6 @@ test('home screen renders full-viewport atmospheric sky, dynamic greeting, and l
     ),
     /\{hideTitle \? null : \(/
   )
-
-  const source = readFileSync(
-    resolve(process.cwd(), 'src/renderer/src/features/home/components/HomeOverviewCards.tsx'),
-    'utf8'
-  )
-  assert.doesNotMatch(source, /PhiIcons\.nav\.(skills|wrappers|mcp|plugins)/)
-  assert.match(source, /gridTemplateColumns: 'minmax\(0, 1fr\) 5em'/)
-  assert.match(source, /gridTemplateColumns: 'minmax\(0, 1fr\) 5em',[\s\S]*?alignItems: 'center'/)
-  assert.match(source, /textAlign: 'right'/)
-  assert.match(source, /width: 88/)
-  assert.match(source, /alignSelf: 'center'/)
-  assert.match(
-    source,
-    /data-phi-home-session-content="true"[\s\S]*?<\/Box>\s*<Chip[\s\S]*?data-phi-home-session-status="true"/
-  )
-  assert.match(source, /justifyContent: 'space-between'/)
-})
-
-function renderOverview(overrides: Partial<Parameters<typeof HomeOverviewCards>[0]> = {}): string {
-  return renderToStaticMarkup(
-    createElement(
-      ThemeProvider,
-      { theme: createTheme() },
-      createElement(HomeOverviewCards, {
-        projectCount: 0,
-        ordinaryConversationCount: 0,
-        projectConversationCount: 0,
-        projectConversationsLoading: false,
-        projectConversationsIncomplete: false,
-        runningCount: 0,
-        attentionCount: 0,
-        recentWork: [],
-        resources: {
-          skills: { total: 0, active: 0 },
-          wrappers: { total: 0, active: 0 },
-          connectors: { total: 0, active: 0 },
-          plugins: { total: 0, active: 0 }
-        },
-        wrapperRanking: [],
-        wrapperRunCount: 0,
-        onOpenSession: () => undefined,
-        ...overrides
-      })
-    )
-  )
-}
-
-test('empty conversations retain the continuation card and show an empty state', () => {
-  const markup = renderOverview()
-
-  assert.match(markup, /data-phi-home-primary-card="true"/)
-  assert.match(markup, /data-phi-home-recent-state="empty"/)
-  assert.match(markup, /暂无可继续的对话/)
-  assert.match(markup, /data-phi-home-resources-card="true"/)
-})
-
-test('loading ordinary conversations reserves four Skeleton rows instead of an empty state', () => {
-  const markup = renderOverview({ sessionsLoading: true })
-
-  assert.match(markup, /data-phi-home-recent-state="loading" aria-busy="true"/)
-  assert.equal((markup.match(/data-phi-home-session-skeleton="true"/g) ?? []).length, 4)
-  assert.doesNotMatch(markup, /暂无可继续的对话/)
-})
-
-test('project conversation loading preserves known work and fills only the remaining slots', () => {
-  const markup = renderOverview({
-    ordinaryConversationCount: 1,
-    projectConversationsLoading: true,
-    recentWork: [{ session: session('/ordinary'), project: null }]
-  })
-
-  assert.match(markup, /继续 \/ordinary/)
-  assert.equal((markup.match(/data-phi-home-session-skeleton="true"/g) ?? []).length, 3)
-  assert.doesNotMatch(markup, /暂无可继续的对话/)
-})
-
-test('failed project conversation reads retain both cards and explain the unavailable data', () => {
-  const markup = renderOverview({ projectCount: 1, projectConversationsIncomplete: true })
-
-  assert.match(markup, /data-phi-home-primary-card="true"/)
-  assert.doesNotMatch(markup, /项目对话暂不可用/)
-  assert.match(markup, /data-phi-home-resources-card="true"/)
-  assert.doesNotMatch(markup, /data-phi-home-session-skeleton/)
-})
-
-test('resource counts show Skeletons while loading instead of reporting zero', () => {
-  const markup = renderOverview({
-    resources: {
-      skills: { total: 0, active: 0, loading: true },
-      wrappers: { total: 0, active: 0, loading: true },
-      connectors: { total: 0, active: 0, loading: true },
-      plugins: { total: 0, active: 0, loading: true }
-    }
-  })
-
-  assert.equal((markup.match(/data-phi-home-resource-loading="true"/g) ?? []).length, 4)
-  assert.doesNotMatch(markup, /共 0 个/)
-})
-
-test('activity placeholders keep period labels and end when no data is available', () => {
-  const render = (loading: boolean): string =>
-    renderToStaticMarkup(
-      createElement(
-        ThemeProvider,
-        { theme: createTheme() },
-        createElement(HomePeriodSummary, { activity: null, loading })
-      )
-    )
-
-  const pending = render(true)
-  for (const label of ['本周', '本月', '今年']) assert.match(pending, new RegExp(label))
-  assert.match(pending, /MuiSkeleton-root/)
-
-  const unavailable = render(false)
-  assert.match(unavailable, /暂无活动记录/)
-  assert.doesNotMatch(unavailable, /MuiSkeleton-root/)
 })
 
 test('Wrapper and plugin fallbacks render substantial filled category icons', () => {
@@ -457,25 +339,6 @@ test('Home recent work prioritizes background-running conversations and labels t
     recent.map((item) => item.session.path),
     ['/bg-session', '/idle-newer']
   )
-
-  const zhMarkup = renderOverview({
-    ordinaryConversationCount: 1,
-    recentWork: [{ session: sleepingBackground, project }]
-  })
-  assert.match(zhMarkup, />后台运行中</)
-  assert.doesNotMatch(zhMarkup, />已完成</)
-
-  try {
-    setUiLanguage('en')
-    const enMarkup = renderOverview({
-      ordinaryConversationCount: 1,
-      recentWork: [{ session: sleepingBackground, project }]
-    })
-    assert.match(enMarkup, />Background</)
-    assert.doesNotMatch(enMarkup, />Completed</)
-  } finally {
-    setUiLanguage('zh-CN')
-  }
 })
 
 test('Home composer shares file drop target, @ file menu, file reference cards, and image previews with ChatView', () => {

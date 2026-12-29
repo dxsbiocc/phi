@@ -2755,8 +2755,6 @@ test('Suite 8.2 (Round-3 First-Principles #4-#6): end-to-end persistence & live 
 test('Suite 8.3 (Round-3 First-Principles #7-#10): whitespace-padded Select, strict TextField bounds/coercion/-0 canonicalization, inactive visibleWhen null stripping, main-process hidden-field pruning, empty Stack collapse, and ExecutionHarness failed-wait reset', async () => {
   const { A2UISurfaceRenderer } =
     await import('../src/renderer/src/features/chat/components/a2ui/A2UISurfaceRenderer')
-  const { rpcWorkModePrompt } =
-    await import('../src/main/agent/engine/phi-extension/lib/rpc-plan-prompt')
 
   // 1. TextField with min/max without inputType="number" is rejected by both Zod and zero-Zod validators
   const misplacedMinTextField = {
@@ -3009,20 +3007,6 @@ test('Suite 8.3 (Round-3 First-Principles #7-#10): whitespace-padded Select, str
     mainCtx
   )) as { continue?: boolean } | undefined
   assert.equal(stopDecision?.continue, true)
-
-  // 6. rpcWorkModePrompt mentions ask_user_form in plan and plan_execute modes when installed
-  const rpcPlan = rpcWorkModePrompt(
-    'plan',
-    ['propose_plan_markdown', 'ask_user_question', 'ask_user_form'],
-    ['propose_plan_markdown', 'ask_user_question', 'ask_user_form']
-  )
-  const rpcPlanExec = rpcWorkModePrompt(
-    'plan_execute',
-    ['propose_plan_steps', 'ask_user_question', 'ask_user_form'],
-    ['propose_plan_steps', 'ask_user_question', 'ask_user_form']
-  )
-  assert.match(rpcPlan ?? '', /ask_user_form/)
-  assert.match(rpcPlanExec ?? '', /ask_user_form/)
 })
 
 // ============================================================================
