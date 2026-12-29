@@ -605,32 +605,20 @@ function buildInstalledWrapperAndWorkflowSections(params: {
   return out
 }
 
-/**
- * Renders the grouped, environment-projected L0 `<phi_capabilities>` block:
- * - Groups by capability type × runtime availability (`[Plugins · installed]`,
- *   `[Plugins · installable]`, `[Skills · installed]`, `[MCP · available]`,
- *   `[Workflows · installable]`, etc.).
- * - Converges MCP to server-level summaries (no per-tool enumeration in L0).
- * - Omits `[Workflows]` completely when `executionProfile.wrapperSupported === false`
- *   (native Windows without WSL2).
- * - Folds low-priority `installable` groups with counts if total chars exceed budget.
- */
-export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockInput): string {
-  const profile = input.executionProfile
-  const maxChars = Math.max(512, input.maxChars ?? MAX_GROUPED_L0_CHARS)
+type GroupedCompatibilityCheck = (
+  type: 'plugin' | 'skill' | 'mcp' | 'wrapper',
+  item: { readonly platforms?: readonly string[]; readonly executionLocality?: string }
+) => boolean
+
+function buildGroupedPluginSections(
+  input: GroupedCapabilitiesBlockInput,
+  isCompatible: GroupedCompatibilityCheck
+): GroupedSection[] {
   const sections: GroupedSection[] = []
-
-  const isCompatible = (
-    type: 'plugin' | 'skill' | 'mcp' | 'wrapper',
-    item: { readonly platforms?: readonly string[]; readonly executionLocality?: string }
-  ): boolean => (profile ? isCapabilityCompatibleWithProfile({ type, ...item }, profile) : true)
-
-  // 1. Plugins · installed (delegatable specialists / plugin agents)
   const installedPlugins = new Map<string, CapabilitySpecialistSummary>()
   for (const sp of input.installedPlugins ?? []) {
     const name = sp.name?.trim()
-    if (!name || installedPlugins.has(name)) continue
-    if (!isCompatible('plugin', sp)) continue
+    if (!name || installedPlugins.has(name) || !isCompatible('plugin', sp)) continue
     installedPlugins.set(name, sp)
   }
   if (installedPlugins.size > 0) {
@@ -643,12 +631,23 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     })
   }
 
-  // 2. Plugins · installable
   const installablePlugins = new Map<string, CapabilityCatalogSummaryItem>()
   for (const pkg of input.installablePlugins ?? []) {
-    const label = (pkg.entry || pkg.name || pkg.id).trim()
-    if (!label || installedPlugins.has(label) || installablePlugins.has(label)) continue
-    if (!isCompatible('plugin', pkg)) continue
+    const id = pkg.id.trim()
+    const entry = pkg.entry?.trim()
+    const name = pkg.name?.trim()
+    const label = entry || name || id
+    if (
+      !label ||
+      installedPlugins.has(label) ||
+      (id && installedPlugins.has(id)) ||
+      (entry && installedPlugins.has(entry)) ||
+      (name && installedPlugins.has(name)) ||
+      installablePlugins.has(label) ||
+      !isCompatible('plugin', pkg)
+    ) {
+      continue
+    }
     installablePlugins.set(label, pkg)
   }
   if (installablePlugins.size > 0) {
@@ -661,17 +660,20 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
       searchType: 'plugin'
     })
   }
+  return sections
+}
 
-  // 3. Skills · installed (exclude skills exclusively attached to specialists, even if owner is disabled/filtered)
+function buildGroupedSkillSections(
+  input: GroupedCapabilitiesBlockInput,
+  isCompatible: GroupedCompatibilityCheck
+): GroupedSection[] {
+  const sections: GroupedSection[] = []
   const installedSkills = new Map<string, CapabilitySkillSummary>()
   for (const skill of input.installedSkills ?? []) {
     if (skill.hide === true) continue
-    if (skill.attachTo && skill.attachTo.length > 0 && !skill.attachTo.includes('main')) {
-      continue
-    }
+    if (skill.attachTo && skill.attachTo.length > 0 && !skill.attachTo.includes('main')) continue
     const name = skill.name?.trim()
-    if (!name || installedSkills.has(name)) continue
-    if (!isCompatible('skill', skill)) continue
+    if (!name || installedSkills.has(name) || !isCompatible('skill', skill)) continue
     installedSkills.set(name, skill)
   }
   if (installedSkills.size > 0) {
@@ -684,7 +686,6 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     })
   }
 
-  // 4. Skills · installable
   const installableSkills = new Map<string, CapabilityCatalogSummaryItem>()
   for (const pkg of input.installableSkills ?? []) {
     const id = pkg.id.trim()
@@ -704,15 +705,29 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
       searchType: 'skill'
     })
   }
+  return sections
+}
 
-  // 5. MCP (server-level grouped by available / activate / unavailable / installable)
+function buildGroupedMcpSections(
+  input: GroupedCapabilitiesBlockInput,
+  profile: GroupedCapabilitiesBlockInput['executionProfile'],
+  isCompatible: GroupedCompatibilityCheck
+): GroupedSection[] {
+  const sections: GroupedSection[] = []
   const serverStates = new Map<
     string,
     { hasNative: boolean; hasDeferred: boolean; summary?: string }
   >()
+  const incompatibleMcpServers = new Set<string>()
   for (const tool of input.mcpTools ?? []) {
     if (!tool.name) continue
-    if (!isCompatible('mcp', tool)) continue
+    if (!isCompatible('mcp', tool)) {
+      if (profile) {
+        const parsed = tool.server?.trim() || parseMcpToolName(tool.name).server
+        if (parsed) incompatibleMcpServers.add(parsed)
+      }
+      continue
+    }
     const explicitServer = tool.server?.trim()
     const explicitTool = tool.tool?.trim()
     const { server } =
@@ -740,18 +755,11 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     if (state.hasNative) availableServers.push([server, state.summary, state.hasDeferred])
     else if (state.hasDeferred) activateServers.push([server, state.summary])
   }
-  const incompatibleMcpServers = new Set<string>()
   if (profile) {
     for (const pkg of input.installableMcp ?? []) {
       if (!isCompatible('mcp', pkg)) {
         incompatibleMcpServers.add(pkg.id.trim())
         if (pkg.name) incompatibleMcpServers.add(pkg.name.trim())
-      }
-    }
-    for (const item of input.mcpTools ?? []) {
-      if (!isCompatible('mcp', item)) {
-        const parsed = item.server?.trim() || parseMcpToolName(item.name).server
-        if (parsed) incompatibleMcpServers.add(parsed)
       }
     }
   }
@@ -806,11 +814,11 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
       !id ||
       knownMcpNorm.has(id.toLowerCase().replaceAll('_', '-')) ||
       installableMcp.has(id) ||
-      authRequiredMcp.has(id)
+      authRequiredMcp.has(id) ||
+      !isCompatible('mcp', pkg)
     ) {
       continue
     }
-    if (!isCompatible('mcp', pkg)) continue
     if (pkg.authRequired === true) authRequiredMcp.set(id, pkg)
     else installableMcp.set(id, pkg)
   }
@@ -834,8 +842,108 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
       searchType: 'mcp'
     })
   }
+  return sections
+}
 
-  // 6. Workflows & installed Wrappers (omitted completely when executionProfile.wrapperSupported === false)
+function renderGroupedSectionText(s: GroupedSection): string {
+  return `${s.header}\n${s.lines.join('\n')}`
+}
+
+function compactGroupedSectionText(s: GroupedSection): string {
+  return s.compactNames && s.compactNames.length > 0
+    ? `${s.header}\n${s.compactNames.join(', ')} (use \`capability_search({"type":"${s.searchType}","query":"<name>"})\`)`
+    : foldGroupedSectionText(s)
+}
+
+function foldGroupedSectionText(s: GroupedSection): string {
+  return `${s.header}\n(+${s.lines.length} installable; use \`capability_search({"type":"${s.searchType}","query":"<keywords>"})\`)`
+}
+
+const GROUPED_BLOCK_OPEN = '<phi_capabilities>\n\n'
+const GROUPED_BLOCK_CLOSE = '\n\n</phi_capabilities>'
+const GROUPED_BLOCK_WRAPPER_BYTES =
+  utf8ByteLength(GROUPED_BLOCK_OPEN) + utf8ByteLength(GROUPED_BLOCK_CLOSE)
+
+function enforceGroupedL0Budget(sections: readonly GroupedSection[], maxChars: number): string {
+  const renderedSections = sections.map(renderGroupedSectionText)
+  const sectionBytes = renderedSections.map(utf8ByteLength)
+  let totalBytes =
+    GROUPED_BLOCK_WRAPPER_BYTES +
+    Math.max(0, sections.length - 1) * 2 +
+    sectionBytes.reduce((sum, bytes) => sum + bytes, 0)
+
+  const replaceSection = (idx: number, nextText: string, onlyIfSmaller: boolean): number => {
+    const nextBytes = utf8ByteLength(nextText)
+    if (onlyIfSmaller && nextBytes >= sectionBytes[idx]) return 0
+    const delta = nextBytes - sectionBytes[idx]
+    renderedSections[idx] = nextText
+    sectionBytes[idx] = nextBytes
+    totalBytes += delta
+    return delta
+  }
+
+  const domainFoldOrder: number[] = []
+  const workflowFoldOrder: number[] = []
+  for (let idx = sections.length - 1; idx >= 0; idx -= 1) {
+    const s = sections[idx]
+    if (!s.foldable) continue
+    if (s.searchType === 'wrapper') workflowFoldOrder.push(idx)
+    else domainFoldOrder.push(idx)
+  }
+
+  const enforceGroupBudget = (order: readonly number[], budgetBytes: number): void => {
+    let groupBytes = 0
+    for (let i = 0; i < order.length; i += 1) groupBytes += sectionBytes[order[i]]
+    if (groupBytes <= budgetBytes) return
+    for (const idx of order) {
+      if (groupBytes <= budgetBytes) return
+      groupBytes += replaceSection(idx, compactGroupedSectionText(sections[idx]), false)
+    }
+    for (const idx of order) {
+      if (groupBytes <= budgetBytes) return
+      groupBytes += replaceSection(idx, foldGroupedSectionText(sections[idx]), false)
+    }
+  }
+
+  enforceGroupBudget(domainFoldOrder, Math.min(1500, Math.floor(maxChars * 0.38)))
+  enforceGroupBudget(workflowFoldOrder, Math.min(900, Math.floor(maxChars * 0.25)))
+
+  if (totalBytes > maxChars) {
+    const overflowOrder = [...domainFoldOrder, ...workflowFoldOrder]
+    for (const idx of overflowOrder) {
+      if (totalBytes <= maxChars) break
+      replaceSection(idx, compactGroupedSectionText(sections[idx]), true)
+    }
+    for (const idx of overflowOrder) {
+      if (totalBytes <= maxChars) break
+      replaceSection(idx, foldGroupedSectionText(sections[idx]), false)
+    }
+  }
+
+  return `${GROUPED_BLOCK_OPEN}${renderedSections.join('\n\n')}${GROUPED_BLOCK_CLOSE}`
+}
+
+/**
+ * Renders the grouped, environment-projected L0 `<phi_capabilities>` block:
+ * - Groups by capability type × runtime availability (`[Plugins · installed]`,
+ *   `[Plugins · installable]`, `[Skills · installed]`, `[MCP · available]`,
+ *   `[Workflows · installable]`, etc.).
+ * - Converges MCP to server-level summaries (no per-tool enumeration in L0).
+ * - Omits `[Workflows]` completely when `executionProfile.wrapperSupported === false`
+ *   (native Windows without WSL2).
+ * - Folds low-priority `installable` groups with counts if total chars exceed budget.
+ */
+export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockInput): string {
+  const profile = input.executionProfile
+  const maxChars = Math.max(512, input.maxChars ?? MAX_GROUPED_L0_CHARS)
+  const isCompatible: GroupedCompatibilityCheck = (type, item) =>
+    profile ? isCapabilityCompatibleWithProfile({ type, ...item }, profile) : true
+
+  const sections: GroupedSection[] = [
+    ...buildGroupedPluginSections(input, isCompatible),
+    ...buildGroupedSkillSections(input, isCompatible),
+    ...buildGroupedMcpSections(input, profile, isCompatible)
+  ]
   if (!profile || profile.wrapperSupported) {
     sections.push(
       ...buildInstalledWrapperAndWorkflowSections({
@@ -846,74 +954,5 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
       })
     )
   }
-
-  if (sections.length === 0) return ''
-
-  const renderSectionText = (s: GroupedSection): string => `${s.header}\n${s.lines.join('\n')}`
-  const compactSectionText = (s: GroupedSection): string =>
-    s.compactNames && s.compactNames.length > 0
-      ? `${s.header}\n${s.compactNames.join(', ')} (use \`capability_search({"type":"${s.searchType}","query":"<name>"})\`)`
-      : `${s.header}\n(+${s.lines.length} installable; use \`capability_search({"type":"${s.searchType}","query":"<keywords>"})\`)`
-  const foldSectionText = (s: GroupedSection): string =>
-    `${s.header}\n(+${s.lines.length} installable; use \`capability_search({"type":"${s.searchType}","query":"<keywords>"})\`)`
-  const renderedSections = sections.map(renderSectionText)
-  const joinAll = (parts: readonly string[]): string =>
-    `<phi_capabilities>\n\n${parts.join('\n\n')}\n\n</phi_capabilities>`
-
-  // Enforce separate installable budgets for domain groups vs `[Workflows · installable]`
-  // (§4.4 / §5.4):
-  // 1. Domain installable groups share an independent cap so omitting `[Workflows]` on
-  //    Windows Native never causes domain groups to reverse-expand beyond macOS/Linux.
-  // 2. `[Workflows · installable]` has its own compact cap so large MCP/Plugin catalogs
-  //    never crowd out the ~13-item Workflows directory.
-  // 3. Degrade in two stages (`full -> compactNames -> (+N installable)`) so models still
-  //    see the catalog's installable names (e.g. `protein-design`, `mendelian-randomization`)
-  //    within budget instead of collapsing everything to blind counts.
-  const domainFoldOrder = sections
-    .map((s, idx) => ({ s, idx }))
-    .filter(({ s }) => s.foldable && s.searchType !== 'wrapper')
-    .sort((a, b) => b.idx - a.idx)
-    .map(({ idx }) => idx)
-  const workflowFoldOrder = sections
-    .map((s, idx) => ({ s, idx }))
-    .filter(({ s }) => s.foldable && s.searchType === 'wrapper')
-    .map(({ idx }) => idx)
-
-  const enforceGroupBudget = (order: readonly number[], budgetBytes: number): void => {
-    const groupBytes = (): number =>
-      order.reduce((sum, idx) => sum + utf8ByteLength(renderedSections[idx]), 0)
-    for (const idx of order) {
-      if (groupBytes() <= budgetBytes) return
-      renderedSections[idx] = compactSectionText(sections[idx])
-    }
-    for (const idx of order) {
-      if (groupBytes() <= budgetBytes) return
-      renderedSections[idx] = foldSectionText(sections[idx])
-    }
-  }
-
-  enforceGroupBudget(domainFoldOrder, Math.min(1500, Math.floor(maxChars * 0.38)))
-  enforceGroupBudget(workflowFoldOrder, Math.min(900, Math.floor(maxChars * 0.25)))
-
-  let output = joinAll(renderedSections)
-  if (utf8ByteLength(output) <= maxChars) return output
-
-  // Overall budget overflow: compact first, then fold remaining foldable sections
-  // (domain first, workflow last) while preserving installed entries and exact counts.
-  const overflowOrder = [...domainFoldOrder, ...workflowFoldOrder]
-  for (const idx of overflowOrder) {
-    if (utf8ByteLength(output) <= maxChars) return output
-    const compacted = compactSectionText(sections[idx])
-    if (utf8ByteLength(compacted) < utf8ByteLength(renderedSections[idx])) {
-      renderedSections[idx] = compacted
-      output = joinAll(renderedSections)
-    }
-  }
-  for (const idx of overflowOrder) {
-    if (utf8ByteLength(output) <= maxChars) break
-    renderedSections[idx] = foldSectionText(sections[idx])
-    output = joinAll(renderedSections)
-  }
-
-  return output
+  return sections.length === 0 ? '' : enforceGroupedL0Budget(sections, maxChars)
 }

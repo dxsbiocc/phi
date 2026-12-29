@@ -216,28 +216,14 @@ function buildScoredBm25Postings(
 
 function computeStaticWorkspaceSignalBonus(
   derivedSignals: readonly string[],
-  fields: {
-    idLower: string
-    titleLower: string
-    aliasText: string
-    summaryLower: string
-    tagText: string
-  }
+  strongText: string,
+  weakText: string
 ): number {
   let best = 0
   for (let k = 0; k < derivedSignals.length; k += 1) {
     const sig = derivedSignals[k]!
-    if (
-      textMatchesToken(fields.idLower, sig) ||
-      textMatchesToken(fields.titleLower, sig) ||
-      textMatchesToken(fields.aliasText, sig)
-    ) {
-      return 14
-    }
-    if (
-      best < 10 &&
-      (textMatchesToken(fields.summaryLower, sig) || textMatchesToken(fields.tagText, sig))
-    ) {
+    if (textMatchesToken(strongText, sig)) return 14
+    if (best < 10 && textMatchesToken(weakText, sig)) {
       best = 10
     }
   }
@@ -423,10 +409,16 @@ function buildPreparedDiscoveryEntry(params: {
     acc
   )
 
+  const strongSignalText = `${fields.idLower}\n${fields.titleLower}\n${fields.aliasText}`
+  const weakSignalText = `${fields.summaryLower}\n${fields.tagText}`
   let bonusMap: Map<string, number> | null = null
   for (let s = 0; s < WORKSPACE_SIGNAL_ENTRIES.length; s += 1) {
     const [extKey, derivedSignals] = WORKSPACE_SIGNAL_ENTRIES[s]!
-    const signalBonus = computeStaticWorkspaceSignalBonus(derivedSignals, fields)
+    const signalBonus = computeStaticWorkspaceSignalBonus(
+      derivedSignals,
+      strongSignalText,
+      weakSignalText
+    )
     if (signalBonus > 0) {
       bonusMap ??= new Map<string, number>()
       bonusMap.set(extKey, signalBonus)

@@ -1161,5 +1161,26 @@ bunTest(
     assert.equal(store.scopeCount, 64)
     assert.equal(store.getExpanded('scope-0', 'item-1'), undefined)
     assert.equal(store.getExpanded('scope-79', 'item-1'), true)
+
+    const dedupedPluginL0 = renderGroupedCapabilitiesBlock({
+      installedPlugins: [{ name: 'omics-viz', description: 'Omics visualization plugin' }],
+      installablePlugins: [
+        {
+          id: 'omics-viz',
+          entry: 'org/omics-viz',
+          name: 'Omics Visualization',
+          summary: 'Should not duplicate installed plugin'
+        },
+        {
+          id: 'other-plugin',
+          entry: 'org/other-plugin',
+          name: 'Other Plugin',
+          summary: 'Installable plugin'
+        }
+      ]
+    })
+    assert.match(dedupedPluginL0, /\[Plugins · installed\]/)
+    assert.match(dedupedPluginL0, /org\/other-plugin/)
+    assert.doesNotMatch(dedupedPluginL0, /org\/omics-viz/)
   }
 )

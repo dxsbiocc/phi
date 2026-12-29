@@ -119,290 +119,278 @@ function formatCompactionFailureDetail(raw: string): { summary: string; hasExtra
   }
 }
 
-export const ChatBubble = memo(function ChatBubble({
+const COMPACTION_FAILURE_PREFIX_RE =
+  /^(?:上下文压缩失败|Context compaction failed)\s*[：:]\s*([\s\S]+)$/
+
+type CompactionFailureView =
+  | { kind: 'expandable'; summary: string; rawDetail: string }
+  | { kind: 'compact'; text: string }
+  | { kind: 'plain' }
+
+function resolveCompactionFailureView(content: string): CompactionFailureView {
+  const detailMatch = COMPACTION_FAILURE_PREFIX_RE.exec(content)
+  const rawDetail = redactProviderErrorMessage(detailMatch?.[1]?.trim() || '')
+  if (!rawDetail) return { kind: 'plain' }
+  const { summary, hasExtraDetail } = formatCompactionFailureDetail(rawDetail)
+  if (hasExtraDetail) {
+    return { kind: 'expandable', summary, rawDetail }
+  }
+  return { kind: 'compact', text: chatEventCopy.compactionFailure(summary) }
+}
+
+function CompactionNoticeRow({
   message,
-  userMessageState,
-  forkUserMessageId,
-  onEditUserMessage,
-  onRetryUserMessage,
-  onForkUserMessage,
-  onGoSettings,
-  onOpenBackgroundJobs,
-  onOpenLocalPath,
-  onOpenWebUrl,
-  onContentResize,
-  isThinkingRunning = false,
-  isAssistantStreaming = false,
-  showAssistantActions = true,
-  cwd = '',
-  olderKernelContext
-}: ChatBubbleProps): ReactNode {
-  useUiLanguage()
-  if (message.approval) {
-    return <ApprovalTimelineCard approval={message.approval} onContentResize={onContentResize} />
-  }
-
-  if (message.contextCompaction) {
-    const failed = message.role === 'error'
-    if (failed) {
-      const detailMatch = message.content.match(
-        /^(?:上下文压缩失败|Context compaction failed)\s*[：:]\s*([\s\S]+)$/
-      )
-      const rawDetail = redactProviderErrorMessage(detailMatch?.[1]?.trim() || '')
-      if (rawDetail) {
-        const { summary, hasExtraDetail } = formatCompactionFailureDetail(rawDetail)
-        if (hasExtraDetail) {
-          return (
-            <NoticeRow
-              persistKey={`notice:${message.id}`}
-              level="error"
-              title={chatCopy.contextCompactionFailed}
-              detail={summary}
-              onContentResize={onContentResize}
-            >
-              <NoticeBody text={rawDetail} />
-            </NoticeRow>
-          )
-        }
-        const Icon = PhiIcons.state.blocked
-        return (
-          <Box
-            role="alert"
-            sx={{
-              display: 'flex',
-              alignItems: 'center',
-              gap: 0.75,
-              minWidth: 0,
-              px: 0.5,
-              py: 0.5,
-              color: 'error.main'
-            }}
-          >
-            <Icon aria-hidden sx={{ fontSize: 16, flexShrink: 0 }} />
-            <Typography component="span" variant="body2" noWrap>
-              {chatEventCopy.compactionFailure(summary)}
-            </Typography>
-          </Box>
-        )
-      }
-    }
-    const Icon = failed ? PhiIcons.state.blocked : PhiIcons.action.refresh
-    return (
-      <Box
-        role={failed ? 'alert' : 'status'}
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 0.75,
-          minWidth: 0,
-          px: 0.5,
-          py: 0.5,
-          color: failed ? 'error.main' : 'text.secondary'
-        }}
-      >
-        <Icon aria-hidden sx={{ fontSize: 16, flexShrink: 0 }} />
-        <Typography component="span" variant="body2" noWrap>
-          {failed ? chatCopy.contextCompactionFailed : chatCopy.contextCompacted}
-        </Typography>
-      </Box>
-    )
-  }
-
-  if (message.role === 'error') {
-    if (message.olderKernelBusy) {
-      return (
-        <OlderKernelBusyCard
-          messageText={message.content}
-          detail={message.olderKernelBusy}
-          context={olderKernelContext}
-          onOpenBackgroundJobs={onOpenBackgroundJobs}
-        />
-      )
-    }
-    if (message.noticeKind) {
+  onContentResize
+}: {
+  message: ChatMessage
+  onContentResize?: ChatContentResizeHandler
+}): ReactNode {
+  const failed = message.role === 'error'
+  if (failed) {
+    const view = resolveCompactionFailureView(message.content)
+    if (view.kind === 'expandable') {
       return (
         <NoticeRow
           persistKey={`notice:${message.id}`}
           level="error"
-          title={chatEventCopy.noticeTitle[message.noticeKind] ?? chatEventCopy.noticeTitle.error}
-          detail={
-            message.noticeKind === 'tool_policy_denied' || message.noticeKind === 'runtime_failure'
-              ? firstLine(message.content)
-              : undefined
-          }
+          title={chatCopy.contextCompactionFailed}
+          detail={view.summary}
           onContentResize={onContentResize}
         >
-          <NoticeBody text={message.content} />
+          <NoticeBody text={view.rawDetail} />
         </NoticeRow>
       )
     }
-    const view = resolveProviderErrorNoticeView(message.content, message.providerError)
-    return (
-      <NoticeRow
-        persistKey={`notice:${message.id}`}
-        level="error"
-        title={view.title}
-        detail={view.detail}
-        action={
-          view.action === 'providerSettings' ? (
-            <Button size="small" onClick={onGoSettings} sx={{ minHeight: 32, py: 0 }}>
-              {view.actionLabel}
-            </Button>
-          ) : undefined
-        }
-        onContentResize={onContentResize}
-      >
-        {view.expandedBodyText !== null ? <NoticeBody text={view.expandedBodyText} /> : null}
-        {view.technicalDetails ? (
-          <TechnicalDetailsDisclosure
-            details={view.technicalDetails}
-            defaultExpanded={view.defaultExpandTechnicalDetails}
-            onToggle={onContentResize}
-          />
-        ) : null}
-      </NoticeRow>
-    )
-  }
-
-  if (message.role === 'warning') {
-    if (message.shellJob) {
-      return (
-        <ChatShellJobCard
-          job={message.shellJob}
-          onOpenBackgroundJobs={onOpenBackgroundJobs}
-          onContentResize={onContentResize}
-        />
-      )
-    }
-    if (message.noticeKind === 'run_interrupted') {
+    if (view.kind === 'compact') {
+      const Icon = PhiIcons.state.blocked
       return (
         <Box
-          role="status"
-          sx={{
-            display: 'flex',
-            alignItems: 'flex-start',
-            gap: 0.75,
-            px: 0.5,
-            py: 0.5,
-            minWidth: 0,
-            color: 'text.secondary'
-          }}
-        >
-          <PhiIcons.state.warning
-            aria-hidden
-            sx={{ fontSize: 16, flexShrink: 0, mt: '2px', color: 'warning.main' }}
-          />
-          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
-            {message.content}
-          </Typography>
-        </Box>
-      )
-    }
-    if (
-      message.noticeKind === 'work_mode_selected' ||
-      message.noticeKind === 'plan_run_finished' ||
-      message.noticeKind === 'remote_kernel_deployment'
-    ) {
-      return (
-        <Box
+          role="alert"
           sx={{
             display: 'flex',
             alignItems: 'center',
             gap: 0.75,
+            minWidth: 0,
             px: 0.5,
             py: 0.5,
-            minWidth: 0,
-            color: 'text.secondary'
+            color: 'error.main'
           }}
         >
-          <PhiIcons.state.info aria-hidden sx={{ fontSize: 16, flexShrink: 0 }} />
-          <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
-            {message.content}
+          <Icon aria-hidden sx={{ fontSize: 16, flexShrink: 0 }} />
+          <Typography component="span" variant="body2" noWrap>
+            {view.text}
           </Typography>
         </Box>
       )
     }
-    if (message.backgroundJobNotice) {
-      const notice = message.backgroundJobNotice
-      const state = notice.state
-      const attempts = notice.attemptCount ?? 1
-      const headline =
-        notice.formatSummaryLine?.(attempts) ??
-        notice.summaryLine ??
-        message.content.split('\n', 1)[0]
-      return (
-        <Button
-          size="small"
-          color={state === 'failed' ? 'error' : state === 'cancelled' ? 'inherit' : 'primary'}
-          onClick={onOpenBackgroundJobs}
-          sx={{
-            alignSelf: 'flex-start',
-            textTransform: 'none',
-            textAlign: 'left',
-            ...(state === 'cancelled' ? { color: 'text.secondary' } : {})
-          }}
-        >
-          {`${headline} ${chatCopy.viewBackgroundJobs}`}
-        </Button>
-      )
-    }
-    const kind = message.noticeKind
-    const level: NoticeLevel =
-      kind === 'model_migrated' || kind === 'remote_run_stopped' ? 'info' : 'warning'
+  }
+  const Icon = failed ? PhiIcons.state.blocked : PhiIcons.action.refresh
+  return (
+    <Box
+      role={failed ? 'alert' : 'status'}
+      sx={{
+        display: 'flex',
+        alignItems: 'center',
+        gap: 0.75,
+        minWidth: 0,
+        px: 0.5,
+        py: 0.5,
+        color: failed ? 'error.main' : 'text.secondary'
+      }}
+    >
+      <Icon aria-hidden sx={{ fontSize: 16, flexShrink: 0 }} />
+      <Typography component="span" variant="body2" noWrap>
+        {failed ? chatCopy.contextCompactionFailed : chatCopy.contextCompacted}
+      </Typography>
+    </Box>
+  )
+}
+
+function ErrorMessageBubble({
+  message,
+  olderKernelContext,
+  onGoSettings,
+  onOpenBackgroundJobs,
+  onContentResize
+}: {
+  message: ChatMessage
+  olderKernelContext?: OlderKernelBusyContext
+  onGoSettings: () => void
+  onOpenBackgroundJobs: () => void
+  onContentResize?: ChatContentResizeHandler
+}): ReactNode {
+  if (message.olderKernelBusy) {
+    return (
+      <OlderKernelBusyCard
+        messageText={message.content}
+        detail={message.olderKernelBusy}
+        context={olderKernelContext}
+        onOpenBackgroundJobs={onOpenBackgroundJobs}
+      />
+    )
+  }
+  if (message.noticeKind) {
     return (
       <NoticeRow
         persistKey={`notice:${message.id}`}
-        level={level}
-        title={(kind && chatEventCopy.noticeTitle[kind]) || chatEventCopy.noticeTitle.warning}
+        level="error"
+        title={chatEventCopy.noticeTitle[message.noticeKind] ?? chatEventCopy.noticeTitle.error}
+        detail={
+          message.noticeKind === 'tool_policy_denied' || message.noticeKind === 'runtime_failure'
+            ? firstLine(message.content)
+            : undefined
+        }
         onContentResize={onContentResize}
       >
         <NoticeBody text={message.content} />
       </NoticeRow>
     )
   }
+  const view = resolveProviderErrorNoticeView(message.content, message.providerError)
+  return (
+    <NoticeRow
+      persistKey={`notice:${message.id}`}
+      level="error"
+      title={view.title}
+      detail={view.detail}
+      action={
+        view.action === 'providerSettings' ? (
+          <Button size="small" onClick={onGoSettings} sx={{ minHeight: 32, py: 0 }}>
+            {view.actionLabel}
+          </Button>
+        ) : undefined
+      }
+      onContentResize={onContentResize}
+    >
+      {view.expandedBodyText !== null ? <NoticeBody text={view.expandedBodyText} /> : null}
+      {view.technicalDetails ? (
+        <TechnicalDetailsDisclosure
+          details={view.technicalDetails}
+          defaultExpanded={view.defaultExpandTechnicalDetails}
+          onToggle={onContentResize}
+        />
+      ) : null}
+    </NoticeRow>
+  )
+}
 
-  if (message.role === 'thinking') {
+function WarningMessageBubble({
+  message,
+  onOpenBackgroundJobs,
+  onContentResize
+}: {
+  message: ChatMessage
+  onOpenBackgroundJobs: () => void
+  onContentResize?: ChatContentResizeHandler
+}): ReactNode {
+  if (message.shellJob) {
     return (
-      <ThinkingBlock
-        persistKey={`thinking:${message.id}`}
-        content={message.content}
-        durationMs={message.durationMs}
-        isRunning={isThinkingRunning}
+      <ChatShellJobCard
+        job={message.shellJob}
+        onOpenBackgroundJobs={onOpenBackgroundJobs}
         onContentResize={onContentResize}
       />
     )
   }
-
-  if (message.role === 'user') {
+  if (message.noticeKind === 'run_interrupted') {
     return (
-      <ChatUserMessage
-        message={message}
-        state={userMessageState}
-        onEdit={onEditUserMessage}
-        onRetry={onRetryUserMessage}
-        onOpenWebUrl={onOpenWebUrl}
-        onContentResize={onContentResize}
-      />
+      <Box
+        role="status"
+        sx={{
+          display: 'flex',
+          alignItems: 'flex-start',
+          gap: 0.75,
+          px: 0.5,
+          py: 0.5,
+          minWidth: 0,
+          color: 'text.secondary'
+        }}
+      >
+        <PhiIcons.state.warning
+          aria-hidden
+          sx={{ fontSize: 16, flexShrink: 0, mt: '2px', color: 'warning.main' }}
+        />
+        <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+          {message.content}
+        </Typography>
+      </Box>
     )
   }
-
-  if (message.role === 'assistant') {
+  if (
+    message.noticeKind === 'work_mode_selected' ||
+    message.noticeKind === 'plan_run_finished' ||
+    message.noticeKind === 'remote_kernel_deployment'
+  ) {
     return (
-      <ChatAssistantMessage
-        message={message}
-        forkUserMessageId={forkUserMessageId}
-        onFork={onForkUserMessage}
-        onOpenLocalPath={onOpenLocalPath}
-        onOpenWebUrl={onOpenWebUrl}
-        onContentResize={onContentResize}
-        showActions={showAssistantActions}
-        isStreaming={isAssistantStreaming}
-        cwd={cwd}
-      />
+      <Box
+        sx={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.75,
+          px: 0.5,
+          py: 0.5,
+          minWidth: 0,
+          color: 'text.secondary'
+        }}
+      >
+        <PhiIcons.state.info aria-hidden sx={{ fontSize: 16, flexShrink: 0 }} />
+        <Typography variant="body2" sx={{ overflowWrap: 'anywhere' }}>
+          {message.content}
+        </Typography>
+      </Box>
     )
   }
+  if (message.backgroundJobNotice) {
+    const notice = message.backgroundJobNotice
+    const state = notice.state
+    const attempts = notice.attemptCount ?? 1
+    const headline =
+      notice.formatSummaryLine?.(attempts) ?? notice.summaryLine ?? firstLine(message.content)
+    return (
+      <Button
+        size="small"
+        color={state === 'failed' ? 'error' : state === 'cancelled' ? 'inherit' : 'primary'}
+        onClick={onOpenBackgroundJobs}
+        sx={{
+          alignSelf: 'flex-start',
+          textTransform: 'none',
+          textAlign: 'left',
+          ...(state === 'cancelled' ? { color: 'text.secondary' } : {})
+        }}
+      >
+        {`${headline} ${chatCopy.viewBackgroundJobs}`}
+      </Button>
+    )
+  }
+  const kind = message.noticeKind
+  const level: NoticeLevel =
+    kind === 'model_migrated' || kind === 'remote_run_stopped' ? 'info' : 'warning'
+  return (
+    <NoticeRow
+      persistKey={`notice:${message.id}`}
+      level={level}
+      title={(kind && chatEventCopy.noticeTitle[kind]) || chatEventCopy.noticeTitle.warning}
+      onContentResize={onContentResize}
+    >
+      <NoticeBody text={message.content} />
+    </NoticeRow>
+  )
+}
 
-  const fallbackSegments = splitPhiProtocolSegments(message.content, { settled: true })
+function FallbackProtocolBubble({
+  content,
+  cwd,
+  onOpenLocalPath,
+  onOpenWebUrl,
+  onContentResize
+}: {
+  content: string
+  cwd: string
+  onOpenLocalPath?: (path: string, pathKind: LocalPathKind) => void
+  onOpenWebUrl?: (url: string) => void
+  onContentResize?: ChatContentResizeHandler
+}): ReactNode {
+  const fallbackSegments = splitPhiProtocolSegments(content, { settled: true })
   if (fallbackSegments.length === 0) return null
   return (
     <Box
@@ -430,5 +418,99 @@ export const ChatBubble = memo(function ChatBubble({
         )
       )}
     </Box>
+  )
+}
+
+export const ChatBubble = memo(function ChatBubble({
+  message,
+  userMessageState,
+  forkUserMessageId,
+  onEditUserMessage,
+  onRetryUserMessage,
+  onForkUserMessage,
+  onGoSettings,
+  onOpenBackgroundJobs,
+  onOpenLocalPath,
+  onOpenWebUrl,
+  onContentResize,
+  isThinkingRunning = false,
+  isAssistantStreaming = false,
+  showAssistantActions = true,
+  cwd = '',
+  olderKernelContext
+}: ChatBubbleProps): ReactNode {
+  useUiLanguage()
+  if (message.approval) {
+    return <ApprovalTimelineCard approval={message.approval} onContentResize={onContentResize} />
+  }
+  if (message.contextCompaction) {
+    return <CompactionNoticeRow message={message} onContentResize={onContentResize} />
+  }
+  if (message.role === 'error') {
+    return (
+      <ErrorMessageBubble
+        message={message}
+        olderKernelContext={olderKernelContext}
+        onGoSettings={onGoSettings}
+        onOpenBackgroundJobs={onOpenBackgroundJobs}
+        onContentResize={onContentResize}
+      />
+    )
+  }
+  if (message.role === 'warning') {
+    return (
+      <WarningMessageBubble
+        message={message}
+        onOpenBackgroundJobs={onOpenBackgroundJobs}
+        onContentResize={onContentResize}
+      />
+    )
+  }
+  if (message.role === 'thinking') {
+    return (
+      <ThinkingBlock
+        persistKey={`thinking:${message.id}`}
+        content={message.content}
+        durationMs={message.durationMs}
+        isRunning={isThinkingRunning}
+        onContentResize={onContentResize}
+      />
+    )
+  }
+  if (message.role === 'user') {
+    return (
+      <ChatUserMessage
+        message={message}
+        state={userMessageState}
+        onEdit={onEditUserMessage}
+        onRetry={onRetryUserMessage}
+        onOpenWebUrl={onOpenWebUrl}
+        onContentResize={onContentResize}
+      />
+    )
+  }
+  if (message.role === 'assistant') {
+    return (
+      <ChatAssistantMessage
+        message={message}
+        forkUserMessageId={forkUserMessageId}
+        onFork={onForkUserMessage}
+        onOpenLocalPath={onOpenLocalPath}
+        onOpenWebUrl={onOpenWebUrl}
+        onContentResize={onContentResize}
+        showActions={showAssistantActions}
+        isStreaming={isAssistantStreaming}
+        cwd={cwd}
+      />
+    )
+  }
+  return (
+    <FallbackProtocolBubble
+      content={message.content}
+      cwd={cwd}
+      onOpenLocalPath={onOpenLocalPath}
+      onOpenWebUrl={onOpenWebUrl}
+      onContentResize={onContentResize}
+    />
   )
 }, chatBubblePropsEqual)

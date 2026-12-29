@@ -155,6 +155,318 @@ function resolveEffectiveDetectorOptions(
   }
 }
 
+function resolveRecoveryTurnOptions(
+  model: Parameters<StreamFn>[0],
+  context: Parameters<StreamFn>[1],
+  options: Parameters<StreamFn>[2],
+  detectorOptions: ThinkingLoopStreamOptions | undefined
+): {
+  effectiveDetectorOptions: ThinkingLoopDetectorOptions | undefined
+  recoveryMeta: ThinkingRecoveryMeta | undefined
+  upstreamOptions: Parameters<StreamFn>[2]
+} {
+  if (context && typeof context === 'object' && Array.isArray(context.messages)) {
+    // Sanitize wire messages BEFORE checking trailing recovery clamp markers so
+    // an unpruned pure-thinking assistant turn never masks an active Stage-2 clamp.
+    // Mutates `context.messages` in place to preserve OMP's `#promptCacheDispatch` WeakMap key.
+    prepareThinkingLoopWireMessages(context.messages)
+  }
+  const isRecoveryClamp = contextHasThinkingRecoveryClampMarker(context)
+  const effectiveDetectorOptions = resolveEffectiveDetectorOptions(detectorOptions, isRecoveryClamp)
+  if (!isRecoveryClamp) {
+    return { effectiveDetectorOptions, recoveryMeta: undefined, upstreamOptions: options }
+  }
+  const allowDowngrade =
+    detectorOptions?.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
+  const currentReasoning = (options as Record<string, unknown> | undefined)?.reasoning
+  const downgrade = allowDowngrade
+    ? downgradeReasoningForRecovery(currentReasoning, model)
+    : {
+        downgraded: false,
+        ...(typeof currentReasoning === 'string'
+          ? { originalReasoning: currentReasoning, effectiveReasoning: currentReasoning }
+          : {})
+      }
+  const recoveryMeta: ThinkingRecoveryMeta = {
+    recoveryClampApplied: true,
+    recoveryDowngraded: downgrade.downgraded,
+    ...(downgrade.originalReasoning !== undefined
+      ? { originalReasoning: downgrade.originalReasoning }
+      : {}),
+    ...(downgrade.effectiveReasoning !== undefined
+      ? { effectiveReasoning: downgrade.effectiveReasoning }
+      : {})
+  }
+  const upstreamOptions =
+    downgrade.downgraded && downgrade.effectiveReasoning
+      ? ({ ...options, reasoning: downgrade.effectiveReasoning } as typeof options)
+      : options
+  return { effectiveDetectorOptions, recoveryMeta, upstreamOptions }
+}
+
+function isActionableStreamEvent(event: AssistantMessageEvent): boolean {
+  return (
+    (event.type === 'text_delta' && event.delta.trim().length > 0) ||
+    (event.type === 'text_end' && event.content.trim().length > 0) ||
+    event.type === 'image_end' ||
+    event.type === 'toolcall_start' ||
+    event.type === 'toolcall_delta' ||
+    event.type === 'toolcall_end'
+  )
+}
+
+function buildLengthStopCompaction(
+  event: Extract<AssistantMessageEvent, { type: 'done' }>,
+  detector: ThinkingLoopDetector,
+  effectiveDetectorOptions: ThinkingLoopDetectorOptions | undefined
+): { detection: ThinkingLoopDetection; compacted: string; elapsed: number | undefined } {
+  const elapsed = detector.elapsedMs
+  if (detector.totalChars > 0) {
+    const detection: ThinkingLoopDetection = {
+      reason: 'pure_thinking_max_tokens',
+      totalChars: detector.totalChars,
+      ...(elapsed !== undefined ? { elapsedMs: elapsed } : {})
+    }
+    return {
+      detection,
+      compacted: detector.buildCompactedExcerpt(detection, effectiveDetectorOptions),
+      elapsed
+    }
+  }
+  const fallback = compactMessageThinkingOnLoop(
+    event.message,
+    (totalChars) => ({
+      reason: 'pure_thinking_max_tokens',
+      totalChars,
+      ...(elapsed !== undefined ? { elapsedMs: elapsed } : {})
+    }),
+    effectiveDetectorOptions
+  )
+  return { ...fallback, elapsed }
+}
+
+function emitInterruptedCompletion(params: {
+  out: AssistantMessageEventStream
+  openThinkingIndex: number | undefined
+  partial: AssistantMessage | undefined
+  model: Parameters<StreamFn>[0]
+  compactedThinking: string
+  detection: ThinkingLoopDetection
+  recoveryMeta: ThinkingRecoveryMeta | undefined
+  elapsedMs: number | undefined
+  preLoopPrefix: string | undefined
+}): void {
+  const finalMessage = buildInterruptedAssistantMessage(params)
+  if (params.openThinkingIndex !== undefined) {
+    params.out.push({
+      type: 'thinking_end',
+      contentIndex: params.openThinkingIndex,
+      content: params.compactedThinking,
+      partial: finalMessage
+    })
+  }
+  params.out.push({
+    type: 'done',
+    reason: 'stop',
+    message: finalMessage
+  })
+  params.out.end(finalMessage)
+}
+
+async function runThinkingLoopGuardPump(params: {
+  out: AssistantMessageEventStream
+  upstream: StreamFn
+  model: Parameters<StreamFn>[0]
+  context: Parameters<StreamFn>[1]
+  upstreamOptions: Parameters<StreamFn>[2]
+  effectiveDetectorOptions: ThinkingLoopDetectorOptions | undefined
+  recoveryMeta: ThinkingRecoveryMeta | undefined
+  controller: AbortController
+  callerSignal: AbortSignal | undefined
+  onCallerAbort: () => void
+}): Promise<void> {
+  const {
+    out,
+    upstream,
+    model,
+    context,
+    upstreamOptions,
+    effectiveDetectorOptions,
+    recoveryMeta,
+    controller,
+    callerSignal,
+    onCallerAbort
+  } = params
+  let iterator: AsyncIterator<AssistantMessageEvent> | undefined
+  const detector = new ThinkingLoopDetector(effectiveDetectorOptions)
+  let latestPartial: AssistantMessage | undefined
+  let hasActionableOutput = false
+  let openThinkingIndex: number | undefined
+  let interrupted = false
+  let durationTimer: ReturnType<typeof setTimeout> | undefined
+
+  const clearDurationTimer = (): void => {
+    if (durationTimer !== undefined) {
+      clearTimeout(durationTimer)
+      durationTimer = undefined
+    }
+  }
+
+  const releaseUpstreamResources = (): void => {
+    clearDurationTimer()
+    callerSignal?.removeEventListener('abort', onCallerAbort)
+    const iter = iterator
+    iterator = undefined
+    if (iter?.return) {
+      void Promise.resolve(iter.return()).catch(() => undefined)
+    }
+    out.forwardLocalWorkFrom(undefined)
+  }
+
+  const triggerInterruption = (detection: ThinkingLoopDetection): void => {
+    if (interrupted || callerSignal?.aborted) return
+    interrupted = true
+    clearDurationTimer()
+    controller.abort(new Error('Phi thinking-loop guard interrupted runaway reasoning'))
+    emitInterruptedCompletion({
+      out,
+      openThinkingIndex,
+      partial: latestPartial,
+      model,
+      compactedThinking: detector.buildCompactedExcerpt(detection, effectiveDetectorOptions),
+      detection,
+      recoveryMeta,
+      elapsedMs: detector.elapsedMs,
+      preLoopPrefix: detector.extractPreLoopPrefix()
+    })
+    openThinkingIndex = undefined
+    releaseUpstreamResources()
+  }
+
+  const armDurationTimerIfNeeded = (): void => {
+    if (
+      durationTimer !== undefined ||
+      hasActionableOutput ||
+      interrupted ||
+      effectiveDetectorOptions?.now !== undefined
+    ) {
+      return
+    }
+    const limitMs = detector.maxPureThinkingMs
+    if (!Number.isFinite(limitMs) || limitMs <= 0) return
+    durationTimer = setTimeout(() => {
+      durationTimer = undefined
+      if (hasActionableOutput || interrupted || callerSignal?.aborted) return
+      const detection = detector.checkElapsed() ?? {
+        reason: 'excessive_thinking_duration' as const,
+        totalChars: detector.totalChars,
+        elapsedMs: limitMs
+      }
+      triggerInterruption(detection)
+    }, limitMs)
+    durationTimer.unref?.()
+  }
+
+  try {
+    const existingLoopGuard = (
+      upstreamOptions as { loopGuard?: Record<string, unknown> } | undefined
+    )?.loopGuard
+    const inner = await Promise.resolve(
+      upstream(model, context, {
+        ...upstreamOptions,
+        loopGuard: { ...(existingLoopGuard ?? {}), enabled: false },
+        signal: controller.signal
+      } as Parameters<StreamFn>[2])
+    )
+    out.forwardLocalWorkFrom(inner)
+    iterator = inner[Symbol.asyncIterator]()
+
+    while (true) {
+      const next = await iterator.next()
+      if (next.done || interrupted) break
+      const event = next.value
+      if ('partial' in event && event.partial) latestPartial = event.partial
+
+      if (isActionableStreamEvent(event)) {
+        hasActionableOutput = true
+        clearDurationTimer()
+      } else if (!hasActionableOutput && event.type === 'thinking_start') {
+        detector.markThinkingStarted()
+        armDurationTimerIfNeeded()
+      } else if (!hasActionableOutput && event.type === 'thinking_delta') {
+        armDurationTimerIfNeeded()
+        const detection = detector.feed(event.delta)
+        if (detection && !callerSignal?.aborted) {
+          triggerInterruption(detection)
+          break
+        }
+      }
+
+      if (
+        event.type === 'done' &&
+        !callerSignal?.aborted &&
+        isPureThinkingLengthStopWithoutWindowExhaustion(event, model, hasActionableOutput)
+      ) {
+        const { detection, compacted, elapsed } = buildLengthStopCompaction(
+          event,
+          detector,
+          effectiveDetectorOptions
+        )
+        interrupted = true
+        clearDurationTimer()
+        emitInterruptedCompletion({
+          out,
+          openThinkingIndex,
+          partial: event.message ?? latestPartial,
+          model,
+          compactedThinking: compacted,
+          detection,
+          recoveryMeta,
+          elapsedMs: elapsed,
+          preLoopPrefix: detector.extractPreLoopPrefix()
+        })
+        openThinkingIndex = undefined
+        break
+      }
+
+      if (event.type === 'done' && recoveryMeta) {
+        recordThinkingRecoveryMeta(event.message, recoveryMeta)
+      }
+      if (event.type === 'thinking_start' || event.type === 'thinking_delta') {
+        openThinkingIndex = event.contentIndex
+      } else if (event.type === 'thinking_end') {
+        openThinkingIndex = undefined
+      }
+
+      out.push(event)
+      if (event.type === 'done' || event.type === 'error') {
+        clearDurationTimer()
+        break
+      }
+    }
+
+    if (!interrupted) {
+      let finalResult: AssistantMessage | undefined
+      try {
+        finalResult = await inner.result()
+      } catch (resultError) {
+        out.fail(resultError)
+        return
+      }
+      if (finalResult) {
+        if (recoveryMeta) recordThinkingRecoveryMeta(finalResult, recoveryMeta)
+        out.end(finalResult)
+      } else {
+        out.end()
+      }
+    }
+  } catch (error) {
+    if (!interrupted) out.fail(error)
+  } finally {
+    releaseUpstreamResources()
+  }
+}
+
 /**
  * Wraps a StreamFn for main sessions to detect runaway or repetitive pure-thinking
  * loops mid-stream. When triggered (before any text or tool call is emitted), it
@@ -184,287 +496,25 @@ export function createThinkingLoopGuardStreamFn(
       else callerSignal.addEventListener('abort', onCallerAbort, { once: true })
     }
 
-    if (context && typeof context === 'object' && Array.isArray(context.messages)) {
-      // Sanitize wire messages BEFORE checking trailing recovery clamp markers so
-      // an unpruned pure-thinking assistant turn never masks an active Stage-2 clamp.
-      // Mutates `context.messages` in place to preserve OMP's `#promptCacheDispatch` WeakMap key.
-      prepareThinkingLoopWireMessages(context.messages)
-    }
-    const isRecoveryClamp = contextHasThinkingRecoveryClampMarker(context)
-    const effectiveDetectorOptions = resolveEffectiveDetectorOptions(
-      detectorOptions,
-      isRecoveryClamp
+    const { effectiveDetectorOptions, recoveryMeta, upstreamOptions } = resolveRecoveryTurnOptions(
+      model,
+      context,
+      options,
+      detectorOptions
     )
-    const allowDowngrade =
-      detectorOptions?.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
 
-    let recoveryMeta: ThinkingRecoveryMeta | undefined
-    let upstreamOptions = options
-    if (isRecoveryClamp) {
-      const currentReasoning = (options as Record<string, unknown> | undefined)?.reasoning
-      const downgrade = allowDowngrade
-        ? downgradeReasoningForRecovery(currentReasoning, model)
-        : {
-            downgraded: false,
-            ...(typeof currentReasoning === 'string'
-              ? { originalReasoning: currentReasoning, effectiveReasoning: currentReasoning }
-              : {})
-          }
-      recoveryMeta = {
-        recoveryClampApplied: true,
-        recoveryDowngraded: downgrade.downgraded,
-        ...(downgrade.originalReasoning !== undefined
-          ? { originalReasoning: downgrade.originalReasoning }
-          : {}),
-        ...(downgrade.effectiveReasoning !== undefined
-          ? { effectiveReasoning: downgrade.effectiveReasoning }
-          : {})
-      }
-      if (downgrade.downgraded && downgrade.effectiveReasoning) {
-        upstreamOptions = {
-          ...options,
-          reasoning: downgrade.effectiveReasoning
-        } as typeof options
-      }
-    }
-
-    void (async () => {
-      let iterator: AsyncIterator<AssistantMessageEvent> | undefined
-      const detector = new ThinkingLoopDetector(effectiveDetectorOptions)
-      let latestPartial: AssistantMessage | undefined
-      let hasActionableOutput = false
-      let openThinkingIndex: number | undefined
-      let interrupted = false
-      let durationTimer: ReturnType<typeof setTimeout> | undefined
-
-      const clearDurationTimer = (): void => {
-        if (durationTimer !== undefined) {
-          clearTimeout(durationTimer)
-          durationTimer = undefined
-        }
-      }
-
-      const releaseUpstreamResources = (): void => {
-        clearDurationTimer()
-        callerSignal?.removeEventListener('abort', onCallerAbort)
-        const iter = iterator
-        iterator = undefined
-        if (iter?.return) {
-          void Promise.resolve(iter.return()).catch(() => undefined)
-        }
-        out.forwardLocalWorkFrom(undefined)
-      }
-
-      const triggerInterruption = (detection: ThinkingLoopDetection): void => {
-        if (interrupted || callerSignal?.aborted) return
-        interrupted = true
-        clearDurationTimer()
-        controller.abort(new Error('Phi thinking-loop guard interrupted runaway reasoning'))
-        const compacted = detector.buildCompactedExcerpt(detection, effectiveDetectorOptions)
-        const finalMessage = buildInterruptedAssistantMessage({
-          partial: latestPartial,
-          model,
-          compactedThinking: compacted,
-          detection,
-          recoveryMeta,
-          elapsedMs: detector.elapsedMs,
-          preLoopPrefix: detector.extractPreLoopPrefix()
-        })
-        if (openThinkingIndex !== undefined) {
-          out.push({
-            type: 'thinking_end',
-            contentIndex: openThinkingIndex,
-            content: compacted,
-            partial: finalMessage
-          })
-          openThinkingIndex = undefined
-        }
-        out.push({
-          type: 'done',
-          reason: 'stop',
-          message: finalMessage
-        })
-        out.end(finalMessage)
-        releaseUpstreamResources()
-      }
-
-      const armDurationTimerIfNeeded = (): void => {
-        if (
-          durationTimer !== undefined ||
-          hasActionableOutput ||
-          interrupted ||
-          effectiveDetectorOptions?.now !== undefined
-        ) {
-          return
-        }
-        const limitMs = detector.maxPureThinkingMs
-        if (!Number.isFinite(limitMs) || limitMs <= 0) return
-        durationTimer = setTimeout(() => {
-          durationTimer = undefined
-          if (hasActionableOutput || interrupted || callerSignal?.aborted) return
-          const detection = detector.checkElapsed() ?? {
-            reason: 'excessive_thinking_duration' as const,
-            totalChars: detector.totalChars,
-            elapsedMs: limitMs
-          }
-          triggerInterruption(detection)
-        }, limitMs)
-        durationTimer.unref?.()
-      }
-
-      try {
-        const existingLoopGuard = (
-          upstreamOptions as { loopGuard?: Record<string, unknown> } | undefined
-        )?.loopGuard
-        const inner = await Promise.resolve(
-          upstream(model, context, {
-            ...upstreamOptions,
-            loopGuard: {
-              ...(existingLoopGuard ?? {}),
-              enabled: false
-            },
-            signal: controller.signal
-          } as typeof options)
-        )
-        out.forwardLocalWorkFrom(inner)
-        iterator = inner[Symbol.asyncIterator]()
-
-        while (true) {
-          const next = await iterator.next()
-          if (next.done || interrupted) break
-          const event = next.value
-
-          if ('partial' in event && event.partial) {
-            latestPartial = event.partial
-          }
-
-          if (
-            (event.type === 'text_delta' && event.delta.trim().length > 0) ||
-            (event.type === 'text_end' && event.content.trim().length > 0) ||
-            event.type === 'image_end'
-          ) {
-            hasActionableOutput = true
-            clearDurationTimer()
-          } else if (
-            event.type === 'toolcall_start' ||
-            event.type === 'toolcall_delta' ||
-            event.type === 'toolcall_end'
-          ) {
-            hasActionableOutput = true
-            clearDurationTimer()
-          }
-
-          if (!hasActionableOutput && event.type === 'thinking_start') {
-            detector.markThinkingStarted()
-            armDurationTimerIfNeeded()
-          } else if (!hasActionableOutput && event.type === 'thinking_delta') {
-            armDurationTimerIfNeeded()
-            const detection = detector.feed(event.delta)
-            if (detection && !callerSignal?.aborted) {
-              triggerInterruption(detection)
-              break
-            }
-          }
-
-          if (
-            event.type === 'done' &&
-            !callerSignal?.aborted &&
-            isPureThinkingLengthStopWithoutWindowExhaustion(event, model, hasActionableOutput)
-          ) {
-            const elapsed = detector.elapsedMs
-            let detection: ThinkingLoopDetection
-            let compacted: string
-            if (detector.totalChars > 0) {
-              detection = {
-                reason: 'pure_thinking_max_tokens',
-                totalChars: detector.totalChars,
-                ...(elapsed !== undefined ? { elapsedMs: elapsed } : {})
-              }
-              compacted = detector.buildCompactedExcerpt(detection, effectiveDetectorOptions)
-            } else {
-              const fallback = compactMessageThinkingOnLoop(
-                event.message,
-                (totalChars) => ({
-                  reason: 'pure_thinking_max_tokens',
-                  totalChars,
-                  ...(elapsed !== undefined ? { elapsedMs: elapsed } : {})
-                }),
-                effectiveDetectorOptions
-              )
-              detection = fallback.detection
-              compacted = fallback.compacted
-            }
-            const finalMessage = buildInterruptedAssistantMessage({
-              partial: event.message ?? latestPartial,
-              model,
-              compactedThinking: compacted,
-              detection,
-              recoveryMeta,
-              elapsedMs: elapsed,
-              preLoopPrefix: detector.extractPreLoopPrefix()
-            })
-            interrupted = true
-            clearDurationTimer()
-            if (openThinkingIndex !== undefined) {
-              out.push({
-                type: 'thinking_end',
-                contentIndex: openThinkingIndex,
-                content: compacted,
-                partial: finalMessage
-              })
-              openThinkingIndex = undefined
-            }
-            out.push({
-              type: 'done',
-              reason: 'stop',
-              message: finalMessage
-            })
-            out.end(finalMessage)
-            break
-          }
-
-          if (event.type === 'done' && recoveryMeta) {
-            recordThinkingRecoveryMeta(event.message, recoveryMeta)
-          }
-
-          if (event.type === 'thinking_start' || event.type === 'thinking_delta') {
-            openThinkingIndex = event.contentIndex
-          } else if (event.type === 'thinking_end') {
-            openThinkingIndex = undefined
-          }
-
-          out.push(event)
-          if (event.type === 'done' || event.type === 'error') {
-            clearDurationTimer()
-            break
-          }
-        }
-
-        if (!interrupted) {
-          let finalResult: AssistantMessage | undefined
-          try {
-            finalResult = await inner.result()
-          } catch (resultError) {
-            out.fail(resultError)
-            return
-          }
-          if (finalResult) {
-            if (recoveryMeta) {
-              recordThinkingRecoveryMeta(finalResult, recoveryMeta)
-            }
-            out.end(finalResult)
-          } else {
-            out.end()
-          }
-        }
-      } catch (error) {
-        if (!interrupted) {
-          out.fail(error)
-        }
-      } finally {
-        releaseUpstreamResources()
-      }
-    })()
+    void runThinkingLoopGuardPump({
+      out,
+      upstream,
+      model,
+      context,
+      upstreamOptions,
+      effectiveDetectorOptions,
+      recoveryMeta,
+      controller,
+      callerSignal,
+      onCallerAbort
+    })
 
     return out
   }

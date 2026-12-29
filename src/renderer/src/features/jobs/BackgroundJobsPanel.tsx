@@ -232,6 +232,14 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
     [expandedById, sections, viewportHeight]
   )
 
+  const busyKeysBySectionId = useMemo(() => {
+    const map = new Map<BackgroundJobCategoryId, ReadonlySet<string>>()
+    for (const section of sections) {
+      map.set(section.id, filterSectionBusyKeys(section, busyKeys))
+    }
+    return map
+  }, [busyKeys, sections])
+
   return (
     <Box
       role="region"
@@ -311,7 +319,7 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
                   expanded={Boolean(expandedById[section.id])}
                   bodyMaxHeight={groupMaxHeights[section.id]}
                   animatedListDisabled={!listViewActive}
-                  sectionBusyKeys={filterSectionBusyKeys(section, busyKeys)}
+                  sectionBusyKeys={busyKeysBySectionId.get(section.id) ?? busyKeys}
                   appUpdateRow={section.includeAppUpdate ? appUpdateRow : null}
                   onToggleCategory={toggleCategory}
                   onOpenJob={openJob}
