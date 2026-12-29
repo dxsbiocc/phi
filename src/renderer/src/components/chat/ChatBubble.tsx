@@ -68,28 +68,44 @@ export type ChatBubbleProps = {
 // `next[index] = { ...current, ... }` update), so a reference check here is
 // enough to skip re-rendering (and re-parsing markdown for) every past
 // message while the latest one streams in.
-function chatBubblePropsEqual(prev: ChatBubbleProps, next: ChatBubbleProps): boolean {
+const CHAT_BUBBLE_SHALLOW_KEYS = [
+  'message',
+  'cwd',
+  'userMessageState',
+  'forkUserMessageId',
+  'onEditUserMessage',
+  'onRetryUserMessage',
+  'onForkUserMessage',
+  'onGoSettings',
+  'isThinkingRunning',
+  'isAssistantStreaming',
+  'showAssistantActions',
+  'onOpenBackgroundJobs',
+  'onOpenLocalPath',
+  'onOpenWebUrl',
+  'onContentResize'
+] as const
+
+function olderKernelContextEqual(
+  prev: OlderKernelBusyContext | undefined,
+  next: OlderKernelBusyContext | undefined
+): boolean {
+  if (prev === next) return true
+  if (!prev || !next) return false
   return (
-    prev.message === next.message &&
-    prev.cwd === next.cwd &&
-    prev.userMessageState === next.userMessageState &&
-    prev.forkUserMessageId === next.forkUserMessageId &&
-    prev.onEditUserMessage === next.onEditUserMessage &&
-    prev.onRetryUserMessage === next.onRetryUserMessage &&
-    prev.onForkUserMessage === next.onForkUserMessage &&
-    prev.onGoSettings === next.onGoSettings &&
-    prev.isThinkingRunning === next.isThinkingRunning &&
-    prev.isAssistantStreaming === next.isAssistantStreaming &&
-    prev.showAssistantActions === next.showAssistantActions &&
-    prev.onOpenBackgroundJobs === next.onOpenBackgroundJobs &&
-    prev.onOpenLocalPath === next.onOpenLocalPath &&
-    prev.onOpenWebUrl === next.onOpenWebUrl &&
-    prev.onContentResize === next.onContentResize &&
-    prev.olderKernelContext?.sessionId === next.olderKernelContext?.sessionId &&
-    prev.olderKernelContext?.retryTarget?.id === next.olderKernelContext?.retryTarget?.id &&
-    prev.olderKernelContext?.superseded === next.olderKernelContext?.superseded &&
-    prev.olderKernelContext?.onResumePrompt === next.olderKernelContext?.onResumePrompt
+    prev.sessionId === next.sessionId &&
+    prev.retryTarget?.id === next.retryTarget?.id &&
+    prev.superseded === next.superseded &&
+    prev.onResumePrompt === next.onResumePrompt
   )
+}
+
+function chatBubblePropsEqual(prev: ChatBubbleProps, next: ChatBubbleProps): boolean {
+  for (let i = 0; i < CHAT_BUBBLE_SHALLOW_KEYS.length; i += 1) {
+    const key = CHAT_BUBBLE_SHALLOW_KEYS[i]
+    if (prev[key] !== next[key]) return false
+  }
+  return olderKernelContextEqual(prev.olderKernelContext, next.olderKernelContext)
 }
 
 function formatCompactionTimeoutDuration(ms: number): string {

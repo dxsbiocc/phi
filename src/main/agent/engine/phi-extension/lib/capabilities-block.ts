@@ -624,17 +624,25 @@ function isInstalledPluginMatch(
   )
 }
 
+function collectInstalledPlugins(
+  installed: readonly CapabilitySpecialistSummary[] | undefined,
+  isCompatible: GroupedCompatibilityCheck
+): Map<string, CapabilitySpecialistSummary> {
+  const map = new Map<string, CapabilitySpecialistSummary>()
+  for (const sp of installed ?? []) {
+    const name = sp.name?.trim()
+    if (!name || map.has(name) || !isCompatible('plugin', sp)) continue
+    map.set(name, sp)
+  }
+  return map
+}
+
 function buildGroupedPluginSections(
   input: GroupedCapabilitiesBlockInput,
   isCompatible: GroupedCompatibilityCheck
 ): GroupedSection[] {
   const sections: GroupedSection[] = []
-  const installedPlugins = new Map<string, CapabilitySpecialistSummary>()
-  for (const sp of input.installedPlugins ?? []) {
-    const name = sp.name?.trim()
-    if (!name || installedPlugins.has(name) || !isCompatible('plugin', sp)) continue
-    installedPlugins.set(name, sp)
-  }
+  const installedPlugins = collectInstalledPlugins(input.installedPlugins, isCompatible)
   if (installedPlugins.size > 0) {
     const sorted = [...installedPlugins.values()].sort((a, b) => stableCompare(a.name, b.name))
     sections.push({
@@ -644,15 +652,13 @@ function buildGroupedPluginSections(
       searchType: 'plugin'
     })
   }
-
   const installablePlugins = new Map<string, CapabilityCatalogSummaryItem>()
   for (const pkg of input.installablePlugins ?? []) {
     const label = (pkg.entry || pkg.name || pkg.id).trim()
     if (!label || installablePlugins.has(label) || isInstalledPluginMatch(pkg, installedPlugins)) {
       continue
     }
-    if (!isCompatible('plugin', pkg)) continue
-    installablePlugins.set(label, pkg)
+    if (isCompatible('plugin', pkg)) installablePlugins.set(label, pkg)
   }
   if (installablePlugins.size > 0) {
     const sorted = [...installablePlugins.entries()].sort(([a], [b]) => stableCompare(a, b))
@@ -671,18 +677,26 @@ function isMainAttachedSkill(attachTo: readonly string[] | undefined): boolean {
   return !attachTo || attachTo.length === 0 || attachTo.includes('main')
 }
 
+function collectInstalledSkills(
+  installed: readonly CapabilitySkillSummary[] | undefined,
+  isCompatible: GroupedCompatibilityCheck
+): Map<string, CapabilitySkillSummary> {
+  const map = new Map<string, CapabilitySkillSummary>()
+  for (const skill of installed ?? []) {
+    const name = skill.name?.trim()
+    if (skill.hide === true || !isMainAttachedSkill(skill.attachTo)) continue
+    if (!name || map.has(name) || !isCompatible('skill', skill)) continue
+    map.set(name, skill)
+  }
+  return map
+}
+
 function buildGroupedSkillSections(
   input: GroupedCapabilitiesBlockInput,
   isCompatible: GroupedCompatibilityCheck
 ): GroupedSection[] {
   const sections: GroupedSection[] = []
-  const installedSkills = new Map<string, CapabilitySkillSummary>()
-  for (const skill of input.installedSkills ?? []) {
-    const name = skill.name?.trim()
-    if (skill.hide === true || !isMainAttachedSkill(skill.attachTo)) continue
-    if (!name || installedSkills.has(name) || !isCompatible('skill', skill)) continue
-    installedSkills.set(name, skill)
-  }
+  const installedSkills = collectInstalledSkills(input.installedSkills, isCompatible)
   if (installedSkills.size > 0) {
     const sorted = [...installedSkills.values()].sort((a, b) => stableCompare(a.name, b.name))
     sections.push({
@@ -692,14 +706,14 @@ function buildGroupedSkillSections(
       searchType: 'skill'
     })
   }
-
   const installableSkills = new Map<string, CapabilityCatalogSummaryItem>()
   for (const pkg of input.installableSkills ?? []) {
     const id = pkg.id.trim()
     const pkgAttachTo = (pkg as { readonly attachTo?: readonly string[] }).attachTo
     if (!id || installedSkills.has(id) || installableSkills.has(id)) continue
-    if (!isMainAttachedSkill(pkgAttachTo) || !isCompatible('skill', pkg)) continue
-    installableSkills.set(id, pkg)
+    if (isMainAttachedSkill(pkgAttachTo) && isCompatible('skill', pkg)) {
+      installableSkills.set(id, pkg)
+    }
   }
   if (installableSkills.size > 0) {
     const sorted = [...installableSkills.values()].sort((a, b) => stableCompare(a.id, b.id))
@@ -726,6 +740,24 @@ function resolveMcpToolServerName(tool: CapabilityMcpToolSummary): string {
   return explicitServer && explicitTool ? explicitServer : parseMcpToolName(tool.name).server
 }
 
+function recordMcpToolState(
+  tool: CapabilityMcpToolSummary,
+  serverStates: Map<string, McpServerState>,
+  mcpServerSummaries: GroupedCapabilitiesBlockInput['mcpServerSummaries']
+): void {
+  const server = resolveMcpToolServerName(tool)
+  if (!server) return
+  const state = serverStates.get(server) ?? {
+    hasNative: false,
+    hasDeferred: false,
+    summary: tool.serverSummary || mcpServerSummaries?.[server]
+  }
+  if (tool.active) state.hasNative = true
+  else state.hasDeferred = true
+  if (!state.summary && tool.serverSummary) state.summary = tool.serverSummary
+  serverStates.set(server, state)
+}
+
 function collectMcpServerStates(
   input: GroupedCapabilitiesBlockInput,
   profile: GroupedCapabilitiesBlockInput['executionProfile'],
@@ -740,17 +772,7 @@ function collectMcpServerStates(
       if (parsed) incompatibleMcpServers.add(parsed)
       continue
     }
-    const server = resolveMcpToolServerName(tool)
-    if (!server) continue
-    const state = serverStates.get(server) ?? {
-      hasNative: false,
-      hasDeferred: false,
-      summary: tool.serverSummary || input.mcpServerSummaries?.[server]
-    }
-    if (tool.active) state.hasNative = true
-    else state.hasDeferred = true
-    if (!state.summary && tool.serverSummary) state.summary = tool.serverSummary
-    serverStates.set(server, state)
+    recordMcpToolState(tool, serverStates, input.mcpServerSummaries)
   }
   if (profile) {
     for (const pkg of input.installableMcp ?? []) {

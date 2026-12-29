@@ -274,6 +274,35 @@ function emitInterruptedCompletion(params: {
   params.out.end(finalMessage)
 }
 
+function updateOpenThinkingIndex(
+  event: AssistantMessageEvent,
+  current: number | undefined
+): number | undefined {
+  if (event.type === 'thinking_start' || event.type === 'thinking_delta') return event.contentIndex
+  if (event.type === 'thinking_end') return undefined
+  return current
+}
+
+async function finalizeUninterruptedStream(
+  inner: Awaited<ReturnType<StreamFn>>,
+  out: AssistantMessageEventStream,
+  recoveryMeta: ThinkingRecoveryMeta | undefined
+): Promise<void> {
+  let finalResult: AssistantMessage | undefined
+  try {
+    finalResult = await inner.result()
+  } catch (resultError) {
+    out.fail(resultError)
+    return
+  }
+  if (finalResult) {
+    if (recoveryMeta) recordThinkingRecoveryMeta(finalResult, recoveryMeta)
+    out.end(finalResult)
+  } else {
+    out.end()
+  }
+}
+
 async function runThinkingLoopGuardPump(params: {
   out: AssistantMessageEventStream
   upstream: StreamFn
@@ -318,9 +347,7 @@ async function runThinkingLoopGuardPump(params: {
     callerSignal?.removeEventListener('abort', onCallerAbort)
     const iter = iterator
     iterator = undefined
-    if (iter?.return) {
-      void Promise.resolve(iter.return()).catch(() => undefined)
-    }
+    if (iter?.return) void Promise.resolve(iter.return()).catch(() => undefined)
     out.forwardLocalWorkFrom(undefined)
   }
 
@@ -358,14 +385,30 @@ async function runThinkingLoopGuardPump(params: {
     durationTimer = setTimeout(() => {
       durationTimer = undefined
       if (hasActionableOutput || interrupted || callerSignal?.aborted) return
-      const detection = detector.checkElapsed() ?? {
-        reason: 'excessive_thinking_duration' as const,
-        totalChars: detector.totalChars,
-        elapsedMs: limitMs
-      }
-      triggerInterruption(detection)
+      triggerInterruption(
+        detector.checkElapsed() ?? {
+          reason: 'excessive_thinking_duration' as const,
+          totalChars: detector.totalChars,
+          elapsedMs: limitMs
+        }
+      )
     }, limitMs)
     durationTimer.unref?.()
+  }
+
+  const handleThinkingEvent = (event: AssistantMessageEvent): boolean => {
+    if (hasActionableOutput) return false
+    if (event.type === 'thinking_start') {
+      detector.markThinkingStarted()
+      armDurationTimerIfNeeded()
+      return false
+    }
+    if (event.type !== 'thinking_delta') return false
+    armDurationTimerIfNeeded()
+    const detection = detector.feed(event.delta)
+    if (!detection || callerSignal?.aborted) return false
+    triggerInterruption(detection)
+    return true
   }
 
   try {
@@ -387,20 +430,11 @@ async function runThinkingLoopGuardPump(params: {
       if (next.done || interrupted) break
       const event = next.value
       if ('partial' in event && event.partial) latestPartial = event.partial
-
       if (isActionableStreamEvent(event)) {
         hasActionableOutput = true
         clearDurationTimer()
-      } else if (!hasActionableOutput && event.type === 'thinking_start') {
-        detector.markThinkingStarted()
-        armDurationTimerIfNeeded()
-      } else if (!hasActionableOutput && event.type === 'thinking_delta') {
-        armDurationTimerIfNeeded()
-        const detection = detector.feed(event.delta)
-        if (detection && !callerSignal?.aborted) {
-          triggerInterruption(detection)
-          break
-        }
+      } else if (handleThinkingEvent(event)) {
+        break
       }
 
       if (
@@ -433,12 +467,7 @@ async function runThinkingLoopGuardPump(params: {
       if (event.type === 'done' && recoveryMeta) {
         recordThinkingRecoveryMeta(event.message, recoveryMeta)
       }
-      if (event.type === 'thinking_start' || event.type === 'thinking_delta') {
-        openThinkingIndex = event.contentIndex
-      } else if (event.type === 'thinking_end') {
-        openThinkingIndex = undefined
-      }
-
+      openThinkingIndex = updateOpenThinkingIndex(event, openThinkingIndex)
       out.push(event)
       if (event.type === 'done' || event.type === 'error') {
         clearDurationTimer()
@@ -446,21 +475,7 @@ async function runThinkingLoopGuardPump(params: {
       }
     }
 
-    if (!interrupted) {
-      let finalResult: AssistantMessage | undefined
-      try {
-        finalResult = await inner.result()
-      } catch (resultError) {
-        out.fail(resultError)
-        return
-      }
-      if (finalResult) {
-        if (recoveryMeta) recordThinkingRecoveryMeta(finalResult, recoveryMeta)
-        out.end(finalResult)
-      } else {
-        out.end()
-      }
-    }
+    if (!interrupted) await finalizeUninterruptedStream(inner, out, recoveryMeta)
   } catch (error) {
     if (!interrupted) out.fail(error)
   } finally {
