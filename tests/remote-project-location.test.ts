@@ -13,7 +13,6 @@ import {
   getProjectByCwd,
   listProjects,
   markServerProjectsReachable,
-  renameProject,
   setRemoteProjectConnectionState,
   subscribeRemoteProjectConnection,
   updateProjectPermissionMode
@@ -179,9 +178,6 @@ test('remote reachability is distinct from a missing local folder and renaming p
     assert.equal(listed.remoteReachability, 'offline')
     assert.equal(listed.gitStatus, undefined)
     assert.match(projectLocationSummary(listed) ?? '', /cluster · \/remote\/work · 服务器离线/)
-    const renamed = renameProject(project.id, 'After')
-    assert.equal(renamed.id, project.id)
-    assert.equal(getProject(project.id)?.name, 'After')
     deleteRemoteHostProfile(host.id)
     const [missingProfile] = listProjects()
     assert.ok(missingProfile)

@@ -15,8 +15,7 @@ import {
   updateProjectDefaults,
   updateProjectPermissionMode,
   updateProjectRemoteConnection,
-  updateProjectRemoteDefaults,
-  updateProjectWrapperDefault
+  updateProjectRemoteDefaults
 } from '../src/main/agent/projects'
 import { saveRemoteHostProfile } from '../src/main/agent/remote-hosts'
 
@@ -142,39 +141,6 @@ test('project defaults and permission mode update independently', () => {
     })
     assert.equal(cleared.defaultModel, undefined)
     assert.equal(cleared.defaultThinkingLevel, undefined)
-  })
-})
-
-test('project wrapper defaults set, merge, and clear independently of other defaults', () => {
-  withPhiDir(({ root }) => {
-    const projectDir = join(root, 'demo')
-    mkdirSync(projectDir)
-    const project = createProject({
-      name: 'Demo',
-      workingDirectory: projectDir,
-      permissionMode: 'ask'
-    })
-
-    const withWrapperDefault = updateProjectWrapperDefault(project.id, 'phi/ngs/fastq-qc', {
-      version: '1.0.0',
-      params: { threads: 16 }
-    })
-    assert.deepEqual(withWrapperDefault.wrapperDefaults?.['phi/ngs/fastq-qc'], {
-      version: '1.0.0',
-      params: { threads: 16 }
-    })
-
-    const merged = updateProjectWrapperDefault(project.id, 'phi/ngs/fastq-qc', {
-      resources: { cpus: 16, memory: '32 GB' }
-    })
-    assert.deepEqual(merged.wrapperDefaults?.['phi/ngs/fastq-qc'], {
-      version: '1.0.0',
-      params: { threads: 16 },
-      resources: { cpus: 16, memory: '32 GB' }
-    })
-
-    const cleared = updateProjectWrapperDefault(project.id, 'phi/ngs/fastq-qc', null)
-    assert.equal(cleared.wrapperDefaults?.['phi/ngs/fastq-qc'], undefined)
   })
 })
 

@@ -670,7 +670,7 @@ function buildGroupedPluginSections(
   return sections
 }
 
-function isMainAttachedSkill(attachTo: readonly string[] | undefined): boolean {
+export function isMainAttachedSkill(attachTo: readonly string[] | undefined): boolean {
   return !attachTo || attachTo.length === 0 || attachTo.includes('main')
 }
 

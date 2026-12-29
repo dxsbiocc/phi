@@ -95,7 +95,7 @@ export async function listEnvironmentMarkers(
   signal?: AbortSignal
 ): Promise<string[]> {
   try {
-    const result = await workspace.execWithInput(listMarkersScript(workspace.runtimeRoot), {
+    const result = await workspace.execWithInput(listMarkersScript(workspace), {
       signal,
       timeoutMs: PROBE_TIMEOUT_MS,
       maxOutputBytes: 1024 * 1024
@@ -229,24 +229,32 @@ function markerProbeScriptForRoot(root: string, envId: string): string {
   return `${lines.join('\n')}\n`
 }
 
-function listMarkersScript(runtimeRoot: string): string {
-  const envsDir = posix.join(runtimeRoot, 'envs')
+function listMarkersScript(workspace: RemoteRuntimeWorkspace): string {
+  const roots = [
+    workspace.runtimeRoot,
+    ...(workspace.sharedEnvRoots ?? [])
+      .map((root) => root.trim().replace(/\/+$/, ''))
+      .filter((root) => root && root !== workspace.runtimeRoot)
+  ]
   const lines = [
     'set -u',
-    `phi_envs_dir=${shellQuote(envsDir)}`,
     ...probeFunctions(),
-    '[ -d "$phi_envs_dir" ] || exit 0',
     'phi_count=0',
-    'for phi_env_dir in "$phi_envs_dir"/*; do',
-    '  [ -d "$phi_env_dir" ] && [ ! -L "$phi_env_dir" ] || continue',
-    '  phi_marker="$phi_env_dir/.phi-remote-env.json"',
-    '  phi_regular "$phi_marker" && phi_small "$phi_marker" || continue',
-    '  phi_check_witness "$phi_env_dir" "$phi_marker" || continue',
-    '  phi_marker_b64=$(phi_b64 < "$phi_marker") || continue',
-    '  printf \'MARKER:%s\\n\' "$phi_marker_b64"',
-    '  phi_count=$((phi_count + 1))',
-    '  if [ "$phi_count" -ge 64 ]; then break; fi',
-    'done',
+    ...roots.flatMap((root) => [
+      `phi_envs_dir=${shellQuote(posix.join(root, 'envs'))}`,
+      'if [ -d "$phi_envs_dir" ]; then',
+      '  for phi_env_dir in "$phi_envs_dir"/*; do',
+      '    [ -d "$phi_env_dir" ] && [ ! -L "$phi_env_dir" ] || continue',
+      '    phi_marker="$phi_env_dir/.phi-remote-env.json"',
+      '    phi_regular "$phi_marker" && phi_small "$phi_marker" || continue',
+      '    phi_check_witness "$phi_env_dir" "$phi_marker" || continue',
+      '    phi_marker_b64=$(phi_b64 < "$phi_marker") || continue',
+      '    printf \'MARKER:%s\\n\' "$phi_marker_b64"',
+      '    phi_count=$((phi_count + 1))',
+      '    if [ "$phi_count" -ge 64 ]; then exit 0; fi',
+      '  done',
+      'fi'
+    ]),
     'exit 0'
   ]
   return `${lines.join('\n')}\n`

@@ -51,6 +51,7 @@ import {
   executeOfficialSearchWithTimeout,
   findDirectDetailInRegistries,
   gateCandidatesForRole,
+  installedEnablementFingerprint,
   installInput,
   isAuthOnlyMcpInstall,
   isUncacheableLocalCapabilities,
@@ -119,6 +120,7 @@ interface CachedSearchIndex<T extends CapabilityMatchEntry> {
 export function createCapabilityService(deps: CapabilityServiceDependencies): CapabilityService {
   const candidatesStore = createCandidateMemoryStore(deps)
   let currentIndexGeneration = 'gen0'
+  let lastInstalledFp: string | undefined
   const searchState = createCapabilitySearchSessionState(() => currentIndexGeneration)
   const { materializeCandidate, materializeCandidatesFast } = createCandidateMaterializer({
     deps,
@@ -140,11 +142,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     deps.officialSearchTimeoutMs ?? DEFAULT_OFFICIAL_SEARCH_TIMEOUT_MS
   )
 
-  function trackRevisionChange(
-    cwd: string | undefined,
-    revision: string,
-    sessionId?: string
-  ): void {
+  function trackRevisionChange(cwd: string | undefined, revision: string, sessionId?: string): void {
     if (!revision) return
     const cwdKey = cwd ?? ''
     if (sessionId) {
@@ -235,11 +233,14 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     installed: InstalledPackage[]
     installedByKey: Map<string, InstalledPackage>
   } {
-    // Always read live installed state so enable/disable toggles (which do not bump indexGeneration)
-    // never leave stale `enabled` flags in search results.
     const installed = listInstalled()
-    const byKey = new Map(installed.map((item) => [`${item.type}:${item.id}`, item]))
-    return { installed, installedByKey: byKey }
+    const fp = installedEnablementFingerprint(installed, deps.agentDir)
+    if (lastInstalledFp !== undefined && lastInstalledFp !== fp) {
+      cachedLocalByGen.clear()
+      searchState.invalidate()
+    }
+    lastInstalledFp = fp
+    return { installed, installedByKey: new Map(installed.map((i) => [`${i.type}:${i.id}`, i])) }
   }
 
   function getCachedIndex<T extends CapabilityMatchEntry>(
@@ -271,11 +272,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   }
 
   function shouldUseUnifiedIndex(): boolean {
-    return (
-      process.env.PHI_UNIFIED_INDEX !== '0' &&
-      deps.useUnifiedIndex !== false &&
-      hasDiskOfficialCapabilityCatalog(deps.agentDir)
-    )
+    return process.env.PHI_UNIFIED_INDEX !== '0' && deps.useUnifiedIndex !== false && hasDiskOfficialCapabilityCatalog(deps.agentDir)
   }
 
   async function resolveUncachedDetail(
@@ -328,8 +325,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       wrapperSupported
     )
     if (!bestItem) return undefined
-    const installed = listInstalled()
-    const installedByKey = new Map(installed.map((item) => [`${item.type}:${item.id}`, item]))
+    const { installed, installedByKey } = getInstalledLive()
     const candidate = await materializeCandidate(sessionId, bestItem, {
       installed,
       installedByKey,
@@ -460,6 +456,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const callerCanInstall = !(isRecord(params) && params.canInstall === false)
     assertCurrent(context)
     if (input.mode === 'detail') {
+      getInstalledLive()
       const profile = effectiveProfile(input.runtimeSessionId, context)
       const resolvedProfile = toResolvedExecutionProfile(profile)
       const wrapperSupported = profile?.wrapperSupported !== false
@@ -505,6 +502,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, detail }
     }
     if (input.mode === 'cursor') {
+      getInstalledLive()
       const profile = effectiveProfile(input.runtimeSessionId, context)
       const canInstall = callerCanInstall && profileCanInstall(profile)
       const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
@@ -557,8 +555,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     ])
     const official = officialOutcome.result
     assertCurrent(context)
-    const installed = listInstalled()
-    const installedByKey = new Map(installed.map((item) => [`${item.type}:${item.id}`, item]))
+    const { installed, installedByKey } = getInstalledLive()
     const cacheKey = input.type ?? '*'
     const preferred = collectPreferredRegistryEntries(loaded.registries, input.type)
     const localByKey = deduplicateLocalCapabilities(localCapabilities, input.type)

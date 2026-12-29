@@ -575,6 +575,16 @@ export function packageEnabled(item: InstalledPackage, agentDir: string): boolea
   )
 }
 
+export function installedEnablementFingerprint(
+  installed: readonly InstalledPackage[],
+  agentDir: string
+): string {
+  return installed
+    .map((item) => `${item.type}:${item.id}:${item.version}:${packageEnabled(item, agentDir) ? 1 : 0}`)
+    .sort()
+    .join('|')
+}
+
 export function enablePackage(item: InstalledPackage, options: InstallerOptions): void {
   if (item.type === 'plugin') {
     const result = setPluginEnabled(item.id, true, options)

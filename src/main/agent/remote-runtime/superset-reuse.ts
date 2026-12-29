@@ -4,6 +4,7 @@ import {
   collectInstalledRPackages,
   parsedRecord,
   recordDigest,
+  resolveEnvironmentPrefix,
   safeId,
   type EnvironmentRecord
 } from './environment-record'
@@ -436,9 +437,15 @@ export async function listParsedEnvironmentMarkers(
 ): Promise<EnvironmentRecord[]> {
   const rawMarkers = await listEnvironmentMarkers(workspace, signal)
   const candidates: EnvironmentRecord[] = []
+  const seenEnvIds = new Set<string>()
   for (const raw of rawMarkers) {
     const record = parsedRecord(raw)
-    if (record) candidates.push(record)
+    if (!record || !safeId(record.envId) || seenEnvIds.has(record.envId)) continue
+    seenEnvIds.add(record.envId)
+    candidates.push({
+      ...record,
+      prefix: resolveEnvironmentPrefix(workspace, record)
+    })
   }
   return candidates
 }

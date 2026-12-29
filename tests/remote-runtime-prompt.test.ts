@@ -40,7 +40,7 @@ test('remote prompt reports a safe runtime root label and installed micromamba',
   assert.doesNotMatch(rendered, /local\/private\/anchor/)
 })
 
-test('remote prompt redacts absolute runtime paths and gives setup guidance without installing', () => {
+test('remote prompt redacts absolute runtime paths and reports accurate bootstrap/search guidance', () => {
   const rendered = prompt({
     rootLabel: '$PHI_REMOTE_RUNTIME_ROOT',
     source: 'host',
@@ -49,9 +49,10 @@ test('remote prompt redacts absolute runtime paths and gives setup guidance with
     micromambaPathLabel: '$PHI_REMOTE_RUNTIME_ROOT/bin/micromamba-2.9.0-0/micromamba'
   })
   assert.match(rendered, /\$PHI_REMOTE_RUNTIME_ROOT/)
+  assert.match(rendered, /bootstrap a Phi-managed micromamba on demand.*env_request/i)
   assert.match(rendered, /remote host settings/i)
-  assert.match(rendered, /will not install it automatically/i)
-  assert.match(rendered, /install ripgrep in remote host settings/i)
+  assert.match(rendered, /ripgrep is not installed on the server PATH/i)
+  assert.match(rendered, /never install it automatically/i)
   assert.match(rendered, /\$PHI_REMOTE_RUNTIME_ROOT\/bin\/micromamba-2\.9\.0-0\/micromamba/)
   assert.doesNotMatch(rendered, /alice|cluster-a|\/home\//i)
 })

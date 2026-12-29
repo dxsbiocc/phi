@@ -58,6 +58,7 @@ import { buildDecisionTool } from '../../decisions/tool'
 import { bindSessionDecisionEvaluator } from '../decision-evaluator'
 import { subscribeToAgentRunNotices } from './agent-run-notices'
 import { buildSessionAgentDelegationTools, supportsDelegationTool } from './session-agent-tools'
+import { isMainAttachedSkill } from '../phi-extension/lib/capabilities-block'
 import { specialistOwnersForMain } from './live-resource-prompt'
 import {
   buildInspectDatasetTool,
@@ -258,13 +259,10 @@ export async function createSessionToolRegistry(deps: {
                 .filter(supportsDelegationTool)
                 .map((agent) => agent.name)
             )
-            const mainReadableSkills = selected.filter(
-              (skill) =>
-                specialistOwnersForMain(
-                  skill as { attachTo?: readonly string[] },
-                  delegatableSpecialists
-                ).length === 0
-            )
+            const mainReadableSkills = selected.filter((skill) => {
+              const s = skill as { attachTo?: readonly string[] }
+              return isMainAttachedSkill(s.attachTo) && specialistOwnersForMain(s, delegatableSpecialists).length === 0
+            })
             runtimeSkills.splice(
               0,
               runtimeSkills.length,

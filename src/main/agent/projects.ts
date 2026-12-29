@@ -746,45 +746,6 @@ export function subscribeRemoteProjectConnection(
   return () => remoteConnectionListeners.delete(listener)
 }
 
-export function renameProject(id: string, name: string): Project {
-  const projects = readProjects()
-  const index = projects.findIndex((project) => project.id === id)
-  if (index < 0) throw new Error('项目不存在')
-  const trimmed = name.trim()
-  if (!trimmed) throw new Error('项目名称不能为空')
-  const updated = { ...projects[index], name: trimmed }
-  projects[index] = updated
-  writeProjects(projects)
-  return updated
-}
-
-export function updateProjectWrapperDefault(
-  id: string,
-  wrapperCanonicalId: string,
-  patch: ProjectWrapperDefault | null
-): Project {
-  const projects = readProjects()
-  const index = projects.findIndex((project) => project.id === id)
-  if (index < 0) {
-    throw new Error('项目不存在')
-  }
-
-  const project = { ...projects[index] }
-  const wrapperDefaults = { ...(project.wrapperDefaults ?? {}) }
-  if (patch === null) {
-    delete wrapperDefaults[wrapperCanonicalId]
-  } else {
-    wrapperDefaults[wrapperCanonicalId] = {
-      ...wrapperDefaults[wrapperCanonicalId],
-      ...patch
-    }
-  }
-  project.wrapperDefaults = wrapperDefaults
-  projects[index] = project
-  writeProjects(projects)
-  return project
-}
-
 /** Adds or replaces one project binding to an OpenSSH host profile. */
 export function updateProjectRemoteConnection(
   id: string,

@@ -28,6 +28,13 @@ import {
   capabilityIndexDirectory,
   readPersistedCapabilityIndex
 } from '../src/main/agent/packages/capability-index-store'
+import { installedEnablementFingerprint } from '../src/main/agent/packages/capability-service-helpers'
+import { setEnabled } from '../src/main/agent/enablement'
+import {
+  liveResourceBlock,
+  toCatalogEntriesFromSnapshot
+} from '../src/main/agent/engine/in-process/live-resource-prompt'
+import { listParsedEnvironmentMarkers } from '../src/main/agent/remote-runtime/superset-reuse'
 
 test('fileTreeDirectoryCache isolates identical paths across remote host scopes', () => {
   const listingA = { path: '/', entries: [{ name: 'host-a', path: '/host-a', kind: 'directory' as const }] }
@@ -225,4 +232,77 @@ test('readPersistedCapabilityIndex preserves authUrl for api-key MCP connectors'
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+test('installedEnablementFingerprint changes when a package is disabled via enablement', () => {
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-enable-fp-'))
+  try {
+    const installed = [
+      {
+        type: 'skill' as const,
+        id: 'demo-skill',
+        version: '1.0.0',
+        dir: join(agentDir, 'skills', 'demo-skill'),
+        registry: 'official',
+        trust: 'official' as const,
+        installedAt: '2026-01-01T00:00:00Z'
+      }
+    ]
+    const before = installedEnablementFingerprint(installed, agentDir)
+    setEnabled('skill:demo-skill', false, { agentDir })
+    const after = installedEnablementFingerprint(installed, agentDir)
+    assert.notEqual(before, after)
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+})
+
+test('specialist-only attachTo skills do not leak into main live resource prompt or catalog when specialist is unloaded', () => {
+  const snapshot = {
+    phiAgents: [],
+    skills: [
+      { name: 'main-skill', description: 'Main skill', attachTo: ['main'] },
+      { name: 'viz-only-skill', description: 'Viz skill', attachTo: ['Visualization'] }
+    ]
+  }
+  const loader = { getAgentsFiles: () => ({ agentsFiles: [] }) } as never
+  const block = liveResourceBlock(loader, snapshot as never, true)
+  assert.match(block, /main-skill/)
+  assert.doesNotMatch(block, /viz-only-skill/)
+
+  const entries = toCatalogEntriesFromSnapshot(snapshot, undefined, snapshot.skills)
+  const skillIds = entries.filter((e) => e.ref.kind === 'skill').map((e) => e.ref.id)
+  assert.deepEqual(skillIds, ['main-skill'])
+})
+
+test('listParsedEnvironmentMarkers scans sharedEnvRoots and preserves allowlisted shared prefix', async () => {
+  const envId = 'b'.repeat(64)
+  const sharedMarker: EnvironmentRecord = {
+    ref: `project:remote-${envId.slice(0, 16)}`,
+    envId,
+    name: `remote-${envId.slice(0, 16)}`,
+    prefix: `/shared/phi-runtime/envs/${envId}`,
+    baseRef: 'phi/python/base',
+    packages: ['python=3.11', 'numpy'],
+    channels: ['conda-forge'],
+    added: ['numpy']
+  }
+  let capturedScript = ''
+  const workspace = {
+    runtimeRoot: '/home/u/.phi/runtime',
+    sharedEnvRoots: ['/shared/phi-runtime'],
+    execWithInput: async (script: string) => {
+      capturedScript = script
+      return {
+        code: 0,
+        stdout: `MARKER:${Buffer.from(JSON.stringify(sharedMarker), 'utf8').toString('base64')}\n`,
+        stderr: ''
+      }
+    }
+  } as unknown as RemoteRuntimeWorkspace
+
+  const records = await listParsedEnvironmentMarkers(workspace, new AbortController().signal)
+  assert.match(capturedScript, /\/shared\/phi-runtime\/envs/)
+  assert.equal(records.length, 1)
+  assert.equal(records[0]?.prefix, `/shared/phi-runtime/envs/${envId}`)
 })

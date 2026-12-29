@@ -469,20 +469,20 @@ function recoveryContextPrompt(summary: string): string {
 const MICROMAMBA_STATUS_TEXT: Record<RemoteRuntimePromptContext['micromambaStatus'], string> = {
   installed: 'micromamba is installed and runnable.',
   'not-installed':
-    'micromamba is not installed. Ask the user to install it in remote host settings; Phi will not install it automatically.',
+    'micromamba is not yet installed; Phi can bootstrap a Phi-managed micromamba on demand when a remote conda environment is requested via env_request (or the user can configure a custom path in remote host settings).',
   outdated:
-    'micromamba is outdated. Ask the user to update it in remote host settings; do not replace it automatically.',
+    'micromamba is outdated; Phi can update its managed micromamba when preparing a remote conda environment, or the user can configure a custom path in remote host settings.',
   unusable:
-    'micromamba is not usable by micromamba run, including legacy file layouts. Ask the user to reinstall it in remote host settings to migrate or repair it.',
+    'micromamba is not usable by micromamba run, including legacy file layouts; Phi can repair or reinstall its managed micromamba when preparing a remote conda environment, or the user can configure a custom path in remote host settings.',
   unchecked:
-    'micromamba has not been verified. Treat remote environment tools as unavailable until the user checks remote host settings.'
+    'micromamba has not been verified yet; Phi will verify or bootstrap it on demand when a remote conda environment is requested via env_request.'
 }
 
 const RIPGREP_STATUS_TEXT: Record<RemoteRuntimePromptContext['ripgrepStatus'], string> = {
   system: 'ripgrep is available from the server PATH.',
   managed: 'Phi-managed ripgrep is installed and available to remote search.',
   'not-installed':
-    'ripgrep is not installed. Ask the user to install ripgrep in remote host settings; never install it automatically.'
+    'ripgrep is not installed on the server PATH; never install it automatically—use standard remote search tools or ask the user to install rg on the server if needed.'
 }
 
 function remoteRuntimePrompt(runtime: RemoteRuntimePromptContext): string {

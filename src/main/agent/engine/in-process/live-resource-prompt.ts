@@ -13,6 +13,7 @@ import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
 import { supportsDelegationTool } from './session-agent-tools'
 import {
   extractTaskSpecReadGoal,
+  isMainAttachedSkill,
   isWorkflowWrapperSummary,
   parseMcpToolName,
   projectCatalogPackagesForGroupedBlock,
@@ -173,7 +174,11 @@ function buildLiveResourceBlockWithStats(
   const delegatableSpecialistNames = new Set(specialists.map((agent) => agent.name))
   const skills = (includeSkills ? (snapshot.skills ?? []) : []).flatMap((skill) => {
     const summary = toSkillSummary(skill)
-    if (!summary || specialistOwnersForMain(summary, delegatableSpecialistNames).length > 0) {
+    if (
+      !summary ||
+      !isMainAttachedSkill(summary.attachTo) ||
+      specialistOwnersForMain(summary, delegatableSpecialistNames).length > 0
+    ) {
       return []
     }
     return [summary]
@@ -333,6 +338,7 @@ export function toCatalogEntriesFromSnapshot(
       })
       continue
     }
+    if (!isMainAttachedSkill(skill.attachTo)) continue
     const skillMeta = skill as { hasScripts?: boolean; scripts?: readonly unknown[] }
     const executable =
       skillMeta.hasScripts === true ||
