@@ -85,16 +85,6 @@ export function createRemoteProjectContext(deps: RemoteProjectContextDeps): Remo
     )
   }
 
-  const resolveActiveForegroundRemote = (
-    cwd: string | undefined,
-    target: string
-  ): { project: Project; sessionId: string } | null => {
-    const direct = currentRemoteAnalysisProject(target)
-    if (direct) return direct
-    if (cwd !== undefined && cwd !== deps.sessionState.cwd) return null
-    return currentRemoteAnalysisProject(deps.sessionState.cwd)
-  }
-
   const remoteSkillProjectContext: RemoteProjectContext['remoteSkillProjectContext'] = (
     cwd,
     run
@@ -102,11 +92,11 @@ export function createRemoteProjectContext(deps: RemoteProjectContextDeps): Remo
     const target = cwd ?? deps.sessionState.cwd
     const explicit = resolveExplicitRunProject(services, deps.agentDir, target, run)
     if (explicit) return explicit
-    const remote = resolveActiveForegroundRemote(cwd, target)
-    if (remote) {
+    const direct = currentRemoteAnalysisProject(target)
+    if (direct) {
       return {
-        sessionId: run?.phiSessionId ?? remote.sessionId,
-        projectId: remote.project.id,
+        sessionId: run?.phiSessionId ?? direct.sessionId,
+        projectId: direct.project.id,
         cwd: target,
         agentDir: deps.agentDir
       }
@@ -117,6 +107,15 @@ export function createRemoteProjectContext(deps: RemoteProjectContextDeps): Remo
       return {
         sessionId: run?.phiSessionId ?? `project:${matchedProject.id}`,
         projectId: matchedProject.id,
+        cwd: target,
+        agentDir: deps.agentDir
+      }
+    }
+    const foreground = currentRemoteAnalysisProject(deps.sessionState.cwd)
+    if (foreground) {
+      return {
+        sessionId: run?.phiSessionId ?? foreground.sessionId,
+        projectId: foreground.project.id,
         cwd: target,
         agentDir: deps.agentDir
       }

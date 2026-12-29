@@ -2581,6 +2581,65 @@ async function harness(
           workingDirectory: '/projects/research'
         }
       ],
+      listStoredProjects: () => [
+        {
+          id: 'project-defaults',
+          name: 'Project',
+          location: {
+            kind: 'local',
+            path: '/projects/defaults',
+            realPath: '/projects/defaults'
+          },
+          workingDirectory: '/projects/defaults',
+          workingDirectoryRealPath: '/projects/defaults',
+          permissionMode: 'ask',
+          pathAvailable: true,
+          createdAt: '2026-09-05T00:00:00.000Z'
+        },
+        {
+          id: 'remote-project-1',
+          location: {
+            kind: 'ssh',
+            hostProfileId: 'host-1',
+            remoteRoot: '/cluster/project',
+            canonicalRoot: '/canonical/project'
+          },
+          remoteConnection: {
+            phase: remoteProjectPhase,
+            message: remoteProjectPhase === 'offline' ? '服务器离线' : undefined
+          }
+        },
+        {
+          id: 'remote-collision',
+          location: {
+            kind: 'ssh',
+            hostProfileId: 'host-1',
+            remoteRoot: '/projects/research',
+            canonicalRoot: '/projects/research'
+          },
+          workingDirectory: '/projects/research'
+        }
+      ],
+      findSshProjectByCwd: (cwd: string) => {
+        if (
+          cwd === '/cluster/project' ||
+          cwd === '/canonical/project' ||
+          cwd.endsWith('/remote-project-anchors/remote-project-1')
+        ) {
+          return {
+            id: 'remote-project-1',
+            name: 'Remote project',
+            location: {
+              kind: 'ssh',
+              hostProfileId: 'host-1',
+              remoteRoot: '/cluster/project',
+              canonicalRoot: '/canonical/project'
+            },
+            workingDirectory: '/cluster/project'
+          }
+        }
+        return undefined
+      },
       updateProjectMemory: (id: string, settings: unknown): Record<string, unknown> => {
         options.remoteMemorySettings = projectMemoryTypes.normalizeProjectMemorySettings(settings)
         return { id, memory: options.remoteMemorySettings }
@@ -2869,6 +2928,25 @@ async function harness(
         language?: string
         lineLength?: number
       }): Record<string, unknown> => {
+        notebookFormatCalls.push({
+          projectCwd: input.projectCwd,
+          source: input.source,
+          language: input.language,
+          lineLength: input.lineLength
+        })
+        const source = input.source.replace('x=1', 'x = 1')
+        return {
+          source,
+          changed: source !== input.source,
+          formatter: 'ruff'
+        }
+      },
+      formatNotebookCellSourceAsync: async (input: {
+        projectCwd: string
+        source: string
+        language?: string
+        lineLength?: number
+      }): Promise<Record<string, unknown>> => {
         notebookFormatCalls.push({
           projectCwd: input.projectCwd,
           source: input.source,
