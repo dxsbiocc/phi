@@ -11,6 +11,7 @@ import {
   type UsageProvider,
   type UsageReport
 } from '@oh-my-pi/pi-ai'
+import { OAuthError } from '@oh-my-pi/pi-ai/error'
 import { writeAppLog } from '../../../app-logger'
 import type { SubscriptionModelSpec, SubscriptionProviderAdapter } from '../subscription-types'
 import type { WorkBuddyCreditPackage } from './workbuddy-catalog'
@@ -19,6 +20,7 @@ import {
   FALLBACK_WORKBUDDY_MODELS_GLOBAL,
   WORKBUDDY_CN_CHAT_BASE,
   WORKBUDDY_GLOBAL_BASE,
+  WorkBuddyRefreshError,
   applyWorkBuddyNeutralHead,
   buildWorkBuddyChatHeaders,
   classifyWorkBuddyError,
@@ -94,7 +96,11 @@ function summarizeWorkBuddyCreditPackages(packages: readonly WorkBuddyCreditPack
   })
 }
 
-function createWorkBuddyUsageProvider(providerId: string, defaultDomain: string): UsageProvider {
+function createWorkBuddyUsageProvider(
+  providerId: string,
+  defaultDomain: string,
+  deviceSalt: string
+): UsageProvider {
   return {
     id: providerId,
     onDemandOnly: true,
@@ -113,7 +119,9 @@ function createWorkBuddyUsageProvider(providerId: string, defaultDomain: string)
         ...(enterpriseId ? { enterpriseId } : {}),
         domain: decoded?.domain || params.credential.enterpriseUrl || defaultDomain
       }
-      const credits = await fetchWorkBuddyCredits(identity, ctx.fetch, params.signal)
+      const credits = await fetchWorkBuddyCredits(identity, ctx.fetch, params.signal, {
+        deviceSalt
+      })
       const totalSize = credits.packages.reduce((sum, pkg) => sum + pkg.size, 0)
       const used = totalSize > 0 ? Math.max(0, totalSize - credits.total) : undefined
       return {
@@ -211,17 +219,32 @@ export function createWorkBuddyAdapter(
       signal?: AbortSignal
     ): Promise<OAuthCredentials> {
       const fetchImpl = options.fetchImpl ?? fetch
-      const outcome = await refreshWorkBuddyToken(
-        {
-          accessToken: credentials.access,
-          refreshToken: credentials.refresh,
-          uid: credentials.accountId ?? '',
-          ...(credentials.orgId ? { enterpriseId: credentials.orgId } : {}),
-          domain: credentials.enterpriseUrl ?? defaultDomain
-        },
-        fetchImpl,
-        signal
-      )
+      let outcome: Awaited<ReturnType<typeof refreshWorkBuddyToken>>
+      try {
+        outcome = await refreshWorkBuddyToken(
+          {
+            accessToken: credentials.access,
+            refreshToken: credentials.refresh,
+            uid: credentials.accountId ?? '',
+            ...(credentials.orgId ? { enterpriseId: credentials.orgId } : {}),
+            domain: credentials.enterpriseUrl ?? defaultDomain
+          },
+          fetchImpl,
+          signal
+        )
+      } catch (error) {
+        if (error instanceof WorkBuddyRefreshError) {
+          throw new OAuthError(error.message, {
+            kind: 'token-refresh',
+            provider: id,
+            ...(error.status !== undefined ? { status: error.status } : {}),
+            ...(error.code !== undefined ? { code: String(error.code) } : {}),
+            definitive: error.definitive,
+            cause: error
+          })
+        }
+        throw error
+      }
       const now = Date.now()
       return {
         ...credentials,
@@ -407,6 +430,6 @@ export function createWorkBuddyAdapter(
       return ompStreamSimple(openaiModel, normalizedContext, wrappedOptions)
     },
 
-    usage: createWorkBuddyUsageProvider(id, defaultDomain)
+    usage: createWorkBuddyUsageProvider(id, defaultDomain, deviceSalt)
   }
 }

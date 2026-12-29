@@ -29,13 +29,24 @@ import type {
 
 export type DesktopBrokerCredentialEntry = AuthCredentialSnapshotEntry
 
+export type DesktopBrokerDisabledProviderEntry = Readonly<{
+  provider: string
+  cause: string
+}>
+
 export interface DesktopBrokerModelAccessOptions {
   requestCredentials(
     params: { provider?: string },
     context?: { signal?: AbortSignal }
   ):
-    | { credentials: readonly DesktopBrokerCredentialEntry[] }
-    | Promise<{ credentials: readonly DesktopBrokerCredentialEntry[] }>
+    | {
+        credentials: readonly DesktopBrokerCredentialEntry[]
+        disabledProviders?: readonly DesktopBrokerDisabledProviderEntry[]
+      }
+    | Promise<{
+        credentials: readonly DesktopBrokerCredentialEntry[]
+        disabledProviders?: readonly DesktopBrokerDisabledProviderEntry[]
+      }>
   requestRefresh(
     params: { credentialId: number; reason?: OAuthRefreshReason },
     context?: { signal?: AbortSignal }
@@ -144,6 +155,7 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
   private readonly configProjection: DesktopBrokerModelsConfigProjection | undefined
   private readonly sourceRegistry: ModelRegistry
   private readonly listeners = new Set<ModelAccessChangeListener>()
+  private readonly disabledCauseByProvider = new Map<string, string>()
   private brokerDisconnected = false
   private closed = false
 
@@ -262,6 +274,9 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
                 status: 'unauthenticated' as const,
                 ...(this.brokerDisconnected
                   ? { reason: 'desktop_credential_broker_not_connected' as const }
+                  : {}),
+                ...(this.disabledCauseByProvider.has(provider)
+                  ? { disabledCause: this.disabledCauseByProvider.get(provider) }
                   : {})
               })
         )
@@ -299,6 +314,19 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
     try {
       const result = await this.options.requestCredentials(provider ? { provider } : {})
       this.setBrokerDisconnected(false)
+      if (provider) {
+        this.disabledCauseByProvider.delete(provider)
+      } else {
+        this.disabledCauseByProvider.clear()
+      }
+      for (const entry of result.disabledProviders ?? []) {
+        if (!provider || entry.provider === provider) {
+          this.disabledCauseByProvider.set(entry.provider, entry.cause)
+        }
+      }
+      for (const active of result.credentials) {
+        this.disabledCauseByProvider.delete(active.provider)
+      }
       return result.credentials
     } catch (error) {
       if (provider) this.store.replaceProviderSnapshot(provider, [])

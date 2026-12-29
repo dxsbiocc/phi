@@ -127,6 +127,7 @@ function ProviderHeader({
   provider,
   state,
   onEditCustomProvider,
+  onReloginProvider,
   onLogout,
   onChange
 }: ProviderCardProps): React.JSX.Element {
@@ -136,6 +137,7 @@ function ProviderHeader({
   const KeyIcon = PhiIcons.entity.apiKey
   const ShieldIcon = PhiIcons.settings.permissions
   const decision = provider.modelKinds?.includes('decision')
+  const isSessionExpired = !provider.configured && Boolean(provider.authError)
   const usageDisplay = formatProviderUsage(provider.usage)
   const customConfig =
     provider.customConfig ?? defaultLocalProviderConfig(provider.providerId, false)
@@ -146,7 +148,11 @@ function ProviderHeader({
       sx={{ alignItems: { xs: 'stretch', sm: 'center' }, minWidth: 0, width: '100%' }}
     >
       <Box aria-hidden sx={{ display: 'inline-flex', flexShrink: 0 }}>
-        <ProviderModelIcon providerId={provider.providerId} disabled={!enabled} size={32} />
+        <ProviderModelIcon
+          providerId={provider.providerId}
+          disabled={!enabled || isSessionExpired}
+          size={32}
+        />
       </Box>
       <Box sx={{ minWidth: 0, flex: 1 }}>
         <Typography variant="subtitle1" noWrap sx={{ fontWeight: 700, lineHeight: 1.35 }}>
@@ -155,8 +161,14 @@ function ProviderHeader({
         <Stack direction="row" spacing={0.75} sx={{ mt: 0.75, flexWrap: 'wrap', rowGap: 0.75 }}>
           <Chip
             size="small"
-            color={enabled ? 'success' : 'default'}
-            label={enabled ? settingsUi.configured : copy.disabled}
+            color={isSessionExpired ? 'error' : enabled ? 'success' : 'default'}
+            label={
+              isSessionExpired
+                ? copy.sessionExpired
+                : enabled
+                  ? settingsUi.configured
+                  : copy.disabled
+            }
           />
           {customConfig && <Chip size="small" variant="outlined" label={copy.localCustom} />}
           {provider.hasApiKey && <Chip size="small" icon={<KeyIcon />} label="API Key" />}
@@ -226,16 +238,28 @@ function ProviderHeader({
           )}
         </Stack>
       </Box>
-      <ProviderActionButtons
-        provider={provider}
-        state={state}
-        enabled={enabled}
-        target={target}
-        customConfig={customConfig}
-        onEditCustomProvider={onEditCustomProvider}
-        onLogout={onLogout}
-        onChange={onChange}
-      />
+      {isSessionExpired && onReloginProvider ? (
+        <Button
+          size="small"
+          variant="contained"
+          color="primary"
+          onClick={() => onReloginProvider(provider.providerId)}
+          sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+        >
+          {copy.signInAgain}
+        </Button>
+      ) : (
+        <ProviderActionButtons
+          provider={provider}
+          state={state}
+          enabled={enabled}
+          target={target}
+          customConfig={customConfig}
+          onEditCustomProvider={onEditCustomProvider}
+          onLogout={onLogout}
+          onChange={onChange}
+        />
+      )}
     </Stack>
   )
 }
@@ -244,6 +268,7 @@ export interface ProviderCardProps {
   provider: ProviderAuthStatus
   state: AvailabilityState
   onEditCustomProvider?: (config: SavedCustomProviderConfig) => void
+  onReloginProvider?: (providerId: string) => void
   onLogout: (providerId: string) => void
   onChange: (change: ModelAvailabilityChange) => void
 }
@@ -255,6 +280,7 @@ export function ProviderCard(props: ProviderCardProps): React.JSX.Element {
   const models =
     state.snapshot?.models.filter((model) => model.providerId === provider.providerId) ?? []
   const enabled = !state.snapshot?.disabledProviders.includes(provider.providerId)
+  const isSessionExpired = !provider.configured && Boolean(provider.authError)
   return (
     <Paper
       variant="outlined"
@@ -265,6 +291,7 @@ export function ProviderCard(props: ProviderCardProps): React.JSX.Element {
         width: '100%',
         minWidth: 0,
         overflow: 'hidden',
+        ...(isSessionExpired ? { borderColor: 'error.main' } : {}),
         '&:hover [data-phi-provider-card-actions="true"], &:focus-within [data-phi-provider-card-actions="true"]':
           {
             opacity: 1,
@@ -273,7 +300,17 @@ export function ProviderCard(props: ProviderCardProps): React.JSX.Element {
       }}
     >
       <ProviderHeader {...props} />
-      {!enabled && (
+      {isSessionExpired && provider.authError && (
+        <Typography
+          variant="caption"
+          color="error.main"
+          data-phi-provider-auth-error="true"
+          sx={{ display: 'block', mt: 1, lineHeight: 1.5 }}
+        >
+          {provider.authError}
+        </Typography>
+      )}
+      {!enabled && !isSessionExpired && (
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', mt: 1 }}>
           {copy.disabledHelp}
         </Typography>

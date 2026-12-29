@@ -438,6 +438,7 @@ export interface ProviderAuthStatus {
     'stored' | 'runtime' | 'environment' | 'fallback' | 'models_json_key' | 'models_json_command'
   label?: string
   usage?: ProviderUsageSummary
+  authError?: string
   hasApiKey: boolean
   hasOAuth: boolean
   oauthTimeoutSeconds?: number

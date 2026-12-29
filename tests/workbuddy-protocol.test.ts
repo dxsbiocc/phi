@@ -301,6 +301,10 @@ test('chat headers, payload normalization, error classification, and CN gateway 
   assert.equal(h1['X-Conversation-ID'], h2['X-Conversation-ID'])
   assert.notEqual(h1['X-Conversation-Request-ID'], h2['X-Conversation-Request-ID'])
   assert.equal(h1['X-Root-Request-ID'], h1['X-Conversation-Request-ID'])
+  assert.equal(h1['X-Request-ID'], h1['X-Conversation-Message-ID'])
+  assert.match(h1['X-Conversation-Request-ID'] ?? '', /^[0-9a-f]{32}$/)
+  assert.match(h1['X-Conversation-Message-ID'] ?? '', /^[0-9a-f]{32}$/)
+  assert.equal(h1['X-Private-Data'], 'false')
   assert.equal(h1['X-Product'], 'WorkBuddy')
   assert.ok(h1['X-Machine-ID'])
   assert.ok(h1['X-Session-ID'])
@@ -349,4 +353,97 @@ test('chat headers, payload normalization, error classification, and CN gateway 
     enterpriseId: 'org-2',
     domain: 'www.workbuddy.ai'
   })
+})
+
+test('billing credits headers match chat attribution/device identity and Global catalog omits SaaS', async () => {
+  const { fetchWorkBuddyCredits, fetchWorkBuddyModels } = await import(
+    '../src/main/agent/engine/providers/adapters/workbuddy-catalog'
+  )
+  const capturedBillingHeaders: Record<string, string> = {}
+  await fetchWorkBuddyCredits(
+    { accessToken: 'tok-1', uid: 'u-1', domain: 'www.codebuddy.cn' },
+    (async (_url, init) => {
+      Object.assign(capturedBillingHeaders, init?.headers as Record<string, string>)
+      return new Response(JSON.stringify({ code: 0, data: { Response: { Data: { Accounts: [] } } } }), {
+        status: 200,
+        headers: { 'content-type': 'application/json' }
+      })
+    }) as typeof fetch,
+    undefined,
+    { deviceSalt: 'b'.repeat(64) }
+  )
+  assert.equal(capturedBillingHeaders['X-Product'], 'WorkBuddy')
+  assert.equal(capturedBillingHeaders['X-IDE-Name'], 'WorkBuddy')
+  assert.equal(capturedBillingHeaders['X-IDE-Type'], 'WorkBuddy')
+  assert.equal(capturedBillingHeaders['X-Agent-Purpose'], 'conversation')
+  assert.ok(capturedBillingHeaders['X-Machine-ID'])
+  assert.ok(capturedBillingHeaders['X-Session-ID'])
+
+  const capturedCatalogHeaders: Record<string, string> = {}
+  await fetchWorkBuddyModels(
+    { accessToken: 'tok-1', uid: 'u-1', domain: 'www.workbuddy.ai' },
+    (async (_url, init) => {
+      Object.assign(capturedCatalogHeaders, init?.headers as Record<string, string>)
+      return new Response(
+        JSON.stringify({
+          code: 0,
+          data: {
+            models: [{ id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' }],
+            agents: [{ name: 'cli', models: ['deepseek-v4.1-flash'] }]
+          }
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    }) as typeof fetch
+  )
+  assert.equal(capturedCatalogHeaders['X-Product'], undefined)
+})
+
+test('refreshWorkBuddyToken distinguishes definitive 12153 revocation from transient APISIX HTML 401', async () => {
+  const { WorkBuddyRefreshError, refreshWorkBuddyToken } = await import(
+    '../src/main/agent/engine/providers/adapters/workbuddy-protocol'
+  )
+
+  await assert.rejects(
+    () =>
+      refreshWorkBuddyToken(
+        { accessToken: 'tok', refreshToken: 'ref', uid: 'u1', domain: 'www.codebuddy.cn' },
+        (async () =>
+          new Response('<html><title>401 Authorization Required</title>APISIX</html>', {
+            status: 401,
+            headers: { 'content-type': 'text/html' }
+          })) as typeof fetch
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof WorkBuddyRefreshError)
+      assert.equal(
+        error.definitive,
+        false,
+        'bare APISIX HTML 401 must NOT be treated as definitive revocation'
+      )
+      return true
+    }
+  )
+
+  await assert.rejects(
+    () =>
+      refreshWorkBuddyToken(
+        { accessToken: 'tok', refreshToken: 'ref', uid: 'u1', domain: 'www.codebuddy.cn' },
+        (async () =>
+          new Response(JSON.stringify({ code: 12153, msg: 'Offline user session not found' }), {
+            status: 401,
+            headers: { 'content-type': 'application/json' }
+          })) as typeof fetch
+      ),
+    (error: unknown) => {
+      assert.ok(error instanceof WorkBuddyRefreshError)
+      assert.equal(
+        error.definitive,
+        true,
+        'business JSON 12153 must be treated as definitive session revocation'
+      )
+      assert.match(error.message, /12153/)
+      return true
+    }
+  )
 })

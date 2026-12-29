@@ -332,6 +332,13 @@ const AppDialogs = memo(function AppDialogs({
     setEditingCustomProvider(null)
     openProviderDialog(null)
   }, [openProviderDialog])
+  const handleReloginProvider = useCallback(
+    (providerId: string) => {
+      setEditingCustomProvider(null)
+      openProviderDialog(providerId)
+    },
+    [openProviderDialog]
+  )
   const handleEditCustomProvider = useCallback(
     (config: SavedCustomProviderConfig) => {
       setEditingCustomProvider(config)
@@ -388,6 +395,7 @@ const AppDialogs = memo(function AppDialogs({
           onPersonaMarkdownChange={onPersonaMarkdownChange}
           onRefresh={refreshAuthStatuses}
           onOpenAddProvider={handleOpenAddProvider}
+          onReloginProvider={handleReloginProvider}
           onEditCustomProvider={handleEditCustomProvider}
           onLogout={logoutProvider}
           projects={projects}

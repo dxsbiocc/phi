@@ -27,6 +27,7 @@ export interface AuthProviderStatusItem {
     'stored' | 'runtime' | 'environment' | 'fallback' | 'models_json_key' | 'models_json_command'
   label?: string
   usage?: RuntimeProviderUsage
+  authError?: string
   hasApiKey: boolean
   hasOAuth: boolean
   oauthTimeoutSeconds?: number
@@ -149,8 +150,13 @@ export class AuthManager {
       const customConfig =
         savedCustomConfig ?? defaultLocalProviderConfig(provider.id, hasStoredCredential)
       const configured = baseStatus.configured || hasStoredCredential || Boolean(savedCustomConfig)
-      const hasConfigError = false
-      const statusText = configured ? (baseStatus.source ?? '已配置') : '未配置'
+      const authError = !configured ? baseStatus.authError : undefined
+      const hasConfigError = Boolean(authError)
+      const statusText = configured
+        ? (baseStatus.source ?? '已配置')
+        : authError
+          ? '登录已失效'
+          : '未配置'
 
       return {
         providerId: provider.id,
@@ -160,6 +166,7 @@ export class AuthManager {
         source: baseStatus.source,
         label: baseStatus.label,
         ...(baseStatus.usage ? { usage: baseStatus.usage } : {}),
+        ...(authError ? { authError } : {}),
         hasApiKey: savedCustomConfig
           ? savedCustomConfig.hasApiKey
           : customConfig

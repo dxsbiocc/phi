@@ -279,6 +279,13 @@ export function sanitizedRunFailureDetail(value: unknown): string {
   return (sanitized || 'Run failed before completion.').slice(0, 1024)
 }
 
+function disabledCauseMessage(detail: JsonValue | undefined): string | undefined {
+  if (detail === null || typeof detail !== 'object' || Array.isArray(detail)) return undefined
+  if (Object.keys(detail).length !== 1 || typeof detail.disabledCause !== 'string') return undefined
+  const cleaned = sanitizedRunFailureDetail(detail.disabledCause).slice(0, 256)
+  return cleaned || undefined
+}
+
 export function normalizeHandlerError(value: unknown): ProtocolError | undefined {
   if (!isProtocolError(value)) return undefined
   const error = value
@@ -290,6 +297,8 @@ export function normalizeHandlerError(value: unknown): ProtocolError | undefined
     !Array.isArray(detail) &&
     Object.keys(detail).length === 1 &&
     detail.reason === DESKTOP_CREDENTIAL_BROKER_REASON
+  const disabledCause =
+    error.code === 'MODEL_UNAUTHENTICATED' ? disabledCauseMessage(detail) : undefined
   const reasonMessage =
     error.code === 'SESSION_BUSY'
       ? (writerBusyMessage(detail) ?? planActionMessage(detail))
@@ -300,6 +309,6 @@ export function normalizeHandlerError(value: unknown): ProtocolError | undefined
     ...error,
     message: brokerDisconnected
       ? DESKTOP_CREDENTIAL_BROKER_MESSAGE
-      : (reasonMessage ?? safeHandlerErrorMessages[error.code])
+      : (disabledCause ?? reasonMessage ?? safeHandlerErrorMessages[error.code])
   }
 }

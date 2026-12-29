@@ -307,6 +307,7 @@ export interface RuntimeProviderAuthStatus {
   source?: RuntimeAuthSource
   label?: string
   usage?: RuntimeProviderUsage
+  authError?: string
 }
 
 export interface RuntimeModel {

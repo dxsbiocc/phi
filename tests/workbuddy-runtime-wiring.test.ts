@@ -433,6 +433,103 @@ async function executeChildScenario(scenario: string): Promise<void> {
 
       const classified = classifyProviderError({ message: 'The requested model is unavailable.' })
       assert.equal(classified?.kind, 'configuration')
+
+      // Simulate disabled OAuth credential propagation through DesktopBrokerModelAccess -> requireAvailableModel:
+      const disabledModelAccess = await createDesktopBrokerModelAccess({
+        agentDir,
+        cacheDbPath: ':memory:',
+        requestCredentials: () => ({
+          credentials: [],
+          disabledProviders: [
+            {
+              provider: WORKBUDDY_CN_PROVIDER_ID,
+              cause: 'WorkBuddy 登录会话已失效 (code 12153)，请重新登录。'
+            }
+          ]
+        }),
+        requestRefresh: (params) => broker.refresh(params)
+      })
+      try {
+        const disabledStatus = disabledModelAccess
+          .status()
+          .find((entry) => entry.provider === WORKBUDDY_CN_PROVIDER_ID)
+        assert.equal(disabledStatus?.status, 'unauthenticated')
+        assert.equal(
+          disabledStatus?.disabledCause,
+          'WorkBuddy 登录会话已失效 (code 12153)，请重新登录。'
+        )
+        await assert.rejects(
+          () =>
+            requireAvailableModel(disabledModelAccess, {
+              provider: WORKBUDDY_CN_PROVIDER_ID,
+              id: 'hy4.1-flash'
+            }),
+          (error: unknown) => {
+            assert.equal((error as { code?: string }).code, 'MODEL_UNAUTHENTICATED')
+            assert.match(
+              (error as { message?: string }).message ?? String(error),
+              /WorkBuddy 登录会话已失效 \(code 12153\)/
+            )
+            return true
+          }
+        )
+        const authClassified = classifyProviderError({
+          message: '[PHI_KERNEL:MODEL_UNAUTHENTICATED] WorkBuddy 登录会话已失效 (code 12153)，请重新登录。'
+        })
+        assert.equal(authClassified?.kind, 'authentication')
+
+        // Verify adapter.refreshToken maps WorkBuddyRefreshError -> OMP OAuthError with exact definitive verdict:
+        const { isDefinitiveOAuthFailure } = await import('@oh-my-pi/pi-ai/error')
+        const { createWorkBuddyAdapter } = await import(
+          '../src/main/agent/engine/providers/adapters/workbuddy'
+        )
+        const transientAdapter = createWorkBuddyAdapter('cn', {
+          agentDir,
+          fetchImpl: (async () =>
+            new Response('<html><title>401 Authorization Required</title>APISIX</html>', {
+              status: 401,
+              headers: { 'content-type': 'text/html' }
+            })) as typeof fetch
+        })
+        await assert.rejects(
+          () =>
+            transientAdapter.refreshToken({
+              access: 'tok',
+              refresh: 'ref',
+              expires: 0,
+              accountId: 'u1',
+              enterpriseUrl: 'www.codebuddy.cn'
+            }),
+          (error: unknown) => {
+            assert.equal(isDefinitiveOAuthFailure(error), false)
+            return true
+          }
+        )
+        const deadAdapter = createWorkBuddyAdapter('cn', {
+          agentDir,
+          fetchImpl: (async () =>
+            new Response(JSON.stringify({ code: 12153, msg: 'Offline user session not found' }), {
+              status: 401,
+              headers: { 'content-type': 'application/json' }
+            })) as typeof fetch
+        })
+        await assert.rejects(
+          () =>
+            deadAdapter.refreshToken({
+              access: 'tok',
+              refresh: 'ref',
+              expires: 0,
+              accountId: 'u1',
+              enterpriseUrl: 'www.codebuddy.cn'
+            }),
+          (error: unknown) => {
+            assert.equal(isDefinitiveOAuthFailure(error), true)
+            return true
+          }
+        )
+      } finally {
+        disabledModelAccess.close()
+      }
     } finally {
       modelAccess.close()
       contexts.delete(agentDir)

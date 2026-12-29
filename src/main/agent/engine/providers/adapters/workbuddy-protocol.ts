@@ -1,7 +1,24 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { FetchImpl, OAuthCredentials } from '@oh-my-pi/pi-ai'
+
+export class WorkBuddyRefreshError extends Error {
+  readonly status: number | undefined
+  readonly code: number | undefined
+  readonly definitive: boolean
+
+  constructor(
+    message: string,
+    options: { status?: number; code?: number; definitive: boolean; cause?: unknown }
+  ) {
+    super(message, options.cause === undefined ? undefined : { cause: options.cause })
+    this.name = 'WorkBuddyRefreshError'
+    this.status = options.status
+    this.code = options.code
+    this.definitive = options.definitive
+  }
+}
 
 export {
   FALLBACK_WORKBUDDY_MODELS_CN,
@@ -407,7 +424,10 @@ export async function refreshWorkBuddyToken(
   signal?: AbortSignal
 ): Promise<WorkBuddyRefreshOutcome> {
   if (!identity.refreshToken) {
-    throw new Error('WorkBuddy 凭据缺少 refreshToken，请重新登录。')
+    throw new WorkBuddyRefreshError('WorkBuddy 凭据缺少 refreshToken，请重新登录。', {
+      status: 401,
+      definitive: true
+    })
   }
   const origin = workbuddyOriginReferer(identity.domain)
   const headers: Record<string, string> = {
@@ -421,25 +441,65 @@ export async function refreshWorkBuddyToken(
     ...(identity.enterpriseId ? { 'X-Enterprise-Id': identity.enterpriseId } : {})
   }
   const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
-  const response = await fetchImpl(
-    `${workbuddyChatBase(identity.domain)}${WORKBUDDY_API_PREFIX}/auth/token/refresh`,
-    {
-      method: 'POST',
-      headers,
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
-    }
-  )
-  const doc = await readJsonObject(response)
-  const code = typeof doc?.code === 'number' ? doc.code : -1
-  if (!response.ok || (code !== 0 && code !== 200)) {
-    throw new Error(
-      `WorkBuddy Token 刷新失败 (HTTP ${response.status}, code ${code})，请重新登录。`
+  let response: Response
+  try {
+    response = await fetchImpl(
+      `${workbuddyChatBase(identity.domain)}${WORKBUDDY_API_PREFIX}/auth/token/refresh`,
+      {
+        method: 'POST',
+        headers,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      }
+    )
+  } catch (error) {
+    throw new WorkBuddyRefreshError(
+      `WorkBuddy Token 刷新网络异常，请稍后重试 (${error instanceof Error ? error.message : String(error)})`,
+      {
+        cause: error,
+        definitive: false
+      }
     )
   }
-  const data = envelopeData(doc ?? {})
+  const rawText = await response.text().catch(() => '')
+  let doc: Record<string, unknown> | undefined
+  try {
+    const parsed: unknown = JSON.parse(rawText)
+    if (isRecord(parsed)) doc = parsed
+  } catch {
+    doc = undefined
+  }
+  if (!doc) {
+    // Non-JSON responses (such as APISIX/openresty HTML 401 or 5xx edge pages) are
+    // transient gateway rejections rather than proof of credential revocation.
+    throw new WorkBuddyRefreshError(
+      `WorkBuddy 网关暂时拒绝刷新 (HTTP ${response.status})，请稍后重试。`,
+      {
+        status: response.status,
+        definitive: false
+      }
+    )
+  }
+  const code = typeof doc.code === 'number' ? doc.code : -1
+  if (!response.ok || (code !== 0 && code !== 200)) {
+    const isSessionDead =
+      code === 12153 || /offline user session not found/i.test(rawText)
+    const isDefinitive = isSessionDead || response.status === 401 || response.status === 403
+    const message = isSessionDead
+      ? `WorkBuddy 登录会话已失效 (code ${code})，请重新登录。`
+      : `WorkBuddy Token 刷新失败 (HTTP ${response.status}, code ${code})${isDefinitive ? '，请重新登录。' : '，请稍后重试。'}`
+    throw new WorkBuddyRefreshError(message, {
+      status: response.status,
+      ...(code !== -1 ? { code } : {}),
+      definitive: isDefinitive
+    })
+  }
+  const data = envelopeData(doc)
   const accessToken = firstString(data, ['accessToken', 'access_token'])
   if (!accessToken) {
-    throw new Error('WorkBuddy Token 刷新未返回 accessToken，请重新登录。')
+    throw new WorkBuddyRefreshError('WorkBuddy Token 刷新未返回 accessToken，请稍后重试。', {
+      status: response.status,
+      definitive: false
+    })
   }
   const refreshToken = optionalString(data, ['refreshToken', 'refresh_token'])
   const domain = optionalString(data, ['domain', 'Domain'])
@@ -480,6 +540,20 @@ export function ensureWorkBuddyDeviceSalt(agentDir?: string): string {
   }
 }
 
+export function workbuddyUuidv7(nowMs = Date.now()): string {
+  const bytes = randomBytes(16)
+  const ts = BigInt(Math.max(0, Math.floor(nowMs)))
+  bytes[0] = Number((ts >> 40n) & 0xffn)
+  bytes[1] = Number((ts >> 32n) & 0xffn)
+  bytes[2] = Number((ts >> 24n) & 0xffn)
+  bytes[3] = Number((ts >> 16n) & 0xffn)
+  bytes[4] = Number((ts >> 8n) & 0xffn)
+  bytes[5] = Number(ts & 0xffn)
+  bytes[6] = (bytes[6]! & 0x0f) | 0x70
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  return bytes.toString('hex')
+}
+
 export function deriveWorkBuddyDeviceId(
   uid: string,
   kind: 'machine' | 'session',
@@ -488,11 +562,32 @@ export function deriveWorkBuddyDeviceId(
   return createHash('sha256').update(`workbuddy:${kind}:${salt}:${uid}`).digest('hex').slice(0, 32)
 }
 
+export function buildWorkBuddyAttributionHeaders(): Record<string, string> {
+  return {
+    'X-Agent-Purpose': 'conversation',
+    'X-IDE-Name': 'WorkBuddy',
+    'X-IDE-Type': 'WorkBuddy',
+    'X-IDE-Version': WORKBUDDY_APP_VERSION,
+    'X-Product': 'WorkBuddy'
+  }
+}
+
+export function buildWorkBuddyDeviceHeaders(
+  identity: Pick<WorkBuddySessionIdentity, 'uid'>,
+  deviceSalt?: string
+): Record<string, string> {
+  if (!deviceSalt || !identity.uid) return {}
+  return {
+    'X-Machine-ID': deriveWorkBuddyDeviceId(identity.uid, 'machine', deviceSalt),
+    'X-Session-ID': deriveWorkBuddyDeviceId(identity.uid, 'session', deviceSalt)
+  }
+}
+
 export function deriveWorkBuddyStableConversationId(bodyJson: string): string {
   try {
     const parsed: unknown = JSON.parse(bodyJson)
     if (!isRecord(parsed) || !Array.isArray(parsed.messages) || parsed.messages.length === 0) {
-      return randomUUID()
+      return workbuddyUuidv7()
     }
     const prefix = parsed.messages.slice(0, 2)
     const hex = createHash('sha256')
@@ -503,7 +598,7 @@ export function deriveWorkBuddyStableConversationId(bodyJson: string): string {
     chars[16] = ['8', '9', 'a', 'b'][Number.parseInt(chars[16]!, 16) % 4]!
     return `${chars.slice(0, 8).join('')}-${chars.slice(8, 12).join('')}-${chars.slice(12, 16).join('')}-${chars.slice(16, 20).join('')}-${chars.slice(20, 32).join('')}`
   } catch {
-    return randomUUID()
+    return workbuddyUuidv7()
   }
 }
 
@@ -513,41 +608,35 @@ export function buildWorkBuddyChatHeaders(
 ): Record<string, string> {
   const origin = workbuddyOriginReferer(identity.domain)
   const region = workbuddyRegionOf(identity.domain)
-  const requestId = randomUUID()
-  const messageId = randomUUID()
+  const requestId = workbuddyUuidv7()
+  const messageId = workbuddyUuidv7()
   const conversationId = options.bodyJson
     ? deriveWorkBuddyStableConversationId(options.bodyJson)
-    : randomUUID()
-  const headers: Record<string, string> = {
+    : workbuddyUuidv7()
+  return {
     Authorization: `Bearer ${identity.accessToken}`,
     Accept: 'application/json, text/plain, */*',
     'Content-Type': 'application/json',
     'X-Requested-With': 'XMLHttpRequest',
     'X-CodeBuddy-Request': '1',
     'Accept-Language': region === 'global' ? 'en-US' : 'zh-CN',
+    'X-Private-Data': 'false',
     Origin: origin,
     Referer: `${origin}/`,
     'User-Agent': WORKBUDDY_CLIENT_UA,
-    'X-Agent-Purpose': 'conversation',
-    'X-IDE-Name': 'WorkBuddy',
-    'X-IDE-Type': 'WorkBuddy',
-    'X-IDE-Version': WORKBUDDY_APP_VERSION,
-    'X-Product': 'WorkBuddy',
+    ...buildWorkBuddyAttributionHeaders(),
+    ...buildWorkBuddyDeviceHeaders(identity, options.deviceSalt),
     'X-Conversation-ID': conversationId,
     'X-Conversation-Request-ID': requestId,
     'X-Root-Request-ID': requestId,
     'X-Conversation-Message-ID': messageId,
+    'X-Request-ID': messageId,
     ...(identity.uid ? { 'X-User-Id': identity.uid } : { 'X-No-User-Id': '1' }),
     ...(identity.enterpriseId
       ? { 'X-Enterprise-Id': identity.enterpriseId }
       : { 'X-No-Enterprise-Id': '1' }),
     ...(identity.domain ? { 'X-Domain': identity.domain } : { 'X-No-Department-Info': '1' })
   }
-  if (options.deviceSalt && identity.uid) {
-    headers['X-Machine-ID'] = deriveWorkBuddyDeviceId(identity.uid, 'machine', options.deviceSalt)
-    headers['X-Session-ID'] = deriveWorkBuddyDeviceId(identity.uid, 'session', options.deviceSalt)
-  }
-  return headers
 }
 
 export function normalizeWorkBuddyChatPayload(payload: unknown): unknown {

@@ -1259,7 +1259,22 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
   },
   'modelAccess.credentials': {
     params: z.object({ provider: nonEmptyStringSchema.optional() }).strict(),
-    result: z.object({ credentials: z.array(modelAccessCredentialEntrySchema).max(1024) }).strict(),
+    result: z
+      .object({
+        credentials: z.array(modelAccessCredentialEntrySchema).max(1024),
+        disabledProviders: z
+          .array(
+            z
+              .object({
+                provider: nonEmptyStringSchema,
+                cause: nonEmptyStringSchema.max(512)
+              })
+              .strict()
+          )
+          .max(256)
+          .optional()
+      })
+      .strict(),
     ...service(DEFAULT_SERVICE_TIMEOUT_MS, false),
     sensitiveResult: true
   },

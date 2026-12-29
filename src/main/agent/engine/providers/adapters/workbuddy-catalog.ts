@@ -4,6 +4,8 @@ import {
   WORKBUDDY_APP_VERSION,
   WORKBUDDY_CN_PRODUCT_UA,
   WORKBUDDY_GLOBAL_DESKTOP_UA,
+  buildWorkBuddyAttributionHeaders,
+  buildWorkBuddyDeviceHeaders,
   workbuddyBillingBase,
   workbuddyChatBase,
   workbuddyGlobalBase,
@@ -255,9 +257,7 @@ export async function fetchWorkBuddyModels(
         Origin: origin,
         Referer: `${origin}/`,
         'User-Agent': userAgent,
-        ...(region === 'global'
-          ? { 'X-Product': 'SaaS', 'X-Requested-With': 'XMLHttpRequest' }
-          : {}),
+        ...(region === 'global' ? { 'X-Requested-With': 'XMLHttpRequest' } : {}),
         ...catalogIdentityHeaders(identity)
       },
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout
@@ -352,7 +352,8 @@ function parseCreditPackage(
 export async function fetchWorkBuddyCredits(
   identity: WorkBuddySessionIdentity,
   fetchImpl: FetchImpl = fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: { deviceSalt?: string } = {}
 ): Promise<WorkBuddyCredits> {
   const base = workbuddyBillingBase(identity.domain)
   const origin = workbuddyOriginReferer(identity.domain)
@@ -371,7 +372,9 @@ export async function fetchWorkBuddyCredits(
     ...(identity.enterpriseId
       ? { 'X-Enterprise-Id': identity.enterpriseId, 'X-Tenant-Id': identity.enterpriseId }
       : {}),
-    ...(identity.domain ? { 'X-Domain': identity.domain } : {})
+    ...(identity.domain ? { 'X-Domain': identity.domain } : {}),
+    ...buildWorkBuddyAttributionHeaders(),
+    ...buildWorkBuddyDeviceHeaders(identity, options.deviceSalt)
   }
   const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout

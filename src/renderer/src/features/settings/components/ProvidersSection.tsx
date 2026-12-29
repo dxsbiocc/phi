@@ -84,6 +84,7 @@ interface ProvidersSectionProps {
   providers: ProviderAuthStatus[]
   onRefresh: () => Promise<void>
   onOpenAddProvider: () => void
+  onReloginProvider?: (providerId: string) => void
   onEditCustomProvider?: (config: SavedCustomProviderConfig) => void
   onLogout: (providerId: string) => void
 }
@@ -115,6 +116,7 @@ export function ProvidersSection({
   providers,
   onRefresh,
   onOpenAddProvider,
+  onReloginProvider,
   onEditCustomProvider,
   onLogout
 }: ProvidersSectionProps): React.JSX.Element {
@@ -124,7 +126,7 @@ export function ProvidersSection({
       providers
         .map(
           (p) =>
-            `${p.providerId}:${p.configured ? 1 : 0}:${p.source ?? ''}:${p.hasApiKey ? 1 : 0}:${p.hasOAuth ? 1 : 0}:${p.hasConfigError ? 1 : 0}:${p.customConfig?.baseUrl ?? ''}:${p.customConfig?.models?.length ?? 0}`
+            `${p.providerId}:${p.configured ? 1 : 0}:${p.source ?? ''}:${p.hasApiKey ? 1 : 0}:${p.hasOAuth ? 1 : 0}:${p.hasConfigError ? 1 : 0}:${p.authError ?? ''}:${p.customConfig?.baseUrl ?? ''}:${p.customConfig?.models?.length ?? 0}`
         )
         .join('|'),
     [providers]
@@ -138,7 +140,9 @@ export function ProvidersSection({
     },
     []
   )
-  const configured = providers.filter((provider) => provider.configured)
+  const configured = providers.filter(
+    (provider) => provider.configured || Boolean(provider.authError)
+  )
   const isLoading = refreshing || state.loading
   async function refresh(): Promise<void> {
     const revision = ++refreshRevision.current
@@ -173,6 +177,7 @@ export function ProvidersSection({
             provider={provider}
             state={state}
             onEditCustomProvider={onEditCustomProvider}
+            onReloginProvider={onReloginProvider}
             onLogout={onLogout}
             onChange={(change) => void controller.change(change)}
           />

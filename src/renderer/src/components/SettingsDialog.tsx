@@ -571,6 +571,7 @@ type SettingsDialogProps = {
   onPersonaMarkdownChange?: (markdown: string) => void
   onRefresh: () => Promise<void>
   onOpenAddProvider: () => void
+  onReloginProvider?: (providerId: string) => void
   onEditCustomProvider?: (config: SavedCustomProviderConfig) => void
   onLogout: (providerId: string) => void
   projects: Project[]
@@ -639,6 +640,7 @@ const SettingsDialog = memo(function SettingsDialog({
   onPersonaMarkdownChange,
   onRefresh,
   onOpenAddProvider,
+  onReloginProvider,
   onEditCustomProvider,
   onLogout,
   projects,
@@ -799,6 +801,7 @@ const SettingsDialog = memo(function SettingsDialog({
                 providers={providers}
                 onRefresh={onRefresh}
                 onOpenAddProvider={onOpenAddProvider}
+                onReloginProvider={onReloginProvider}
                 onEditCustomProvider={onEditCustomProvider}
                 onLogout={onLogout}
               />

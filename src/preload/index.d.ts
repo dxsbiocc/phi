@@ -881,6 +881,7 @@ declare global {
             | 'models_json_key'
             | 'models_json_command'
           label?: string
+          authError?: string
           hasApiKey: boolean
           hasOAuth: boolean
           modelKinds?: Array<'chat' | 'decision'>
@@ -901,6 +902,7 @@ declare global {
             | 'models_json_key'
             | 'models_json_command'
           label?: string
+          authError?: string
           hasApiKey: boolean
           hasOAuth: boolean
           modelKinds?: Array<'chat' | 'decision'>
@@ -921,6 +923,7 @@ declare global {
             | 'models_json_key'
             | 'models_json_command'
           label?: string
+          authError?: string
           hasApiKey: boolean
           hasOAuth: boolean
           modelKinds?: Array<'chat' | 'decision'>
@@ -944,6 +947,7 @@ declare global {
             | 'models_json_key'
             | 'models_json_command'
           label?: string
+          authError?: string
           hasApiKey: boolean
           hasOAuth: boolean
           modelKinds?: Array<'chat' | 'decision'>
@@ -967,6 +971,7 @@ declare global {
             | 'models_json_key'
             | 'models_json_command'
           label?: string
+          authError?: string
           hasApiKey: boolean
           hasOAuth: boolean
           modelKinds?: Array<'chat' | 'decision'>

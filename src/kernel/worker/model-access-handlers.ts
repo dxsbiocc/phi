@@ -62,31 +62,47 @@ export async function requireAvailableModel(
   if (!modelAccess) return
   await modelAccess.authStorage.credentials.revalidate().catch(() => undefined)
   await refreshModelAccessCatalog(modelAccess)
+  const providerStatus = modelAccess.status().find((entry) => entry.provider === requested.provider)
+  const status = providerStatus?.status
+  const throwProviderStatusError = (): never => {
+    const code =
+      status === 'unreachable'
+        ? 'MODEL_UNREACHABLE'
+        : status === 'unauthenticated'
+          ? 'MODEL_UNAUTHENTICATED'
+          : 'MODEL_UNAVAILABLE'
+    const message =
+      providerStatus?.reason === 'desktop_credential_broker_not_connected'
+        ? 'The desktop credential broker is not connected.'
+        : code === 'MODEL_UNAUTHENTICATED'
+          ? (providerStatus?.disabledCause ?? 'The selected model provider needs authentication.')
+          : 'The requested model is unavailable.'
+    throw makeProtocolError(
+      code,
+      message,
+      providerStatus?.reason
+        ? { reason: providerStatus.reason }
+        : providerStatus?.disabledCause
+          ? { disabledCause: providerStatus.disabledCause }
+          : undefined
+    )
+  }
   const inCatalog = (): boolean =>
     modelAccess
       .catalog()
       .some((model) => model.provider === requested.provider && model.id === requested.id)
   const present = inCatalog()
-  if (!present) throw makeProtocolError('MODEL_UNAVAILABLE', 'The requested model is unavailable.')
-  if (!modelAccess.modelRegistry.find(requested.provider, requested.id)) {
+  if (!present || !modelAccess.modelRegistry.find(requested.provider, requested.id)) {
+    // When a provider's credentials are missing or disabled (e.g. OAuth session revoked),
+    // dynamically discovered models are absent from the catalog — report the real auth
+    // state instead of masking it as MODEL_UNAVAILABLE.
+    if (status === 'unauthenticated' || status === 'unreachable') {
+      throwProviderStatusError()
+    }
     throw makeProtocolError('MODEL_UNAVAILABLE', 'The requested model is unavailable.')
   }
-  const providerStatus = modelAccess.status().find((entry) => entry.provider === requested.provider)
-  const status = providerStatus?.status
   if (status === 'available') return
-  const code =
-    status === 'unreachable'
-      ? 'MODEL_UNREACHABLE'
-      : status === 'unauthenticated'
-        ? 'MODEL_UNAUTHENTICATED'
-        : 'MODEL_UNAVAILABLE'
-  throw makeProtocolError(
-    code,
-    providerStatus?.reason === 'desktop_credential_broker_not_connected'
-      ? 'The desktop credential broker is not connected.'
-      : 'The requested model is unavailable.',
-    providerStatus?.reason ? { reason: providerStatus.reason } : undefined
-  )
+  throwProviderStatusError()
 }
 
 export function createModelAccessWorkerHandlers(options: {

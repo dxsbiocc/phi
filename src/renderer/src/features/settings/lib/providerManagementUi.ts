@@ -29,7 +29,9 @@ export const providerManagementUi = defineCopy(
     creditsExpiry: (date: string) => `Expires ${date}`,
     usageAccount: (account: string) => `Account: ${account}`,
     usageMoreItems: (count: number) => `+${count} more packages`,
-    confirmAndContinue: 'Confirm and continue'
+    confirmAndContinue: 'Confirm and continue',
+    sessionExpired: 'Session expired',
+    signInAgain: 'Sign in again'
   },
   {
     enabled: '已启用',
@@ -58,6 +60,8 @@ export const providerManagementUi = defineCopy(
     creditsExpiry: (date: string) => `最近到期：${date}`,
     usageAccount: (account: string) => `账号：${account}`,
     usageMoreItems: (count: number) => `另有 ${count} 个资源包`,
-    confirmAndContinue: '确认并继续'
+    confirmAndContinue: '确认并继续',
+    sessionExpired: '登录已失效',
+    signInAgain: '重新登录'
   }
 )

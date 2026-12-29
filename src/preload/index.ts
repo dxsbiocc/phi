@@ -281,6 +281,7 @@ type AuthStatusItem = {
   source?:
     'stored' | 'runtime' | 'environment' | 'fallback' | 'models_json_key' | 'models_json_command'
   label?: string
+  authError?: string
   hasApiKey: boolean
   hasOAuth: boolean
   modelKinds?: Array<'chat' | 'decision'>

@@ -93,12 +93,18 @@ const RATE_LIMIT_PATTERN = compilePatternGroup([
 
 const AUTHENTICATION_PATTERN = compilePatternGroup([
   httpStatusPatternSource('401'),
+  String.raw`MODEL_UNAUTHENTICATED`,
   String.raw`unauthorized`,
   String.raw`invalid[\s_-]*authentication`,
   String.raw`authentication[\s_-]*(?:error|failed)`,
+  String.raw`needs?\s+authentication`,
   String.raw`invalid[\s_-]*(?:api[\s_-]*)?key`,
   String.raw`incorrect\s+api\s+key`,
-  String.raw`api[\s_-]*key[\s_-]*(?:expired|revoked|invalid)`
+  String.raw`api[\s_-]*key[\s_-]*(?:expired|revoked|invalid)`,
+  '登录会话已失效',
+  'Token\\s*刷新失败',
+  '重新登录',
+  '需要重新认证'
 ])
 
 const CONTEXT_LENGTH_PATTERN = compilePatternGroup([

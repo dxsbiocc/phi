@@ -279,6 +279,21 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
       })
   )
   const usageByProvider = new Map(usageEntries)
+  const disabledRows = await ctx.authStorage.credentials
+    .listDisabled()
+    .catch(() => [] as Array<{ provider: string; cause: string; disabledAtMs?: number }>)
+  const disabledCauseByProvider = new Map<string, { cause: string; disabledAtMs: number }>()
+  for (const row of disabledRows) {
+    const formatted = row.cause
+      .replace(/^oauth refresh failed:\s*(?:(?:OAuth)?Error:\s*)?/i, '')
+      .trim()
+    if (!formatted) continue
+    const ts = typeof row.disabledAtMs === 'number' ? row.disabledAtMs : 0
+    const existing = disabledCauseByProvider.get(row.provider)
+    if (!existing || ts >= existing.disabledAtMs) {
+      disabledCauseByProvider.set(row.provider, { cause: formatted, disabledAtMs: ts })
+    }
+  }
 
   return {
     providers: providerIds.map((id) => {
@@ -296,6 +311,7 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
         status.available ||
         hasRegistryAuth ||
         credentials.some((credential) => credential.providerId === id)
+      const authError = !configured ? disabledCauseByProvider.get(id)?.cause : undefined
 
       return {
         id,
@@ -315,7 +331,8 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
           configured,
           source: status.origin,
           label: status.label,
-          ...(usage ? { usage } : {})
+          ...(usage ? { usage } : {}),
+          ...(authError ? { authError } : {})
         }
       }
     }),

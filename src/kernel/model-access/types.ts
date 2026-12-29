@@ -12,6 +12,7 @@ export type ModelAccessProviderStatus = Readonly<{
   provider: string
   status: ModelAccessStatus
   reason?: 'desktop_credential_broker_not_connected'
+  disabledCause?: string
 }>
 
 export type ModelAccessChangeListener = () => void

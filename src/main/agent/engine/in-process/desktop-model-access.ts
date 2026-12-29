@@ -27,11 +27,38 @@ function brokerFor(agentDir: string): Promise<ModelAccessBroker> {
   return created
 }
 
+function formatDisabledCredentialCause(cause: string): string {
+  return cause
+    .replace(/^oauth refresh failed:\s*(?:(?:OAuth)?Error:\s*)?/i, '')
+    .trim()
+    .slice(0, 512)
+}
+
 export async function desktopModelAccessCredentials(params: unknown): Promise<unknown> {
   const record = isRecord(params) ? params : {}
   const agentDir = agentDirFrom(record)
   const provider = stringValue(record.provider)
-  return (await brokerFor(agentDir)).credentials(provider ? { provider } : {})
+  const [broker, context] = await Promise.all([brokerFor(agentDir), getContext(agentDir)])
+  const base = await broker.credentials(provider ? { provider } : {})
+  const disabledRows = await context.authStorage.credentials
+    .listDisabled()
+    .catch(() => [] as Array<{ provider: string; cause: string; disabledAtMs?: number }>)
+  const latestByProvider = new Map<string, { cause: string; disabledAtMs: number }>()
+  for (const row of disabledRows) {
+    if (provider && row.provider !== provider) continue
+    const formatted = formatDisabledCredentialCause(row.cause)
+    if (!formatted) continue
+    const ts = typeof row.disabledAtMs === 'number' ? row.disabledAtMs : 0
+    const existing = latestByProvider.get(row.provider)
+    if (!existing || ts >= existing.disabledAtMs) {
+      latestByProvider.set(row.provider, { cause: formatted, disabledAtMs: ts })
+    }
+  }
+  const disabledProviders = [...latestByProvider.entries()].map(([id, entry]) => ({
+    provider: id,
+    cause: entry.cause
+  }))
+  return disabledProviders.length > 0 ? { ...base, disabledProviders } : base
 }
 
 export async function desktopModelAccessRefresh(params: unknown): Promise<unknown> {
