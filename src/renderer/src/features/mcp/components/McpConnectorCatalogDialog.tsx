@@ -2,7 +2,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel } from '../../../lib/resourceUi'
 import { connectorCopy } from '../lib/connectorCopy'
-import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useDeferredValue, useMemo, useRef, useState } from 'react'
 import { Button, Dialog, Typography } from '@mui/material'
 import {
   mcpConnectorCategories,
@@ -12,8 +12,6 @@ import {
   type RemoteMcpConnectorOptions
 } from '../../../../../shared/mcpConnectorCatalog'
 import { formatUserFacingError } from '../../../lib/userFacingError'
-import type { PackageUpdateView } from '../../../../../shared/packageManagerTypes'
-import { loadContentCatalog } from '../../../lib/contentCatalog'
 import { CatalogBrowseLayout } from '../../../components/catalog/CatalogBrowseLayout'
 import {
   catalogDialogBackdropSlotProps,
@@ -41,11 +39,11 @@ import { McpConnectorCatalogToolbar } from './McpConnectorCatalogToolbar'
 import { McpCatalogAddMenu } from './McpCatalogAddMenu'
 import {
   FeaturedConnectorGridItem,
-  type ConnectorAuthStatus,
   type FeaturedConnectorGridAction
 } from './McpFeaturedConnectorCard'
 import { McpFeaturedConnectorDetails } from './McpFeaturedConnectorDetails'
 import { useCustomConnectorCatalogEntries } from '../hooks/useCustomConnectorCatalogEntries'
+import { useMcpConnectorCatalogState } from '../hooks/useMcpConnectorCatalogState'
 import {
   connectorSetupActive,
   localConnectorToolsPrerequisite
@@ -61,12 +59,8 @@ import { McpRemoveConfirmDialog, type McpRemoveConfirmTarget } from './McpRemove
 import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackgroundJobsData'
 import {
   apiKeyErrorMessage,
-  buildMatchedServersById,
-  buildMcpCatalogGroups,
-  buildMcpUpdateIds,
   ipcErrorMessage,
   matchingServer,
-  probeFeaturedConnectorAuthStatuses,
   useFeaturedConnectorCardHandlers
 } from '../lib/connectorCatalogHelpers'
 
@@ -94,9 +88,6 @@ export function McpConnectorCatalogDialog({
   const uiLanguage = useUiLanguage()
 
   const [page, setPage] = useState<CatalogPage>('list')
-  const [catalogConnectors, setConnectors] = useState<FeaturedMcpConnector[]>([])
-  const [updates, setUpdates] = useState<PackageUpdateView[]>([])
-  const [catalogLoading, setCatalogLoading] = useState(true)
   const [group, setGroup] = useState<CatalogGroup>('生产力')
   const [selectedId, setSelectedId] = useState('')
   const [query, setQuery] = useState('')
@@ -129,7 +120,6 @@ export function McpConnectorCatalogDialog({
   const [toolNames, setToolNames] = useState<string[] | null>(null)
   const [toolsLoading, setToolsLoading] = useState(false)
   const [toolsError, setToolsError] = useState<string | null>(null)
-  const [authStatusById, setAuthStatusById] = useState<Record<string, ConnectorAuthStatus>>({})
   const [pendingRemove, setPendingRemove] = useState<
     (McpRemoveConfirmTarget & { server: McpServerSummary; custom: boolean }) | null
   >(null)
@@ -164,75 +154,28 @@ export function McpConnectorCatalogDialog({
     onSetupChange,
     onReady: showReadyCustomGroup
   })
-  const connectors = useMemo(
-    () =>
-      catalogConnectors.map((connector) => {
-        const live = setupById[connector.id]
-        return live && live.revision >= (connector.setup?.revision ?? -1)
-          ? { ...connector, setup: live }
-          : connector
-      }),
-    [catalogConnectors, setupById]
-  )
-  const mcpUpdateIds = useMemo(() => buildMcpUpdateIds(updates), [updates])
-  const matchedServersById = useMemo(
-    () => buildMatchedServersById(connectors, servers),
-    [connectors, servers]
-  )
-  const catalogGroups = useMemo(() => {
-    void uiLanguage
-    return buildMcpCatalogGroups(connectors, customEntries.length)
-  }, [connectors, customEntries.length, uiLanguage])
-
-  const probeConnectorAuthStatuses = useCallback(
-    (entries: readonly FeaturedMcpConnector[], isActive: () => boolean): void => {
-      probeFeaturedConnectorAuthStatuses(entries, isActive, (id, status) =>
-        setAuthStatusById((current) =>
-          current[id] === status ? current : { ...current, [id]: status }
-        )
-      )
-    },
-    []
-  )
-
-  useEffect(() => {
-    if (!open) return
-    let active = true
-    void Promise.resolve().then(() => {
-      if (active) setCatalogLoading(true)
-    })
-    void window.api
-      .listPackageUpdates()
-      .catch(() => [])
-      .then((availableUpdates) => {
-        if (active) setUpdates(availableUpdates)
-      })
-    void loadContentCatalog(window.api)
-      .then((catalog) => {
-        if (!active) return
-        setSourceError(catalog.errors.join('\n') || null)
-        setSourceNotice(catalog.notices.join('\n') || null)
-      })
-      .catch((cause: unknown) => {
-        if (active) setSourceError(ipcErrorMessage(cause))
-      })
-    void window.api
-      .listMcpConnectorCatalog()
-      .then((entries) => {
-        if (!active) return
-        setConnectors(entries)
-        probeConnectorAuthStatuses(entries, () => active)
-      })
-      .catch((cause: unknown) => {
-        if (active) setError(ipcErrorMessage(cause))
-      })
-      .finally(() => {
-        if (active) setCatalogLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [open, probeConnectorAuthStatuses])
+  const {
+    connectors,
+    catalogLoading,
+    mcpUpdateIds,
+    matchedServersById,
+    catalogGroups,
+    authStatusById,
+    setAuthStatusById,
+    refreshCatalog,
+    manualRefreshCatalog,
+    resetAuthStatuses
+  } = useMcpConnectorCatalogState({
+    open,
+    servers,
+    setupById,
+    customEntriesCount: customEntries.length,
+    uiLanguage,
+    onRefresh,
+    setError,
+    setSourceError,
+    setSourceNotice
+  })
   const selected = connectors.find((connector) => connector.id === selectedId)
   const selectedCustom = customEntries.find(
     (entry): entry is CustomConnectorServerEntry =>
@@ -265,43 +208,6 @@ export function McpConnectorCatalogDialog({
     uiLanguage
   ])
   const showCardSkeleton = useDelayedLoading(catalogLoading && filteredFeatured.length === 0)
-
-  async function refreshCatalog(): Promise<void> {
-    const [nextConnectors, nextUpdates] = await Promise.all([
-      window.api.listMcpConnectorCatalog(),
-      window.api.listPackageUpdates()
-    ])
-    setConnectors(nextConnectors)
-    setUpdates(nextUpdates)
-  }
-
-  async function manualRefreshCatalog(): Promise<void> {
-    if (catalogLoading) return
-    setCatalogLoading(true)
-    setError(null)
-    try {
-      const [, catalog, nextConnectors, nextUpdates] = await Promise.all([
-        Promise.resolve(onRefresh()),
-        loadContentCatalog(window.api, { forceRefresh: true }).catch((cause: unknown) => {
-          setSourceError(ipcErrorMessage(cause))
-          return null
-        }),
-        window.api.listMcpConnectorCatalog(),
-        window.api.listPackageUpdates().catch(() => [])
-      ])
-      if (catalog) {
-        setSourceError(catalog.errors.join('\n') || null)
-        setSourceNotice(catalog.notices.join('\n') || null)
-      }
-      setConnectors(nextConnectors)
-      setUpdates(nextUpdates)
-      probeConnectorAuthStatuses(nextConnectors, () => true)
-    } catch (cause) {
-      setError(ipcErrorMessage(cause))
-    } finally {
-      setCatalogLoading(false)
-    }
-  }
 
   async function addConnector(connector: FeaturedMcpConnector): Promise<void> {
     setBusy(connector.id)
@@ -605,7 +511,7 @@ export function McpConnectorCatalogDialog({
   }
 
   function resetAfterClose(): void {
-    setAuthStatusById({})
+    resetAuthStatuses()
     setApiKeyDialogId(null)
     setApiKeyError(null)
     setCustomOpen(false)

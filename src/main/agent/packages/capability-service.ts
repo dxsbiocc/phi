@@ -142,10 +142,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   function trackRevisionChange(cwd: string | undefined, revision: string): void {
     if (!revision) return
     const cwdKey = cwd ?? ''
-    const lastSep = revision.lastIndexOf(':')
-    const signature = lastSep > 0 && /^\d+$/.test(revision.slice(lastSep + 1)) ? revision : revision
     const prev = lastRevisionByCwd.get(cwdKey)
-    if (prev !== undefined && prev !== signature) {
+    if (prev !== undefined && prev !== revision) {
       // Remote trust-store file or TTL bucket changed: evict stale detail/cursor references
       // so revoked remote skills or edited server skills cannot linger in session state.
       searchState.invalidate()
@@ -154,7 +152,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       }
     }
     if (lastRevisionByCwd.size > 32) lastRevisionByCwd.clear()
-    lastRevisionByCwd.set(cwdKey, signature)
+    lastRevisionByCwd.set(cwdKey, revision)
   }
 
   function storeLocalCapabilitiesCache(
@@ -928,31 +926,32 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         if (context.signal?.aborted) return cancelled()
         assertCurrent(context)
         const installed = listInstalled()
+        const requestKeySet = new Set(requests.map((req) => `${req.type}:${req.id}`))
+        const beforeInstallKeySet = new Set(beforeInstall.map((prev) => `${prev.type}:${prev.id}`))
         for (const item of installed) {
-          const isRoot = requests.some((req) => req.type === item.type && req.id === item.id)
-          const isNew = !beforeInstall.some(
-            (previous) => previous.type === item.type && previous.id === item.id
-          )
-          if (isRoot || isNew) enablePackage(item, options)
+          const itemKey = `${item.type}:${item.id}`
+          if (requestKeySet.has(itemKey) || !beforeInstallKeySet.has(itemKey)) {
+            enablePackage(item, options)
+          }
         }
         if (installed.some((item) => item.type === 'wrapper')) resetWrapperCompositionCatalogCache()
         cachedLocalByGen.clear()
         searchState.invalidate()
         refreshCapabilityIndexInstalledSegment(deps.agentDir)
         const packages = listInstalled()
+        const plannedKeySet = new Set(
+          currentPlan.packages.map((entry) => `${entry.type}:${entry.id}`)
+        )
         const result: Extract<CapabilityInstallResult, { ok: true; installed: true }> = {
           ok: true,
           installed: true,
           root: currentPlan.root,
           packages,
           usage: packages
-            .filter(
-              (item) =>
-                requests.some((req) => req.type === item.type && req.id === item.id) ||
-                currentPlan.packages.some(
-                  (entry) => entry.type === item.type && entry.id === item.id
-                )
-            )
+            .filter((item) => {
+              const itemKey = `${item.type}:${item.id}`
+              return requestKeySet.has(itemKey) || plannedKeySet.has(itemKey)
+            })
             .map((item) => ({
               type: item.type,
               id: item.id,

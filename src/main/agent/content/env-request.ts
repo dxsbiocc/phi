@@ -19,6 +19,7 @@ import {
   type EnvironmentIssueGuidance
 } from '../environment/diagnose'
 import { getRuntimeRoot } from '../envs/runtime'
+import { isPureRPackageBatch } from '../envs/spec-satisfaction'
 import { localCranFallbackTransport } from '../envs/cran-local-transport'
 import {
   buildWithCranFallback,
@@ -475,10 +476,8 @@ function validateRequest(params: unknown): ValidRequest {
   if (typeof rawEnvironment !== 'string' || rawEnvironment.length === 0) {
     throw new Error('environment is required')
   }
-  const isPureRRequest =
-    packages.length > 0 &&
-    packages.every((pkg) => /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i.test(pkg))
-  const environment = rawEnvironment === 'phi:base@1' && isPureRRequest ? 'phi:r@1' : rawEnvironment
+  const environment =
+    rawEnvironment === 'phi:base@1' && isPureRPackageBatch(packages) ? 'phi:r@1' : rawEnvironment
   const parsed = parseEnvironmentRef(environment)
   if (parsed.kind === 'path') {
     throw new Error('environment must be phi:<name>@<major>, plugin:<name>, or project:<name>')

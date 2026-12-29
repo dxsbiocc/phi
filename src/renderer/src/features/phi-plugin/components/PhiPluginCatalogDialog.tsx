@@ -3,16 +3,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { useAppSnackbarMessage } from '../../../lib/appSnackbar'
 import { resourceUi, resourceCategoryLabel, resourceSourceLabel } from '../../../lib/resourceUi'
 import { pluginCopy } from '../lib/pluginCopy'
-import {
-  memo,
-  useCallback,
-  useDeferredValue,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState
-} from 'react'
+import { memo, useCallback, useDeferredValue, useMemo, useState } from 'react'
 import { ConfirmationDialog } from '../../../components/ConfirmationDialog'
 import {
   Alert,
@@ -60,11 +51,8 @@ import {
   useActivePluginInstalls
 } from '../../jobs/hooks/useBackgroundJobsData'
 import { PACKAGE_TRUST_DESCRIPTIONS, PACKAGE_TRUST_LABELS } from '../../../lib/packageTrust'
-import {
-  catalogPackages,
-  installCatalogPackage,
-  loadContentCatalog
-} from '../../../lib/contentCatalog'
+import { installCatalogPackage } from '../../../lib/contentCatalog'
+import { usePhiPluginCatalogState } from '../hooks/usePhiPluginCatalogState'
 import type { PhiPluginDisplayItem } from '../hooks/usePhiPlugins'
 import {
   buildPhiPluginCatalog,
@@ -682,110 +670,22 @@ export function PhiPluginCatalogDialog({
 
   const installing = useActivePluginInstalls(open)
   const installingIds = useMemo(() => new Set(installing.keys()), [installing])
-  const [entries, setEntries] = useState<PhiPluginCatalogEntry[]>([])
-  const [updates, setUpdates] = useState<PackageUpdateView[]>([])
-  const [loading, setLoading] = useState(true)
-  const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
-  const [error, setError] = useState<string | null>(null)
-  const [sourceNotice, setSourceNotice] = useState<string | null>(null)
   const [pickingDirectory, setPickingDirectory] = useState(false)
   const [pendingInstall, setPendingInstall] = useState<PhiPluginInstallPreview | null>(null)
-  const inFlightIdsRef = useRef<Set<string>>(new Set())
-  const installingIdsRef = useRef(installingIds)
-  useLayoutEffect(() => {
-    installingIdsRef.current = installingIds
-  }, [installingIds])
-  const catalogRequestRef = useRef(0)
-  const mountedRef = useRef(true)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
-
-  const fetchCatalog = useCallback(
-    async (
-      forceRefresh = false
-    ): Promise<{
-      entries: PhiPluginCatalogEntry[]
-      updates: PackageUpdateView[]
-      error: string | null
-      notice: string | null
-    }> => {
-      const [catalog, availableUpdates] = await Promise.all([
-        loadContentCatalog(window.api, { forceRefresh }),
-        window.api.listPackageUpdates().catch(() => [])
-      ])
-      return {
-        entries: catalogPackages(catalog.registries, 'plugin').map(({ entry, registry }) => ({
-          ...entry,
-          registryPath: registry.dir,
-          registryLabel: registry.label ?? registry.id,
-          trust: registry.trust
-        })),
-        updates: availableUpdates,
-        error: catalog.errors.join('\n') || null,
-        notice: catalog.notices.join('\n') || null
-      }
-    },
-    []
-  )
-
-  const syncCatalog = useCallback(
-    async (forceRefresh = false): Promise<void> => {
-      const request = ++catalogRequestRef.current
-      const catalog = await fetchCatalog(forceRefresh)
-      if (!mountedRef.current || request !== catalogRequestRef.current) return
-      setEntries(catalog.entries)
-      setUpdates(catalog.updates)
-      setError(catalog.error)
-      setSourceNotice(catalog.notice)
-    },
-    [fetchCatalog]
-  )
-
-  const refreshCatalog = useCallback(async (): Promise<void> => {
-    setLoading(true)
-    try {
-      await Promise.all([syncCatalog(true), onChanged()])
-    } catch (cause) {
-      if (mountedRef.current) setError(formatUserFacingError(cause))
-    } finally {
-      if (mountedRef.current) setLoading(false)
-    }
-  }, [onChanged, syncCatalog])
-
-  useEffect(() => {
-    if (!open) return
-    let active = true
-    void Promise.resolve().then(() => {
-      if (active) setLoading(true)
-    })
-    void syncCatalog()
-      .catch((cause) => {
-        if (active && mountedRef.current) setError(formatUserFacingError(cause))
-      })
-      .finally(() => {
-        if (active && mountedRef.current) setLoading(false)
-      })
-    return () => {
-      active = false
-    }
-  }, [open, syncCatalog])
-
-  const beginLocalBusy = useCallback((id: string): boolean => {
-    if (inFlightIdsRef.current.has(id) || installingIdsRef.current.has(id)) return false
-    inFlightIdsRef.current.add(id)
-    setBusyIds(new Set(inFlightIdsRef.current))
-    return true
-  }, [])
-
-  const endLocalBusy = useCallback((id: string): void => {
-    inFlightIdsRef.current.delete(id)
-    if (mountedRef.current) setBusyIds(new Set(inFlightIdsRef.current))
-  }, [])
+  const {
+    entries,
+    updates,
+    loading,
+    busyIds,
+    error,
+    sourceNotice,
+    mountedRef,
+    setError,
+    syncCatalog,
+    refreshCatalog,
+    beginLocalBusy,
+    endLocalBusy
+  } = usePhiPluginCatalogState({ open, installingIds, onChanged })
 
   const install = useCallback(
     async (entry: PhiPluginCatalogEntry, update: boolean): Promise<void> => {
@@ -809,7 +709,7 @@ export function PhiPluginCatalogDialog({
         if (needsFallbackPoll) void refreshBackgroundJobs().catch(() => undefined)
       }
     },
-    [beginLocalBusy, endLocalBusy, onChanged, syncCatalog]
+    [beginLocalBusy, endLocalBusy, mountedRef, onChanged, setError, syncCatalog]
   )
 
   const handleInstall = useCallback(

@@ -1,4 +1,5 @@
 import { normalizeCondaMatchSpec, parseEnvironmentRef } from '../envs'
+import { isPureRPackageBatch } from '../envs/spec-satisfaction'
 
 export interface ValidRemoteEnvironmentRequest {
   requestId?: string
@@ -9,8 +10,6 @@ export interface ValidRemoteEnvironmentRequest {
   pluginId?: string
 }
 
-const REMOTE_R_OR_BIOC_SPEC_RE = /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i
-
 export function validRemoteEnvironmentRequest(params: unknown): ValidRemoteEnvironmentRequest {
   const record = requireRecord(params)
   const packages = validPackages(record.packages)
@@ -18,11 +17,7 @@ export function validRemoteEnvironmentRequest(params: unknown): ValidRemoteEnvir
   if (reason.length > 500) throw new Error('reason must be 1 to 500 characters')
   const rawEnvironment = requireText(record, 'environment')
   const environment =
-    rawEnvironment === 'phi:base@1' &&
-    packages.length > 0 &&
-    packages.every((pkg) => REMOTE_R_OR_BIOC_SPEC_RE.test(pkg.trim()))
-      ? 'phi:r@1'
-      : rawEnvironment
+    rawEnvironment === 'phi:base@1' && isPureRPackageBatch(packages) ? 'phi:r@1' : rawEnvironment
   const requestId = optionalText(record.requestId)
   const pluginId = optionalText(record.pluginId)
   remoteEnvironmentRefKind(environment, pluginId)

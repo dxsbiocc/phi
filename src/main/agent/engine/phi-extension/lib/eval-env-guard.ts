@@ -88,7 +88,7 @@ export function createEvalEnvGuardPool(): (ecosystem: string) => PersistentProce
   }
 }
 
-const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base|r)(?:$|[-@:_/])/i
+export const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base|r)(?:$|[-@:_/])/i
 
 function isRegularFile(path: string): boolean {
   try {

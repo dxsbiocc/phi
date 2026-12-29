@@ -73,34 +73,40 @@ interface CranIndexResolutionContext {
   refreshedIndex: boolean
 }
 
+function stripRPrefix(spec: string): string {
+  const name = condaSpecName(spec)
+  return name.startsWith('r-') ? name.slice(2) : name
+}
+
 async function loadCranIndexForMissing(
   ctx: CranIndexResolutionContext,
   missingSpecs: readonly string[],
   original: unknown
-): Promise<readonly string[]> {
+): Promise<CranPackageEntry[]> {
   const wanted = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
   if (wanted.length > 0) {
-    const text = await ctx.transport.queryIndex(
-      wanted.map((spec) => condaSpecName(spec).slice(2)),
-      ctx.signal
-    )
+    const text = await ctx.transport.queryIndex(wanted.map(stripRPrefix), ctx.signal)
     for (const [name, entry] of parseCranPackagesIndex(text)) ctx.index.set(name, entry)
   }
   let unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
   if (unresolved.length > 0 && !ctx.refreshedIndex) {
     ctx.refreshedIndex = true
-    const refreshedText = await ctx.transport.queryIndex(
-      unresolved.map((spec) => condaSpecName(spec).slice(2)),
-      ctx.signal,
-      { refresh: true }
-    )
+    const refreshedText = await ctx.transport.queryIndex(unresolved.map(stripRPrefix), ctx.signal, {
+      refresh: true
+    })
     for (const [name, entry] of parseCranPackagesIndex(refreshedText)) ctx.index.set(name, entry)
     unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
   }
+  const resolvedEntries: CranPackageEntry[] = []
   const hardUnresolved: string[] = []
-  for (const spec of unresolved) {
+  for (const spec of missingSpecs) {
+    const entry = findCranEntryForCondaName(ctx.index, spec)
+    if (entry) {
+      resolvedEntries.push(entry)
+      continue
+    }
     const normalized = condaSpecName(spec)
-    const bare = normalized.slice(2)
+    const bare = stripRPrefix(spec)
     if (
       !ctx.approved.has(normalized) &&
       bare.length > 0 &&
@@ -118,7 +124,7 @@ async function loadCranIndexForMissing(
       `${detail}CRAN source fallback: ${hardUnresolved.join(', ')} is not on conda-forge/bioconda and not in the current CRAN index. Bioconductor packages use bioconductor-<lowercase>; GitHub-only or archived CRAN packages are not installed automatically.`
     )
   }
-  return missingSpecs.filter((spec) => Boolean(findCranEntryForCondaName(ctx.index, spec)))
+  return resolvedEntries
 }
 
 async function resolveCranSourceArchive(
@@ -180,17 +186,21 @@ export async function buildWithCranFallback<T>(
   }
   const shaByKey = new Map<string, string>()
   const sourceNames: string[] = []
+  const sourceNameSet = new Set<string>()
   let packages = [...options.requestedPackages]
   let condaSpecs: string[] = []
   let sourcePackages: SourcePackage[] = []
+  let builtSourceNameSet = new Set<string>()
 
   const promote = async (missing: readonly string[], error: unknown): Promise<boolean> => {
     options.onProgress?.(`Resolving ${missing.join(', ')} from CRAN source...`)
-    const resolvedMissing = await loadCranIndexForMissing(indexCtx, missing, error)
-    for (const spec of resolvedMissing) {
-      const entry = findCranEntryForCondaName(indexCtx.index, spec)!
-      validateRequestedConstraints(spec, entry, requestedConstraints)
-      if (!sourceNames.includes(entry.name)) sourceNames.push(entry.name)
+    const resolvedEntries = await loadCranIndexForMissing(indexCtx, missing, error)
+    for (const entry of resolvedEntries) {
+      validateRequestedConstraints(condaNameForCranPackage(entry.name), entry, requestedConstraints)
+      if (!sourceNameSet.has(entry.name)) {
+        sourceNameSet.add(entry.name)
+        sourceNames.push(entry.name)
+      }
     }
     const plan = planCranSourceInstall(indexCtx.index, sourceNames, {
       satisfiedSourceLower,
@@ -200,7 +210,7 @@ export async function buildWithCranFallback<T>(
       (entry) =>
         !approved.has(condaNameForCranPackage(entry.name)) &&
         !satisfiedSourceLower.has(entry.name.toLowerCase()) &&
-        !sourcePackages.some((pkg) => pkg.name === entry.name)
+        !builtSourceNameSet.has(entry.name)
     )
     if (extra.length > 0 && !(await options.confirmExtraSource(extra))) return false
 
@@ -217,6 +227,7 @@ export async function buildWithCranFallback<T>(
       )
     }
     sourcePackages = resolved
+    builtSourceNameSet = new Set(resolved.map((pkg) => pkg.name))
     condaSpecs = plan.condaSpecs
     const sourceConda = new Set(sourceNames.map(condaNameForCranPackage))
     packages = uniqueSpecs([

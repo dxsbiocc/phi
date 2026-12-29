@@ -176,14 +176,14 @@ function containsSourcePackages(
   available: readonly SourcePackage[] | undefined,
   required: readonly SourcePackage[] | undefined
 ): boolean {
-  return (required ?? []).every((pkg) =>
-    (available ?? []).some(
-      (item) =>
-        item.language === pkg.language &&
-        item.name === pkg.name &&
-        item.ref === pkg.ref &&
-        item.sha256 === pkg.sha256
-    )
+  if (!required || required.length === 0) return true
+  if (!available || available.length === 0) return false
+  const availableKeys = new Set<string>()
+  for (const item of available) {
+    availableKeys.add(`${item.language}\0${item.name}\0${item.ref}\0${item.sha256}`)
+  }
+  return required.every((pkg) =>
+    availableKeys.has(`${pkg.language}\0${pkg.name}\0${pkg.ref}\0${pkg.sha256}`)
   )
 }
 

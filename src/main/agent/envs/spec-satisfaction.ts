@@ -48,28 +48,164 @@ function parsePackageSpec(raw: string, normalizePep503: boolean): ParsedSpec | u
   return { ...(channel ? { channel } : {}), name, constraint }
 }
 
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
+
+const R_VERSION_SEGMENTS_CACHE_MAX = 4096
+const rVersionSegmentsCache = new Map<string, number[] | null>()
+
+const R_CONSTRAINT_CACHE_MAX = 2048
+type ParsedRClause =
+  | { readonly kind: 'any' }
+  | { readonly kind: 'invalid' }
+  | {
+      readonly kind: 'eq' | 'eqeq' | 'neq'
+      readonly rhs: string
+      readonly isPrefix: boolean
+      readonly cleanRhs: string
+    }
+  | {
+      readonly kind: 'ord'
+      readonly op: '>=' | '<=' | '>' | '<' | '~='
+      readonly rhs: string
+      readonly upper?: string
+    }
+
+type ParsedRConstraint = {
+  readonly alwaysTrue: boolean
+  readonly branches: readonly (readonly ParsedRClause[])[]
+}
+const rConstraintCache = new Map<string, ParsedRConstraint>()
+
+export const R_OR_BIOC_SPEC_RE = /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i
+
+/** True when a conda match spec targets R (`r-base`, `r-*`) or Bioconductor (`bioconductor-*`). */
+export function isROrBiocPackageSpec(spec: string): boolean {
+  return R_OR_BIOC_SPEC_RE.test(spec.trim())
+}
+
+/** True when `packages` is a non-empty string array where every spec is an R/Bioconductor spec. */
+export function isPureRPackageBatch(packages: unknown): packages is string[] {
+  if (!Array.isArray(packages) || packages.length === 0) return false
+  for (let i = 0; i < packages.length; i += 1) {
+    const pkg = packages[i]
+    if (typeof pkg !== 'string' || !R_OR_BIOC_SPEC_RE.test(pkg.trim())) return false
+  }
+  return true
+}
+
+function parseRVersionSegmentsUncached(version: string): number[] | null {
+  const len = version.length
+  let start = 0
+  let end = len
+  while (start < end && version.charCodeAt(start) <= 32) start += 1
+  while (end > start && version.charCodeAt(end - 1) <= 32) end -= 1
+  if (start === end) return null
+
+  const segments: number[] = []
+  let num = 0
+  let hasDigit = false
+  for (let i = start; i < end; i += 1) {
+    const code = version.charCodeAt(i)
+    if (code >= 48 && code <= 57) {
+      num = num * 10 + (code - 48)
+      hasDigit = true
+    } else if (code === 46 || code === 45) {
+      if (!hasDigit) return null
+      segments.push(num)
+      num = 0
+      hasDigit = false
+    } else {
+      return null
+    }
+  }
+  if (!hasDigit) return null
+  segments.push(num)
+  return segments
+}
+
 function parseRVersionSegments(version: string): number[] | undefined {
-  const cleaned = version.trim().replace(/-/g, '.')
-  if (!/^[0-9]+(?:\.[0-9]+)*$/.test(cleaned)) return undefined
-  return cleaned.split('.').map((part) => Number(part))
+  const cached = rVersionSegmentsCache.get(version)
+  if (cached !== undefined) return cached ?? undefined
+  const parsed = parseRVersionSegmentsUncached(version)
+  if (rVersionSegmentsCache.size >= R_VERSION_SEGMENTS_CACHE_MAX) {
+    rVersionSegmentsCache.clear()
+  }
+  rVersionSegmentsCache.set(version, parsed)
+  return parsed ?? undefined
 }
 
 /** Compare two CRAN / R package versions (`0.8-1` === `0.8.1`). Returns NaN if non-numeric. */
 export function compareRVersion(left: string, right: string): number {
-  const a = parseRVersionSegments(left)
-  const b = parseRVersionSegments(right)
-  if (!a || !b) {
-    const normA = left.trim().replace(/-/g, '.')
-    const normB = right.trim().replace(/-/g, '.')
-    return normA === normB ? 0 : Number.NaN
+  if (left === right) return 0
+  const lLen = left.length
+  const rLen = right.length
+  let i = 0
+  let j = 0
+  while (i < lLen && left.charCodeAt(i) <= 32) i += 1
+  while (j < rLen && right.charCodeAt(j) <= 32) j += 1
+  let lEnd = lLen
+  let rEnd = rLen
+  while (lEnd > i && left.charCodeAt(lEnd - 1) <= 32) lEnd -= 1
+  while (rEnd > j && right.charCodeAt(rEnd - 1) <= 32) rEnd -= 1
+  if (i === lEnd || j === rEnd) {
+    return i === lEnd && j === rEnd ? 0 : Number.NaN
   }
-  const len = Math.max(a.length, b.length)
-  for (let i = 0; i < len; i += 1) {
-    const av = a[i] ?? 0
-    const bv = b[i] ?? 0
-    if (av !== bv) return av < bv ? -1 : 1
+
+  let res = 0
+  while (i < lEnd || j < rEnd) {
+    let a = 0
+    let aHasDigit = false
+    if (i < lEnd) {
+      while (i < lEnd) {
+        const c = left.charCodeAt(i)
+        if (c >= 48 && c <= 57) {
+          a = a * 10 + (c - 48)
+          aHasDigit = true
+          i += 1
+        } else if (c === 46 || c === 45) {
+          if (!aHasDigit) return compareRVersionFallback(left, right)
+          i += 1
+          if (i === lEnd) return compareRVersionFallback(left, right)
+          break
+        } else {
+          return compareRVersionFallback(left, right)
+        }
+      }
+      if (!aHasDigit) return compareRVersionFallback(left, right)
+    }
+
+    let b = 0
+    let bHasDigit = false
+    if (j < rEnd) {
+      while (j < rEnd) {
+        const c = right.charCodeAt(j)
+        if (c >= 48 && c <= 57) {
+          b = b * 10 + (c - 48)
+          bHasDigit = true
+          j += 1
+        } else if (c === 46 || c === 45) {
+          if (!bHasDigit) return compareRVersionFallback(left, right)
+          j += 1
+          if (j === rEnd) return compareRVersionFallback(left, right)
+          break
+        } else {
+          return compareRVersionFallback(left, right)
+        }
+      }
+      if (!bHasDigit) return compareRVersionFallback(left, right)
+    }
+
+    if (res === 0 && a !== b) {
+      res = a < b ? -1 : 1
+    }
   }
-  return 0
+  return res
+}
+
+function compareRVersionFallback(left: string, right: string): number {
+  const normA = left.trim().replace(/-/g, '.')
+  const normB = right.trim().replace(/-/g, '.')
+  return normA === normB ? 0 : Number.NaN
 }
 
 function hasRVersionPrefix(actual: string, prefix: string): boolean {
@@ -80,45 +216,12 @@ function hasRVersionPrefix(actual: string, prefix: string): boolean {
     const normP = prefix.trim().replace(/-/g, '.')
     return normA === normP || normA.startsWith(`${normP}.`)
   }
-  if (a.length < p.length) {
-    for (let i = 0; i < p.length; i += 1) {
-      if ((a[i] ?? 0) !== p[i]) return false
-    }
-    return true
-  }
-  for (let i = 0; i < p.length; i += 1) {
-    if (a[i] !== p[i]) return false
+  const pLen = p.length
+  const aLen = a.length
+  for (let i = 0; i < pLen; i += 1) {
+    if ((i < aLen ? a[i]! : 0) !== p[i]!) return false
   }
   return true
-}
-
-function satisfiesTildeClause(version: string, cmp: number, cleanRhs: string): boolean {
-  if (cmp < 0) return false
-  const segs = parseRVersionSegments(cleanRhs)
-  if (!segs || segs.length < 2) return false
-  const upper = [...segs.slice(0, -1)]
-  upper[upper.length - 1]! += 1
-  const upperCmp = compareRVersion(version, upper.join('.'))
-  return !Number.isNaN(upperCmp) && upperCmp < 0
-}
-
-function satisfiesOrderedClause(version: string, op: string, cleanRhs: string): boolean {
-  const cmp = compareRVersion(version, cleanRhs)
-  if (Number.isNaN(cmp)) return false
-  switch (op) {
-    case '>=':
-      return cmp >= 0
-    case '<=':
-      return cmp <= 0
-    case '>':
-      return cmp > 0
-    case '<':
-      return cmp < 0
-    case '~=':
-      return satisfiesTildeClause(version, cmp, cleanRhs)
-    default:
-      return false
-  }
 }
 
 function stripWildcardBuildSelector(rawRhs: string): string | undefined {
@@ -127,27 +230,101 @@ function stripWildcardBuildSelector(rawRhs: string): string | undefined {
   return rawRhs.slice(eqIdx + 1) === '*' ? rawRhs.slice(0, eqIdx) : undefined
 }
 
-function satisfiesEqualityClause(version: string, op: '=' | '==' | '!=', rhs: string): boolean {
-  const isPrefix = rhs.endsWith('.*')
-  const cleanRhs = isPrefix ? rhs.slice(0, -2) : rhs
-  if (op === '=') return hasRVersionPrefix(version, cleanRhs)
-  const matches = isPrefix
-    ? hasRVersionPrefix(version, cleanRhs)
-    : compareRVersion(version, cleanRhs) === 0
-  return op === '==' ? matches : !matches
-}
-
-function satisfiesSingleRClause(version: string, clause: string): boolean {
+function parseSingleRClause(clause: string): ParsedRClause {
   const match = /^(==|!=|>=|<=|~=|=|>|<)?(.+)$/.exec(clause)
-  if (!match) return false
+  if (!match) return { kind: 'invalid' }
   const op = match[1] ?? '='
   const rhs = stripWildcardBuildSelector(match[2]!.trim())
-  if (rhs === undefined) return false
-  if (rhs === '*') return true
+  if (rhs === undefined) return { kind: 'invalid' }
+  if (rhs === '*') return { kind: 'any' }
   if (op === '=' || op === '==' || op === '!=') {
-    return satisfiesEqualityClause(version, op, rhs)
+    const isPrefix = rhs.endsWith('.*')
+    const cleanRhs = isPrefix ? rhs.slice(0, -2) : rhs
+    return {
+      kind: op === '=' ? 'eq' : op === '==' ? 'eqeq' : 'neq',
+      rhs,
+      isPrefix,
+      cleanRhs
+    }
   }
-  return !rhs.endsWith('.*') && satisfiesOrderedClause(version, op, rhs)
+  if (rhs.endsWith('.*')) return { kind: 'invalid' }
+  if (op === '~=') {
+    const segs = parseRVersionSegments(rhs)
+    if (!segs || segs.length < 2) return { kind: 'invalid' }
+    const upper = segs.slice(0, -1)
+    upper[upper.length - 1]! += 1
+    return { kind: 'ord', op, rhs, upper: upper.join('.') }
+  }
+  if (op === '>=' || op === '<=' || op === '>' || op === '<') {
+    return { kind: 'ord', op, rhs }
+  }
+  return { kind: 'invalid' }
+}
+
+function getParsedRConstraint(rawConstraint: string): ParsedRConstraint {
+  const cached = rConstraintCache.get(rawConstraint)
+  if (cached) return cached
+  const normalized = normalizeSpecConstraint(rawConstraint, false)
+  let parsed: ParsedRConstraint
+  if (!normalized) {
+    parsed = { alwaysTrue: true, branches: [] }
+  } else {
+    const rawBranches = normalized.includes('|') ? normalized.split('|') : [normalized]
+    const branches: ParsedRClause[][] = []
+    for (const rawBranch of rawBranches) {
+      const trimmed = rawBranch.trim()
+      if (!trimmed) continue
+      const clauses = trimmed
+        .split(',')
+        .filter((c) => c.length > 0)
+        .map(parseSingleRClause)
+      if (clauses.length > 0) branches.push(clauses)
+    }
+    parsed = { alwaysTrue: false, branches }
+  }
+  if (rConstraintCache.size >= R_CONSTRAINT_CACHE_MAX) {
+    rConstraintCache.clear()
+  }
+  rConstraintCache.set(rawConstraint, parsed)
+  return parsed
+}
+
+function evalParsedRClause(version: string, clause: ParsedRClause): boolean {
+  switch (clause.kind) {
+    case 'any':
+      return true
+    case 'invalid':
+      return false
+    case 'eq':
+      return hasRVersionPrefix(version, clause.cleanRhs)
+    case 'eqeq':
+      return clause.isPrefix
+        ? hasRVersionPrefix(version, clause.cleanRhs)
+        : compareRVersion(version, clause.cleanRhs) === 0
+    case 'neq':
+      return !(clause.isPrefix
+        ? hasRVersionPrefix(version, clause.cleanRhs)
+        : compareRVersion(version, clause.cleanRhs) === 0)
+    case 'ord': {
+      const cmp = compareRVersion(version, clause.rhs)
+      if (Number.isNaN(cmp)) return false
+      switch (clause.op) {
+        case '>=':
+          return cmp >= 0
+        case '<=':
+          return cmp <= 0
+        case '>':
+          return cmp > 0
+        case '<':
+          return cmp < 0
+        case '~=': {
+          if (cmp < 0 || !clause.upper) return false
+          const upperCmp = compareRVersion(version, clause.upper)
+          return !Number.isNaN(upperCmp) && upperCmp < 0
+        }
+      }
+    }
+  }
 }
 
 /**
@@ -155,15 +332,21 @@ function satisfiesSingleRClause(version: string, clause: string): boolean {
  * against a concrete CRAN / R package version (`0.8.0`, `4.1-8`).
  */
 export function satisfiesRVersionConstraint(version: string, rawConstraint: string): boolean {
-  const normalized = normalizeSpecConstraint(rawConstraint, false)
-  if (!normalized) return true
-  if (normalized.includes('|')) {
-    return normalized
-      .split('|')
-      .some((branch) => branch.trim().length > 0 && satisfiesRVersionConstraint(version, branch))
+  const parsed = getParsedRConstraint(rawConstraint)
+  if (parsed.alwaysTrue) return true
+  const branches = parsed.branches
+  for (let i = 0; i < branches.length; i += 1) {
+    const clauses = branches[i]!
+    let allMatch = true
+    for (let j = 0; j < clauses.length; j += 1) {
+      if (!evalParsedRClause(version, clauses[j]!)) {
+        allMatch = false
+        break
+      }
+    }
+    if (allMatch) return true
   }
-  const clauses = normalized.split(',').filter((clause) => clause.length > 0)
-  return clauses.length > 0 && clauses.every((clause) => satisfiesSingleRClause(version, clause))
+  return false
 }
 
 function specSatisfiedByPool(
@@ -184,7 +367,11 @@ function lookupInstalledRPackage(
   rPackages: ReadonlySet<string>,
   rPackageVersions?: ReadonlyMap<string, string>
 ): { present: boolean; version?: string } {
-  const bare = name.replace(/^(?:r-|bioconductor-)/, '')
+  const bare = name.startsWith('r-')
+    ? name.slice(2)
+    : name.startsWith('bioconductor-')
+      ? name.slice(13)
+      : name
   const candidates = bare === name ? [name] : [name, bare]
   for (const key of candidates) {
     const version = rPackageVersions?.get(key)
@@ -228,7 +415,7 @@ export function specsSatisfied(
   options: SpecSatisfactionOptions = {}
 ): boolean {
   const normalizePep503 = options.normalizePep503 ?? false
-  const installedRPackages = options.installedRPackages ?? new Set<string>()
+  const installedRPackages = options.installedRPackages ?? EMPTY_STRING_SET
   const installedRPackageVersions = options.installedRPackageVersions
   const poolByName = new Map<string, ParsedSpec[]>()
   for (const spec of available) {

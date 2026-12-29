@@ -528,8 +528,13 @@ function formatLocalManagedEnvCoverage(
   const queryLabel = queries.join(', ')
   const scored = environments
     .map((env) => {
-      const matched = queries.filter((query) => resolveMatchedPackageSpec(env, query))
-      return { env, matched, missing: queries.filter((query) => !matched.includes(query)) }
+      const matched: string[] = []
+      const missing: string[] = []
+      for (const query of queries) {
+        if (resolveMatchedPackageSpec(env, query)) matched.push(query)
+        else missing.push(query)
+      }
+      return { env, matched, missing }
     })
     .filter((item) => item.matched.length > 0 && item.env.state !== 'unavailable')
     .sort(

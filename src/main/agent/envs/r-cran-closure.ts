@@ -51,29 +51,171 @@ export interface CranSourcePlan {
 
 import { compareRVersion } from './spec-satisfaction'
 
+const cranLowerIndexCache = new WeakMap<
+  ReadonlyMap<string, CranPackageEntry>,
+  { size: number; byLower: Map<string, CranPackageEntry> }
+>()
+
 /** Parse a Debian-control-format CRAN `PACKAGES` index (or a subset of its stanzas). */
 export function parseCranPackagesIndex(text: string): Map<string, CranPackageEntry> {
   const entries = new Map<string, CranPackageEntry>()
-  for (const stanza of text.replace(/\r\n?/g, '\n').split(/\n\s*\n/)) {
-    const fields = parseDcfStanza(stanza)
-    const name = fields.get('package')
-    const version = fields.get('version')
-    if (!name || !version) continue
-    // Skip subdirectory-routed stanzas (`Path: ...`) because sourceArchiveUrls resolves
-    // standard root/Archive tarballs (`src/contrib/<Name>_<Version>.tar.gz`).
-    const routedPath = fields.get('path')?.trim()
+  const byLower = new Map<string, CranPackageEntry>()
+  const len = text.length
+  let pos = 0
+  while (pos < len) {
+    while (pos < len) {
+      const ch = text.charCodeAt(pos)
+      if (ch === 10 || ch === 13 || ch === 32 || ch === 9) pos += 1
+      else break
+    }
+    if (pos >= len) break
+    let pkgName: string | undefined
+    let pkgVersion: string | undefined
+    let routedPath: string | undefined
+    let needsCompilation = false
+    let dependsRaw: string | undefined
+    let importsRaw: string | undefined
+    let linkingToRaw: string | undefined
+    let lastKey:
+      | 'package'
+      | 'version'
+      | 'path'
+      | 'needscompilation'
+      | 'depends'
+      | 'imports'
+      | 'linkingto'
+      | undefined
+
+    while (pos < len) {
+      let lineEnd = text.indexOf('\n', pos)
+      if (lineEnd === -1) lineEnd = len
+      let rawEnd = lineEnd
+      if (rawEnd > pos && text.charCodeAt(rawEnd - 1) === 13) rawEnd -= 1
+      const line = text.slice(pos, rawEnd)
+      pos = lineEnd + 1
+      if (line.length === 0 || line.trim().length === 0) break
+
+      const firstChar = line.charCodeAt(0)
+      if ((firstChar === 32 || firstChar === 9) && lastKey) {
+        const cont = line.trim()
+        if (lastKey === 'depends') dependsRaw = dependsRaw ? `${dependsRaw} ${cont}` : cont
+        else if (lastKey === 'imports') importsRaw = importsRaw ? `${importsRaw} ${cont}` : cont
+        else if (lastKey === 'linkingto') {
+          linkingToRaw = linkingToRaw ? `${linkingToRaw} ${cont}` : cont
+        } else if (lastKey === 'path') routedPath = routedPath ? `${routedPath} ${cont}` : cont
+        continue
+      }
+
+      const sep = line.indexOf(':')
+      if (sep <= 0) continue
+      const key = line.slice(0, sep).trim().toLowerCase()
+      const val = line.slice(sep + 1).trim()
+      if (key === 'package') {
+        pkgName = val
+        lastKey = 'package'
+      } else if (key === 'version') {
+        pkgVersion = val
+        lastKey = 'version'
+      } else if (key === 'path') {
+        routedPath = val
+        lastKey = 'path'
+      } else if (key === 'needscompilation') {
+        needsCompilation = val.length === 3 && val.toLowerCase() === 'yes'
+        lastKey = 'needscompilation'
+      } else if (key === 'depends') {
+        dependsRaw = val
+        lastKey = 'depends'
+      } else if (key === 'imports') {
+        importsRaw = val
+        lastKey = 'imports'
+      } else if (key === 'linkingto') {
+        linkingToRaw = val
+        lastKey = 'linkingto'
+      } else {
+        lastKey = undefined
+      }
+    }
+
+    if (!pkgName || !pkgVersion) continue
     if (routedPath) continue
-    const existing = entries.get(name)
-    if (existing && compareRVersion(version, existing.version) < 0) continue
-    entries.set(name, {
-      name,
-      version,
-      dependencies: uniqueOrdered(
-        ['depends', 'imports', 'linkingto'].flatMap((key) => parseDependencyField(fields.get(key)))
-      ),
-      needsCompilation: /^yes$/i.test(fields.get('needscompilation') ?? '')
-    })
+    const existing = entries.get(pkgName)
+    if (existing && compareRVersion(pkgVersion, existing.version) < 0) continue
+    const dependencies: string[] = []
+    let seenDeps: Set<string> | undefined
+    const pushDeps = (raw: string | undefined): void => {
+      if (!raw) return
+      let start = 0
+      const rLen = raw.length
+      while (start <= rLen) {
+        const comma = raw.indexOf(',', start)
+        const end = comma === -1 ? rLen : comma
+        let i = start
+        while (i < end && raw.charCodeAt(i) <= 32) i += 1
+        let j = i
+        while (j < end) {
+          const c = raw.charCodeAt(j)
+          if (
+            (c >= 65 && c <= 90) ||
+            (c >= 97 && c <= 122) ||
+            (j > i && ((c >= 48 && c <= 57) || c === 46))
+          ) {
+            j += 1
+          } else {
+            break
+          }
+        }
+        if (j > i) {
+          const first = raw.charCodeAt(i)
+          if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
+            const dep = raw.slice(i, j)
+            if (dep !== 'R') {
+              let restValid = true
+              let k = j
+              while (k < end) {
+                const rc = raw.charCodeAt(k)
+                if (rc <= 32) {
+                  k += 1
+                  continue
+                }
+                if (rc === 40) {
+                  const close = raw.indexOf(')', k + 1)
+                  k = close === -1 || close >= end ? end : close + 1
+                  continue
+                }
+                restValid = false
+                break
+              }
+              if (restValid) {
+                if (!seenDeps) {
+                  if (dependencies.indexOf(dep) === -1) {
+                    dependencies.push(dep)
+                    if (dependencies.length > 6) seenDeps = new Set(dependencies)
+                  }
+                } else if (!seenDeps.has(dep)) {
+                  seenDeps.add(dep)
+                  dependencies.push(dep)
+                }
+              }
+            }
+          }
+        }
+        if (comma === -1) break
+        start = comma + 1
+      }
+    }
+    pushDeps(dependsRaw)
+    pushDeps(importsRaw)
+    pushDeps(linkingToRaw)
+    const entry: CranPackageEntry = {
+      name: pkgName,
+      version: pkgVersion,
+      dependencies,
+      needsCompilation
+    }
+    entries.set(pkgName, entry)
+    byLower.set(pkgName.toLowerCase(), entry)
   }
+  cranLowerIndexCache.set(entries, { size: entries.size, byLower })
   return entries
 }
 
@@ -89,31 +231,60 @@ export function bioconductorNameForPackage(name: string): string {
 
 /** Bare package name of a conda match spec (`conda-forge::r-foo>=1` -> `r-foo`). */
 export function condaSpecName(spec: string): string {
-  const withoutChannel = spec.includes('::') ? spec.slice(spec.lastIndexOf('::') + 2) : spec
-  return (withoutChannel.trim().split(/[\s=<>!~,[]/u)[0] ?? '').toLowerCase()
+  const sep = spec.lastIndexOf('::')
+  const rawStart = sep >= 0 ? sep + 2 : 0
+  const len = spec.length
+  let start = rawStart
+  while (start < len && spec.charCodeAt(start) <= 32) start += 1
+  let end = start
+  let hasUpper = false
+  while (end < len) {
+    const c = spec.charCodeAt(end)
+    if (
+      c <= 32 ||
+      c === 61 || // =
+      c === 60 || // <
+      c === 62 || // >
+      c === 33 || // !
+      c === 126 || // ~
+      c === 44 || // ,
+      c === 91 // [
+    ) {
+      break
+    }
+    if (c >= 65 && c <= 90) hasUpper = true
+    end += 1
+  }
+  const sliced = start === 0 && end === len ? spec : spec.slice(start, end)
+  return hasUpper ? sliced.toLowerCase() : sliced
 }
 
 /** Version constraint portion of a conda match spec (`conda-forge::r-foo>=1.2` -> `>=1.2`). */
 export function condaSpecConstraint(spec: string): string {
-  const withoutChannel = (
-    spec.includes('::') ? spec.slice(spec.lastIndexOf('::') + 2) : spec
-  ).trim()
-  const name = withoutChannel.split(/[\s=<>!~,[]/u)[0] ?? ''
-  return withoutChannel.slice(name.length).trim()
+  const sep = spec.lastIndexOf('::')
+  const withoutChannel = (sep >= 0 ? spec.slice(sep + 2) : spec).trim()
+  const nameLen = condaSpecName(withoutChannel).length
+  return withoutChannel.slice(nameLen).trim()
 }
 
-/** Find a CRAN entry for a conda `r-*` name, case-insensitively. */
+/** Find a CRAN entry for a conda `r-*` name, case-insensitively, in O(1) amortized time. */
 export function findCranEntryForCondaName(
   index: ReadonlyMap<string, CranPackageEntry>,
   condaName: string
 ): CranPackageEntry | undefined {
   const name = condaSpecName(condaName)
   if (!name.startsWith('r-')) return undefined
-  const bare = name.slice(2)
-  for (const entry of index.values()) {
-    if (entry.name.toLowerCase() === bare) return entry
+  let cached = cranLowerIndexCache.get(index)
+  if (!cached || cached.size !== index.size) {
+    const byLower = new Map<string, CranPackageEntry>()
+    for (const entry of index.values()) {
+      const lower = entry.name.toLowerCase()
+      if (!byLower.has(lower)) byLower.set(lower, entry)
+    }
+    cached = { size: index.size, byLower }
+    cranLowerIndexCache.set(index, cached)
   }
-  return undefined
+  return cached.byLower.get(name.slice(2))
 }
 
 export interface PlanCranSourceInstallOptions {
@@ -123,12 +294,6 @@ export interface PlanCranSourceInstallOptions {
   bioconductorLower?: ReadonlySet<string>
 }
 
-/**
- * Build the source plan for `sourceNames` (exact CRAN names, all present in `index`).
- * Dependencies that are not themselves source packages and not built into R become
- * conda specs; a later solver failure on one of those promotes it to a source package
- * (or rewrites it to `bioconductor-<lower>` if absent from CRAN).
- */
 function resolveDependencyCondaSpec(
   dep: string,
   excludedLower: ReadonlySet<string>,
@@ -159,23 +324,28 @@ export function planCranSourceInstall(
     return entry
   })
 
-  const excludedLower = new Set([
-    ...[...sourceSet].map((name) => name.toLowerCase()),
-    ...(options.satisfiedSourceLower ?? [])
-  ])
+  const excludedLower = new Set<string>(options.satisfiedSourceLower)
+  for (const name of sourceSet) excludedLower.add(name.toLowerCase())
   const bioconductorLower = options.bioconductorLower ?? new Set<string>()
   const condaSpecs: string[] = []
+  const condaSpecSet = new Set<string>()
   let needsCompilation = false
   for (const entry of entries) {
     needsCompilation ||= entry.needsCompilation
     for (const dep of entry.dependencies) {
       const spec = resolveDependencyCondaSpec(dep, excludedLower, bioconductorLower)
-      if (spec && !condaSpecs.includes(spec)) condaSpecs.push(spec)
+      if (spec && !condaSpecSet.has(spec)) {
+        condaSpecSet.add(spec)
+        condaSpecs.push(spec)
+      }
     }
   }
   if (needsCompilation) {
     for (const spec of ['compilers', 'make']) {
-      if (!condaSpecs.includes(spec)) condaSpecs.push(spec)
+      if (!condaSpecSet.has(spec)) {
+        condaSpecSet.add(spec)
+        condaSpecs.push(spec)
+      }
     }
   }
   return { sourcePackages: topologicalOrder(entries, sourceSet), condaSpecs }
@@ -188,52 +358,27 @@ function topologicalOrder(
   const byName = new Map(entries.map((entry) => [entry.name, entry]))
   const ordered: CranPackageEntry[] = []
   const state = new Map<string, 'visiting' | 'done'>()
-  const visit = (entry: CranPackageEntry, path: readonly string[]): void => {
+  const stack: string[] = []
+  const visit = (entry: CranPackageEntry): void => {
     const current = state.get(entry.name)
     if (current === 'done') return
     if (current === 'visiting') {
       throw new Error(
-        `CRAN source fallback: dependency cycle ${[...path, entry.name].join(' -> ')}`
+        `CRAN source fallback: dependency cycle ${[...stack, entry.name].join(' -> ')}`
       )
     }
     state.set(entry.name, 'visiting')
+    stack.push(entry.name)
     for (const dep of entry.dependencies) {
       const next = sourceSet.has(dep) ? byName.get(dep) : undefined
-      if (next) visit(next, [...path, entry.name])
+      if (next) visit(next)
     }
+    stack.pop()
     state.set(entry.name, 'done')
     ordered.push(entry)
   }
   for (const entry of [...entries].sort((a, b) => a.name.localeCompare(b.name))) {
-    visit(entry, [])
+    visit(entry)
   }
   return ordered
-}
-
-function parseDcfStanza(stanza: string): Map<string, string> {
-  const fields = new Map<string, string>()
-  let key: string | undefined
-  for (const line of stanza.split('\n')) {
-    if (/^\s/.test(line) && key) {
-      fields.set(key, `${fields.get(key) ?? ''} ${line.trim()}`)
-      continue
-    }
-    const separator = line.indexOf(':')
-    if (separator <= 0) continue
-    key = line.slice(0, separator).trim().toLowerCase()
-    fields.set(key, line.slice(separator + 1).trim())
-  }
-  return fields
-}
-
-function parseDependencyField(value: string | undefined): string[] {
-  if (!value) return []
-  return value
-    .split(',')
-    .map((item) => item.replace(/\(.*?\)/g, '').trim())
-    .filter((name) => /^[A-Za-z][A-Za-z0-9.]*$/.test(name) && name !== 'R')
-}
-
-function uniqueOrdered(values: readonly string[]): string[] {
-  return [...new Set(values)]
 }

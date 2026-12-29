@@ -1,29 +1,16 @@
 import { randomUUID } from 'node:crypto'
 
 import type { PhiTool } from '../engine/types'
+import { classifyBindingEcosystem, R_REF_RE } from '../engine/phi-extension/lib/eval-env-guard'
+import { isPureRPackageBatch, isROrBiocPackageSpec } from '../envs/spec-satisfaction'
 
 import type { SkillHostRequest } from './skill-tools'
 
 import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
-const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base|r)(?:$|[-@:_/])/i
-const R_OR_BIOC_SPEC_RE = /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i
 const PYTHON_PROJECT_REF_RE = /^project:(?:phi-)?(?:base|python)(?:-x\d+)?$/i
 const UV_R_REJECTION_RE = /Cannot install R\/Bioconductor package .* into uv Python environment/i
-
-function classifyBindingEcosystem(
-  ref: string | undefined,
-  variables: Readonly<Record<string, string>>
-): 'python' | 'r' {
-  const explicit = variables.PHI_ENV_RUNTIME?.trim().toLowerCase()
-  if (explicit === 'r') return 'r'
-  if (explicit === 'python') return 'python'
-  if (ref && R_REF_RE.test(ref)) return 'r'
-  if (variables.R_HOME) return 'r'
-  if (variables.VIRTUAL_ENV) return 'python'
-  return 'python'
-}
 
 function isNonPluginSession(options: EnvRequestToolOptions): boolean {
   return (
@@ -31,13 +18,8 @@ function isNonPluginSession(options: EnvRequestToolOptions): boolean {
   )
 }
 
-function isPureRPackageBatch(packages: unknown): boolean {
-  if (!isStringArray(packages) || packages.length === 0) return false
-  return packages.every((pkg) => R_OR_BIOC_SPEC_RE.test(pkg.trim()))
-}
-
 function hasAnyRPackageSpec(packages: unknown): boolean {
-  return isStringArray(packages) && packages.some((pkg) => R_OR_BIOC_SPEC_RE.test(pkg.trim()))
+  return isStringArray(packages) && packages.some((pkg) => isROrBiocPackageSpec(pkg))
 }
 
 function isRedirectablePythonTarget(explicit: string, options: EnvRequestToolOptions): boolean {
