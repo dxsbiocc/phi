@@ -5248,7 +5248,8 @@ async function harness(
     '../shared/kernel-protocol/a2ui-schemas',
     '../shared/kernel-protocol/a2ui-segments',
     '../shared/kernel-protocol/a2ui-submission',
-    '../shared/kernel-protocol/a2ui-visibility'
+    '../shared/kernel-protocol/a2ui-visibility',
+    './agent/engine/phi-extension/lib/thinking-loop-meta'
   ])
   const mockProcess = {
     platform: process.platform,
@@ -7980,7 +7981,6 @@ test('main startup callback delegates its named phases in order', () => {
 })
 
 const expectedStartupRegistrationOrder = [
-  'ping',
   'browser:execute',
   'browser:snapshot',
   'browser:setViewport',

@@ -27,6 +27,7 @@ type NotebookOutputFrameApi = {
 }
 
 function notebookOutputFrameApi(): NotebookOutputFrameApi | null {
+  if (typeof window === 'undefined') return null
   const api = (window as unknown as { api?: NotebookOutputFrameApi }).api
   if (!api?.publishNotebookOutputFrame || !api.releaseNotebookOutputFrame) return null
   return api

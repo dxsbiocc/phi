@@ -69,12 +69,12 @@ test('remote agent needs at least one of read or bash after intersection', () =>
 test('remote specialist inventory excludes parent management and agent-specific unavailable tools', () => {
   const available = remoteAgentSupportedToolNames()
   const researcher = resolveRemoteAgentTools(
-    agent(['read', 'Wrapper', 'agent_status', 'wrapper_run', 'skill_run', 'env_request']),
+    agent(['read', 'Wrapper', 'agent_status', 'wrapper_run', 'skill_run', 'env_request', 'env_build']),
     available
   )
 
-  assert.deepEqual(researcher.agent.tools, ['read'])
-  for (const name of ['Wrapper', 'agent_status', 'wrapper_run', 'skill_run', 'env_request']) {
+  assert.deepEqual(researcher.agent.tools, ['read', 'env_request'])
+  for (const name of ['Wrapper', 'agent_status', 'wrapper_run', 'skill_run', 'env_build']) {
     assert.ok(researcher.diagnostics.includes(`该 agent 在远程项目中缺少：${name}`))
   }
 

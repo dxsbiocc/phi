@@ -97,6 +97,10 @@ test('connector job labels show elapsed time, tools, failures, and cancellation'
 
 test('background jobs panel wires connector polling, events, cancel, retry, and display copy', () => {
   const panel = readFileSync('src/renderer/src/features/jobs/BackgroundJobsPanel.tsx', 'utf8')
+  const panelState = readFileSync(
+    'src/renderer/src/features/jobs/hooks/useBackgroundJobsPanelState.ts',
+    'utf8'
+  )
   const data = readFileSync('src/renderer/src/features/jobs/lib/backgroundJobsStore.ts', 'utf8')
   const row = readFileSync('src/renderer/src/features/jobs/components/BackgroundJobRow.tsx', 'utf8')
   const card = readFileSync('src/renderer/src/components/SidePanelCard.tsx', 'utf8')
@@ -106,8 +110,8 @@ test('background jobs panel wires connector polling, events, cancel, retry, and 
     /listLocalConnectorJobs/
   )
   assert.match(data, /onMcpConnectorSetupChanged/)
-  assert.match(panel, /cancelLocalConnectorAdd/)
-  assert.match(panel, /retryLocalConnectorAdd/)
+  assert.match(panelState, /cancelLocalConnectorAdd/)
+  assert.match(panelState, /retryLocalConnectorAdd/)
   assert.match(labels, /connectorJobCopy\.cancelAdd/)
   assert.match(labels, /resourceUi\.connector/)
   assert.match(row, /jobsCopy.retry/)

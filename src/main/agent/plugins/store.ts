@@ -6,6 +6,7 @@ import {
   readFileSync,
   readdirSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   unlinkSync,
@@ -278,7 +279,7 @@ export function removePluginVersion(
   rmSync(pluginVersionDir(id, version, agentDir), { recursive: true, force: true })
   const idDir = join(pluginPackagesDir(agentDir), id)
   try {
-    if (readdirSync(idDir).length === 0) rmSync(idDir, { recursive: false, force: true })
+    if (readdirSync(idDir).length === 0) rmdirSync(idDir)
   } catch (error) {
     if (errorCode(error) !== 'ENOENT') throw error
   }

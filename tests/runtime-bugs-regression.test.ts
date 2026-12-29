@@ -150,11 +150,14 @@ test('Bug 3: FileTreeErrorRow renders an actionable retry button, ProjectFileTre
   )
   assert.match(enHtml, />Retry</)
 
-  const treeSource = readFileSync(
-    join(process.cwd(), 'src/renderer/src/features/file-preview/components/ProjectFileTree.tsx'),
+  const treeDataSource = readFileSync(
+    join(
+      process.cwd(),
+      'src/renderer/src/features/file-preview/hooks/useProjectFileTreeData.ts'
+    ),
     'utf-8'
   )
-  assert.match(treeSource, /if \(path !== rootPath\) loadDirectory\(path\)/)
+  assert.match(treeDataSource, /if \(path !== rootPath\) ensureDirectoryLoaded\(path\)/)
 
   const browserSource = readFileSync(
     join(process.cwd(), 'src/main/agent/remote-directory-browser.ts'),

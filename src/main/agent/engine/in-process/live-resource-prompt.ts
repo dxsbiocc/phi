@@ -743,17 +743,7 @@ export function createLiveResourcePromptExtension(options: {
         const catalogEntries = cachedCatalogEntries
         let memoHit: DiscoveryMemoEntry | null = null
         let discMs = 0
-        if (
-          cachedDiscoveryMemo &&
-          cachedDiscoveryMemo.catalogRef === catalogEntries &&
-          cachedDiscoveryMemo.contextKey === lastDiscoveryContextKey &&
-          cachedDiscoveryMemo.prompt === event.prompt &&
-          cachedDiscoveryMemo.mode === discoveryMode &&
-          cachedDiscoveryMemo.maxCandidates === options.dynamicDiscovery.maxCandidates &&
-          cachedDiscoveryMemo.recommendedVersion === recommendedKeysVersion
-        ) {
-          memoHit = cachedDiscoveryMemo
-        } else if (event.prompt.trim().length > 0) {
+        if (event.prompt.trim().length > 0) {
           const discStart = nowHighResMs()
           const discoveryContext = options.dynamicDiscovery.getContext(event.prompt)
           if (discoveryContext) {

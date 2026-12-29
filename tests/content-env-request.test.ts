@@ -242,11 +242,20 @@ test('env_request writes a project environment, then builds it, and a second req
   const state = harness()
   try {
     const first = await request(state, { packages: ['six'], reason: 'need six' })
+    const expectedSourcePackages = [
+      {
+        name: 'ggplot2',
+        source: 'cran',
+        ref: '3.5.0',
+        sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef'
+      }
+    ]
     assert.deepEqual(first, {
       ref: 'project:python-x1',
       envId: 'built-python-x1',
       name: 'python-x1',
-      added: ['six']
+      added: ['six'],
+      sourcePackages: expectedSourcePackages
     })
     assert.deepEqual(state.questions, [
       '基于 phi:python@1 创建隔离扩展环境（不修改基础环境），并安装 six。原因：need six'
@@ -292,7 +301,8 @@ test('env_request writes a project environment, then builds it, and a second req
       ref: 'project:python-x2',
       envId: 'built-python-x2',
       name: 'python-x2',
-      added: ['requests']
+      added: ['requests'],
+      sourcePackages: expectedSourcePackages
     })
     assert.deepEqual(
       state.questions[1],

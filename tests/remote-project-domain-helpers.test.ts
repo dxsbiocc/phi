@@ -150,12 +150,16 @@ test('remote resource and skill contexts read the live session state', () => {
   assert.equal(contexts.isRemoteResourceScope('/local'), false)
 
   state.cwd = sshProject.location.canonicalRoot
-  assert.deepEqual(contexts.remoteSkillProjectContext('/requested/non-project/path'), {
+  assert.deepEqual(contexts.remoteSkillProjectContext(), {
     sessionId: 'session-1',
     projectId: sshProject.id,
-    cwd: '/requested/non-project/path',
+    cwd: sshProject.location.canonicalRoot,
     agentDir: '/agent'
   })
+  assert.throws(
+    () => contexts.remoteSkillProjectContext('/requested/non-project/path'),
+    /远程项目 Skill 请求缺少有效的当前项目会话/
+  )
 
   state.cwd = '/agent/remote-project-anchors/project-remote'
   assert.equal(contexts.isRemoteResourceScope('/local'), true)

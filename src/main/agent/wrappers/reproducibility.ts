@@ -292,7 +292,7 @@ export function buildWrapperReproducibilityBundle(
     throw new Error(`Run not found: ${runId}`)
   }
 
-  const plan = readWrapperPlan(run.planId, agentDir)
+  const plan = run.planId ? readWrapperPlan(run.planId, agentDir) : undefined
   const events = readWrapperRunEvents(runId, agentDir)
   const runDir = join(getWrapperRunsDir(agentDir), runId)
   const summary = readJsonIfExists(join(runDir, 'summary.json'))

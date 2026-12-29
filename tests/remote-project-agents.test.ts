@@ -227,7 +227,7 @@ test('user and trusted project PlanStep names do not confer bundled remote manag
       (agent) => agent.name === 'PlanStep'
     )
     assert.equal(local?.filePath, localPath)
-    assert.deepEqual(local?.tools, ['read'])
+    assert.deepEqual(local?.tools, ['read', 'env_request'])
 
     mkdirSync(join(fixture.projectRoot, '.phi', 'agents'), { recursive: true })
     writeFileSync(projectPath, markdown)
@@ -247,7 +247,7 @@ test('user and trusted project PlanStep names do not confer bundled remote manag
       (agent) => agent.name === 'PlanStep'
     )
     assert.equal(remote?.filePath, projectPath)
-    assert.deepEqual(remote?.tools, ['read'])
+    assert.deepEqual(remote?.tools, ['read', 'env_request'])
   } finally {
     await fixture.workspace.projectHost.close?.()
     fixture.cleanup()
