@@ -4,28 +4,23 @@ import { Box, InputAdornment, TextField } from '@mui/material'
 import {
   memo,
   useCallback,
-  useDeferredValue,
   useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
-  useState,
   type ReactNode
 } from 'react'
 import { PhiIcons } from '../../../icons'
 import type { DirectoryListing } from '../../../types'
+import type { FileTreeVirtualItem } from '../../../lib/fileTreeVirtualization'
+import { virtualListScrollTop } from '../../../lib/virtualWindow'
+import { useFileTreeVirtualization } from '../hooks/useFileTreeVirtualization'
 import {
-  createFileTreeMeasuredVirtualWindowIndex,
-  createFileTreeVirtualRowOrder,
-  fileTreeVirtualEstimatedRowHeight,
-  normalizedFileTreeVirtualRowHeight,
-  type FileTreeVirtualItem,
-  type FileTreeVirtualViewport
-} from '../../../lib/fileTreeVirtualization'
-import { queryVirtualWindowGeometry, virtualListScrollTop } from '../../../lib/virtualWindow'
+  updateRememberedTreeScrollTop,
+  useProjectFileTreeData
+} from '../hooks/useProjectFileTreeData'
 import {
   fileTreeRevealScrollCorrection,
-  fileTreeRevealPaths,
   fileTreeRevealGeometry,
   shouldAutoRevealTreePath,
   shouldRestoreRememberedTreeScroll
@@ -33,23 +28,10 @@ import {
 import {
   fileNameFromPath,
   flattenRootDirectoryRows,
-  formatFileTreeErrorMessage,
-  type DirectoryLoadState,
   type FileTreeRowDescriptor
 } from '../lib/fileTreeRows'
 import { useFileTreeActions } from '../hooks/useFileTreeActions'
-import {
-  fileTreeParentPath,
-  fileTreePathInSubtree,
-  type FileTreeActions
-} from '../lib/fileTreeActions'
-import {
-  DIRECTORY_CACHE_REVALIDATE_MS,
-  forgetRememberedDirectoryListing,
-  getRememberedDirectoryListing,
-  invalidateDirectoryCacheForSubtree,
-  rememberDirectoryListing
-} from '../lib/fileTreeDirectoryCache'
+import type { FileTreeActions } from '../lib/fileTreeActions'
 import { resolveFileTreeRowVisualState } from '../lib/fileTreeSelection'
 import { FileTreeActionMenu } from './FileTreeActionMenu'
 import { FileTreeRootRow } from './FileTreeRootRow'
@@ -62,23 +44,6 @@ import {
 } from '../../../lib/useAnimatedList'
 
 const SearchIcon = PhiIcons.action.search
-
-type RememberedTreeState = {
-  expandedPaths: Set<string>
-  query: string
-  scrollTop: number
-  cacheRevision?: number
-}
-const rememberedTreeStates = new Map<string, RememberedTreeState>()
-const MAX_REMEMBERED_TREES = 50
-
-function rememberTreeState(key: string, state: RememberedTreeState): void {
-  rememberedTreeStates.delete(key)
-  rememberedTreeStates.set(key, state)
-  if (rememberedTreeStates.size > MAX_REMEMBERED_TREES) {
-    rememberedTreeStates.delete(rememberedTreeStates.keys().next().value!)
-  }
-}
 
 type FileTreeVirtualRowItem = FileTreeVirtualItem & { row: FileTreeRowDescriptor }
 
@@ -124,29 +89,6 @@ const FileTreeVirtualRowShell = memo(function FileTreeVirtualRowShell({
   )
 })
 
-function useDirectoryReloadEffect(
-  reloadRequest: { path: string; token: number } | null | undefined,
-  loadDirectory: (path: string) => void,
-  setExpandedPaths: React.Dispatch<React.SetStateAction<Set<string>>>,
-  setDirectories: React.Dispatch<React.SetStateAction<Record<string, DirectoryLoadState>>>
-): void {
-  useEffect(() => {
-    if (!reloadRequest?.path || !reloadRequest.token) return
-    const target = reloadRequest.path
-    invalidateDirectoryCacheForSubtree(target)
-    let cancelled = false
-    queueMicrotask(() => {
-      if (cancelled) return
-      setExpandedPaths((current) => (current.has(target) ? current : new Set([...current, target])))
-      setDirectories((current) => ({ ...current, [target]: { status: 'loading' } }))
-      loadDirectory(target)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [loadDirectory, reloadRequest, setDirectories, setExpandedPaths])
-}
-
 export const ProjectFileTree = memo(function ProjectFileTree({
   rootPath,
   activePath,
@@ -169,58 +111,33 @@ export const ProjectFileTree = memo(function ProjectFileTree({
 }: ProjectFileTreeProps): React.JSX.Element {
   useUiLanguage()
   const treeStateKey = stateKey ?? `${variant}:${rootPath}`
-  const [query, setQuery] = useState(() => rememberedTreeStates.get(treeStateKey)?.query ?? '')
-  const deferredQuery = useDeferredValue(query)
-  const [expandedPaths, setExpandedPaths] = useState<Set<string>>(
-    () => new Set(rememberedTreeStates.get(treeStateKey)?.expandedPaths ?? [rootPath])
-  )
-  const [savedScrollTop] = useState(() => rememberedTreeStates.get(treeStateKey)?.scrollTop ?? 0)
-  const savedScrollTopRef = useRef(savedScrollTop)
-  const restoredScrollRef = useRef(savedScrollTop === 0)
-  const [directories, setDirectories] = useState<Record<string, DirectoryLoadState>>(() => {
-    const rememberedTree = rememberedTreeStates.get(treeStateKey)
-    if (
-      cacheRevision !== undefined &&
-      rememberedTree?.cacheRevision !== undefined &&
-      rememberedTree.cacheRevision !== cacheRevision
-    ) {
-      invalidateDirectoryCacheForSubtree(rootPath)
-    }
-    const seeded: Record<string, DirectoryLoadState> = {}
-    if (initialListing && initialListing.path === rootPath) {
-      rememberDirectoryListing(rootPath, initialListing)
-      seeded[rootPath] = { status: 'ready', listing: initialListing }
-    } else {
-      const cachedRoot = getRememberedDirectoryListing(rootPath)
-      seeded[rootPath] = cachedRoot
-        ? { status: 'ready', listing: cachedRoot.listing }
-        : { status: 'loading' }
-    }
-    const rememberedExpanded = rememberedTree?.expandedPaths
-    if (rememberedExpanded) {
-      for (const path of rememberedExpanded) {
-        if (path === rootPath) continue
-        const cachedSub = getRememberedDirectoryListing(path)
-        if (cachedSub) {
-          seeded[path] = { status: 'ready', listing: cachedSub.listing }
-        }
-      }
-    }
-    return seeded
-  })
-  const normalizedQuery = deferredQuery.trim().toLowerCase()
-  const directoryVersions = useRef(new Map<string, number>())
-  const treeScope = `${treeStateKey}\0${rootPath}`
-  const currentTreeScope = useRef(treeScope)
-  useEffect(() => {
-    currentTreeScope.current = treeScope
-  }, [treeScope])
   const isStandalone = variant === 'standalone'
-  const revealPaths = useMemo(
-    () => (revealPath ? fileTreeRevealPaths(rootPath, revealPath) : []),
-    [revealPath, rootPath]
-  )
-  const revealTarget = revealPaths.at(-1) ?? ''
+
+  const {
+    query,
+    setQuery,
+    normalizedQuery,
+    expandedPaths,
+    directories,
+    savedScrollTop,
+    savedScrollTopRef,
+    treeScope,
+    revealTarget,
+    retryDirectory,
+    toggleDirectory,
+    handleMutation
+  } = useProjectFileTreeData({
+    treeStateKey,
+    rootPath,
+    onListDirectory,
+    initialListing,
+    cacheRevision,
+    remoteConnectionUnavailable,
+    revealPath,
+    reloadRequest
+  })
+
+  const restoredScrollRef = useRef(savedScrollTop === 0)
 
   useEffect(() => {
     if (!onDropLocalPaths || typeof window.api.onInputFilesDropped !== 'function') return undefined
@@ -229,147 +146,6 @@ export const ProjectFileTree = memo(function ProjectFileTree({
       onDropLocalPaths(paths, target.path)
     })
   }, [onDropLocalPaths])
-
-  useEffect(() => {
-    if (revealPaths.length === 0) return
-    let cancelled = false
-    queueMicrotask(() => {
-      if (cancelled) return
-      setQuery('')
-      setExpandedPaths((current) => {
-        if (revealPaths.every((path) => current.has(path))) return current
-        return new Set([...current, ...revealPaths])
-      })
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [revealPaths])
-
-  useEffect(() => {
-    rememberTreeState(treeStateKey, {
-      expandedPaths: new Set(expandedPaths),
-      query,
-      scrollTop: rememberedTreeStates.get(treeStateKey)?.scrollTop ?? savedScrollTopRef.current,
-      cacheRevision
-    })
-  }, [cacheRevision, expandedPaths, query, treeStateKey])
-
-  const loadDirectory = useCallback(
-    (path: string): void => {
-      const version = (directoryVersions.current.get(path) ?? 0) + 1
-      directoryVersions.current.set(path, version)
-      const scope = treeScope
-      void onListDirectory(path)
-        .then((listing) => {
-          rememberDirectoryListing(path, listing)
-          if (currentTreeScope.current !== scope || directoryVersions.current.get(path) !== version)
-            return
-          setDirectories((prev) => ({ ...prev, [path]: { status: 'ready', listing } }))
-        })
-        .catch((error) => {
-          if (currentTreeScope.current !== scope || directoryVersions.current.get(path) !== version)
-            return
-          setDirectories((prev) => ({
-            ...prev,
-            [path]: {
-              status: 'error',
-              message: formatFileTreeErrorMessage(error)
-            }
-          }))
-        })
-    },
-    [onListDirectory, treeScope]
-  )
-
-  const retryDirectory = useCallback(
-    (path: string): void => {
-      invalidateDirectoryCacheForSubtree(path)
-      setDirectories((prev) => ({ ...prev, [path]: { status: 'loading' } }))
-      if (path !== rootPath) loadDirectory(path)
-    },
-    [loadDirectory, rootPath]
-  )
-
-  const ensureDirectoryLoaded = useCallback(
-    (path: string): void => {
-      if (directories[path]) return
-      retryDirectory(path)
-    },
-    [directories, retryDirectory]
-  )
-
-  const rootStatus = directories[rootPath]?.status
-  const wasRemoteUnavailableRef = useRef(remoteConnectionUnavailable)
-  const backgroundRevalidatedScopeRef = useRef<string | null>(null)
-  useEffect(() => {
-    const wasUnavailable = wasRemoteUnavailableRef.current
-    wasRemoteUnavailableRef.current = remoteConnectionUnavailable
-    if (remoteConnectionUnavailable) return
-    if (wasUnavailable && rootStatus === 'error') {
-      let cancelled = false
-      queueMicrotask(() => {
-        if (cancelled) return
-        setDirectories((prev) => ({ ...prev, [rootPath]: { status: 'loading' } }))
-      })
-      return () => {
-        cancelled = true
-      }
-    }
-    if (rootStatus && rootStatus !== 'loading') {
-      if (
-        rootStatus === 'ready' &&
-        !initialListing &&
-        backgroundRevalidatedScopeRef.current !== treeScope
-      ) {
-        backgroundRevalidatedScopeRef.current = treeScope
-        const cached = getRememberedDirectoryListing(rootPath)
-        if (!cached || Date.now() - cached.updatedAt >= DIRECTORY_CACHE_REVALIDATE_MS) {
-          loadDirectory(rootPath)
-        }
-      }
-      return
-    }
-    backgroundRevalidatedScopeRef.current = treeScope
-    loadDirectory(rootPath)
-    return undefined
-  }, [initialListing, loadDirectory, remoteConnectionUnavailable, rootPath, rootStatus, treeScope])
-
-  useDirectoryReloadEffect(reloadRequest, loadDirectory, setExpandedPaths, setDirectories)
-
-  useEffect(() => {
-    if (remoteConnectionUnavailable) return
-    let cancelled = false
-    queueMicrotask(() => {
-      if (cancelled) return
-      for (const path of expandedPaths) {
-        if (path !== rootPath) ensureDirectoryLoaded(path)
-      }
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [ensureDirectoryLoaded, expandedPaths, remoteConnectionUnavailable, rootPath])
-
-  const toggleDirectory = useCallback(
-    (path: string): void => {
-      const isExpanded = expandedPaths.has(path)
-      setExpandedPaths((prev) => {
-        const next = new Set(prev)
-        if (isExpanded) {
-          next.delete(path)
-        } else {
-          next.add(path)
-        }
-        return next
-      })
-      if (!isExpanded) {
-        if (directories[path]?.status === 'error') retryDirectory(path)
-        else ensureDirectoryLoaded(path)
-      }
-    },
-    [directories, ensureDirectoryLoaded, expandedPaths, retryDirectory]
-  )
 
   const actions = useFileTreeActions({
     scope: treeStateKey,
@@ -382,26 +158,7 @@ export const ProjectFileTree = memo(function ProjectFileTree({
         if (!expandedPaths.has(entry.path)) toggleDirectory(entry.path)
       }
     },
-    onMutation: (entry) => {
-      const parent = fileTreeParentPath(entry.path)
-      invalidateDirectoryCacheForSubtree(entry.path)
-      forgetRememberedDirectoryListing(parent)
-      for (const [path, version] of directoryVersions.current) {
-        if (path === parent || fileTreePathInSubtree(path, entry.path))
-          directoryVersions.current.set(path, version + 1)
-      }
-      setExpandedPaths(
-        (current) =>
-          new Set([...current].filter((path) => !fileTreePathInSubtree(path, entry.path)))
-      )
-      setDirectories((current) => ({
-        ...Object.fromEntries(
-          Object.entries(current).filter(([path]) => !fileTreePathInSubtree(path, entry.path))
-        ),
-        [parent]: { status: 'loading' }
-      }))
-      if (parent !== rootPath) loadDirectory(parent)
-    }
+    onMutation: (entry) => handleMutation(entry.path)
   })
 
   const rootExpanded = expandedPaths.has(rootPath)
@@ -430,157 +187,26 @@ export const ProjectFileTree = memo(function ProjectFileTree({
     [flatRows]
   )
 
-  const [scrollContainer, setScrollContainer] = useState<HTMLDivElement | null>(null)
-  const scrollViewportRef = useRef<HTMLDivElement | null>(null)
   const listTrackRef = useRef<HTMLDivElement | null>(null)
-  const virtualListRef = useRef<HTMLDivElement | null>(null)
-  const sharedRowObserverRef = useRef<ResizeObserver | null>(null)
-  const observedRowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map())
-  const elementToRowIdRef = useRef<WeakMap<Element, string>>(new WeakMap())
-  const pendingRowHeightsRef = useRef<Record<string, number>>({})
-  const rowHeightFrameRef = useRef<number | null>(null)
-  const scrollFrameRef = useRef<number | null>(null)
-  const [virtualViewport, setVirtualViewport] = useState<FileTreeVirtualViewport>({
-    scrollTop: savedScrollTop,
-    viewportHeight: 0
+  const handleScrollPositionChange = useCallback(
+    (scrollTop: number): void => updateRememberedTreeScrollTop(treeStateKey, scrollTop),
+    [treeStateKey]
+  )
+  const {
+    scrollContainer,
+    scrollViewportRef,
+    virtualListRef,
+    virtualWindowIndex,
+    virtualCells,
+    measureVirtualRow,
+    handleContainerRef: handleFileTreeContainerRef,
+    handleScroll: handleFileTreeScroll,
+    updateVirtualViewport
+  } = useFileTreeVirtualization({
+    virtualItems,
+    initialScrollTop: savedScrollTop,
+    onScrollPositionChange: handleScrollPositionChange
   })
-  const [virtualRowHeights, setVirtualRowHeights] = useState<Record<string, number>>({})
-
-  const virtualRowOrder = useMemo(() => createFileTreeVirtualRowOrder(virtualItems), [virtualItems])
-  const virtualWindowIndex = useMemo(
-    () => createFileTreeMeasuredVirtualWindowIndex(virtualRowOrder, virtualRowHeights),
-    [virtualRowOrder, virtualRowHeights]
-  )
-  const virtualCells = useMemo(
-    () =>
-      queryVirtualWindowGeometry(virtualWindowIndex, virtualViewport, virtualWindowIndex.offsetAt),
-    [virtualWindowIndex, virtualViewport]
-  )
-
-  const flushRowHeights = useCallback((): void => {
-    rowHeightFrameRef.current = null
-    const pending = pendingRowHeightsRef.current
-    const pendingKeys = Object.keys(pending)
-    if (pendingKeys.length === 0) return
-    pendingRowHeightsRef.current = {}
-    const estimate = normalizedFileTreeVirtualRowHeight(fileTreeVirtualEstimatedRowHeight)
-    setVirtualRowHeights((current) => {
-      let next: Record<string, number> | null = null
-      for (const rowId of pendingKeys) {
-        const height = pending[rowId]
-        if (height === estimate) {
-          if (Object.hasOwn(next ?? current, rowId)) {
-            next ??= { ...current }
-            delete next[rowId]
-          }
-        } else if ((next ?? current)[rowId] !== height) {
-          next ??= { ...current }
-          next[rowId] = height
-        }
-      }
-      return next ?? current
-    })
-  }, [])
-
-  const queueRowHeight = useCallback(
-    (rowId: string, element: Element, measuredHeight?: number): void => {
-      if (!element.isConnected) return
-      const estimate = normalizedFileTreeVirtualRowHeight(fileTreeVirtualEstimatedRowHeight)
-      const layoutHeight = element instanceof HTMLElement ? element.offsetHeight : 0
-      const rawHeight =
-        measuredHeight !== undefined && measuredHeight > 0
-          ? measuredHeight
-          : layoutHeight > 0
-            ? layoutHeight
-            : element.getBoundingClientRect().height
-      const height = Math.max(estimate, normalizedFileTreeVirtualRowHeight(rawHeight))
-      if (pendingRowHeightsRef.current[rowId] === height) return
-      pendingRowHeightsRef.current[rowId] = height
-      if (rowHeightFrameRef.current !== null) return
-      rowHeightFrameRef.current = window.requestAnimationFrame(flushRowHeights)
-    },
-    [flushRowHeights]
-  )
-
-  const measureVirtualRow = useCallback(
-    (rowId: string, element: HTMLDivElement | null): void => {
-      const previousElement = observedRowElementsRef.current.get(rowId)
-      if (previousElement === element) return
-      if (previousElement) {
-        sharedRowObserverRef.current?.unobserve(previousElement)
-        elementToRowIdRef.current.delete(previousElement)
-        observedRowElementsRef.current.delete(rowId)
-      }
-      if (!element) {
-        delete pendingRowHeightsRef.current[rowId]
-        return
-      }
-
-      elementToRowIdRef.current.set(element, rowId)
-      observedRowElementsRef.current.set(rowId, element)
-      if (typeof ResizeObserver !== 'undefined') {
-        if (!sharedRowObserverRef.current) {
-          sharedRowObserverRef.current = new ResizeObserver((entries) => {
-            for (const entry of entries) {
-              const entryRowId = elementToRowIdRef.current.get(entry.target)
-              if (entryRowId !== undefined) {
-                const observedHeight =
-                  entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height
-                queueRowHeight(entryRowId, entry.target, observedHeight)
-              }
-            }
-          })
-        }
-        sharedRowObserverRef.current.observe(element)
-      } else {
-        queueRowHeight(rowId, element)
-      }
-    },
-    [queueRowHeight]
-  )
-
-  useEffect(() => {
-    const observedElements = observedRowElementsRef.current
-    return () => {
-      sharedRowObserverRef.current?.disconnect()
-      sharedRowObserverRef.current = null
-      observedElements.clear()
-      elementToRowIdRef.current = new WeakMap()
-      if (rowHeightFrameRef.current !== null) {
-        window.cancelAnimationFrame(rowHeightFrameRef.current)
-        rowHeightFrameRef.current = null
-      }
-      if (scrollFrameRef.current !== null) {
-        window.cancelAnimationFrame(scrollFrameRef.current)
-        scrollFrameRef.current = null
-      }
-    }
-  }, [])
-
-  // Collapsed/deleted/filtered rows can be remeasured on remount. Retain only
-  // actual corrections to the shared estimate for the current flattened tree.
-  useEffect(() => {
-    let cancelled = false
-    queueMicrotask(() => {
-      if (cancelled) return
-      setVirtualRowHeights((current) => {
-        if (cancelled) return current
-        const keys = Object.keys(current)
-        if (keys.every((id) => virtualRowOrder.rowIndexById.has(id))) return current
-        return Object.fromEntries(
-          keys.filter((id) => virtualRowOrder.rowIndexById.has(id)).map((id) => [id, current[id]])
-        )
-      })
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [virtualRowOrder])
-
-  const handleFileTreeContainerRef = useCallback((node: HTMLDivElement | null): void => {
-    scrollViewportRef.current = node
-    setScrollContainer(node)
-  }, [])
   const fileTreeAnimationEnabled = !virtualWindowIndex.enabled
   useAnimatedList(scrollViewportRef, {
     contentRef: listTrackRef,
@@ -591,44 +217,12 @@ export const ProjectFileTree = memo(function ProjectFileTree({
     enabled: fileTreeAnimationEnabled
   })
 
-  const updateVirtualViewport = useCallback(
-    (node = scrollContainer): void => {
-      if (!node) return
-      const listTop = virtualListScrollTop(node, virtualListRef.current)
-      const nextViewport = {
-        scrollTop: Math.max(0, node.scrollTop - listTop),
-        viewportHeight: node.clientHeight
-      }
-      setVirtualViewport((current) =>
-        current.scrollTop === nextViewport.scrollTop &&
-        current.viewportHeight === nextViewport.viewportHeight
-          ? current
-          : nextViewport
-      )
-    },
-    [scrollContainer]
-  )
-
-  const handleFileTreeScroll = useCallback((): void => {
-    if (scrollContainer) {
-      const state = rememberedTreeStates.get(treeStateKey)
-      if (state) state.scrollTop = scrollContainer.scrollTop
-    }
-    if (scrollFrameRef.current !== null) return
-    scrollFrameRef.current = window.requestAnimationFrame(() => {
-      scrollFrameRef.current = null
-      updateVirtualViewport()
-    })
-  }, [scrollContainer, treeStateKey, updateVirtualViewport])
-
   const revealGeometry =
     revealTarget && revealTarget !== rootPath
       ? fileTreeRevealGeometry(virtualWindowIndex, revealTarget)
       : null
   const revealOffset = revealGeometry?.offset
   const revealHeight = revealGeometry?.height
-  // Target geometry and total scroll range determine its reveal alignment. Avoid
-  // concatenating every row id and height for each ResizeObserver update.
   const revealLayoutKey =
     revealTarget === rootPath
       ? `root:${virtualWindowIndex.totalHeight}`
@@ -705,7 +299,8 @@ export const ProjectFileTree = memo(function ProjectFileTree({
     revealHeight,
     rootPath,
     scrollContainer,
-    updateVirtualViewport
+    updateVirtualViewport,
+    virtualListRef
   ])
 
   useEffect(() => {
@@ -728,15 +323,14 @@ export const ProjectFileTree = memo(function ProjectFileTree({
       restoredScrollRef.current = true
     })
     return () => window.cancelAnimationFrame(frame)
-  }, [directories, expandedPaths, revealTarget, scrollContainer, updateVirtualViewport])
-
-  useEffect(() => {
-    if (!scrollContainer || typeof ResizeObserver === 'undefined') return undefined
-    updateVirtualViewport(scrollContainer)
-    const observer = new ResizeObserver(() => updateVirtualViewport(scrollContainer))
-    observer.observe(scrollContainer)
-    return () => observer.disconnect()
-  }, [scrollContainer, updateVirtualViewport])
+  }, [
+    directories,
+    expandedPaths,
+    revealTarget,
+    savedScrollTopRef,
+    scrollContainer,
+    updateVirtualViewport
+  ])
 
   const renderFileTreeRow = useCallback(
     (row: FileTreeRowDescriptor): ReactNode => {

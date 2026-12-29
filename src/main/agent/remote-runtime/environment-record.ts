@@ -22,6 +22,7 @@ import {
   sameRemoteRSpecPlan,
   type RemoteRSpecPlan
 } from './r-yaml-environment'
+import { isROrBiocPackageSpec, specsSatisfied } from '../envs/spec-satisfaction'
 import { canonicalSourcePackages, sameSourcePackages } from './source-packages'
 import type { RemoteEnvironmentHandle, RemoteRuntimeWorkspace } from './types'
 
@@ -34,7 +35,6 @@ export interface EnvironmentRecord extends RemoteEnvironmentHandle {
   pythonVersion?: string
 }
 
-const REMOTE_R_PACKAGE_PATTERN = /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i
 const REMOTE_PYTHON_PACKAGE_PATTERN = /^(?:[^:\s]+::)?python(?:$|[=<>!~\s])/i
 
 export function inferRemoteRuntimeKind(
@@ -44,7 +44,7 @@ export function inferRemoteRuntimeKind(
   if (
     record.rSpec ||
     record.sourcePackages?.some((pkg) => pkg.language === 'r') ||
-    record.packages.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg.trim()))
+    record.packages.some((pkg) => isROrBiocPackageSpec(pkg))
   ) {
     return 'r'
   }
@@ -73,7 +73,7 @@ export function resolveRemoteEnvPythonPath(input: {
     !hasPython &&
     (input.runtimeKind === 'r' ||
       /^phi:r@\d+$/i.test(input.ref) ||
-      pkgs.some((pkg) => REMOTE_R_PACKAGE_PATTERN.test(pkg.trim())))
+      pkgs.some((pkg) => isROrBiocPackageSpec(pkg)))
   if (isROnly) return undefined
   return posix.join(input.prefix, 'bin', 'python')
 }
@@ -178,8 +178,6 @@ export function sameEnvironmentMetadata(
   return true
 }
 
-import { specsSatisfied } from '../envs/spec-satisfaction'
-
 export function collectInstalledRPackages(record: {
   readonly rSpec?: RemoteRSpecPlan
   readonly sourcePackages?: readonly SourcePackage[]
@@ -281,14 +279,13 @@ export function buildExpectedRecord(
   const condaAdditions =
     installedR.names.size === 0
       ? input.packages
-      : input.packages.filter(
-          (pkg) =>
-            specsSatisfied([pkg], base.packages) ||
-            !specsSatisfied([pkg], base.packages, {
-              installedRPackages: installedR.names,
-              installedRPackageVersions: installedR.versions
-            })
-        )
+      : input.packages.filter((pkg) => {
+          if (specsSatisfied([pkg], base.packages)) return true
+          return !specsSatisfied([pkg], [], {
+            installedRPackages: installedR.names,
+            installedRPackageVersions: installedR.versions
+          })
+        })
   const packages = uniquePackages([...base.packages, ...condaAdditions])
   return environmentRecord(workspace, input, { packages, channels, sourcePackages, rSpec })
 }

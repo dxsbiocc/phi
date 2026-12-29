@@ -504,9 +504,10 @@ export function createCapabilitySearchSessionState(
       const direct = details.get(`${sessionId}\0${trimmed}`)
       if (direct && direct.generation === currentGen) return direct.summary
       const lower = trimmed.toLowerCase()
-      const targetKey =
-        detailAliases.get(`${sessionId}\0${lower}`) ??
-        detailAliases.get(`${sessionId}\0${lower.replace(/\//g, '-')}`)
+      let targetKey = detailAliases.get(`${sessionId}\0${lower}`)
+      if (!targetKey && lower.indexOf('/') !== -1) {
+        targetKey = detailAliases.get(`${sessionId}\0${lower.replace(/\//g, '-')}`)
+      }
       const aliased = targetKey ? details.get(targetKey) : undefined
       return aliased && aliased.generation === currentGen ? aliased.summary : undefined
     },
@@ -518,9 +519,9 @@ export function createCapabilitySearchSessionState(
         return
       }
       const prefix = `${sessionId}\0`
-      for (const k of [...details.keys()]) if (k.startsWith(prefix)) details.delete(k)
-      for (const k of [...detailAliases.keys()]) if (k.startsWith(prefix)) detailAliases.delete(k)
-      for (const [k, v] of [...cursors.entries()]) {
+      for (const k of details.keys()) if (k.startsWith(prefix)) details.delete(k)
+      for (const k of detailAliases.keys()) if (k.startsWith(prefix)) detailAliases.delete(k)
+      for (const [k, v] of cursors.entries()) {
         if (v.sessionId === sessionId) cursors.delete(k)
       }
     },

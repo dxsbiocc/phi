@@ -245,8 +245,21 @@ const GEO_ACCESSION_RE = /^(?:gse|gsm)\d+$/
 const SRA_STUDY_ACCESSION_RE = /^(?:srp|srx|erp|erx|drp|drx|prjna|prjeb|prjdb)\d+$/
 const SRA_RUN_ACCESSION_RE = /^(?:srr|err|drr)\d+$/
 const NCBI_ASSEMBLY_ACCESSION_RE = /^gc[af]_\d+$/
-const PURE_ALNUM_RE = /^[a-z0-9]+$/
 const ALNUM_WORDS_RE = /[a-z0-9]+/g
+const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
+const EMPTY_STRING_ARRAY: readonly string[] = []
+
+function classifyTermKind(term: string): 0 | 1 | 2 {
+  let allAlnum = true
+  for (let i = 0; i < term.length; i += 1) {
+    const code = term.charCodeAt(i)
+    if (code >= 0x4e00 && code <= 0x9fff) return 1
+    if (!((code >= 97 && code <= 122) || (code >= 48 && code <= 57))) {
+      allAlnum = false
+    }
+  }
+  return allAlnum ? 0 : 2
+}
 
 function resolveAccessionConceptTerms(token: string): readonly string[] | undefined {
   if (GEO_ACCESSION_RE.test(token)) return ['geo', 'sra', 'gse']
@@ -344,8 +357,9 @@ function fieldContainsTerm(
   term: string
 ): boolean {
   if (!haystack || !term) return false
-  if (PURE_ALNUM_RE.test(term)) return words.has(term)
-  if (CJK_CHAR_RE.test(term)) return hasCjk && haystack.includes(term)
+  const kind = classifyTermKind(term)
+  if (kind === 0) return words.has(term)
+  if (kind === 1) return hasCjk && haystack.includes(term)
   let from = 0
   while (from <= haystack.length - term.length) {
     const idx = haystack.indexOf(term, from)
@@ -376,23 +390,28 @@ export interface EntryMatchFields {
   titleWords: ReadonlySet<string>
   summaryWords: ReadonlySet<string>
   hasCjk: boolean
+  exactAliasSet?: ReadonlySet<string> | null
 }
 
 function extractWordSet(text: string): ReadonlySet<string> {
-  const matches = text ? text.match(ALNUM_WORDS_RE) : null
-  return matches ? new Set(matches) : new Set()
+  if (!text) return EMPTY_STRING_SET
+  const matches = text.match(ALNUM_WORDS_RE)
+  return matches ? new Set(matches) : EMPTY_STRING_SET
 }
 
 function scoreTerms(fields: EntryMatchFields, terms: readonly string[]): TermFieldScore {
   let score = 0
-  const matchedIdTerms: string[] = []
+  let matchedIdTerms: string[] | null = null
   let matchedMeta = false
   let matchedTitle = false
   let matchedSummary = false
   const hasCjk = fields.hasCjk
   for (let i = 0; i < terms.length; i += 1) {
     const term = terms[i]!
-    if (fieldContainsTerm(fields.id, fields.idWords, hasCjk, term)) matchedIdTerms.push(term)
+    if (fieldContainsTerm(fields.id, fields.idWords, hasCjk, term)) {
+      if (!matchedIdTerms) matchedIdTerms = [term]
+      else matchedIdTerms.push(term)
+    }
     if (!matchedMeta && fieldContainsTerm(fields.meta, fields.metaWords, hasCjk, term))
       matchedMeta = true
     if (!matchedTitle && fieldContainsTerm(fields.title, fields.titleWords, hasCjk, term))
@@ -400,12 +419,17 @@ function scoreTerms(fields: EntryMatchFields, terms: readonly string[]): TermFie
     if (!matchedSummary && fieldContainsTerm(fields.summary, fields.summaryWords, hasCjk, term))
       matchedSummary = true
   }
-  const matchedId = matchedIdTerms.length > 0
+  const matchedId = matchedIdTerms !== null
   if (matchedId) score += 12
   if (matchedMeta) score += 8
   if (matchedTitle) score += 8
   if (matchedSummary) score += 3
-  return { score, matchedId, matchedTitleOrMeta: matchedMeta || matchedTitle, matchedIdTerms }
+  return {
+    score,
+    matchedId,
+    matchedTitleOrMeta: matchedMeta || matchedTitle,
+    matchedIdTerms: matchedIdTerms ?? EMPTY_STRING_ARRAY
+  }
 }
 
 const ZERO_MATCH_DETAIL: CapabilityMatchDetail = {
@@ -415,7 +439,7 @@ const ZERO_MATCH_DETAIL: CapabilityMatchDetail = {
   matchedId: false,
   matchedTitleOrMeta: false,
   exactIdMatch: false,
-  matchedIdTerms: []
+  matchedIdTerms: EMPTY_STRING_ARRAY
 }
 
 function scoreDistinctiveAsciiPlan(
@@ -451,13 +475,25 @@ function scoreDistinctiveAsciiPlan(
 
 function buildEntryMatchFields(entry: CapabilityMatchEntry): EntryMatchFields {
   const id = entry.id.toLowerCase()
+  const aliases = entry.aliases
+  const tools = entry.tools
+  let exactAliasSet: Set<string> | null = null
+  if ((aliases && aliases.length > 0) || (tools && tools.length > 0)) {
+    exactAliasSet = new Set<string>()
+    if (aliases) {
+      for (let i = 0; i < aliases.length; i += 1) exactAliasSet.add(aliases[i]!.toLowerCase())
+    }
+    if (tools) {
+      for (let i = 0; i < tools.length; i += 1) exactAliasSet.add(tools[i]!.toLowerCase())
+    }
+  }
   const meta = [
     entry.category ?? '',
     entry.domain ?? '',
     ...(entry.tags ?? []),
     ...(entry.keywords ?? []),
-    ...(entry.aliases ?? []),
-    ...(entry.tools ?? [])
+    ...(aliases ?? []),
+    ...(tools ?? [])
   ]
     .join(' ')
     .toLowerCase()
@@ -476,16 +512,20 @@ function buildEntryMatchFields(entry: CapabilityMatchEntry): EntryMatchFields {
       CJK_CHAR_RE.test(summary) ||
       CJK_CHAR_RE.test(title) ||
       CJK_CHAR_RE.test(meta) ||
-      CJK_CHAR_RE.test(id)
+      CJK_CHAR_RE.test(id),
+    exactAliasSet
   }
 }
 
 function computeExactMatchBonus(
   entry: CapabilityMatchEntry,
-  entryId: string,
+  fields: EntryMatchFields,
   trimmedQuery: string
 ): number {
-  if (entryId === trimmedQuery) return 100
+  if (fields.id === trimmedQuery) return 100
+  if (fields.exactAliasSet !== undefined) {
+    return fields.exactAliasSet?.has(trimmedQuery) ? 80 : 0
+  }
   const exactAliasMatch =
     (entry.aliases ?? []).some((alias) => alias.toLowerCase() === trimmedQuery) ||
     (entry.tools ?? []).some((tool) => tool.toLowerCase() === trimmedQuery)
@@ -499,14 +539,14 @@ export function analyzePreparedCapabilityMatch(
 ): CapabilityMatchDetail {
   if (!prepared.trimmed) return ZERO_MATCH_DETAIL
   const fields = cachedFields ?? buildEntryMatchFields(entry)
-  const exactIdBonus = computeExactMatchBonus(entry, fields.id, prepared.trimmed)
+  const exactIdBonus = computeExactMatchBonus(entry, fields, prepared.trimmed)
 
   let distinctiveRawScore = 0
   let distinctiveMatchedUnits = 0
   let genericRawScore = 0
   let matchedId = exactIdBonus > 0
   let matchedTitleOrMeta = false
-  const matchedIdTermSet = new Set<string>()
+  let matchedIdTermSet: Set<string> | null = null
 
   const recordDistinctive = (unit: TermFieldScore): void => {
     if (unit.score <= 0) return
@@ -514,7 +554,10 @@ export function analyzePreparedCapabilityMatch(
     distinctiveMatchedUnits += 1
     matchedId ||= unit.matchedId
     matchedTitleOrMeta ||= unit.matchedTitleOrMeta
-    for (const term of unit.matchedIdTerms) matchedIdTermSet.add(term)
+    if (unit.matchedIdTerms.length > 0) {
+      if (!matchedIdTermSet) matchedIdTermSet = new Set<string>()
+      for (const term of unit.matchedIdTerms) matchedIdTermSet.add(term)
+    }
   }
 
   const plans = prepared.asciiPlans ?? prepared.asciiTokens.map(buildAsciiTokenPlan)
@@ -561,7 +604,7 @@ export function analyzePreparedCapabilityMatch(
     matchedId,
     matchedTitleOrMeta,
     exactIdMatch: exactIdBonus > 0,
-    matchedIdTerms: [...matchedIdTermSet]
+    matchedIdTerms: matchedIdTermSet ? [...matchedIdTermSet] : EMPTY_STRING_ARRAY
   }
 }
 
@@ -581,7 +624,10 @@ export interface CapabilitySearchIndex<
 > extends Bm25InvertedIndex {
   readonly entries: readonly T[]
   readonly docFields?: Array<EntryMatchFields | undefined>
+  readonly queryResultCache?: Map<string, Array<{ entry: T; score: number }>>
 }
+
+const MAX_INDEX_QUERY_CACHE = 128
 
 const INDEX_TOKEN_RE = /[a-z0-9]+(?:[/._+-][a-z0-9]+)*\+?|[\u4e00-\u9fff]{2,}/gu
 const ASCII_COMPOUND_QUERY_RE = /^[a-z0-9]+(?:[/._+-][a-z0-9]+)*\+?$/
@@ -619,29 +665,48 @@ function collectEmittedIndexTokens(raw: string): Set<string> {
   return emitted
 }
 
-function indexTokensForEntry(entry: CapabilityMatchEntry): string[] {
-  const weighted: string[] = []
+function addWeightedTokensForEntry(
+  entry: CapabilityMatchEntry,
+  docIdx: number,
+  postings: Map<string, Map<number, number>>
+): number {
+  let docLength = 0
   const addTokens = (text: string | undefined, weight: number): void => {
     if (!text) return
     const normalized = text.toLowerCase()
     const matches = normalized.match(INDEX_TOKEN_RE)
     if (!matches) return
-    for (const raw of matches) {
-      for (const token of collectEmittedIndexTokens(raw)) {
-        for (let i = 0; i < weight; i += 1) weighted.push(token)
+    for (let m = 0; m < matches.length; m += 1) {
+      const emitted = collectEmittedIndexTokens(matches[m]!)
+      for (const token of emitted) {
+        docLength += weight
+        let docMap = postings.get(token)
+        if (!docMap) {
+          docMap = new Map()
+          postings.set(token, docMap)
+        }
+        docMap.set(docIdx, (docMap.get(docIdx) ?? 0) + weight)
       }
     }
   }
   addTokens(entry.id, 3)
-  for (const alias of entry.aliases ?? []) addTokens(alias, 3)
-  for (const tool of entry.tools ?? []) addTokens(tool, 3)
-  for (const kw of entry.keywords ?? []) addTokens(kw, 2)
-  for (const tag of entry.tags ?? []) addTokens(tag, 2)
+  if (entry.aliases) {
+    for (let i = 0; i < entry.aliases.length; i += 1) addTokens(entry.aliases[i], 3)
+  }
+  if (entry.tools) {
+    for (let i = 0; i < entry.tools.length; i += 1) addTokens(entry.tools[i], 3)
+  }
+  if (entry.keywords) {
+    for (let i = 0; i < entry.keywords.length; i += 1) addTokens(entry.keywords[i], 2)
+  }
+  if (entry.tags) {
+    for (let i = 0; i < entry.tags.length; i += 1) addTokens(entry.tags[i], 2)
+  }
   addTokens(entry.domain, 2)
   addTokens(entry.category, 1)
   addTokens(entry.title, 2)
   addTokens(entry.summary, 1)
-  return weighted
+  return docLength
 }
 
 function addTermWithParts(raw: string, target: Set<string>): void {
@@ -711,21 +776,13 @@ export function createCapabilitySearchIndex<T extends CapabilityMatchEntry>(
   entries: readonly T[]
 ): CapabilitySearchIndex<T> {
   const postings = new Map<string, Map<number, number>>()
-  const docLengths: number[] = []
+  const docLengths = new Array<number>(entries.length)
   let totalLength = 0
 
   for (let docIdx = 0; docIdx < entries.length; docIdx += 1) {
-    const tokens = indexTokensForEntry(entries[docIdx]!)
-    docLengths.push(tokens.length)
-    totalLength += tokens.length
-    for (const token of tokens) {
-      let docMap = postings.get(token)
-      if (!docMap) {
-        docMap = new Map()
-        postings.set(token, docMap)
-      }
-      docMap.set(docIdx, (docMap.get(docIdx) ?? 0) + 1)
-    }
+    const docLength = addWeightedTokensForEntry(entries[docIdx]!, docIdx, postings)
+    docLengths[docIdx] = docLength
+    totalLength += docLength
   }
 
   return {
@@ -734,7 +791,8 @@ export function createCapabilitySearchIndex<T extends CapabilityMatchEntry>(
     avgDocLength: entries.length > 0 ? totalLength / entries.length : 1,
     docLengths,
     postings,
-    docFields: new Array<EntryMatchFields | undefined>(entries.length)
+    docFields: new Array<EntryMatchFields | undefined>(entries.length),
+    queryResultCache: new Map<string, Array<{ entry: T; score: number }>>()
   }
 }
 
@@ -827,6 +885,14 @@ export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
   const prepared = prepareCapabilityQuery(query)
   if (!prepared.trimmed || index.docCount === 0) return []
 
+  const effectiveLimit = Math.max(1, limit)
+  const cacheKey = `${prepared.trimmed}\0${effectiveLimit}`
+  const cache = index.queryResultCache
+  if (cache) {
+    const cached = cache.get(cacheKey)
+    if (cached) return cached.slice()
+  }
+
   const { directTerms, synonymTerms } = expandSearchQueryTerms(prepared, index)
   const scored: Array<{ entry: T; score: number }> = []
   const indicesToScore = collectCandidateDocIndices(
@@ -834,7 +900,7 @@ export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
     prepared,
     directTerms,
     synonymTerms,
-    limit
+    effectiveLimit
   )
   const docFields = index.docFields
 
@@ -853,5 +919,14 @@ export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
   }
 
   scored.sort((a, b) => b.score - a.score || a.entry.id.localeCompare(b.entry.id, 'en'))
-  return scored.slice(0, Math.max(1, limit))
+  const result = scored.slice(0, effectiveLimit)
+  if (cache) {
+    if (cache.size >= MAX_INDEX_QUERY_CACHE) {
+      const oldestKey = cache.keys().next().value
+      if (oldestKey !== undefined) cache.delete(oldestKey)
+    }
+    cache.set(cacheKey, result)
+    return result.slice()
+  }
+  return result
 }

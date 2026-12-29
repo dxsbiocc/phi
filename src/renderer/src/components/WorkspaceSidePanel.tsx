@@ -367,7 +367,7 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
   )
 })
 
-interface WorkspaceSidePanelProps {
+export interface WorkspaceSidePanelProps {
   width: number | string
   slots: WorkspaceSidePanelMode[]
   columns?: WorkspaceSidePanelColumns
