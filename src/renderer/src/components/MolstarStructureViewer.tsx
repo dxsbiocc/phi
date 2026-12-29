@@ -47,6 +47,10 @@ export function MolstarStructureViewer({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const pluginRef = useRef<DisposableMolstarPlugin | null>(null)
   const activeSourceKey = sourceKey(source)
+  const sourceKind = source?.kind
+  const sourceVal = source?.value
+  const sourceFormat = source && source.kind !== 'pdb-id' ? source.format : undefined
+  const sourceLabel = source && source.kind !== 'pdb-id' ? source.label : undefined
   const [loadState, setLoadState] = useState<StructureLoadState | null>(null)
   const status =
     loadState?.sourceKey === activeSourceKey
@@ -57,9 +61,12 @@ export function MolstarStructureViewer({
 
   useEffect(() => {
     const target = containerRef.current
-    if (!target || !source) return
+    if (!target || !sourceKind || !sourceVal) return
     const targetElement = target
-    const sourceValue = source
+    const kind = sourceKind
+    const val = sourceVal
+    const fmt = sourceFormat
+    const lbl = sourceLabel
     const loadKey = activeSourceKey
     let cancelled = false
 
@@ -98,15 +105,15 @@ export function MolstarStructureViewer({
       }
       pluginRef.current = plugin
 
-      if (sourceValue.kind === 'pdb-id') {
-        await loaders.loadPdb(plugin, sourceValue.value)
-      } else if (sourceValue.kind === 'url') {
-        await loaders.loadStructureFromUrl(plugin, sourceValue.value, sourceValue.format, false, {
-          label: sourceValue.label ?? sourceValue.value
+      if (kind === 'pdb-id') {
+        await loaders.loadPdb(plugin, val)
+      } else if (kind === 'url' && fmt) {
+        await loaders.loadStructureFromUrl(plugin, val, fmt, false, {
+          label: lbl ?? val
         })
-      } else {
-        await loaders.loadStructureFromData(plugin, sourceValue.value, sourceValue.format, {
-          dataLabel: sourceValue.label
+      } else if (fmt) {
+        await loaders.loadStructureFromData(plugin, val, fmt, {
+          dataLabel: lbl
         })
       }
 
@@ -127,7 +134,7 @@ export function MolstarStructureViewer({
       pluginRef.current = null
       target.replaceChildren()
     }
-  }, [activeSourceKey, source])
+  }, [activeSourceKey, sourceFormat, sourceKind, sourceLabel, sourceVal])
 
   if (!source) {
     return (

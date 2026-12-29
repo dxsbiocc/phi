@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { getUiLanguage } from '../lib/i18n'
 import type { ProjectLocation } from '../../../shared/projectLocation'
 import type { WorkMode } from '../../../shared/sessionMode'
 import {
@@ -884,7 +885,11 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
         options
       )
       if (handled === false && matchedReq) {
-        throw new Error('审批请求未能提交到后台，请重试')
+        throw new Error(
+          getUiLanguage() === 'zh-CN'
+            ? '审批请求未能提交到后台，请重试'
+            : 'Approval response could not be submitted to the background process. Please retry.'
+        )
       }
     } catch (error) {
       if (matchedReq) {

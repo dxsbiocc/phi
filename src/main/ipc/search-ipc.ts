@@ -11,7 +11,7 @@ import type {
 } from '../../shared/searchTypes'
 import {
   listLocalProjectAllowRoots,
-  listProjects,
+  listStoredProjects,
   listStoredProjectSummaries
 } from '../agent/projects'
 import { isLocalFilePathAllowedByRoots, localFileAllowRoots } from '../agent/local-file-access'
@@ -113,7 +113,7 @@ export function registerSearchIpc(options: SearchIpcOptions): SearchService {
 
       const agentDir = getAgentDir()
       const currentCwd = options.getCurrentCwd?.() ?? ''
-      const sshProjects = listProjects().filter((project) => project.location?.kind === 'ssh')
+      const sshProjects = listStoredProjects().filter((project) => project.location?.kind === 'ssh')
       const matchesSshWorkspace = (candidatePath: string): boolean => {
         if (!candidatePath) return false
         if (isRemoteProjectAnchorPath(candidatePath, agentDir)) return true

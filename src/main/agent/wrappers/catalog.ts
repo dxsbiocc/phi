@@ -37,7 +37,7 @@ function ensureDir(path: string): void {
   }
 }
 
-function installedDirFor(manifest: WrapperManifest, agentDir: string): string {
+function installedDirFor(manifest: Pick<WrapperManifest, 'id' | 'version'>, agentDir: string): string {
   return join(getInstalledWrappersDir(agentDir), ...manifest.id.split('/'), manifest.version)
 }
 
@@ -223,27 +223,29 @@ function findManifestDirs(root: string): string[] {
   return found
 }
 
+function loadCatalogEntryFromDir(dir: string): WrapperCatalogEntry | undefined {
+  const marker = readSourceMarker(dir)
+  if (!marker) return undefined
+  try {
+    const manifest = loadManifestFromDir(dir)
+    const icon = findResourceIcon(dir)
+    return {
+      manifest,
+      trustTier: marker.trustTier,
+      installedPath: dir,
+      installedAt: marker.installedAt,
+      ...(icon ? { icon } : {})
+    }
+  } catch {
+    return undefined
+  }
+}
+
 /** Lists every installed wrapper (bundled and custom) by scanning `installed/` for `wrapper.yaml` files. */
 export function listWrapperCatalog(agentDir = getPhiAgentDir()): WrapperCatalogEntry[] {
   const root = getInstalledWrappersDir(agentDir)
   return findManifestDirs(root)
-    .map((dir) => {
-      const marker = readSourceMarker(dir)
-      if (!marker) return undefined
-      try {
-        const manifest = loadManifestFromDir(dir)
-        const icon = findResourceIcon(dir)
-        return {
-          manifest,
-          trustTier: marker.trustTier,
-          installedPath: dir,
-          installedAt: marker.installedAt,
-          ...(icon ? { icon } : {})
-        }
-      } catch {
-        return undefined
-      }
-    })
+    .map((dir) => loadCatalogEntryFromDir(dir))
     .filter((entry): entry is WrapperCatalogEntry => entry !== undefined)
 }
 
@@ -252,6 +254,13 @@ export function findWrapperCatalogEntry(
   version: string,
   agentDir = getPhiAgentDir()
 ): WrapperCatalogEntry | undefined {
+  const directDir = installedDirFor({ id: canonicalId, version }, agentDir)
+  if (existsSync(join(directDir, MANIFEST_FILE))) {
+    const direct = loadCatalogEntryFromDir(directDir)
+    if (direct && direct.manifest.id === canonicalId && direct.manifest.version === version) {
+      return direct
+    }
+  }
   return listWrapperCatalog(agentDir).find(
     (entry) => entry.manifest.id === canonicalId && entry.manifest.version === version
   )

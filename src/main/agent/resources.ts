@@ -494,8 +494,9 @@ function userStdioPresentation(value: UnknownRecord): {
 }
 
 function configLineValue(content: string, key: string): string | undefined {
+  const pattern = new RegExp(`^\\s*${key}\\s*[:=]\\s*(.+?)\\s*$`)
   for (const line of content.split(/\r?\n/)) {
-    const match = line.match(new RegExp(`^\\s*${key}\\s*[:=]\\s*(.+?)\\s*$`))
+    const match = line.match(pattern)
     if (!match) continue
 
     let value = match[1]?.trim() ?? ''

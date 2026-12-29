@@ -1,9 +1,11 @@
 import { RemoteProjectFileContext } from '../../../lib/remoteProjectFileContext'
 import { ExpandedStateProvider } from '../../../lib/ExpandedStateProvider'
 import type { TabViewStateStore } from '../../../lib/tabViewState'
-import { useCallback, useMemo, useSyncExternalStore } from 'react'
+import { useCallback, useMemo, useRef, useSyncExternalStore } from 'react'
 import type { LocalPathKind } from '../../../components/MarkdownContent'
+import { agentEventTranscript, type AgentEventReducerState } from '../../../lib/agentEventReducer'
 import { isAgentExecutionTurnSettled } from '../../../lib/chatRenderGroups'
+import type { AgentExecutionItem } from '../../../types'
 import type { WorkspaceSubagentTab } from '../../../lib/workspaceResourceTabs'
 import {
   pendingUserInteractionsBySession,
@@ -30,15 +32,41 @@ export function SubagentSessionTabPanel({
   tabViewStateStore?: TabViewStateStore
   onOpenLocalPath?: (path: string, kind: LocalPathKind) => void
 }): React.JSX.Element {
+  const itemCacheRef = useRef<{
+    state: AgentEventReducerState | undefined
+    itemId: string
+    item: AgentExecutionItem
+  } | null>(null)
   const subscribe = useCallback(
     (listener: () => void) => subscribeSessionEvents(tab.parentStateKey, listener),
     [tab.parentStateKey]
   )
   const itemSnapshot = useCallback(() => {
-    const found = sessionAgentEventStates
-      .get(tab.parentStateKey)
-      ?.messages.find((message) => message.id === tab.itemId && message.role === 'agent_execution')
-    return found?.role === 'agent_execution' ? found : tab.initialItem
+    const state = sessionAgentEventStates.get(tab.parentStateKey)
+    const cached = itemCacheRef.current
+    if (cached && cached.state === state && cached.itemId === tab.itemId) {
+      return cached.item
+    }
+    let found: AgentExecutionItem | undefined
+    if (state) {
+      const transcript = agentEventTranscript(state)
+      const segments = Array.isArray(transcript)
+        ? [transcript]
+        : [transcript.tail, transcript.history]
+      for (const segment of segments) {
+        for (let i = segment.length - 1; i >= 0; i -= 1) {
+          const message = segment[i]
+          if (message && message.id === tab.itemId && message.role === 'agent_execution') {
+            found = message
+            break
+          }
+        }
+        if (found) break
+      }
+    }
+    const resolved = found ?? tab.initialItem
+    itemCacheRef.current = { state, itemId: tab.itemId, item: resolved }
+    return resolved
   }, [tab.parentStateKey, tab.itemId, tab.initialItem])
   const settledSnapshot = useCallback(
     () =>

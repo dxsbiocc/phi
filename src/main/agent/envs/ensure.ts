@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   chmodSync,
   existsSync,
@@ -476,7 +477,7 @@ function writeEnvMetadata(prefix: string, metadata: EnvMetadata): void {
   const directory = join(prefix, '.phi')
   mkdirSync(directory, { recursive: true })
   const target = join(directory, 'env.json')
-  const temporary = join(directory, `.env.${process.pid}.tmp`)
+  const temporary = join(directory, `.env.${process.pid}.${randomUUID()}.tmp`)
   writeFileSync(temporary, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8')
   try {
     renameSync(temporary, target)

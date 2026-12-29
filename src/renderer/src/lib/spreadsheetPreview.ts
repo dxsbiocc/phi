@@ -24,21 +24,27 @@ function spreadsheetDelimiter(format: SpreadsheetFormat): string {
   return format === 'tsv' ? '\t' : ','
 }
 
-export function parseDelimitedText(text: string, delimiter: string): string[][] {
+export function parseDelimitedText(
+  text: string,
+  delimiter: string,
+  maxRows?: number
+): string[][] {
   const rows: string[][] = []
   let row: string[] = []
   let cell = ''
   let inQuotes = false
+  const limit = maxRows !== undefined && maxRows > 0 ? maxRows : Number.POSITIVE_INFINITY
 
   const pushCell = (): void => {
     row.push(cell)
     cell = ''
   }
 
-  const pushRow = (): void => {
+  const pushRow = (): boolean => {
     pushCell()
     rows.push(row)
     row = []
+    return rows.length >= limit
   }
 
   for (let index = 0; index < text.length; index += 1) {
@@ -65,19 +71,21 @@ export function parseDelimitedText(text: string, delimiter: string): string[][] 
       continue
     }
     if (char === '\n') {
-      pushRow()
+      if (pushRow()) return rows
       continue
     }
     if (char === '\r') {
       if (text[index + 1] === '\n') index += 1
-      pushRow()
+      if (pushRow()) return rows
       continue
     }
 
     cell += char
   }
 
-  if (cell.length > 0 || row.length > 0 || text.endsWith(delimiter)) pushRow()
+  if (rows.length < limit && (cell.length > 0 || row.length > 0 || text.endsWith(delimiter))) {
+    pushRow()
+  }
   return rows
 }
 
@@ -98,16 +106,24 @@ export function spreadsheetPreviewModel(
   const format = spreadsheetFormatForPath(file.path)
   if (!format) return null
 
-  const parsedRows = parseDelimitedText(file.content, spreadsheetDelimiter(format))
-  const rows = parsedRows.slice(0, SPREADSHEET_ROW_LIMIT)
-  const sourceColumnCount = Math.max(1, ...parsedRows.map((row) => row.length))
+  const parsedRows = parseDelimitedText(
+    file.content,
+    spreadsheetDelimiter(format),
+    SPREADSHEET_ROW_LIMIT + 1
+  )
+  const rowsTruncated = parsedRows.length > SPREADSHEET_ROW_LIMIT
+  const rows = rowsTruncated ? parsedRows.slice(0, SPREADSHEET_ROW_LIMIT) : parsedRows
+  let sourceColumnCount = 1
+  for (const row of rows) {
+    if (row.length > sourceColumnCount) sourceColumnCount = row.length
+  }
   const columnCount = Math.min(sourceColumnCount, SPREADSHEET_COLUMN_LIMIT)
 
   return {
     format,
-    rows: rows.map((row) => row.slice(0, columnCount)),
+    rows: rows.map((row) => (row.length > columnCount ? row.slice(0, columnCount) : row)),
     columnCount,
-    rowsTruncated: parsedRows.length > rows.length,
+    rowsTruncated,
     columnsTruncated: sourceColumnCount > columnCount
   }
 }

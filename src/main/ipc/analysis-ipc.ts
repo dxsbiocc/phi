@@ -29,7 +29,7 @@ import {
   completeNotebookPythonStaticCompletion,
   mergeNotebookCompletionResults
 } from '../agent/notebook/analysis-notebook-completion'
-import { formatNotebookCellSource } from '../agent/notebook/analysis-notebook-formatting'
+import { formatNotebookCellSourceAsync } from '../agent/notebook/analysis-notebook-formatting'
 import type { AnalysisNotebookCodeGenerator } from '../agent/notebook/analysis-notebook-code-generator'
 import type { AnalysisNotebookCodeGenerationInput } from '../agent/notebook/notebook-code-generation'
 import { detectConfiguredAnalysisKernels } from '../agent/environment'
@@ -566,7 +566,7 @@ function registerNotebookFormattingIpc(options: AnalysisIpcOptions): void {
         )
       }
 
-      return formatNotebookCellSource({
+      return formatNotebookCellSourceAsync({
         projectCwd: workspace.workingDirectory,
         source: input.source,
         language: input.language,

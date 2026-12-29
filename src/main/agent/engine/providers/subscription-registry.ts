@@ -170,7 +170,7 @@ export async function fetchSubscriptionProviderUsage(
 
   const key = usageCacheKey(providerId, options.agentDir)
   const cached = usageCache.get(key)
-  const listOAuthEntry = () =>
+  const listOAuthEntry = (): ReturnType<AuthStorage['credentials']['list']>[number] | undefined =>
     authStorage.credentials.list(providerId).find((entry) => entry.credential.type === 'oauth')
   const hasStoredCredential = authStorage.credentials.list(providerId).length > 0
 

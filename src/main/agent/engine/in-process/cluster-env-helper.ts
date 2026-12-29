@@ -4,7 +4,7 @@ import { delimiter, join } from 'node:path'
 import { isRecord } from '../../../../shared/guards'
 import type { RemoteHostClusterCapabilities } from '../../../../shared/remoteDoctorTypes'
 import type { RemoteHpcSettings } from '../../../../shared/wrapperRemoteTypes'
-import { getProject, listProjects } from '../../projects'
+import { getProject, listStoredProjects } from '../../projects'
 import { getRemoteHostProfile } from '../../remote-hosts'
 import { readCapabilityProfile } from '../../workspace-host/capability-profile-store'
 import { detectLocalClusterCapabilities } from '../../workspace-host/cluster-probe'
@@ -74,7 +74,7 @@ export function resolveSavedHpcSettings(
     )
     if (matchedDirect?.hpc) return matchedDirect.hpc
     if (!hostProfileId) return undefined
-    for (const candidate of listProjects()) {
+    for (const candidate of listStoredProjects()) {
       if (projectRoot && candidate.workingDirectoryRealPath !== projectRoot) continue
       const match = candidate.remoteConnections?.find(
         (conn) => conn.hostProfileId === hostProfileId && conn.hpc

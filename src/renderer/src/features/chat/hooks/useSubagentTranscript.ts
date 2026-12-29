@@ -43,6 +43,35 @@ export function useSubagentTranscript(
     let disposed = false
     let initialized = false
     const bufferedEvents: Record<string, unknown>[] = []
+    let pendingLiveEvents: Record<string, unknown>[] = []
+    let flushScheduled = false
+    let rafId: number | null = null
+    let timerId: ReturnType<typeof setTimeout> | null = null
+
+    const flushLiveEvents = (): void => {
+      flushScheduled = false
+      rafId = null
+      timerId = null
+      if (disposed || pendingLiveEvents.length === 0) return
+      const batch = pendingLiveEvents
+      pendingLiveEvents = []
+      setState((prev) => {
+        const base = prev.key === key ? prev.value : EMPTY_TRANSCRIPT_STATE
+        const next = applySubagentTranscriptEvents(base, batch)
+        if (prev.key === key && next === prev.value) return prev
+        return { key, value: next }
+      })
+    }
+
+    const scheduleFlush = (): void => {
+      if (flushScheduled) return
+      flushScheduled = true
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        rafId = window.requestAnimationFrame(flushLiveEvents)
+      } else {
+        timerId = setTimeout(flushLiveEvents, 16)
+      }
+    }
 
     const unsubscribe = api.onSubagentEvent((payload) => {
       if (
@@ -56,13 +85,8 @@ export function useSubagentTranscript(
         bufferedEvents.push(payload.event)
         return
       }
-      setState((prev) => ({
-        key,
-        value: applySubagentTranscriptEvents(
-          prev.key === key ? prev.value : EMPTY_TRANSCRIPT_STATE,
-          [payload.event]
-        )
-      }))
+      pendingLiveEvents.push(payload.event)
+      scheduleFlush()
     })
 
     void api
@@ -86,6 +110,11 @@ export function useSubagentTranscript(
 
     return () => {
       disposed = true
+      if (rafId !== null && typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(rafId)
+      }
+      if (timerId !== null) clearTimeout(timerId)
+      pendingLiveEvents.length = 0
       unsubscribe()
       if (typeof api.closeSubagentTranscript === 'function') {
         void api.closeSubagentTranscript(parentSessionId, childRunKey).catch(() => undefined)

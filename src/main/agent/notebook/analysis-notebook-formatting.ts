@@ -1,4 +1,4 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 export type AnalysisNotebookFormatter = 'ruff' | 'black' | 'none'
 
@@ -34,6 +34,12 @@ export type NotebookFormatterRunner = (
   args: string[],
   options: NotebookFormatterRunOptions
 ) => NotebookFormatterRunResult
+
+export type AsyncNotebookFormatterRunner = (
+  command: string,
+  args: string[],
+  options: NotebookFormatterRunOptions
+) => Promise<NotebookFormatterRunResult>
 
 const FORMATTER_TIMEOUT_MS = 10_000
 const MAX_FORMATTER_OUTPUT_BYTES = 2 * 1024 * 1024
@@ -75,6 +81,135 @@ function formatterMissing(result: NotebookFormatterRunResult): boolean {
 
 function formatterMessage(result: NotebookFormatterRunResult): string {
   return (result.stderr || result.stdout || 'formatter exited without output').trim().slice(0, 500)
+}
+
+function defaultAsyncFormatterRunner(
+  command: string,
+  args: string[],
+  options: NotebookFormatterRunOptions
+): Promise<NotebookFormatterRunResult> {
+  return new Promise((resolve) => {
+    let stdout = ''
+    let stderr = ''
+    let stdoutBytes = 0
+    let stderrBytes = 0
+    let settled = false
+
+    const finish = (result: NotebookFormatterRunResult): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(result)
+    }
+
+    const child = spawn(command, args, {
+      cwd: options.cwd,
+      stdio: ['pipe', 'pipe', 'pipe']
+    })
+
+    const timer = setTimeout(() => {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // Ignore kill failures on already-exited child.
+      }
+      finish({ status: null, stdout, stderr: stderr || 'formatter timed out', errorCode: 'ETIMEDOUT' })
+    }, options.timeoutMs)
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      stdoutBytes += chunk.length
+      if (stdoutBytes <= MAX_FORMATTER_OUTPUT_BYTES) stdout += chunk.toString('utf8')
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrBytes += chunk.length
+      if (stderrBytes <= MAX_FORMATTER_OUTPUT_BYTES) stderr += chunk.toString('utf8')
+    })
+    child.on('error', (error: NodeJS.ErrnoException) => {
+      finish({ status: null, stdout, stderr: stderr || error.message, errorCode: error.code })
+    })
+    child.on('close', (code) => {
+      finish({ status: code, stdout, stderr })
+    })
+
+    if (child.stdin) {
+      child.stdin.on('error', () => {
+        // Ignore EPIPE if formatter exits early.
+      })
+      child.stdin.end(options.input, 'utf8')
+    }
+  })
+}
+
+function formatterCandidates(lineLength: number): Array<{
+  formatter: Exclude<AnalysisNotebookFormatter, 'none'>
+  command: string
+  args: string[]
+}> {
+  return [
+    {
+      formatter: 'ruff',
+      command: 'ruff',
+      args: ['format', '--line-length', String(lineLength), '--stdin-filename', 'cell.py', '-']
+    },
+    {
+      formatter: 'black',
+      command: 'python',
+      args: ['-m', 'black', '--quiet', '--line-length', String(lineLength), '-']
+    },
+    {
+      formatter: 'black',
+      command: 'python3',
+      args: ['-m', 'black', '--quiet', '--line-length', String(lineLength), '-']
+    }
+  ]
+}
+
+export async function formatNotebookCellSourceAsync(
+  input: AnalysisNotebookFormatInput,
+  options: { runner?: AsyncNotebookFormatterRunner } = {}
+): Promise<AnalysisNotebookFormatResult> {
+  const source = input.source
+  if (!isPythonLikeLanguage(input.language)) {
+    return {
+      source,
+      changed: false,
+      formatter: 'none',
+      message: 'Only Python notebook cell formatting is currently supported.'
+    }
+  }
+
+  const runner = options.runner ?? defaultAsyncFormatterRunner
+  const lineLength = Math.max(40, Math.min(input.lineLength ?? 88, 200))
+  let lastFailure: string | undefined
+
+  for (const candidate of formatterCandidates(lineLength)) {
+    const result = await runner(candidate.command, candidate.args, {
+      cwd: input.projectCwd,
+      input: source,
+      timeoutMs: FORMATTER_TIMEOUT_MS
+    })
+    if (result.status === 0 && result.stdout.length > 0) {
+      return {
+        source: result.stdout,
+        changed: result.stdout !== source,
+        formatter: candidate.formatter
+      }
+    }
+    if (formatterMissing(result)) {
+      lastFailure = formatterMessage(result)
+      continue
+    }
+    lastFailure = formatterMessage(result)
+  }
+
+  return {
+    source,
+    changed: false,
+    formatter: 'none',
+    message:
+      lastFailure ??
+      'No Python formatter was found. Install ruff or black in the project environment.'
+  }
 }
 
 export function formatNotebookCellSource(

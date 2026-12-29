@@ -50,11 +50,17 @@ export default function NotebookHtmlFrameOutput({
   const frameId = useId()
   const [height, setHeight] = useState(220)
   const [frameUrl, setFrameUrl] = useState<string | null>(null)
+  const [failedSrcDoc, setFailedSrcDoc] = useState<string | null>(null)
+  const hasFrameBridge = Boolean(
+    notebookOutputFrameApi()?.publishNotebookOutputFrame &&
+    notebookOutputFrameApi()?.releaseNotebookOutputFrame
+  )
   const baseHref = useMemo(() => notebookOutputBaseHref(notebookPath), [notebookPath])
   const srcDoc = useMemo(
     () => notebookOutputFrameDocument({ html, frameId, frameKind, notebookPath }),
     [frameId, frameKind, html, notebookPath]
   )
+  const publishFailed = failedSrcDoc === srcDoc
 
   useEffect(() => {
     const api = notebookOutputFrameApi()
@@ -62,14 +68,19 @@ export default function NotebookHtmlFrameOutput({
 
     let cancelled = false
     let publishedUrl: string | null = null
-    void api.publishNotebookOutputFrame(srcDoc).then((url) => {
-      if (cancelled) {
-        void api.releaseNotebookOutputFrame?.(url)
-        return
-      }
-      publishedUrl = url
-      setFrameUrl(url)
-    })
+    void api
+      .publishNotebookOutputFrame(srcDoc)
+      .then((url) => {
+        if (cancelled) {
+          void api.releaseNotebookOutputFrame?.(url)
+          return
+        }
+        publishedUrl = url
+        setFrameUrl(url)
+      })
+      .catch(() => {
+        if (!cancelled) setFailedSrcDoc(srcDoc)
+      })
 
     return () => {
       cancelled = true
@@ -109,7 +120,7 @@ export default function NotebookHtmlFrameOutput({
       sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-popups-to-escape-sandbox"
       referrerPolicy="no-referrer"
       src={frameUrl ?? undefined}
-      srcDoc={frameUrl ? undefined : srcDoc}
+      srcDoc={frameUrl ? undefined : !hasFrameBridge || publishFailed ? srcDoc : undefined}
       sx={{
         display: 'block',
         width: '100%',

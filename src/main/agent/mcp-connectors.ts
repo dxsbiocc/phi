@@ -15,6 +15,7 @@ import {
   syncOfficialConnectorRegistry
 } from './packages/official-connector-registry'
 import { readRegistryManifestAsset } from './packages/manifest-assets'
+import { randomUUID } from 'node:crypto'
 import {
   existsSync,
   lstatSync,
@@ -892,7 +893,7 @@ function readConfig(path: string): McpConfig {
 
 function writeConfig(path: string, config: McpConfig): void {
   mkdirSync(dirname(path), { recursive: true })
-  const temporaryPath = `${path}.${process.pid}.tmp`
+  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`
   writeFileSync(temporaryPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
   renameSync(temporaryPath, path)
 }

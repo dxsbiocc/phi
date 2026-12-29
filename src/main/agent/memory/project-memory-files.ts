@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { readFile, rename, stat, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 
@@ -83,7 +84,7 @@ export async function deleteLearnedLesson(
     throw new Error('这条经验已变化，请刷新后重试')
   }
   lines.splice(position, 1)
-  const temporary = `${path}.${process.pid}.tmp`
+  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`
   await writeFile(temporary, lines.join('\n'), 'utf8')
   await rename(temporary, path)
 }

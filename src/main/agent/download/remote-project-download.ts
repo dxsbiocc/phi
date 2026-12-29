@@ -8,7 +8,7 @@ import {
   withAuthorizedRemoteWorkspacePath,
   type RemoteWorkspaceBoundaryDependencies
 } from '../remote-workspace-boundary'
-import { getProject, listProjects, type Project } from '../projects'
+import { getProject, listStoredProjects, type Project } from '../projects'
 import { getPhiAgentDir } from '../runtime-paths'
 import { getFileTransferCoordinator } from '../transfer'
 import type { TransferEvent, TransferHandle } from '../transfer/types'
@@ -173,7 +173,7 @@ export class RemoteProjectDownloadManager {
           const freeBytes = await remoteDownloadFreeBytes(context)
           assertCurrent()
           const allowedRoots = new Set(
-            (this.dependencies.listProjects ?? listProjects)().flatMap((candidate) =>
+            (this.dependencies.listProjects ?? listStoredProjects)().flatMap((candidate) =>
               candidate.location.kind === 'ssh' && candidate.location.hostProfileId === hostKey
                 ? [candidate.location.canonicalRoot]
                 : []

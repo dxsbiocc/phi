@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { isAbsolute, join } from 'node:path'
 
 import { probeHostHealth } from '../environment/host-health'
-import { getProject, getProjectByCwd, listProjects, type Project } from '../projects'
+import { getProject, getProjectByCwd, listStoredProjects, type Project } from '../projects'
 import { listAvailableRemoteHostProfiles } from '../remote-hosts'
 import { remoteProjectAnchorPath } from '../remote-project-anchor'
 import { getPhiAgentDir } from '../runtime-paths'
@@ -139,7 +139,7 @@ function resolvePlanTarget(
   const project = input.projectId
     ? getProject(input.projectId)
     : (getProjectByCwd(input.cwd) ??
-      listProjects().find(
+      listStoredProjects().find(
         (candidate) =>
           candidate.location.kind === 'ssh' &&
           input.cwd === remoteProjectAnchorPath(candidate.id, agentDir)

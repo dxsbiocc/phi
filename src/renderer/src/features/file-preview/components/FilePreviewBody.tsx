@@ -1,8 +1,9 @@
+import { memo, useCallback, useMemo } from 'react'
 import { filePreviewCopy } from '../lib/filePreviewUiCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import type { FileTreeActions } from '../lib/fileTreeActions'
 import { Alert, Box, Button, CircularProgress, Typography } from '@mui/material'
-import { spreadsheetPreviewModel } from '../../../lib/spreadsheetPreview'
+import { spreadsheetFormatForPath, spreadsheetPreviewModel } from '../../../lib/spreadsheetPreview'
 import { formatBytes } from '../../../lib/toolOutputPresentation'
 import type { DirectoryListing } from '../../../types'
 import type { FilePreviewPanelState } from '../lib/filePreviewState'
@@ -38,6 +39,55 @@ type FilePreviewBodyProps = {
   treeRevision?: number
   onDownloadFile?: (path: string) => void
 }
+
+const MemoizedSpreadsheetPreview = memo(function MemoizedSpreadsheetPreview({
+  file,
+  content
+}: {
+  file: Extract<import('../../../types').FilePreview, { kind: 'text' }>
+  content: string
+}): React.JSX.Element {
+  const model = useMemo(
+    () => spreadsheetPreviewModel({ ...file, content }),
+    [file, content]
+  )
+  return model ? <SpreadsheetPreview model={model} /> : <CodePreview file={{ ...file, content }} />
+})
+
+const TextPreviewRenderer = memo(function TextPreviewRenderer({
+  file,
+  fileActions
+}: {
+  file: Extract<import('../../../types').FilePreview, { kind: 'text' } | { kind: 'html' }>
+  fileActions?: FileTreeActions
+}): React.JSX.Element {
+  const molecularStructureFormat =
+    file.kind === 'text' ? molecularStructureFormatForPath(file.path) : null
+  const isSpreadsheet = file.kind === 'text' && spreadsheetFormatForPath(file.path) !== null
+
+  const renderPreview = useCallback(
+    (content: string) => {
+      if (file.kind === 'html') {
+        return <HtmlReportPreview file={{ ...file, content }} />
+      }
+      if (isSpreadsheet) {
+        return <MemoizedSpreadsheetPreview file={file} content={content} />
+      }
+      const currentFile = { ...file, content }
+      return molecularStructureFormat ? (
+        <>
+          <MolecularStructureFilePreview file={currentFile} format={molecularStructureFormat} />
+          <CodePreview file={currentFile} />
+        </>
+      ) : (
+        <CodePreview file={currentFile} />
+      )
+    },
+    [file, isSpreadsheet, molecularStructureFormat]
+  )
+
+  return <TextFilePreview file={file} fileActions={fileActions} renderPreview={renderPreview} />
+})
 
 export function FilePreviewBody({
   state,
@@ -84,7 +134,7 @@ export function FilePreviewBody({
   if (state.status === 'directory') {
     return (
       <ProjectFileTree
-        key={`${state.directory.path}:${treeRevision}`}
+        key={state.directory.path}
         rootPath={state.directory.path}
         activePath={state.directory.path}
         cacheRevision={treeRevision}
@@ -102,15 +152,7 @@ export function FilePreviewBody({
   }
 
   if (state.file.kind === 'html') {
-    const file = state.file
-    return (
-      <TextFilePreview
-        key={file.path}
-        file={file}
-        fileActions={fileActions}
-        renderPreview={(content) => <HtmlReportPreview file={{ ...file, content }} />}
-      />
-    )
+    return <TextPreviewRenderer key={state.file.path} file={state.file} fileActions={fileActions} />
   }
 
   if (state.file.kind === 'metadata') {
@@ -141,8 +183,6 @@ export function FilePreviewBody({
   }
 
   const file = state.file
-  const molecularStructureFormat =
-    state.file.kind === 'text' ? molecularStructureFormatForPath(state.file.path) : null
 
   return (
     <>
@@ -162,28 +202,7 @@ export function FilePreviewBody({
           onOpenFile={onOpenFile}
         />
       ) : (
-        <TextFilePreview
-          key={file.path}
-          file={file}
-          fileActions={fileActions}
-          renderPreview={(content) => {
-            const currentFile = { ...file, content }
-            const spreadsheetModel = spreadsheetPreviewModel(currentFile)
-            return spreadsheetModel ? (
-              <SpreadsheetPreview model={spreadsheetModel} />
-            ) : molecularStructureFormat ? (
-              <>
-                <MolecularStructureFilePreview
-                  file={currentFile}
-                  format={molecularStructureFormat}
-                />
-                <CodePreview file={currentFile} />
-              </>
-            ) : (
-              <CodePreview file={currentFile} />
-            )
-          }}
-        />
+        <TextPreviewRenderer key={file.path} file={file} fileActions={fileActions} />
       )}
     </>
   )

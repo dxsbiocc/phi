@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
@@ -48,7 +49,7 @@ export function readMcpConfig(agentDir = getPhiAgentDir()): McpConfig {
 export function writeMcpConfig(config: McpConfig, agentDir = getPhiAgentDir()): void {
   const path = mcpConfigPath(agentDir)
   mkdirSync(dirname(path), { recursive: true })
-  const temporaryPath = `${path}.${process.pid}.tmp`
+  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`
   writeFileSync(temporaryPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
   renameSync(temporaryPath, path)
 }
