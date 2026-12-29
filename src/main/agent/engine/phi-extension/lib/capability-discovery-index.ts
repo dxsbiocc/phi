@@ -384,6 +384,101 @@ function pushDerivedWorkspaceBonus(
   }
 }
 
+function collectWorkspaceSignalBonuses(
+  fields: {
+    idLower: string
+    titleLower: string
+    aliasText: string
+    summaryLower: string
+    tagText: string
+  },
+  docIdx: number,
+  acc: CatalogPostingAccumulators
+): ReadonlyMap<string, number> {
+  const strongSignalText = `${fields.idLower}\n${fields.titleLower}\n${fields.aliasText}`
+  const weakSignalText = `${fields.summaryLower}\n${fields.tagText}`
+  let bonusMap: Map<string, number> | null = null
+  for (let s = 0; s < WORKSPACE_SIGNAL_ENTRIES.length; s += 1) {
+    const [extKey, derivedSignals] = WORKSPACE_SIGNAL_ENTRIES[s]!
+    const signalBonus = computeStaticWorkspaceSignalBonus(
+      derivedSignals,
+      strongSignalText,
+      weakSignalText
+    )
+    if (signalBonus > 0) {
+      bonusMap ??= new Map<string, number>()
+      bonusMap.set(extKey, signalBonus)
+      pushDerivedWorkspaceBonus(acc, extKey, docIdx, signalBonus)
+    }
+  }
+  return bonusMap ?? EMPTY_BONUS_MAP
+}
+
+function indexWrapperEntryMetadata(
+  entry: CatalogCapabilityEntry,
+  docIdx: number,
+  acc: CatalogPostingAccumulators
+): {
+  wrapperStageMeta: PreparedWrapperStageMeta
+  derivedWrapperKind: 'module' | 'subworkflow' | 'workflow' | undefined
+  hasValidWrapperKind: boolean
+} {
+  const wrapperMeta = deriveEntryWrapperMeta(entry)
+  const wrapperStageMeta = getPreparedWrapperStageMeta(entry)
+  const derivedWrapperKind = entry.wrapperKind ?? wrapperMeta.wrapperKind
+  const hasValidWrapperKind = entry.ref.kind !== 'wrapper' || Boolean(derivedWrapperKind)
+  if (entry.ref.kind === 'wrapper') {
+    if (wrapperMeta.wrapperKind === 'module' && wrapperMeta.familyId) {
+      acc.knownWrapperFamilies.add(wrapperMeta.familyId)
+      pushPosting(acc.byWrapperFamily, wrapperMeta.familyId, docIdx)
+    }
+    if (wrapperMeta.operation) pushPosting(acc.byWrapperOperation, wrapperMeta.operation, docIdx)
+    if (derivedWrapperKind === 'subworkflow' || derivedWrapperKind === 'workflow') {
+      acc.subworkflowOrWorkflowDocIdxs.push(docIdx)
+    }
+  }
+  return { wrapperStageMeta, derivedWrapperKind, hasValidWrapperKind }
+}
+
+function projectEntryDisplayFields(entry: CatalogCapabilityEntry): {
+  compactSummary: string | undefined
+  safeLimitations: string | undefined
+  safeAcceptance: string | undefined
+  safeId: string
+  safeInputs6: readonly string[]
+  safeOutputs6: readonly string[]
+} {
+  const rawSummary = sanitizeCapabilityMetadataText(entry.summary || entry.title)
+  const compactSummary =
+    rawSummary && rawSummary.length > 120 ? `${rawSummary.slice(0, 119).trimEnd()}…` : rawSummary
+  return {
+    compactSummary,
+    safeLimitations: entry.limitations
+      ? sanitizeCapabilityMetadataText(entry.limitations)
+      : undefined,
+    safeAcceptance: entry.acceptance ? sanitizeCapabilityMetadataText(entry.acceptance) : undefined,
+    safeId: sanitizeCapabilityMetadataText(entry.ref.id) ?? '',
+    safeInputs6: (entry.inputs ?? [])
+      .slice(0, 6)
+      .map((item) => sanitizeCapabilityMetadataText(item) ?? ''),
+    safeOutputs6: (entry.outputs ?? [])
+      .slice(0, 6)
+      .map((item) => sanitizeCapabilityMetadataText(item) ?? '')
+  }
+}
+
+function buildSafeCapabilityRef(ref: CanonicalCapabilityRef): CanonicalCapabilityRef {
+  return {
+    kind: ref.kind,
+    id: ref.id,
+    ...(ref.source ? { source: ref.source } : {}),
+    ...(ref.packageId ? { packageId: ref.packageId } : {}),
+    ...(ref.versionConstraint ? { versionConstraint: ref.versionConstraint } : {}),
+    ...(ref.server ? { server: ref.server } : {}),
+    ...(ref.tool ? { tool: ref.tool } : {})
+  }
+}
+
 function buildPreparedDiscoveryEntry(params: {
   entry: CatalogCapabilityEntry
   docIdx: number
@@ -408,56 +503,14 @@ function buildPreparedDiscoveryEntry(params: {
     isSpecificExactId,
     acc
   )
-
-  const strongSignalText = `${fields.idLower}\n${fields.titleLower}\n${fields.aliasText}`
-  const weakSignalText = `${fields.summaryLower}\n${fields.tagText}`
-  let bonusMap: Map<string, number> | null = null
-  for (let s = 0; s < WORKSPACE_SIGNAL_ENTRIES.length; s += 1) {
-    const [extKey, derivedSignals] = WORKSPACE_SIGNAL_ENTRIES[s]!
-    const signalBonus = computeStaticWorkspaceSignalBonus(
-      derivedSignals,
-      strongSignalText,
-      weakSignalText
-    )
-    if (signalBonus > 0) {
-      bonusMap ??= new Map<string, number>()
-      bonusMap.set(extKey, signalBonus)
-      pushDerivedWorkspaceBonus(acc, extKey, docIdx, signalBonus)
-    }
-  }
-
-  const wrapperMeta = deriveEntryWrapperMeta(entry)
-  const wrapperStageMeta = getPreparedWrapperStageMeta(entry)
-  const derivedWrapperKind = entry.wrapperKind ?? wrapperMeta.wrapperKind
-  const hasValidWrapperKind = entry.ref.kind !== 'wrapper' || Boolean(derivedWrapperKind)
-  if (entry.ref.kind === 'wrapper') {
-    if (wrapperMeta.wrapperKind === 'module' && wrapperMeta.familyId) {
-      acc.knownWrapperFamilies.add(wrapperMeta.familyId)
-      pushPosting(acc.byWrapperFamily, wrapperMeta.familyId, docIdx)
-    }
-    if (wrapperMeta.operation) pushPosting(acc.byWrapperOperation, wrapperMeta.operation, docIdx)
-    if (derivedWrapperKind === 'subworkflow' || derivedWrapperKind === 'workflow') {
-      acc.subworkflowOrWorkflowDocIdxs.push(docIdx)
-    }
-  }
+  const workspaceSignalBonusByExt = collectWorkspaceSignalBonuses(fields, docIdx, acc)
+  const { wrapperStageMeta, derivedWrapperKind, hasValidWrapperKind } = indexWrapperEntryMetadata(
+    entry,
+    docIdx,
+    acc
+  )
   pushPosting(acc.byIdLower, idLower, docIdx)
-
-  const rawSummary = sanitizeCapabilityMetadataText(entry.summary || entry.title)
-  const compactSummary =
-    rawSummary && rawSummary.length > 120 ? `${rawSummary.slice(0, 119).trimEnd()}…` : rawSummary
-  const safeLimitations = entry.limitations
-    ? sanitizeCapabilityMetadataText(entry.limitations)
-    : undefined
-  const safeAcceptance = entry.acceptance
-    ? sanitizeCapabilityMetadataText(entry.acceptance)
-    : undefined
-  const safeId = sanitizeCapabilityMetadataText(entry.ref.id) ?? ''
-  const safeInputs6 = (entry.inputs ?? [])
-    .slice(0, 6)
-    .map((item) => sanitizeCapabilityMetadataText(item) ?? '')
-  const safeOutputs6 = (entry.outputs ?? [])
-    .slice(0, 6)
-    .map((item) => sanitizeCapabilityMetadataText(item) ?? '')
+  const display = projectEntryDisplayFields(entry)
 
   return {
     entry,
@@ -467,37 +520,24 @@ function buildPreparedDiscoveryEntry(params: {
     isSpecificExactId,
     preparedAliases,
     inputExtSet,
-    workspaceSignalBonusByExt: bonusMap ?? EMPTY_BONUS_MAP,
+    workspaceSignalBonusByExt,
     forbiddenCandidates: buildForbiddenCandidates(entry, idLower, canonicalKey),
     wrapperStageMeta,
     derivedWrapperKind,
     hasValidWrapperKind,
     fastUnconstrainedAvailCode: computeFastUnconstrainedAvailCode(entry, inputExtSet.size > 0),
     staticPrepPenalty: computeStaticPrepPenalty(entry),
-    compactSummary,
-    safeLimitations,
-    safeAcceptance,
-    safeId,
-    safeInputs6,
-    safeOutputs6,
+    ...display,
     baseProjectedMinPoints: computeBaseProjectedMinPoints({
-      safeId,
+      safeId: display.safeId,
       kindLen: entry.ref.kind.length,
       derivedWrapperKind,
-      compactSummary,
-      safeInputs6,
-      safeOutputs6,
-      safeLimitations
+      compactSummary: display.compactSummary,
+      safeInputs6: display.safeInputs6,
+      safeOutputs6: display.safeOutputs6,
+      safeLimitations: display.safeLimitations
     }),
-    safeCapabilityRef: {
-      kind: entry.ref.kind,
-      id: entry.ref.id,
-      ...(entry.ref.source ? { source: entry.ref.source } : {}),
-      ...(entry.ref.packageId ? { packageId: entry.ref.packageId } : {}),
-      ...(entry.ref.versionConstraint ? { versionConstraint: entry.ref.versionConstraint } : {}),
-      ...(entry.ref.server ? { server: entry.ref.server } : {}),
-      ...(entry.ref.tool ? { tool: entry.ref.tool } : {})
-    }
+    safeCapabilityRef: buildSafeCapabilityRef(entry.ref)
   }
 }
 

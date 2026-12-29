@@ -343,6 +343,52 @@ const RPC_CATALOG_LIST_LIMITS: ReadonlyArray<readonly [string, number, number]> 
   ['outputs', 64, 256]
 ]
 
+function copyValidatedTextFields(
+  item: Record<string, unknown>,
+  out: Record<string, unknown>,
+  limits: ReadonlyArray<readonly [string, number]>
+): void {
+  for (const [key, maxLen] of limits) {
+    if (item[key] === undefined) continue
+    if (!text(item[key], maxLen)) throw new Error('Invalid trusted Phi prompt capabilities')
+    out[key] = item[key]
+  }
+}
+
+function copyValidatedListFields(
+  item: Record<string, unknown>,
+  out: Record<string, unknown>,
+  limits: ReadonlyArray<readonly [string, number, number]>
+): void {
+  for (const [key, maxItems, maxLen] of limits) {
+    const list = validateOptStringList(item[key], maxItems, maxLen)
+    if (list) out[key] = list
+  }
+}
+
+function copyValidatedBoolFields(
+  item: Record<string, unknown>,
+  out: Record<string, unknown>,
+  keys: readonly string[]
+): void {
+  for (const key of keys) {
+    if (item[key] === undefined) continue
+    if (typeof item[key] !== 'boolean') throw new Error('Invalid trusted Phi prompt capabilities')
+    out[key] = item[key]
+  }
+}
+
+function validateRpcItemList<T>(
+  raw: unknown,
+  maxItems: number,
+  validator: (item: unknown) => T
+): readonly T[] {
+  if (!Array.isArray(raw) || raw.length > maxItems) {
+    throw new Error('Invalid trusted Phi prompt capabilities')
+  }
+  return Object.freeze(raw.map(validator))
+}
+
 function validateRpcCatalogPackageItem(item: unknown): Readonly<RpcPromptCapabilityCatalogPackage> {
   if (
     !record(item) ||
@@ -357,20 +403,9 @@ function validateRpcCatalogPackageItem(item: unknown): Readonly<RpcPromptCapabil
   }
   const out: Record<string, unknown> = { id: item.id, type: item.type }
   if (item.wrapperKind !== undefined) out.wrapperKind = item.wrapperKind
-  for (const key of ['installed', 'authRequired'] as const) {
-    if (item[key] === undefined) continue
-    if (typeof item[key] !== 'boolean') throw new Error('Invalid trusted Phi prompt capabilities')
-    out[key] = item[key]
-  }
-  for (const [key, maxLen] of RPC_CATALOG_TEXT_LIMITS) {
-    if (item[key] === undefined) continue
-    if (!text(item[key], maxLen)) throw new Error('Invalid trusted Phi prompt capabilities')
-    out[key] = item[key]
-  }
-  for (const [key, maxItems, maxLen] of RPC_CATALOG_LIST_LIMITS) {
-    const list = validateOptStringList(item[key], maxItems, maxLen)
-    if (list) out[key] = list
-  }
+  copyValidatedBoolFields(item, out, ['installed', 'authRequired'])
+  copyValidatedTextFields(item, out, RPC_CATALOG_TEXT_LIMITS)
+  copyValidatedListFields(item, out, RPC_CATALOG_LIST_LIMITS)
   return Object.freeze(out as unknown as RpcPromptCapabilityCatalogPackage)
 }
 
@@ -384,43 +419,31 @@ function validateRpcPromptCapabilities(value: unknown): Readonly<RpcPromptCapabi
       'unavailableMcpServers',
       'catalogPackages'
     ])
-  )
+  ) {
     throw new Error('Invalid trusted Phi prompt capabilities')
-
-  const result: {
-    wrappers?: readonly RpcPromptCapabilityWrapper[]
-    skills?: readonly RpcPromptCapabilitySkill[]
-    specialists?: readonly RpcPromptCapabilitySpecialist[]
-    unavailableMcpServers?: readonly string[]
-    catalogPackages?: readonly RpcPromptCapabilityCatalogPackage[]
-  } = {}
-
+  }
+  const result: Record<string, unknown> = {}
   if (value.wrappers !== undefined) {
-    if (!Array.isArray(value.wrappers) || value.wrappers.length > 128)
-      throw new Error('Invalid trusted Phi prompt capabilities')
-    result.wrappers = Object.freeze(value.wrappers.map(validateRpcWrapperItem))
+    result.wrappers = validateRpcItemList(value.wrappers, 128, validateRpcWrapperItem)
   }
   if (value.skills !== undefined) {
-    if (!Array.isArray(value.skills) || value.skills.length > 128)
-      throw new Error('Invalid trusted Phi prompt capabilities')
-    result.skills = Object.freeze(value.skills.map(validateRpcSkillItem))
+    result.skills = validateRpcItemList(value.skills, 128, validateRpcSkillItem)
   }
   if (value.specialists !== undefined) {
-    if (!Array.isArray(value.specialists) || value.specialists.length > 64)
-      throw new Error('Invalid trusted Phi prompt capabilities')
-    result.specialists = Object.freeze(value.specialists.map(validateRpcSpecialistItem))
+    result.specialists = validateRpcItemList(value.specialists, 64, validateRpcSpecialistItem)
   }
   if (value.unavailableMcpServers !== undefined) {
-    const servers = validateOptStringList(value.unavailableMcpServers, 128, 256)
-    result.unavailableMcpServers = servers ?? Object.freeze([])
+    result.unavailableMcpServers =
+      validateOptStringList(value.unavailableMcpServers, 128, 256) ?? Object.freeze([])
   }
   if (value.catalogPackages !== undefined) {
-    if (!Array.isArray(value.catalogPackages) || value.catalogPackages.length > 256)
-      throw new Error('Invalid trusted Phi prompt capabilities')
-    result.catalogPackages = Object.freeze(value.catalogPackages.map(validateRpcCatalogPackageItem))
+    result.catalogPackages = validateRpcItemList(
+      value.catalogPackages,
+      256,
+      validateRpcCatalogPackageItem
+    )
   }
-
-  return Object.freeze(result)
+  return Object.freeze(result as RpcPromptCapabilities)
 }
 
 function validateRpcContextFiles(
@@ -504,36 +527,53 @@ const RPC_POLICY_ALLOWED_KEYS = [
   'egressAuthorized'
 ]
 
+const VALID_RPC_WORK_MODES = new Set(['auto', 'direct', 'plan', 'plan_execute'])
+
+function isValidRpcRequiredEnvelopeFields(value: Record<string, unknown>): boolean {
+  if (value.schema !== 1) return false
+  for (const field of [value.nonce, value.phiSessionId, value.projectId, value.hostAlias]) {
+    if (!text(field, 256) || !field || /[\r\n]/.test(field)) return false
+  }
+  return (
+    text(value.projectRoot, 4096) &&
+    value.projectRoot.startsWith('/') &&
+    text(value.contextRoot, 4096) &&
+    value.contextRoot.startsWith('/') &&
+    Number.isSafeInteger(value.generation) &&
+    Number(value.generation) >= 1 &&
+    Array.isArray(value.contextFiles) &&
+    value.contextFiles.length <= 3
+  )
+}
+
+function isValidRpcOptionalEnvelopeFields(value: Record<string, unknown>): boolean {
+  if (
+    value.workMode !== undefined &&
+    (typeof value.workMode !== 'string' || !VALID_RPC_WORK_MODES.has(value.workMode))
+  ) {
+    return false
+  }
+  if (value.personaMarkdown !== undefined && !text(value.personaMarkdown, 64 * 1024)) return false
+  if (
+    value.personaPath !== undefined &&
+    (!text(value.personaPath, 4096) || !value.personaPath.startsWith('/'))
+  ) {
+    return false
+  }
+  if (value.memoryBlock !== undefined && !text(value.memoryBlock, 64 * 1024)) return false
+  if (value.recoverySummary !== undefined && !text(value.recoverySummary, 16 * 1024)) return false
+  return value.egressAuthorized === undefined || typeof value.egressAuthorized === 'boolean'
+}
+
 function validateRpcPolicyEnvelope(value: unknown): Record<string, unknown> {
   if (
     !record(value) ||
     !hasOnlyKeys(value, RPC_POLICY_ALLOWED_KEYS) ||
-    value.schema !== 1 ||
-    ![value.nonce, value.phiSessionId, value.projectId, value.hostAlias].every(
-      (item) => text(item, 256) && !!item && !/[\r\n]/.test(item)
-    ) ||
-    !text(value.projectRoot, 4096) ||
-    !value.projectRoot.startsWith('/') ||
-    !text(value.contextRoot, 4096) ||
-    !value.contextRoot.startsWith('/') ||
-    !Number.isSafeInteger(value.generation) ||
-    Number(value.generation) < 1 ||
-    !Array.isArray(value.contextFiles) ||
-    value.contextFiles.length > 3
+    !isValidRpcRequiredEnvelopeFields(value) ||
+    !isValidRpcOptionalEnvelopeFields(value)
   ) {
     throw new Error('Invalid trusted Phi prompt policy')
   }
-  const optionalInvalid =
-    (value.workMode !== undefined &&
-      (typeof value.workMode !== 'string' ||
-        !['auto', 'direct', 'plan', 'plan_execute'].includes(value.workMode))) ||
-    (value.personaMarkdown !== undefined && !text(value.personaMarkdown, 64 * 1024)) ||
-    (value.personaPath !== undefined &&
-      (!text(value.personaPath, 4096) || !value.personaPath.startsWith('/'))) ||
-    (value.memoryBlock !== undefined && !text(value.memoryBlock, 64 * 1024)) ||
-    (value.recoverySummary !== undefined && !text(value.recoverySummary, 16 * 1024)) ||
-    (value.egressAuthorized !== undefined && typeof value.egressAuthorized !== 'boolean')
-  if (optionalInvalid) throw new Error('Invalid trusted Phi prompt policy')
   return value
 }
 

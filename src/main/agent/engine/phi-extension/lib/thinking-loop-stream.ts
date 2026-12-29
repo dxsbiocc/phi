@@ -25,6 +25,30 @@ export interface ThinkingLoopStreamOptions extends ThinkingLoopDetectorOptions {
   readonly allowRecoveryDowngrade?: boolean
 }
 
+function hasActionableAssistantContent(content: unknown): boolean {
+  if (!Array.isArray(content)) return false
+  for (let i = 0; i < content.length; i += 1) {
+    const block = content[i]
+    if (!block || typeof block !== 'object') continue
+    if (block.type === 'toolCall' || block.type === 'image') return true
+    if (block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
+      return true
+    }
+  }
+  return false
+}
+
+function isContextWindowNearExhaustion(
+  model: Parameters<StreamFn>[0],
+  usage: AssistantMessage['usage'] | undefined
+): boolean {
+  const contextWindow = (model as { contextWindow?: unknown }).contextWindow
+  if (typeof contextWindow !== 'number' || contextWindow <= 0 || !usage) return false
+  const occupied =
+    (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0)
+  return occupied >= contextWindow * 0.8
+}
+
 function isPureThinkingLengthStopWithoutWindowExhaustion(
   event: Extract<AssistantMessageEvent, { type: 'done' }>,
   model: Parameters<StreamFn>[0],
@@ -35,31 +59,8 @@ function isPureThinkingLengthStopWithoutWindowExhaustion(
   if (stopReason !== 'length' && stopReason !== 'max_tokens' && String(event.reason) !== 'length') {
     return false
   }
-  if (Array.isArray(event.message?.content)) {
-    for (let i = 0; i < event.message.content.length; i += 1) {
-      const block = event.message.content[i]
-      if (!block || typeof block !== 'object') continue
-      if (block.type === 'toolCall' || block.type === 'image') return false
-      if (block.type === 'text' && typeof block.text === 'string' && block.text.trim().length > 0) {
-        return false
-      }
-    }
-  }
-  // Preserve `stopReason: 'length'` when the model's context window itself is near exhaustion
-  // so OMP's `SessionMaintenance.checkCompaction` compacts the conversation.
-  const contextWindow =
-    typeof (model as { contextWindow?: unknown }).contextWindow === 'number'
-      ? (model as { contextWindow: number }).contextWindow
-      : 0
-  if (contextWindow > 0 && event.message?.usage) {
-    const usage = event.message.usage
-    const occupied =
-      (usage.input ?? 0) + (usage.cacheRead ?? 0) + (usage.cacheWrite ?? 0) + (usage.output ?? 0)
-    if (occupied >= contextWindow * 0.8) {
-      return false
-    }
-  }
-  return true
+  if (hasActionableAssistantContent(event.message?.content)) return false
+  return !isContextWindowNearExhaustion(model, event.message?.usage)
 }
 
 function buildInterruptedAssistantMessage(params: {

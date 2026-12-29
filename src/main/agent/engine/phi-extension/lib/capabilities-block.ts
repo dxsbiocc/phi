@@ -610,6 +610,20 @@ type GroupedCompatibilityCheck = (
   item: { readonly platforms?: readonly string[]; readonly executionLocality?: string }
 ) => boolean
 
+function isInstalledPluginMatch(
+  pkg: CapabilityCatalogSummaryItem,
+  installedPlugins: ReadonlyMap<string, CapabilitySpecialistSummary>
+): boolean {
+  const id = pkg.id.trim()
+  const entry = pkg.entry?.trim()
+  const name = pkg.name?.trim()
+  return (
+    (Boolean(id) && installedPlugins.has(id)) ||
+    (Boolean(entry) && installedPlugins.has(entry!)) ||
+    (Boolean(name) && installedPlugins.has(name!))
+  )
+}
+
 function buildGroupedPluginSections(
   input: GroupedCapabilitiesBlockInput,
   isCompatible: GroupedCompatibilityCheck
@@ -633,21 +647,11 @@ function buildGroupedPluginSections(
 
   const installablePlugins = new Map<string, CapabilityCatalogSummaryItem>()
   for (const pkg of input.installablePlugins ?? []) {
-    const id = pkg.id.trim()
-    const entry = pkg.entry?.trim()
-    const name = pkg.name?.trim()
-    const label = entry || name || id
-    if (
-      !label ||
-      installedPlugins.has(label) ||
-      (id && installedPlugins.has(id)) ||
-      (entry && installedPlugins.has(entry)) ||
-      (name && installedPlugins.has(name)) ||
-      installablePlugins.has(label) ||
-      !isCompatible('plugin', pkg)
-    ) {
+    const label = (pkg.entry || pkg.name || pkg.id).trim()
+    if (!label || installablePlugins.has(label) || isInstalledPluginMatch(pkg, installedPlugins)) {
       continue
     }
+    if (!isCompatible('plugin', pkg)) continue
     installablePlugins.set(label, pkg)
   }
   if (installablePlugins.size > 0) {
@@ -663,6 +667,10 @@ function buildGroupedPluginSections(
   return sections
 }
 
+function isMainAttachedSkill(attachTo: readonly string[] | undefined): boolean {
+  return !attachTo || attachTo.length === 0 || attachTo.includes('main')
+}
+
 function buildGroupedSkillSections(
   input: GroupedCapabilitiesBlockInput,
   isCompatible: GroupedCompatibilityCheck
@@ -670,9 +678,8 @@ function buildGroupedSkillSections(
   const sections: GroupedSection[] = []
   const installedSkills = new Map<string, CapabilitySkillSummary>()
   for (const skill of input.installedSkills ?? []) {
-    if (skill.hide === true) continue
-    if (skill.attachTo && skill.attachTo.length > 0 && !skill.attachTo.includes('main')) continue
     const name = skill.name?.trim()
+    if (skill.hide === true || !isMainAttachedSkill(skill.attachTo)) continue
     if (!name || installedSkills.has(name) || !isCompatible('skill', skill)) continue
     installedSkills.set(name, skill)
   }
@@ -689,10 +696,9 @@ function buildGroupedSkillSections(
   const installableSkills = new Map<string, CapabilityCatalogSummaryItem>()
   for (const pkg of input.installableSkills ?? []) {
     const id = pkg.id.trim()
-    if (!id || installedSkills.has(id) || installableSkills.has(id)) continue
     const pkgAttachTo = (pkg as { readonly attachTo?: readonly string[] }).attachTo
-    if (pkgAttachTo && pkgAttachTo.length > 0 && !pkgAttachTo.includes('main')) continue
-    if (!isCompatible('skill', pkg)) continue
+    if (!id || installedSkills.has(id) || installableSkills.has(id)) continue
+    if (!isMainAttachedSkill(pkgAttachTo) || !isCompatible('skill', pkg)) continue
     installableSkills.set(id, pkg)
   }
   if (installableSkills.size > 0) {
@@ -708,45 +714,101 @@ function buildGroupedSkillSections(
   return sections
 }
 
+interface McpServerState {
+  hasNative: boolean
+  hasDeferred: boolean
+  summary?: string
+}
+
+function resolveMcpToolServerName(tool: CapabilityMcpToolSummary): string {
+  const explicitServer = tool.server?.trim()
+  const explicitTool = tool.tool?.trim()
+  return explicitServer && explicitTool ? explicitServer : parseMcpToolName(tool.name).server
+}
+
+function collectMcpServerStates(
+  input: GroupedCapabilitiesBlockInput,
+  profile: GroupedCapabilitiesBlockInput['executionProfile'],
+  isCompatible: GroupedCompatibilityCheck
+): { serverStates: Map<string, McpServerState>; incompatibleMcpServers: Set<string> } {
+  const serverStates = new Map<string, McpServerState>()
+  const incompatibleMcpServers = new Set<string>()
+  for (const tool of input.mcpTools ?? []) {
+    if (!tool.name) continue
+    if (!isCompatible('mcp', tool)) {
+      const parsed = profile ? resolveMcpToolServerName(tool) : ''
+      if (parsed) incompatibleMcpServers.add(parsed)
+      continue
+    }
+    const server = resolveMcpToolServerName(tool)
+    if (!server) continue
+    const state = serverStates.get(server) ?? {
+      hasNative: false,
+      hasDeferred: false,
+      summary: tool.serverSummary || input.mcpServerSummaries?.[server]
+    }
+    if (tool.active) state.hasNative = true
+    else state.hasDeferred = true
+    if (!state.summary && tool.serverSummary) state.summary = tool.serverSummary
+    serverStates.set(server, state)
+  }
+  if (profile) {
+    for (const pkg of input.installableMcp ?? []) {
+      if (isCompatible('mcp', pkg)) continue
+      incompatibleMcpServers.add(pkg.id.trim())
+      if (pkg.name) incompatibleMcpServers.add(pkg.name.trim())
+    }
+  }
+  return { serverStates, incompatibleMcpServers }
+}
+
+function buildCatalogMcpSection(
+  header: string,
+  items: ReadonlyMap<string, CapabilityCatalogSummaryItem>
+): GroupedSection | null {
+  if (items.size === 0) return null
+  const sorted = [...items.values()].sort((a, b) => stableCompare(a.id, b.id))
+  return {
+    header,
+    lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
+    compactNames: sorted.map((pkg) => sanitizeGroupedLabel(pkg.id)),
+    foldable: true,
+    searchType: 'mcp'
+  }
+}
+
+function buildInstallableMcpSections(
+  input: GroupedCapabilitiesBlockInput,
+  knownMcpNorm: ReadonlySet<string>,
+  isCompatible: GroupedCompatibilityCheck
+): GroupedSection[] {
+  const installableMcp = new Map<string, CapabilityCatalogSummaryItem>()
+  const authRequiredMcp = new Map<string, CapabilityCatalogSummaryItem>()
+  for (const pkg of input.installableMcp ?? []) {
+    const id = pkg.id.trim()
+    if (!id || knownMcpNorm.has(id.toLowerCase().replaceAll('_', '-'))) continue
+    if (installableMcp.has(id) || authRequiredMcp.has(id) || !isCompatible('mcp', pkg)) continue
+    if (pkg.authRequired === true) authRequiredMcp.set(id, pkg)
+    else installableMcp.set(id, pkg)
+  }
+  const out: GroupedSection[] = []
+  const authSec = buildCatalogMcpSection('[MCP · auth_required]', authRequiredMcp)
+  const instSec = buildCatalogMcpSection('[MCP · installable]', installableMcp)
+  if (authSec) out.push(authSec)
+  if (instSec) out.push(instSec)
+  return out
+}
+
 function buildGroupedMcpSections(
   input: GroupedCapabilitiesBlockInput,
   profile: GroupedCapabilitiesBlockInput['executionProfile'],
   isCompatible: GroupedCompatibilityCheck
 ): GroupedSection[] {
-  const sections: GroupedSection[] = []
-  const serverStates = new Map<
-    string,
-    { hasNative: boolean; hasDeferred: boolean; summary?: string }
-  >()
-  const incompatibleMcpServers = new Set<string>()
-  for (const tool of input.mcpTools ?? []) {
-    if (!tool.name) continue
-    if (!isCompatible('mcp', tool)) {
-      if (profile) {
-        const parsed = tool.server?.trim() || parseMcpToolName(tool.name).server
-        if (parsed) incompatibleMcpServers.add(parsed)
-      }
-      continue
-    }
-    const explicitServer = tool.server?.trim()
-    const explicitTool = tool.tool?.trim()
-    const { server } =
-      explicitServer && explicitTool ? { server: explicitServer } : parseMcpToolName(tool.name)
-    if (!server) continue
-    let state = serverStates.get(server)
-    if (!state) {
-      state = {
-        hasNative: false,
-        hasDeferred: false,
-        summary: tool.serverSummary || input.mcpServerSummaries?.[server]
-      }
-      serverStates.set(server, state)
-    }
-    if (tool.active) state.hasNative = true
-    else state.hasDeferred = true
-    if (!state.summary && tool.serverSummary) state.summary = tool.serverSummary
-  }
-
+  const { serverStates, incompatibleMcpServers } = collectMcpServerStates(
+    input,
+    profile,
+    isCompatible
+  )
   const availableServers: [string, string | undefined, boolean][] = []
   const activateServers: [string, string | undefined][] = []
   for (const [server, state] of [...serverStates.entries()].sort(([a], [b]) =>
@@ -754,14 +816,6 @@ function buildGroupedMcpSections(
   )) {
     if (state.hasNative) availableServers.push([server, state.summary, state.hasDeferred])
     else if (state.hasDeferred) activateServers.push([server, state.summary])
-  }
-  if (profile) {
-    for (const pkg of input.installableMcp ?? []) {
-      if (!isCompatible('mcp', pkg)) {
-        incompatibleMcpServers.add(pkg.id.trim())
-        if (pkg.name) incompatibleMcpServers.add(pkg.name.trim())
-      }
-    }
   }
   const unavailableServers = [
     ...new Set(
@@ -771,6 +825,7 @@ function buildGroupedMcpSections(
     )
   ].sort(stableCompare)
 
+  const sections: GroupedSection[] = []
   const canActivateMcp =
     !profile?.activeTools || profile.activeTools.has(CAPABILITY_ACTIVATE_TOOL_NAME)
   if (availableServers.length > 0) {
@@ -802,46 +857,10 @@ function buildGroupedMcpSections(
       searchType: 'mcp'
     })
   }
-
   const knownMcpNorm = new Set(
     [...serverStates.keys(), ...unavailableServers].map((s) => s.toLowerCase().replaceAll('_', '-'))
   )
-  const installableMcp = new Map<string, CapabilityCatalogSummaryItem>()
-  const authRequiredMcp = new Map<string, CapabilityCatalogSummaryItem>()
-  for (const pkg of input.installableMcp ?? []) {
-    const id = pkg.id.trim()
-    if (
-      !id ||
-      knownMcpNorm.has(id.toLowerCase().replaceAll('_', '-')) ||
-      installableMcp.has(id) ||
-      authRequiredMcp.has(id) ||
-      !isCompatible('mcp', pkg)
-    ) {
-      continue
-    }
-    if (pkg.authRequired === true) authRequiredMcp.set(id, pkg)
-    else installableMcp.set(id, pkg)
-  }
-  if (authRequiredMcp.size > 0) {
-    const sorted = [...authRequiredMcp.values()].sort((a, b) => stableCompare(a.id, b.id))
-    sections.push({
-      header: '[MCP · auth_required]',
-      lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
-      compactNames: sorted.map((pkg) => sanitizeGroupedLabel(pkg.id)),
-      foldable: true,
-      searchType: 'mcp'
-    })
-  }
-  if (installableMcp.size > 0) {
-    const sorted = [...installableMcp.values()].sort((a, b) => stableCompare(a.id, b.id))
-    sections.push({
-      header: '[MCP · installable]',
-      lines: sorted.map((pkg) => formatGroupedLine(pkg.id, pkg.summary || pkg.name)),
-      compactNames: sorted.map((pkg) => sanitizeGroupedLabel(pkg.id)),
-      foldable: true,
-      searchType: 'mcp'
-    })
-  }
+  sections.push(...buildInstallableMcpSections(input, knownMcpNorm, isCompatible))
   return sections
 }
 
