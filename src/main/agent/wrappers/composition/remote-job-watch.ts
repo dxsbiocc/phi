@@ -197,6 +197,7 @@ async function stopRemoteControllerForWatch(
     const cleanupSlurmJobs = ctx.target.hpc?.scheduler === 'slurm'
     return await cancelRemoteController(state.session, state.handle, graceMs, { cleanupSlurmJobs })
   } catch (error) {
+    state.cancellation = undefined
     ctx.options.onOutput?.(`[Phi] 取消信号未能确认送达：${errorMessage(error)}\n`)
   }
   return undefined
@@ -362,6 +363,7 @@ export async function watchRemoteJob(
     for (;;) {
       if (control.detached) return failure('', { detached: true })
       try {
+        if (control.cancelled && !state.cancellation) requestCancel()
         const step = await pollWatchOnce(ctx, state)
         if (step.kind === 'done') return step.result
         if (step.kind === 'retry_immediately') continue

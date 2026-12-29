@@ -93,7 +93,8 @@ export function buildBwrapArgs(
   classifyPath: BwrapPathClassifier = defaultBwrapPathClassifier,
   gpuDevicePaths: readonly string[] = process.platform === 'linux'
     ? collectLinuxGpuDevicePaths()
-    : []
+    : [],
+  effectiveCwd?: string
 ): string[] {
   const args: string[] = ['--ro-bind', '/', '/', '--dev', '/dev']
 
@@ -111,8 +112,9 @@ export function buildBwrapArgs(
 
   args.push('--die-with-parent')
 
-  if (classifyPath(policy.cwd) === 'dir') {
-    args.push('--chdir', policy.cwd)
+  const targetCwd = effectiveCwd ?? policy.cwd
+  if (classifyPath(targetCwd) === 'dir') {
+    args.push('--chdir', targetCwd)
   }
 
   return args
@@ -121,9 +123,10 @@ export function buildBwrapArgs(
 export function compileBwrapCommandPrefix(
   policy: OsSandboxPolicy,
   classifyPath: BwrapPathClassifier = defaultBwrapPathClassifier,
-  bwrapBin: string = LINUX_BWRAP_BIN
+  bwrapBin: string = LINUX_BWRAP_BIN,
+  effectiveCwd?: string
 ): string {
-  const args = buildBwrapArgs(policy, classifyPath)
+  const args = buildBwrapArgs(policy, classifyPath, undefined, effectiveCwd)
   const quotedArgs = args.map((arg) => posixShellQuote(arg)).join(' ')
   return `${posixShellQuote(bwrapBin)} ${quotedArgs} -- /bin/bash -c`
 }

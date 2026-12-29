@@ -188,6 +188,9 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
 
   close(): void {
     this.closed = true
+    for (const shared of this.refreshes.values()) {
+      shared.controller.abort(new DOMException('Credential store closed', 'AbortError'))
+    }
     this.rows.clear()
     this.cache.clear()
     this.blocks.clear()
@@ -405,8 +408,14 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
       const promise = this.options
         .refreshCredential(provider, credentialId, credential, controller.signal, reason)
         .then((entry) => {
+          if (this.closed) {
+            throw new DOMException('Credential store closed', 'AbortError')
+          }
           if (entry.id !== credentialId || entry.provider !== provider) {
             throw new Error('Desktop credential refresh returned the wrong credential row.')
+          }
+          if (entry.credential.type !== 'oauth') {
+            throw new Error('Desktop credential refresh did not return an OAuth credential.')
           }
           this.rows.set(entry.id, {
             id: entry.id,
@@ -415,9 +424,6 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
             disabledCause: null
           })
           this.options.onSnapshotChanged?.()
-          if (entry.credential.type !== 'oauth') {
-            throw new Error('Desktop credential refresh did not return an OAuth credential.')
-          }
           return entry
         })
         .finally(() => {

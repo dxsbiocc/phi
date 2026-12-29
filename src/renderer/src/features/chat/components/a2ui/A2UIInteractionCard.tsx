@@ -12,7 +12,6 @@ import { PhiIcons } from '../../../../icons'
 import { useUiLanguage } from '../../../../lib/i18n'
 import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../../types'
 import {
-  deleteCachedA2UIDraft,
   getCachedA2UIFormState,
   getCachedA2UIViewState,
   setCachedA2UIFormState,
@@ -294,9 +293,13 @@ function useStableSurfaceActions(
   const handleCancel = useCallback((): void => {
     const cur = latestRef.current
     if (cur.submitting) return
-    setSubmittedForId(cur.requestId)
-    deleteCachedA2UIDraft(cur.requestId)
-    cur.onRespond(cur.requestId, { requestId: cur.requestId, answers: [], cancelled: true }, true)
+    const requestId = cur.requestId
+    setSubmittedForId(requestId)
+    void Promise.resolve(
+      cur.onRespond(requestId, { requestId, answers: [], cancelled: true }, true)
+    ).catch(() => {
+      setSubmittedForId((prev) => (prev === requestId ? null : prev))
+    })
   }, [latestRef, setSubmittedForId])
   const handleAction = useCallback(
     (button: A2UIButtonNode): void => {
@@ -318,9 +321,13 @@ function useStableSurfaceActions(
         }
         return
       }
-      setSubmittedForId(cur.requestId)
-      deleteCachedA2UIDraft(cur.requestId)
-      cur.onRespond(cur.requestId, buildA2UISubmitResponse(cur.requestId, evaluation), false)
+      const requestId = cur.requestId
+      setSubmittedForId(requestId)
+      void Promise.resolve(
+        cur.onRespond(requestId, buildA2UISubmitResponse(requestId, evaluation), false)
+      ).catch(() => {
+        setSubmittedForId((prev) => (prev === requestId ? null : prev))
+      })
     },
     [handleCancel, latestRef, setFormState, setSubmittedForId, setViewState]
   )

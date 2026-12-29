@@ -29,7 +29,7 @@ import type { KernelSessionFactory } from '../src/main/agent/engine/kernel-sessi
 import { createSessionBinding } from '../src/main/agent/engine/kernel-session-support'
 import { stopActivePrompt } from '../src/main/agent/session/active-prompt-stop'
 import type { PromptRunExecutionDeps } from '../src/main/agent/session/prompt-run-execution'
-import { SessionLifecycle } from '../src/main/agent/session/session-lifecycle'
+import { SessionLifecycle, StaleSessionError } from '../src/main/agent/session/session-lifecycle'
 import { SessionRunnerRegistry } from '../src/main/agent/session/session-runner-registry'
 import {
   createPhiSession,
@@ -1182,4 +1182,116 @@ test('wake-up continuation delivered from ContinuationScheduler clears coalescin
   await wakeDelivered
   assert.equal(scheduler.hasPendingForSession('sess-wake'), false)
   assert.deepEqual(disposed, ['rt-pre-wake'])
+})
+
+test('executePromptRun retries getAgentSession once when an older in-flight warm-up throws StaleSessionError', async () => {
+  const { executePromptRun } = await import('../src/main/agent/session/prompt-run-execution')
+  const lifecycle = new SessionLifecycle<unknown>()
+  let currentPromptGeneration = 1
+  let getAgentSessionCalls = 0
+  let promptCalls = 0
+
+  const fakeSession = {
+    runtimeSessionId: 'rt-fresh',
+    model: { provider: 'workbuddy-global', id: 'deepseek-v4.1-flash', name: 'DeepSeek-V4.1-Flash' },
+    messages: [],
+    prompt: async () => {
+      promptCalls += 1
+    },
+    getContextUsage: async () => null
+  } as unknown as import('../src/main/agent/runtime/runtime-adapter').RuntimeAgentSession
+
+  const promptRun = {
+    runId: 'run-1',
+    generation: 1,
+    sessionGeneration: lifecycle.currentGeneration,
+    cancelled: false,
+    interrupted: false
+  }
+  const deps: PromptRunExecutionDeps<{
+    input: Record<string, never>
+    normalizedText: string
+    runSessionKey: string
+    runLifecycle: { isCurrentGeneration(generation: number): boolean }
+    runSnapshot: { path: string; cwd: string; permissionMode: string }
+    automaticModelSelection: boolean
+    phiSessionId: string
+    stableSessionPath: string
+    runId: string
+    workMode: 'auto'
+    promptRun: typeof promptRun
+  }> = {
+    lifecycle: { getPromptGeneration: () => currentPromptGeneration },
+    session: {
+      getAgentSession: async () => {
+        getAgentSessionCalls += 1
+        if (getAgentSessionCalls === 1) throw new StaleSessionError()
+        return { session: fakeSession }
+      },
+      applyNextRunConfiguration: async () => undefined,
+      abortSession: async () => undefined,
+      abortSessionWithoutCancellingApprovals: async () => undefined,
+      linkRuntimeSessionPath: () => undefined,
+      recordMaterialization: () => undefined
+    },
+    models: { selectableRuntimeModels: () => [] },
+    timeline: {
+      broadcastSessionTimelineEvent: () => undefined,
+      logUnexpectedError: () => undefined
+    }
+  }
+
+  let materializedResult: unknown = null
+  await executePromptRun(
+    {
+      input: {},
+      normalizedText: '你好',
+      runSessionKey: 'path:phi-session:test-retry',
+      runLifecycle: lifecycle,
+      runSnapshot: { path: 'phi-session:test-retry', cwd: '/tmp', permissionMode: 'auto' },
+      automaticModelSelection: false,
+      phiSessionId: 'test-retry',
+      stableSessionPath: 'phi-session:test-retry',
+      runId: 'run-1',
+      workMode: 'auto',
+      promptRun
+    },
+    deps,
+    new AbortController().signal,
+    (result) => {
+      materializedResult = result
+    }
+  )
+
+  assert.equal(getAgentSessionCalls, 2, 'must retry once when run is still current')
+  assert.equal(promptCalls, 1, 'must proceed to prompt after recovering from stale warm-up')
+  assert.equal(promptRun.interrupted, false)
+  assert.ok(materializedResult)
+
+  // If the prompt generation actually advanced (superseded/stopped), do NOT retry.
+  currentPromptGeneration = 2
+  getAgentSessionCalls = 0
+  promptCalls = 0
+  const staleRun = { ...promptRun, interrupted: false }
+  await executePromptRun(
+    {
+      input: {},
+      normalizedText: '你好',
+      runSessionKey: 'path:phi-session:test-retry',
+      runLifecycle: lifecycle,
+      runSnapshot: { path: 'phi-session:test-retry', cwd: '/tmp', permissionMode: 'auto' },
+      automaticModelSelection: false,
+      phiSessionId: 'test-retry',
+      stableSessionPath: 'phi-session:test-retry',
+      runId: 'run-1',
+      workMode: 'auto',
+      promptRun: staleRun
+    },
+    deps,
+    new AbortController().signal,
+    () => undefined
+  )
+  assert.equal(getAgentSessionCalls, 1, 'must not retry when prompt generation was superseded')
+  assert.equal(promptCalls, 0)
+  assert.equal(staleRun.interrupted, true)
 })

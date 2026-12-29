@@ -431,7 +431,7 @@ export async function refreshWorkBuddyToken(
   )
   const doc = await readJsonObject(response)
   const code = typeof doc?.code === 'number' ? doc.code : -1
-  if (!response.ok || code !== 0) {
+  if (!response.ok || (code !== 0 && code !== 200)) {
     throw new Error(
       `WorkBuddy Token 刷新失败 (HTTP ${response.status}, code ${code})，请重新登录。`
     )
@@ -443,11 +443,16 @@ export async function refreshWorkBuddyToken(
   }
   const refreshToken = optionalString(data, ['refreshToken', 'refresh_token'])
   const domain = optionalString(data, ['domain', 'Domain'])
+  const now = Date.now()
+  const expiresAtMs = parseExpiryMs(data, ['expiresAt', 'expires_at'], ['expiresIn', 'expires_in'])
   const expiresInSec =
-    typeof data.expiresIn === 'number' && data.expiresIn > 0 ? data.expiresIn : undefined
+    expiresAtMs !== undefined && expiresAtMs > now
+      ? Math.max(1, Math.round((expiresAtMs - now) / 1000))
+      : undefined
+  const refreshExpiresInRaw = data.refreshExpiresIn ?? data.refresh_expires_in
   const refreshExpiresInSec =
-    typeof data.refreshExpiresIn === 'number' && data.refreshExpiresIn > 0
-      ? data.refreshExpiresIn
+    typeof refreshExpiresInRaw === 'number' && refreshExpiresInRaw > 0
+      ? refreshExpiresInRaw
       : undefined
   return {
     accessToken,

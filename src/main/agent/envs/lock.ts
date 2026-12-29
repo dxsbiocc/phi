@@ -1,11 +1,12 @@
+import { randomUUID } from 'node:crypto'
 import {
-  closeSync,
+  linkSync,
   mkdirSync,
-  openSync,
   readFileSync,
   realpathSync,
+  renameSync,
   unlinkSync,
-  writeSync
+  writeFileSync
 } from 'node:fs'
 import { join } from 'node:path'
 import { systemErrorCode as errorCode } from '../../../shared/errorCodes'
@@ -52,6 +53,7 @@ function delay(ms: number, signal: AbortSignal | undefined): Promise<void> {
 interface LockHolder {
   kind: 'missing' | 'stale' | 'held'
   pid?: number
+  token?: string
 }
 
 function readLockHolder(lockPath: string): LockHolder {
@@ -63,9 +65,13 @@ function readLockHolder(lockPath: string): LockHolder {
     return { kind: 'stale' }
   }
   try {
-    const parsed = JSON.parse(text) as { pid?: unknown }
+    const parsed = JSON.parse(text) as { pid?: unknown; token?: unknown }
     if (typeof parsed.pid === 'number' && Number.isInteger(parsed.pid) && parsed.pid > 0) {
-      return { kind: 'held', pid: parsed.pid }
+      return {
+        kind: 'held',
+        pid: parsed.pid,
+        ...(typeof parsed.token === 'string' ? { token: parsed.token } : {})
+      }
     }
   } catch {
     // Unreadable contents cannot be a live holder.
@@ -90,19 +96,39 @@ function removeLockFile(lockPath: string): void {
   }
 }
 
-function tryCreateLock(lockPath: string): boolean {
-  const payload = JSON.stringify({ pid: process.pid, startedAt: new Date().toISOString() })
-  let fd: number | undefined
+function reclaimStaleLockFile(lockPath: string): void {
+  const stalePath = `${lockPath}.stale.${process.pid}.${randomUUID()}`
   try {
-    fd = openSync(lockPath, 'wx')
-    writeSync(fd, payload)
-    return true
+    renameSync(lockPath, stalePath)
   } catch (error) {
-    if (errorCode(error) === 'EEXIST') return false
-    if (fd !== undefined) removeLockFile(lockPath)
+    if (errorCode(error) === 'ENOENT') return
+    // Fallback if rename is not supported on a filesystem.
+    removeLockFile(lockPath)
+    return
+  }
+  removeLockFile(stalePath)
+}
+
+function releaseOwnedLockFile(lockPath: string, token: string): void {
+  const holder = readLockHolder(lockPath)
+  if (holder.kind === 'missing') return
+  if (holder.token !== undefined && holder.token !== token) return
+  removeLockFile(lockPath)
+}
+
+function tryCreateLock(lockPath: string): string | undefined {
+  const token = randomUUID()
+  const payload = JSON.stringify({ pid: process.pid, token, startedAt: new Date().toISOString() })
+  const tmpPath = `${lockPath}.tmp.${process.pid}.${token}`
+  try {
+    writeFileSync(tmpPath, payload, { flag: 'wx' })
+    linkSync(tmpPath, lockPath)
+    return token
+  } catch (error) {
+    if (errorCode(error) === 'EEXIST') return undefined
     throw error
   } finally {
-    if (fd !== undefined) closeSync(fd)
+    removeLockFile(tmpPath)
   }
 }
 
@@ -141,17 +167,18 @@ async function acquireLockFile(
 
   for (;;) {
     throwIfAborted(input.signal)
-    if (tryCreateLock(lockPath)) {
+    const token = tryCreateLock(lockPath)
+    if (token !== undefined) {
       return {
         release() {
-          removeLockFile(lockPath)
+          releaseOwnedLockFile(lockPath, token)
         }
       }
     }
     const holder = readLockHolder(lockPath)
     if (holder.kind === 'missing') continue
     if (holder.kind === 'stale' || holder.pid === undefined || !isPidAlive(holder.pid)) {
-      removeLockFile(lockPath)
+      reclaimStaleLockFile(lockPath)
       continue
     }
     if (!announced) {
@@ -170,17 +197,18 @@ export function tryAcquireEnvironmentLock(
   mkdirSync(join(root, 'state', 'locks'), { recursive: true })
   const lockPath = environmentLockPath(root, envId)
   for (let attempt = 0; attempt < 5; attempt += 1) {
-    if (tryCreateLock(lockPath)) {
+    const token = tryCreateLock(lockPath)
+    if (token !== undefined) {
       return {
         release() {
-          removeLockFile(lockPath)
+          releaseOwnedLockFile(lockPath, token)
         }
       }
     }
     const holder = readLockHolder(lockPath)
     if (holder.kind === 'missing') continue
     if (holder.kind === 'stale' || holder.pid === undefined || !isPidAlive(holder.pid)) {
-      removeLockFile(lockPath)
+      reclaimStaleLockFile(lockPath)
       continue
     }
     return undefined

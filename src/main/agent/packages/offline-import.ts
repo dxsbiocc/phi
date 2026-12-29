@@ -149,15 +149,20 @@ function prepareOfflineRegistry(
   }
 }
 
+const MAX_OFFLINE_ARCHIVE_BYTES = 64 * 1024 * 1024
+
 function assertArchiveFile(path: string): void {
-  let regular = false
+  let stat: ReturnType<typeof statSync> | undefined
   try {
-    regular = statSync(path).isFile()
+    stat = statSync(path)
   } catch {
     // Use the stable error below.
   }
-  if (!regular || !path.endsWith('.tar.gz'))
+  if (!stat?.isFile() || !path.endsWith('.tar.gz'))
     throw new Error(`离线软件包必须是 .tar.gz 文件：${path}`)
+  if (stat.size > MAX_OFFLINE_ARCHIVE_BYTES) {
+    throw new Error(`离线软件包体积超过上限 (${MAX_OFFLINE_ARCHIVE_BYTES} bytes)：${path}`)
+  }
 }
 
 function entryFromArchive(archive: Buffer, archiveName: string): RegistryPackageEntry {

@@ -250,9 +250,9 @@ async function provisionRemoteUv(
 ): Promise<string> {
   const agentDir = options.agentDir ?? getPhiAgentDir()
   let userMirrorPrefix: string | undefined
-  if (workspace.hostId) {
+  if (workspace.hostProfileId) {
     try {
-      userMirrorPrefix = readHostRemoteMicromambaMirrorPrefix(workspace.hostId, agentDir)
+      userMirrorPrefix = readHostRemoteMicromambaMirrorPrefix(workspace.hostProfileId, agentDir)
     } catch {
       userMirrorPrefix = undefined
     }

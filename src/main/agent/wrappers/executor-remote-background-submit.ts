@@ -286,11 +286,12 @@ export async function runRemoteBackgroundWrapperExecution(
   // Enough to rebuild a RemoteJobHandle and resume polling after a restart.
   // The startup remote reconciliation pass reads the same snapshot for both controllers.
   writeRemoteRunSnapshot(run.runId, agentDir, { remoteRunDir, pid: handle.pid })
+  // Close the pre-submit upload session before polling so output collection opens a fresh one.
+  await session.close().catch(() => undefined)
   const postSubmit = readWrapperRun(run.runId, agentDir)
   if (postSubmit?.state === 'cancelled') {
     await runner.cancel(handle).catch(() => undefined)
     await runner.close().catch(() => undefined)
-    await session.close()
     return postSubmit
   }
 
@@ -301,11 +302,17 @@ export async function runRemoteBackgroundWrapperExecution(
 
     if (status.outcome === 'completed') {
       const collecting = transition(running, agentDir, 'collecting')
-      const outputs = await collectRemoteOutputs(
-        session,
-        entry.manifest,
-        run.remote?.outputRoot ?? remoteOutDir
-      )
+      const outputSession = await connectImpl(options.connection)
+      let outputs: Awaited<ReturnType<typeof collectRemoteOutputs>>
+      try {
+        outputs = await collectRemoteOutputs(
+          outputSession,
+          entry.manifest,
+          run.remote?.outputRoot ?? remoteOutDir
+        )
+      } finally {
+        await outputSession.close().catch(() => undefined)
+      }
       return transitionUnlessCancelled(collecting, agentDir, 'completed', {
         completedAt: new Date().toISOString(),
         exitCode: status.exitCode,
@@ -329,7 +336,6 @@ export async function runRemoteBackgroundWrapperExecution(
       exitCode: status.exitCode
     })
   } finally {
-    await runner.close()
-    await session.close()
+    await runner.close().catch(() => undefined)
   }
 }

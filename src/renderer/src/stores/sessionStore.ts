@@ -68,6 +68,7 @@ import {
   clearPendingApprovals,
   clearPendingRequestsForSession,
   clearPendingUserInteractions,
+  deleteCachedA2UIDraft,
   findPendingApprovalById,
   findPendingUserInteractionById,
   hasPendingOrQueuedSessionRequest,
@@ -81,6 +82,8 @@ import {
   reconcileSettledPendingRequestKeys,
   removePendingApproval,
   removePendingUserInteraction,
+  restorePendingApprovalFront,
+  restorePendingUserInteractionFront,
   sessionStateKey,
   sessionStateKeyFromAgentEvent,
   sessionStateKeyFromAgentUserInteraction,
@@ -886,7 +889,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     } catch (error) {
       if (matchedReq) {
         for (const key of affectedKeys) {
-          pendingApprovalsBySession.set(key, matchedReq)
+          restorePendingApprovalFront(key, matchedReq)
           const prior = previousRuntimeSnapshots.get(key)
           if (prior) {
             get().storeSessionRuntimeState(key, prior)
@@ -922,7 +925,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       { stateKey: activeKey, projectId: activeProjectId },
       lookupProjectIdForSession
     )
-    removePendingUserInteraction(requestId)
+    removePendingUserInteraction(requestId, { preserveDraft: true })
     reconcileSettledPendingRequestKeys(affectedKeys, 'responded', sessionRuntimeStates, (k, r) => {
       get().storeSessionRuntimeState(k, r)
       if (k === activeKey) get().setActiveSessionRuntimeState(r)
@@ -932,10 +935,11 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     })
     try {
       await getRendererApi().respondAgentUserInteraction(requestId, response, cancelled)
+      deleteCachedA2UIDraft(requestId)
     } catch (error) {
       if (matchedReq) {
         for (const key of affectedKeys) {
-          pendingUserInteractionsBySession.set(key, matchedReq)
+          restorePendingUserInteractionFront(key, matchedReq)
           const prior = previousRuntimeSnapshots.get(key)
           if (prior) {
             get().storeSessionRuntimeState(key, prior)

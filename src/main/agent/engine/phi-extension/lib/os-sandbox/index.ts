@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs'
 import type { TrustZoneContext } from '../trust-zones'
 import { compileBwrapCommandPrefix, probeBwrap, wrapBwrapCommand } from './bwrap'
 import {
@@ -124,8 +125,23 @@ function createBwrapRuntime(policy: OsSandboxPolicy): OsSandboxRuntime {
     policy,
     wrapBashCommand: (command, wrapOptions) => {
       if (wrapOptions?.bypass) return undefined
-      const prefix = wrapOptions?.extraWritableRoots?.length
-        ? compileBwrapCommandPrefix(resolveEffectivePolicy(policy, wrapOptions))
+      // bwrap cannot bind-mount a non-existent path inside `--ro-bind / /`.
+      // If a user-approved one-shot grant targets a path that does not exist yet
+      // (e.g. creating a new directory under $HOME), bypass bwrap for this
+      // single approved invocation instead of silently dropping the grant.
+      if (wrapOptions?.extraWritableRoots?.some((root) => !existsSync(root))) {
+        return undefined
+      }
+      const needsCustomPrefix =
+        Boolean(wrapOptions?.extraWritableRoots?.length) ||
+        (wrapOptions?.cwd !== undefined && wrapOptions.cwd !== policy.cwd)
+      const prefix = needsCustomPrefix
+        ? compileBwrapCommandPrefix(
+            resolveEffectivePolicy(policy, wrapOptions),
+            undefined,
+            undefined,
+            wrapOptions?.cwd
+          )
         : compiledPrefix
       return wrapBwrapCommand(command, prefix)
     }
@@ -147,7 +163,8 @@ function createWindowsRuntime(policy: OsSandboxPolicy, helperPath: string): OsSa
             command,
             'bash',
             helperPath,
-            resolveEffectivePolicy(policy, wrapOptions)
+            resolveEffectivePolicy(policy, wrapOptions),
+            wrapOptions?.cwd
           ),
     wrapPowershellCommand: (command, wrapOptions) =>
       wrapOptions?.bypass
@@ -156,7 +173,8 @@ function createWindowsRuntime(policy: OsSandboxPolicy, helperPath: string): OsSa
             command,
             'powershell',
             helperPath,
-            resolveEffectivePolicy(policy, wrapOptions)
+            resolveEffectivePolicy(policy, wrapOptions),
+            wrapOptions?.cwd
           )
   }
 }

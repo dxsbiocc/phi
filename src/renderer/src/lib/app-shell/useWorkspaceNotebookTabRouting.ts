@@ -128,9 +128,11 @@ export function useWorkspaceNotebookTabRouting({
 }: UseWorkspaceNotebookTabRoutingOptions): WorkspaceNotebookTabRoutingResult {
   const sessionNotebookMemoryRef = useRef<SessionNotebookMemory>(new SessionNotebookMemory())
   const workspaceFileTabsRef = useRef<WorkspaceFileTab[]>(workspaceFileTabs)
+  const effectiveActiveWorkspaceTabKeyRef = useRef(effectiveActiveWorkspaceTabKey)
   useLayoutEffect(() => {
     workspaceFileTabsRef.current = workspaceFileTabs
-  }, [workspaceFileTabs])
+    effectiveActiveWorkspaceTabKeyRef.current = effectiveActiveWorkspaceTabKey
+  }, [workspaceFileTabs, effectiveActiveWorkspaceTabKey])
 
   const focusSessionConversationSurface = useCallback(
     (sessionPath: string | null | undefined): void => {
@@ -268,7 +270,10 @@ export function useWorkspaceNotebookTabRouting({
         setWorkspaceFileTabs((tabs) =>
           syncNotebookTabFileMetadata(tabs, (tab) => tab.id === tabId, file)
         )
-        setActiveWorkspaceFilePath(file.path)
+        const stillOpen = workspaceFileTabsRef.current.some((tab) => tab.id === tabId)
+        if (stillOpen && effectiveActiveWorkspaceTabKeyRef.current === tabId) {
+          setActiveWorkspaceFilePath(file.path)
+        }
       })
     },
     [

@@ -26,6 +26,8 @@ export interface OsSandboxWrapOptions {
   readonly extraWritableRoots?: readonly string[]
   /** When true, bypasses OS sandbox wrapping for this single invocation only. */
   readonly bypass?: boolean
+  /** Optional explicit working directory for this single invocation (overrides policy.cwd). */
+  readonly cwd?: string
 }
 
 export interface OsSandboxRuntime {

@@ -24,7 +24,7 @@ export interface SlurmRunCleanupResult {
 
 const DEFAULT_SCAN_ATTEMPTS = 3
 const DEFAULT_SCAN_INTERVAL_MS = 500
-const JOB_ID = /^[1-9][0-9]*(?:_[0-9]+|\+[0-9]+)?$/
+const JOB_ID = /^[1-9][0-9]*(?:_(?:[0-9]+|\[[0-9,\-%]+\])|\+[0-9]+)?$/
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 

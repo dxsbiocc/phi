@@ -42,7 +42,7 @@ export async function observeRemoteLaunch(
     }
   }
   if (receipt !== undefined) {
-    if (kind === 'sbatch' && /^[A-Za-z0-9._-]{1,128}$/.test(receipt.trim())) {
+    if (kind === 'sbatch' && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(receipt.trim())) {
       return { kind: 'started', jobId: receipt.trim() }
     }
     if (kind === 'detached') {

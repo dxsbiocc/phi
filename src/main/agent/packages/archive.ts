@@ -16,6 +16,7 @@ export interface TarEntry {
 }
 
 const BLOCK_SIZE = 512
+const DEFAULT_MAX_EXPANDED_BYTES = 128 * 1024 * 1024
 
 /** Build the small deterministic ustar subset used by Phi packages. */
 export function createDeterministicTarGz(files: ArchiveFile[]): Buffer {
@@ -31,7 +32,10 @@ export function createDeterministicTarGz(files: ArchiveFile[]): Buffer {
 }
 
 /** Parse tar metadata without writing anything, so callers can validate paths before extraction. */
-export function parseTarGz(archive: Buffer, maxExpandedBytes?: number): TarEntry[] {
+export function parseTarGz(
+  archive: Buffer,
+  maxExpandedBytes: number = DEFAULT_MAX_EXPANDED_BYTES
+): TarEntry[] {
   let tar: Buffer
   try {
     tar = gunzipSync(archive, { maxOutputLength: maxExpandedBytes })

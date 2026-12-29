@@ -11,14 +11,23 @@ export function useModelAvailability(providerStatusKey: string): {
   state: AvailabilityState
   controller: ModelAvailabilityController
 } {
-  const [controller] = useState(
-    () =>
-      new ModelAvailabilityController(
+  const [{ controller, selfDispatch }] = useState(() => {
+    const selfDispatch = { active: false }
+    return {
+      selfDispatch,
+      controller: new ModelAvailabilityController(
         {
           getModelAvailability: () => window.api.getModelAvailability(),
           setModelEnabled: (change) => window.api.setModelEnabled(change)
         },
-        () => window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED)),
+        () => {
+          selfDispatch.active = true
+          try {
+            window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
+          } finally {
+            selfDispatch.active = false
+          }
+        },
         (kind, message) => {
           showAppSnackbar(
             `${kind === 'load' ? copy.loadFailed : copy.saveFailed}: ${message}`,
@@ -26,7 +35,8 @@ export function useModelAvailability(providerStatusKey: string): {
           )
         }
       )
-  )
+    }
+  })
   const state = useSyncExternalStore(
     controller.subscribe,
     controller.getSnapshot,
@@ -35,6 +45,7 @@ export function useModelAvailability(providerStatusKey: string): {
   useEffect(() => {
     const dispose = controller.mount()
     const refresh = (): void => {
+      if (selfDispatch.active) return
       void controller.refresh()
     }
     window.addEventListener(MODEL_AVAILABILITY_CHANGED, refresh)
@@ -42,7 +53,7 @@ export function useModelAvailability(providerStatusKey: string): {
       window.removeEventListener(MODEL_AVAILABILITY_CHANGED, refresh)
       dispose()
     }
-  }, [controller])
+  }, [controller, selfDispatch])
   useEffect(() => {
     void controller.refresh()
   }, [controller, providerStatusKey])

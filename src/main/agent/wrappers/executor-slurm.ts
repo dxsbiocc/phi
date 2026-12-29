@@ -201,7 +201,7 @@ export async function readSlurmJobStatus(
   session: RemoteSshSession,
   jobId: string | undefined
 ): Promise<RemoteRunStatus> {
-  if (jobId === undefined) return { outcome: 'lost' }
+  if (jobId === undefined || !/^[1-9][0-9]*$/.test(jobId)) return { outcome: 'lost' }
 
   // Still queued or running: squeue only lists active jobs, so any
   // output at all means "not finished yet" — the exact state
@@ -263,9 +263,24 @@ export class SbatchRunner implements RemoteRunner {
 
   private getSession(): Promise<RemoteSshSession> {
     if (!this.sessionPromise) {
-      this.sessionPromise = this.connectImpl(this.options.connection)
+      const pending = this.connectImpl(this.options.connection).catch((error) => {
+        if (this.sessionPromise === pending) this.sessionPromise = undefined
+        throw error
+      })
+      this.sessionPromise = pending
     }
     return this.sessionPromise
+  }
+
+  private async resetSession(failed: RemoteSshSession): Promise<void> {
+    const current = this.sessionPromise
+    if (current) {
+      const resolved = await current.catch(() => undefined)
+      if (resolved === failed && this.sessionPromise === current) {
+        this.sessionPromise = undefined
+      }
+    }
+    await failed.close().catch(() => undefined)
   }
 
   private handleFromObservation(
@@ -366,31 +381,48 @@ export class SbatchRunner implements RemoteRunner {
 
   async status(handle: RemoteJobHandle): Promise<RemoteRunStatus> {
     const session = await this.getSession()
-    const scheduler = await readSlurmJobStatus(session, handle.jobId)
-    if (scheduler.outcome === 'running') return scheduler
-    const exitPath = joinRemote(handle.remoteRunDir, EXIT_CODE_FILE)
-    if (!(await session.exists(exitPath))) return scheduler
-    const raw = (await session.readTextFile(exitPath)).trim()
-    if (!/^[0-9]+$/.test(raw)) return scheduler
-    const code = Number(raw)
-    return Number.isSafeInteger(code)
-      ? { outcome: code === 0 ? 'completed' : 'failed', exitCode: code }
-      : scheduler
+    try {
+      const scheduler = await readSlurmJobStatus(session, handle.jobId)
+      if (scheduler.outcome === 'running') return scheduler
+      const exitPath = joinRemote(handle.remoteRunDir, EXIT_CODE_FILE)
+      if (!(await session.exists(exitPath))) return scheduler
+      const raw = (await session.readTextFile(exitPath)).trim()
+      if (!/^[0-9]+$/.test(raw)) return scheduler
+      const code = Number(raw)
+      return Number.isSafeInteger(code)
+        ? { outcome: code === 0 ? 'completed' : 'failed', exitCode: code }
+        : scheduler
+    } catch (error) {
+      await this.resetSession(session)
+      throw error
+    }
   }
 
   async tailLog(handle: RemoteJobHandle, stream: 'stdout' | 'stderr' = 'stdout'): Promise<string> {
     const session = await this.getSession()
-    return readRemoteLog(session, handle.remoteRunDir, stream)
+    try {
+      return await readRemoteLog(session, handle.remoteRunDir, stream)
+    } catch (error) {
+      await this.resetSession(session)
+      throw error
+    }
   }
 
   async cancel(handle: RemoteJobHandle): Promise<void> {
     const session = await this.getSession()
-    await cancelSlurmControllerJob(session, handle, () => this.status(handle))
+    try {
+      await cancelSlurmControllerJob(session, handle, () => this.status(handle))
+    } catch (error) {
+      await this.resetSession(session)
+      throw error
+    }
   }
 
   async close(): Promise<void> {
-    if (!this.sessionPromise) return
-    const session = await this.sessionPromise
-    await session.close()
+    const current = this.sessionPromise
+    this.sessionPromise = undefined
+    if (!current) return
+    const session = await current.catch(() => undefined)
+    await session?.close().catch(() => undefined)
   }
 }

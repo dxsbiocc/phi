@@ -18,7 +18,6 @@ import { PhiIcons } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
 import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../types'
 import {
-  deleteCachedA2UIDraft,
   setCachedQuestionStepperAnswerState,
   setCachedQuestionStepperViewState
 } from '../lib/a2uiDraftCache'
@@ -285,27 +284,31 @@ function useStepperTerminalActions(
   const onSubmit = useCallback((): void => {
     const cur = latestRef.current
     if (cur.submitting) return
-    setSubmittedForId(cur.request.requestId)
-    deleteCachedA2UIDraft(cur.request.requestId)
-    cur.onRespond(
-      cur.request.requestId,
-      {
-        requestId: cur.request.requestId,
-        answers: buildQuestionStepperAnswers(cur.request, cur.answerState)
-      },
-      false
-    )
+    const requestId = cur.request.requestId
+    setSubmittedForId(requestId)
+    void Promise.resolve(
+      cur.onRespond(
+        requestId,
+        {
+          requestId,
+          answers: buildQuestionStepperAnswers(cur.request, cur.answerState)
+        },
+        false
+      )
+    ).catch(() => {
+      setSubmittedForId((prev) => (prev === requestId ? null : prev))
+    })
   }, [latestRef, setSubmittedForId])
   const onCancel = useCallback((): void => {
     const cur = latestRef.current
     if (cur.submitting) return
-    setSubmittedForId(cur.request.requestId)
-    deleteCachedA2UIDraft(cur.request.requestId)
-    cur.onRespond(
-      cur.request.requestId,
-      { requestId: cur.request.requestId, answers: [], cancelled: true },
-      true
-    )
+    const requestId = cur.request.requestId
+    setSubmittedForId(requestId)
+    void Promise.resolve(
+      cur.onRespond(requestId, { requestId, answers: [], cancelled: true }, true)
+    ).catch(() => {
+      setSubmittedForId((prev) => (prev === requestId ? null : prev))
+    })
   }, [latestRef, setSubmittedForId])
   return { onSubmit, onCancel }
 }

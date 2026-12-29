@@ -118,14 +118,23 @@ export async function collectRemoteOutputs(
   return outputs
 }
 
+const MAX_CONSECUTIVE_POLL_ERRORS = 5
+
 export async function pollUntilTerminal(
   runner: RemoteRunner,
   handle: RemoteJobHandle,
   pollIntervalMs: number
 ): Promise<RemoteRunStatus> {
+  let consecutiveErrors = 0
   for (;;) {
-    const status = await runner.status(handle)
-    if (status.outcome !== 'running') return status
+    try {
+      const status = await runner.status(handle)
+      consecutiveErrors = 0
+      if (status.outcome !== 'running') return status
+    } catch (error) {
+      consecutiveErrors += 1
+      if (consecutiveErrors >= MAX_CONSECUTIVE_POLL_ERRORS) throw error
+    }
     await sleep(pollIntervalMs)
   }
 }
@@ -175,7 +184,19 @@ export function readRemoteRunSnapshot(
   const path = join(getWrapperRunsDir(agentDir), runId, REMOTE_SNAPSHOT_FILE)
   if (!existsSync(path)) return undefined
   try {
-    return JSON.parse(readFileSync(path, 'utf-8')) as RemoteRunSnapshot
+    const raw = JSON.parse(readFileSync(path, 'utf-8')) as Record<string, unknown>
+    if (!raw || typeof raw.remoteRunDir !== 'string' || raw.remoteRunDir.length === 0) {
+      return undefined
+    }
+    const snapshot: RemoteRunSnapshot = { remoteRunDir: raw.remoteRunDir }
+    if (raw.launchUnknown === true) snapshot.launchUnknown = true
+    if (typeof raw.jobId === 'string' && /^[1-9][0-9]*$/.test(raw.jobId)) {
+      snapshot.jobId = raw.jobId
+    }
+    if (typeof raw.pid === 'number' && Number.isSafeInteger(raw.pid) && raw.pid > 1) {
+      snapshot.pid = raw.pid
+    }
+    return snapshot
   } catch {
     return undefined
   }

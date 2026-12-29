@@ -16,11 +16,7 @@ import { LabeledIconButton } from '../../../../components/LabeledIconButton'
 import { PhiIcons } from '../../../../icons'
 import { useUiLanguage } from '../../../../lib/i18n'
 import type { AgentUserInteractionResponse } from '../../../../types'
-import {
-  deleteCachedA2UIDraft,
-  getCachedA2UIFallbackText,
-  setCachedA2UIFallbackText
-} from '../../lib/a2uiDraftCache'
+import { getCachedA2UIFallbackText, setCachedA2UIFallbackText } from '../../lib/a2uiDraftCache'
 import { summarizeDegradedA2UIPayload } from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
 
@@ -186,16 +182,24 @@ function useStableFallbackCallbacks(
   const submitFallback = useCallback((): void => {
     const cur = latestRef.current
     if (!cur.canSubmit) return
-    setSubmittedForId(cur.requestId)
-    deleteCachedA2UIDraft(cur.requestId)
-    cur.onRespond(cur.requestId, buildFallbackSubmitResponse(cur.requestId, cur.text), false)
+    const requestId = cur.requestId
+    setSubmittedForId(requestId)
+    void Promise.resolve(
+      cur.onRespond(requestId, buildFallbackSubmitResponse(requestId, cur.text), false)
+    ).catch(() => {
+      setSubmittedForId((prev) => (prev === requestId ? null : prev))
+    })
   }, [latestRef, setSubmittedForId])
   const cancelFallback = useCallback((): void => {
     const cur = latestRef.current
     if (cur.submitting) return
-    setSubmittedForId(cur.requestId)
-    deleteCachedA2UIDraft(cur.requestId)
-    cur.onRespond(cur.requestId, { requestId: cur.requestId, answers: [], cancelled: true }, true)
+    const requestId = cur.requestId
+    setSubmittedForId(requestId)
+    void Promise.resolve(
+      cur.onRespond(requestId, { requestId, answers: [], cancelled: true }, true)
+    ).catch(() => {
+      setSubmittedForId((prev) => (prev === requestId ? null : prev))
+    })
   }, [latestRef, setSubmittedForId])
   const handleInputKeyDown = useCallback(
     (event: React.KeyboardEvent): void => {

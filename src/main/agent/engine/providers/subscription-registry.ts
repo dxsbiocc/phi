@@ -62,17 +62,14 @@ export function registerSubscriptionProviders(
           adapter.streamSimple(model, context, streamOptions),
         models: toProviderModelConfigs(adapter.fallbackModels),
         fetchDynamicModels: async (apiKey) => {
-          try {
-            const models = await adapter.fetchDynamicModels(
-              apiKey,
-              AbortSignal.timeout(DYNAMIC_MODELS_TIMEOUT_MS)
-            )
-            return models.length > 0
-              ? toProviderModelConfigs(models)
-              : toProviderModelConfigs(adapter.fallbackModels)
-          } catch {
-            return toProviderModelConfigs(adapter.fallbackModels)
+          const models = await adapter.fetchDynamicModels(
+            apiKey,
+            AbortSignal.timeout(DYNAMIC_MODELS_TIMEOUT_MS)
+          )
+          if (models.length === 0) {
+            throw new Error(`No dynamic models returned for ${adapter.id}`)
           }
+          return toProviderModelConfigs(models)
         },
         ...(adapter.usage ? { usage: adapter.usage } : {}),
         oauth: {

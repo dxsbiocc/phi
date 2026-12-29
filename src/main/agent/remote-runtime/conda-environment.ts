@@ -71,7 +71,7 @@ export async function materializeRemoteCondaEnvironment(
   let effectiveBinary = input.binary
   const checkBinaryAvailable = async (candidate: string): Promise<boolean> => {
     const rel = posix.relative(workspace.runtimeRoot, candidate)
-    if (!rel.startsWith('..') && !posix.isAbsolute(rel)) {
+    if (rel !== '..' && !rel.startsWith('../') && !posix.isAbsolute(rel)) {
       return isFile(workspace, rel)
     }
     if (!input.ensureMicromamba && !workspace.hostProfileId) {
@@ -105,9 +105,10 @@ export async function materializeRemoteCondaEnvironment(
       effectiveBinary = installedPath
     }
     const relInstalled = posix.relative(workspace.runtimeRoot, effectiveBinary)
+    const outsideRoot =
+      relInstalled === '..' || relInstalled.startsWith('../') || posix.isAbsolute(relInstalled)
     const verified =
-      Boolean(installedPath && (relInstalled.startsWith('..') || posix.isAbsolute(relInstalled))) ||
-      (await checkBinaryAvailable(effectiveBinary))
+      Boolean(installedPath && outsideRoot) || (await checkBinaryAvailable(effectiveBinary))
     if (!verified) {
       throw new Error(
         `No usable micromamba was found in the server runtime root. ${SETTINGS_GUIDANCE}`

@@ -693,25 +693,35 @@ export function useAnalysisNotebookRuntime({
 
   const onCreateAnalysisNotebook = useCallback(
     async (cwd: string): Promise<void> => {
+      const request = ++analysisNotebookOpenRequestRef.current
       setIsOpeningAnalysisNotebook(true)
       setAnalysisNotebookContentError(null)
       setAnalysisNotebookSessionError(null)
       setAnalysisNotebookSessionStatus(null)
       try {
         const file = await rendererApi.createAnalysisNotebook(cwd)
+        if (request !== analysisNotebookOpenRequestRef.current || cwd !== getActiveCwd()) {
+          return
+        }
         setActiveAnalysisNotebook(file)
         void refreshAnalysisNotebookSessionStatus(file)
         inFlightNotebooksRefreshRef.current = null
         await refreshAnalysisNotebooks()
       } catch (error) {
+        if (request !== analysisNotebookOpenRequestRef.current || cwd !== getActiveCwd()) {
+          return
+        }
         setAnalysisNotebookContentError(
           formatUserFacingError(error, analysisCopy.createNotebookFailed)
         )
       } finally {
-        setIsOpeningAnalysisNotebook(false)
+        if (request === analysisNotebookOpenRequestRef.current) {
+          setIsOpeningAnalysisNotebook(false)
+        }
       }
     },
     [
+      getActiveCwd,
       refreshAnalysisNotebookSessionStatus,
       refreshAnalysisNotebooks,
       rendererApi,
@@ -1191,17 +1201,26 @@ export function useAnalysisNotebookRuntime({
         return
       }
       const message = notebookEnvironmentErrorMessage(error, analysisCopy.executeCellFailed)
-      setAnalysisCellExecutionError(message)
-      // Preserve a visible error on the cell even when the runtime call fails.
+      const isActiveNotebook = activeAnalysisNotebookRef.current?.path === file.path
+      if (isActiveNotebook) {
+        setAnalysisCellExecutionError(message)
+      }
+      // Preserve a visible error on the cell even when the runtime call fails,
+      // merging into the latest cached file so concurrent edits to other cells survive.
       try {
+        const latestFile = analysisNotebookFileCacheRef.current.get(file.path) ?? file
+        const latestDocument = latestFile.document ?? document
         const next = buildNotebookFileWithExecutionError({
-          file,
-          document,
+          file: latestFile,
+          document: latestDocument,
           cellId,
           startedAt,
           message
         })
-        if (next) setActiveAnalysisNotebook(next)
+        if (next) {
+          analysisNotebookFileCacheRef.current.set(next.path, next)
+          if (isActiveNotebook) setActiveAnalysisNotebook(next)
+        }
       } catch {
         // Cell may have been deleted/moved while executing; nothing to attach to.
       }
@@ -1240,11 +1259,34 @@ export function useAnalysisNotebookRuntime({
         if (request !== analysisCellExecutionRequestRef.current || cwd !== getActiveCwd()) {
           return
         }
-        setActiveAnalysisNotebook({
-          ...file,
-          document: result.document
-        })
-        setAnalysisNotebookSessionStatus(result.sessionStatus)
+        const latestFile = analysisNotebookFileCacheRef.current.get(file.path) ?? file
+        const executedCell = result.document.cells.find((item) => item.id === cellId)
+        const mergedDocument: AnalysisNotebookFile['document'] = executedCell
+          ? {
+              ...latestFile.document,
+              metadata: result.document.metadata,
+              revision: result.document.revision,
+              cells: latestFile.document.cells.map((item) =>
+                item.id === cellId
+                  ? {
+                      ...item,
+                      outputs: executedCell.outputs,
+                      executionCount: executedCell.executionCount,
+                      metadata: executedCell.metadata
+                    }
+                  : item
+              )
+            }
+          : latestFile.document
+        const mergedFile: AnalysisNotebookFile = {
+          ...latestFile,
+          document: mergedDocument
+        }
+        analysisNotebookFileCacheRef.current.set(mergedFile.path, mergedFile)
+        if (activeAnalysisNotebookRef.current?.path === file.path) {
+          setActiveAnalysisNotebook(mergedFile)
+          setAnalysisNotebookSessionStatus(result.sessionStatus)
+        }
       } catch (error) {
         await handleAnalysisCellExecutionFailure({
           error,
@@ -1402,7 +1444,17 @@ export function useAnalysisNotebookRuntime({
     revalidateRestoredScopeRef.current = false
     notebookRegistryCwdRef.current = null
     analysisJupyterRuntimeRequestRef.current += 1
+    analysisJupyterRequestRef.current += 1
+    analysisNotebookSessionRequestRef.current += 1
+    analysisCellExecutionRequestRef.current += 1
+    isStartingNotebookSessionRef.current = false
     analysisNotebookFileCacheRef.current = new Map()
+    setIsOpeningAnalysisNotebook(false)
+    setIsLoadingAnalysisJupyterRuntime(false)
+    setIsStartingAnalysisNotebookSession(false)
+    setIsStartingAnalysisJupyter(false)
+    setClosingRuntimeNotebookPath(null)
+    setExecutingAnalysisCellId(null)
     setAnalysisNotebookRegistry(null)
     setAnalysisKernelDiagnostics(null)
     setAnalysisJupyterStatus(null)
@@ -1417,6 +1469,7 @@ export function useAnalysisNotebookRuntime({
   const closeActiveNotebook = useCallback((): void => {
     analysisNotebookOpenRequestRef.current += 1
     notebookRefreshRequestRef.current += 1
+    analysisCellExecutionRequestRef.current += 1
     setIsOpeningAnalysisNotebook(false)
     setActiveAnalysisNotebook(null)
     setPendingJupyterCellStart(null)

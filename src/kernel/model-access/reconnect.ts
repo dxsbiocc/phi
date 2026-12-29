@@ -284,6 +284,7 @@ export class ModelProxyReconnectController {
     const fetchImpl = this.options.fetch ?? globalThis.fetch
     const signal = requestSignal(input, init)
     const initialRoute = this.route
+    const initialAttachGeneration = this.attachGeneration
     const attempt = (route: ModelProxyRoute | undefined): Promise<Response> => {
       if (!route) return fetchImpl(input, init)
       return fetchImpl(inputForRoute(input, route), {
@@ -297,7 +298,12 @@ export class ModelProxyReconnectController {
     try {
       response = await attempt(initialRoute)
     } catch (error) {
-      if (!isPreResponseConnectionFailure(error) || this.attached) throw error
+      if (
+        !isPreResponseConnectionFailure(error) ||
+        !this.isStaleOrDetached(initialAttachGeneration, initialRoute)
+      ) {
+        throw error
+      }
       const route = await this.waitUntilReady(signal)
       response = await attempt(route)
       alreadyRetried = true
@@ -312,7 +318,9 @@ export class ModelProxyReconnectController {
         return retry.body
       },
       signal,
-      alreadyRetried
+      alreadyRetried,
+      initialAttachGeneration,
+      initialRoute
     )
     return new Response(body, {
       status: response.status,
@@ -321,11 +329,29 @@ export class ModelProxyReconnectController {
     })
   }
 
-  private canRetryStreamRead(error: unknown, sawBytes: boolean, retried: boolean): boolean {
+  private isStaleOrDetached(
+    initialAttachGeneration: number,
+    initialRoute: ModelProxyRoute | undefined
+  ): boolean {
+    if (!this.ready) return true
+    if (this.attachGeneration !== initialAttachGeneration) return true
+    if (initialRoute !== undefined && this.route?.generation !== initialRoute.generation) {
+      return true
+    }
+    return false
+  }
+
+  private canRetryStreamRead(
+    error: unknown,
+    sawBytes: boolean,
+    retried: boolean,
+    initialAttachGeneration: number,
+    initialRoute: ModelProxyRoute | undefined
+  ): boolean {
     return (
       !sawBytes &&
       !retried &&
-      !this.attached &&
+      this.isStaleOrDetached(initialAttachGeneration, initialRoute) &&
       (error instanceof StreamIdleTimeoutError || isPreResponseConnectionFailure(error))
     )
   }
@@ -334,7 +360,9 @@ export class ModelProxyReconnectController {
     initial: ReadableStream<Uint8Array>,
     retry: () => Promise<ReadableStream<Uint8Array>>,
     signal?: AbortSignal,
-    alreadyRetried = false
+    alreadyRetried = false,
+    initialAttachGeneration = this.attachGeneration,
+    initialRoute = this.route
   ): ReadableStream<Uint8Array> {
     let reader: ReadableStreamDefaultReader<Uint8Array> | undefined = initial.getReader()
     let sawBytes = false
@@ -394,7 +422,7 @@ export class ModelProxyReconnectController {
           await readAndEnqueue(reader, controller)
         } catch (error) {
           if (cancelled) return
-          if (this.canRetryStreamRead(error, sawBytes, retried)) {
+          if (this.canRetryStreamRead(error, sawBytes, retried, initialAttachGeneration, initialRoute)) {
             await retryOnce(controller)
             return
           }

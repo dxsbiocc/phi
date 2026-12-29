@@ -665,22 +665,6 @@ export class RemoteEnvironmentService {
     )
   }
 
-  async ensurePluginInWorkspace(
-    workspace: RemoteRuntimeWorkspace,
-    input: {
-      runtimeSessionId: string
-      ref: string
-      pluginId: string
-      reason: string
-    },
-    signal: AbortSignal
-  ): Promise<
-    | { status: 'ready'; handle: RemoteEnvironmentHandle }
-    | { status: 'aborted' | 'notReady'; message: string }
-  > {
-    return this.ensureBaseInWorkspace(workspace, input, signal)
-  }
-
   /** Read an already-created environment without confirming, building or publishing anything. */
   async describeReadyInWorkspace(
     ref: string,

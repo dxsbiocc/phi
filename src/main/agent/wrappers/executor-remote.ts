@@ -202,6 +202,7 @@ export async function readDetachedStatus(
   const saved = await recordedExit()
   if (saved) return saved
   if (handle.pid !== undefined) {
+    if (!Number.isSafeInteger(handle.pid) || handle.pid <= 1) return { outcome: 'lost' }
     const alive = await session.exec(`kill -0 ${handle.pid} 2>/dev/null && echo alive || echo dead`)
     if (alive.stdout.trim() === 'alive') return { outcome: 'running' }
     // The shell writes exit_code just before exiting. A dead PID can briefly precede that write.
@@ -256,9 +257,24 @@ export class SshExecRunner implements RemoteRunner {
 
   private getSession(): Promise<RemoteSshSession> {
     if (!this.sessionPromise) {
-      this.sessionPromise = this.connectImpl(this.connection)
+      const pending = this.connectImpl(this.connection).catch((error) => {
+        if (this.sessionPromise === pending) this.sessionPromise = undefined
+        throw error
+      })
+      this.sessionPromise = pending
     }
     return this.sessionPromise
+  }
+
+  private async resetSession(failed: RemoteSshSession): Promise<void> {
+    const current = this.sessionPromise
+    if (current) {
+      const resolved = await current.catch(() => undefined)
+      if (resolved === failed && this.sessionPromise === current) {
+        this.sessionPromise = undefined
+      }
+    }
+    await failed.close().catch(() => undefined)
   }
 
   private handleFromObservation(
@@ -351,22 +367,41 @@ export class SshExecRunner implements RemoteRunner {
   }
 
   async status(handle: RemoteJobHandle): Promise<RemoteRunStatus> {
-    return readDetachedStatus(await this.getSession(), handle)
+    const session = await this.getSession()
+    try {
+      return await readDetachedStatus(session, handle)
+    } catch (error) {
+      await this.resetSession(session)
+      throw error
+    }
   }
 
   async tailLog(handle: RemoteJobHandle, stream: 'stdout' | 'stderr' = 'stdout'): Promise<string> {
     const session = await this.getSession()
-    return readRemoteLog(session, handle.remoteRunDir, stream)
+    try {
+      return await readRemoteLog(session, handle.remoteRunDir, stream)
+    } catch (error) {
+      await this.resetSession(session)
+      throw error
+    }
   }
 
   async cancel(handle: RemoteJobHandle): Promise<void> {
     if (handle.pid === undefined || (await this.status(handle)).outcome !== 'running') return
-    await signalDetachedRun(await this.getSession(), handle, 'TERM')
+    const session = await this.getSession()
+    try {
+      await signalDetachedRun(session, handle, 'TERM')
+    } catch (error) {
+      await this.resetSession(session)
+      throw error
+    }
   }
 
   async close(): Promise<void> {
-    if (!this.sessionPromise) return
-    const session = await this.sessionPromise
-    await session.close()
+    const current = this.sessionPromise
+    this.sessionPromise = undefined
+    if (!current) return
+    const session = await current.catch(() => undefined)
+    await session?.close().catch(() => undefined)
   }
 }

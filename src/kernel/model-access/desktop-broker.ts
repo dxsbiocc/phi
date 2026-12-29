@@ -211,7 +211,7 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
   }
 
   catalog(): readonly Model<Api>[] {
-    const removed = listRemovedLocalProviders()
+    const removed = listRemovedLocalProviders(this.options.agentDir)
     if (removed.size === 0) return this.modelRegistry.getAll()
     return this.modelRegistry.getAll().filter((model) => !removed.has(model.provider))
   }
@@ -222,7 +222,7 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
     // or suppressing concurrent fail-closed credential reads on active requests.
     await this.storage.credentials.reload()
     await this.sourceRegistry.reapplyModelPolicies()
-    const removed = listRemovedLocalProviders()
+    const removed = listRemovedLocalProviders(this.options.agentDir)
     const discoverable = this.sourceRegistry
       .getDiscoverableProviders()
       .filter((providerId) => !removed.has(providerId))

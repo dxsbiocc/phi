@@ -352,23 +352,41 @@ export async function executePromptRun<TContext extends PromptRunExecutionContex
 ): Promise<void> {
   if (signal.aborted || context.promptRun.cancelled) return
 
+  const isRunStillCurrent = (): boolean =>
+    !signal.aborted &&
+    !context.promptRun.cancelled &&
+    context.promptRun.generation === deps.lifecycle.getPromptGeneration(context.runSessionKey) &&
+    context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
+
   let session: RuntimeAgentSession
-  try {
-    const result = await deps.session.getAgentSession(context.runSessionKey, context.runSnapshot)
-    session = result.session
-  } catch (error) {
-    if (
-      isStaleSessionError(error) ||
-      context.promptRun.cancelled ||
-      signal.aborted ||
-      !context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
-    ) {
-      if (!signal.aborted && !context.promptRun.cancelled) {
-        context.promptRun.interrupted = true
+  let creationAttempts = 0
+  while (true) {
+    try {
+      const result = await deps.session.getAgentSession(context.runSessionKey, context.runSnapshot)
+      session = result.session
+      break
+    } catch (error) {
+      // A background warm-up (e.g. session switch / contextUsage read) can be in flight when a
+      // prompt starts and advances promptGeneration; joining its shared lifecycle promise throws
+      // StaleSessionError even though *this* prompt run is still current. Retry once so this run
+      // creates a fresh session bound to its own promptGeneration instead of aborting itself.
+      if (isStaleSessionError(error) && isRunStillCurrent() && creationAttempts < 1) {
+        creationAttempts += 1
+        continue
       }
-      return
+      if (
+        isStaleSessionError(error) ||
+        context.promptRun.cancelled ||
+        signal.aborted ||
+        !context.runLifecycle.isCurrentGeneration(context.promptRun.sessionGeneration)
+      ) {
+        if (!signal.aborted && !context.promptRun.cancelled) {
+          context.promptRun.interrupted = true
+        }
+        return
+      }
+      throw error
     }
-    throw error
   }
   context.promptRun.session = session
   const manifest = findPhiSessionById(context.phiSessionId)

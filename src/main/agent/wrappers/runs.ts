@@ -203,7 +203,8 @@ export function resolveRemoteSubmitOptions(
     return (
       explicit ?? {
         connection: resolved.target.connection,
-        remoteWorkspaceRoot: resolved.target.workspaceRoot
+        remoteWorkspaceRoot: resolved.target.workspaceRoot,
+        ...(resolved.target.hpc ? { hpc: resolved.target.hpc } : {})
       }
     )
   }

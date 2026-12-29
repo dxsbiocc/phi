@@ -1,4 +1,5 @@
 import { clearCachedA2UIDrafts, deleteCachedA2UIDraft } from '../features/chat/lib/a2uiDraftCache'
+export { deleteCachedA2UIDraft }
 import { sessionDraftKey } from '../lib/sessionDrafts'
 import type {
   AgentEventSummary,
@@ -170,8 +171,41 @@ export function addPendingApproval(key: string, request: ToolApprovalRequest): T
   )
 }
 
+function restoreScopedPendingRequestFront<T extends { requestId: string }>(
+  pendingMap: Map<string, T>,
+  queuedMap: Map<string, T[]>,
+  key: string,
+  request: T
+): void {
+  const current = pendingMap.get(key)
+  if (current && current.requestId !== request.requestId) {
+    const queued = (queuedMap.get(key) ?? []).filter(
+      (item) => item.requestId !== current.requestId && item.requestId !== request.requestId
+    )
+    queuedMap.set(key, [current, ...queued])
+  } else {
+    const queued = queuedMap.get(key)
+    if (queued) {
+      const rest = queued.filter((item) => item.requestId !== request.requestId)
+      if (rest.length > 0) queuedMap.set(key, rest)
+      else queuedMap.delete(key)
+    }
+  }
+  pendingMap.set(key, request)
+  lifecycleCallbacks.onNotifySessionListeners(key)
+}
+
 export function removePendingApproval(requestId: string): string[] {
   return removeScopedPendingRequest(pendingApprovalsBySession, queuedApprovalsBySession, requestId)
+}
+
+export function restorePendingApprovalFront(key: string, request: ToolApprovalRequest): void {
+  restoreScopedPendingRequestFront(
+    pendingApprovalsBySession,
+    queuedApprovalsBySession,
+    key,
+    request
+  )
 }
 
 export function clearPendingApprovals(): string[] {
@@ -194,12 +228,29 @@ export function addPendingUserInteraction(
   )
 }
 
-export function removePendingUserInteraction(requestId: string): string[] {
-  deleteCachedA2UIDraft(requestId)
+export function removePendingUserInteraction(
+  requestId: string,
+  options?: { preserveDraft?: boolean }
+): string[] {
+  if (!options?.preserveDraft) {
+    deleteCachedA2UIDraft(requestId)
+  }
   return removeScopedPendingRequest(
     pendingUserInteractionsBySession,
     queuedUserInteractionsBySession,
     requestId
+  )
+}
+
+export function restorePendingUserInteractionFront(
+  key: string,
+  request: AgentUserInteractionRequest
+): void {
+  restoreScopedPendingRequestFront(
+    pendingUserInteractionsBySession,
+    queuedUserInteractionsBySession,
+    key,
+    request
   )
 }
 

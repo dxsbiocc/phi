@@ -242,7 +242,9 @@ export function createWorkBuddyAdapter(
       signal?: AbortSignal
     ): Promise<readonly SubscriptionModelSpec[]> {
       const identity = decodeWorkBuddyApiKey(apiKey, defaultDomain)
-      if (!identity) return fallbackModels
+      if (!identity) {
+        throw new Error('WorkBuddy account is not signed in')
+      }
       const fetchImpl = options.fetchImpl ?? fetch
       return fetchWorkBuddyModels(identity, fetchImpl, signal)
     },

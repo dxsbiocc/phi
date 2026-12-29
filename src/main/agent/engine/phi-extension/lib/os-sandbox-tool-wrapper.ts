@@ -1,3 +1,4 @@
+import { resolve } from 'node:path'
 import { isRecord } from './common'
 import {
   appendSandboxDenialHint,
@@ -66,7 +67,13 @@ export function applyOsSandboxToShellExecution(
   if (!command || !osSandbox || !isRecord(executionArgs)) {
     return { args: executionArgs, sandboxApplied: false }
   }
-  const wrapOptions = options?.consumeSandboxOverride?.(toolCallId)
+  const baseWrapOptions = options?.consumeSandboxOverride?.(toolCallId)
+  const rawCwd =
+    typeof executionArgs.cwd === 'string' && executionArgs.cwd.trim().length > 0
+      ? executionArgs.cwd.trim()
+      : undefined
+  const resolvedCwd = rawCwd ? resolve(osSandbox.policy.cwd, rawCwd) : undefined
+  const wrapOptions = resolvedCwd ? { ...baseWrapOptions, cwd: resolvedCwd } : baseWrapOptions
   const wrapped =
     toolName === 'powershell'
       ? osSandbox.wrapPowershellCommand?.(command, wrapOptions)

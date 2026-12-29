@@ -309,11 +309,13 @@ export async function runSlurmWrapperExecution(
   // design doc's storage layout. Read back by `executor-slurm-reconcile.ts`'s
   // startup pass and by `runs.ts`'s `cancelWrapperRun`.
   writeRemoteRunSnapshot(run.runId, agentDir, { remoteRunDir, jobId: handle.jobId })
+  // Close the pre-submit upload session before polling: a long job would leave it idle
+  // until ControlMaster times out, so output collection opens a fresh session instead.
+  await session.close().catch(() => undefined)
   const postSubmit = readWrapperRun(run.runId, agentDir)
   if (postSubmit?.state === 'cancelled') {
     await runner.cancel(handle).catch(() => undefined)
     await runner.close().catch(() => undefined)
-    await session.close()
     return postSubmit
   }
 
@@ -324,11 +326,17 @@ export async function runSlurmWrapperExecution(
 
     if (status.outcome === 'completed') {
       const collecting = transition(running, agentDir, 'collecting')
-      const outputs = await collectRemoteOutputs(
-        session,
-        entry.manifest,
-        run.remote?.outputRoot ?? remoteOutDir
-      )
+      const outputSession = await connectImpl(options.connection)
+      let outputs: Awaited<ReturnType<typeof collectRemoteOutputs>>
+      try {
+        outputs = await collectRemoteOutputs(
+          outputSession,
+          entry.manifest,
+          run.remote?.outputRoot ?? remoteOutDir
+        )
+      } finally {
+        await outputSession.close().catch(() => undefined)
+      }
       return transitionUnlessCancelled(collecting, agentDir, 'completed', {
         completedAt: new Date().toISOString(),
         exitCode: status.exitCode,
@@ -357,7 +365,6 @@ export async function runSlurmWrapperExecution(
       exitCode: status.exitCode
     })
   } finally {
-    await runner.close()
-    await session.close()
+    await runner.close().catch(() => undefined)
   }
 }

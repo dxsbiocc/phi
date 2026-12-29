@@ -61,17 +61,19 @@ export function wrapWindowsCommand(
   command: string,
   shellKind: WindowsSandboxShellKind,
   helperPath: string,
-  policy: OsSandboxPolicy
+  policy: OsSandboxPolicy,
+  effectiveCwd?: string
 ): WrappedSandboxCommand {
+  const targetCwd = effectiveCwd ?? policy.cwd
   if (shellKind === 'powershell') {
     const inner = `${buildWindowsPowershellCachePrelude()}\n${command}`
     const b64 = Buffer.from(inner, 'utf8').toString('base64')
-    const wrapped = `& ${powershellQuote(helperPath)} sandbox-exec --shell powershell --cwd ${powershellQuote(policy.cwd)} --command-b64 ${b64}`
+    const wrapped = `& ${powershellQuote(helperPath)} sandbox-exec --shell powershell --cwd ${powershellQuote(targetCwd)} --command-b64 ${b64}`
     return { command: wrapped, backend: 'win-restricted' }
   }
 
   const inner = `${buildScientificCacheRedirectPrelude()}\n${command}`
   const b64 = Buffer.from(inner, 'utf8').toString('base64')
-  const wrapped = `${posixShellQuote(helperPath)} sandbox-exec --shell bash --cwd ${posixShellQuote(policy.cwd)} --command-b64 ${b64}`
+  const wrapped = `${posixShellQuote(helperPath)} sandbox-exec --shell bash --cwd ${posixShellQuote(targetCwd)} --command-b64 ${b64}`
   return { command: wrapped, backend: 'win-restricted' }
 }

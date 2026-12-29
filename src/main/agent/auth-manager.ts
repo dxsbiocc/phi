@@ -124,7 +124,13 @@ export class AuthManager {
   }
 
   async getRuntime(): Promise<ModelRuntime> {
-    this.runtime ??= createModelRuntime()
+    if (!this.runtime) {
+      const promise = createModelRuntime().catch((error) => {
+        if (this.runtime === promise) this.runtime = null
+        throw error
+      })
+      this.runtime = promise
+    }
     return this.runtime
   }
 
