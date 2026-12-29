@@ -5,7 +5,7 @@ contractVersion: 1.0.0
 This contract defines what "run a process in a managed environment" means in Phi. It is the
 only way the engine runs content (skill scripts, script tools, plugin and specialist agents'
 commands, MCP stdio servers, notebook kernels, Nextflow). See
-[runtime foundation](../design/phi-runtime-foundation.md) §4 and the
+historical runtime foundation (§4, archived in Git history) and the
 [environment contract](environment.md).
 
 The main agent's `bash` is not covered: it keeps the host environment by design.

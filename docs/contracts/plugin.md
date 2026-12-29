@@ -9,7 +9,7 @@ connectors. This contract defines the plugin directory, its `phi-package.yaml`,
 and what the engine does when a plugin is installed, upgraded, or removed. It
 builds on the [agent](agent.md), [skill](skill.md), and
 [environment](environment.md) contracts. See
-[runtime foundation](../design/phi-runtime-foundation.md) §7 and §10, and
+historical runtime foundation (§7 and §10, archived in Git history), and
 content distribution design §5.
 
 ## 1. Layout

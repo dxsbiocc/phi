@@ -6,7 +6,7 @@ This contract defines a Phi agent: a specialist the main agent delegates to. It
 covers the file, its frontmatter, and what the runtime does with each field. It
 builds on the [environment contract](environment.md), the
 [execution contract](execution.md), and the [skill contract](skill.md). See
-[runtime foundation](../design/phi-runtime-foundation.md) §7 and §10, and
+historical runtime foundation (§7 and §10, archived in Git history), and
 decisions 10 and 14 in the
 [content distribution decision record](../decisions/content-distribution.md).
 

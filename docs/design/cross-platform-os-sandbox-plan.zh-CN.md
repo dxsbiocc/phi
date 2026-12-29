@@ -3,7 +3,6 @@
 - 状态：Phase 1 / Phase 2 / Phase 3a / Phase 4 核心已落地（PR #38，`v0.2.16`）；存在缺口 A（`osSandboxActive` 死字段未接线）与缺口 B（Windows x64 实机验收及 Go `helper` CI 测试缺失），详见第 7 节
 - 更新日期：2026-12-11
 - 关联文档：
-  - [Auto 模式风险决策引擎与主 Agent 托管优先环境路由设计](auto-risk-policy-and-managed-env-routing.zh-CN.md)
   - [内部 Beta 路线图](../roadmap/internal-beta-implementation.md)
 - 目标：以最小代码量、零常驻开销、与现有信任域单一事实来源对齐的方式，为 Phi 的 `bash` / `powershell` 执行补齐跨平台 OS 级沙箱（macOS / Linux / Windows 零 WSL2），并在不可用环境（如受限 SSH/HPC 节点）无缝降级到现有静态风险引擎。
 

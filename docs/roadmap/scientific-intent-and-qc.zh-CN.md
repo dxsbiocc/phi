@@ -35,7 +35,7 @@
 
 **包在安装时声明规则，运行时交付事实。** Phi 在现有包契约中增加可选的版本化科研声明，并校验后固化到本次运行。生产者声明能提供哪些指标和产物；消费者声明会使用哪些证据、什么条件允许执行、哪种有效空结果可以跳过。首版比较器只需支持存在性、枚举匹配和数值比较。统计方法特有的计算放在包内，例如样本按供体去重、按已选方向统计上调基因数。各包通过有版本的指标标识和产物角色对接。
 
-**传输。** 脚本工具在已有 JSON 返回值里给出可选的 `qcReport` 项目相对路径；wrapper 在清单中声明同一报告的输出角色，或由已声明的提取器从完成的结果表生成报告。Phi 在生产者结束后从实际执行位置读取完整报告与源产物，将验证记录写入运行目录，向计划只传引用和摘要。单独读取聊天文本、日志中的“QC passed”或界面预览均不能生成可执行的判定。[脚本工具结果入口](../../src/main/agent/content/script-tools.ts) · [组合 wrapper 清单类型](../../src/shared/wrapperCompositionManifestTypes.ts) · [Scientific Trust 的输出检查与指标提取](scientific-trust-implementation.md)
+**传输。** 脚本工具在已有 JSON 返回值里给出可选的 `qcReport` 项目相对路径；wrapper 在清单中声明同一报告的输出角色，或由已声明的提取器从完成的结果表生成报告。Phi 在生产者结束后从实际执行位置读取完整报告与源产物，将验证记录写入运行目录，向计划只传引用和摘要。单独读取聊天文本、日志中的“QC passed”或界面预览均不能生成可执行的判定。[脚本工具结果入口](../../src/main/agent/content/script-tools.ts) · [组合 wrapper 清单类型](../../src/shared/wrapperCompositionManifestTypes.ts)
 
 以下是拟议的生产者报告样例，数值来自第 5 节的固定验收表。路径和输出角色由 Phi 对照本次运行的实际产物解析。
 
@@ -132,4 +132,4 @@ ORA 使用候选基因和合适的参照背景；预排序 GSEA 使用排序列�
 
 工程入口包括[计划类型](../../src/shared/planRunTypes.ts)、[计划解析](../../src/main/agent/plan/model/plan-spec.ts)、[计划审阅界面](../../src/renderer/src/features/plan/components/PlanReviewSteps.tsx)、[步骤时间线](../../src/renderer/src/features/plan/components/PlanStepRow.tsx)及[跨仓库验证](../../.github/workflows/content.yml)。计划文件仅保留摘要和证据引用，完整表与 QC 明细留在运行目录。显示文案遵循[界面本地化约定](../architecture/ui-localization.md)，比较方向、选项 ID 和规则 ID 跨语言稳定。
 
-**与现有路线的关系。** 优先复用内测 P1 Scientific Trust 的产物校验、运行快照与指标提取。① 可独立推进；② 的真实产物验收依赖可信的主要输出与运行身份；③ 在意图和证据契约冻结后接入；④ 才作为整条科研链具备强制检查的依据。发布时对已接入方法和执行入口逐项注明覆盖范围。[内测路线图](internal-beta-implementation.md) · [Scientific Trust 实施计划](scientific-trust-implementation.md)
+**与现有路线的关系。** 优先复用内测 P1 Scientific Trust 的产物校验、运行快照与指标提取。① 可独立推进；② 的真实产物验收依赖可信的主要输出与运行身份；③ 在意图和证据契约冻结后接入；④ 才作为整条科研链具备强制检查的依据。发布时对已接入方法和执行入口逐项注明覆盖范围。[内测路线图](internal-beta-implementation.md)

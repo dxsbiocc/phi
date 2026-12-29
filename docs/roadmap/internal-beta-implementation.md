@@ -3,7 +3,7 @@
 Date: 2026-09-05
 Updated: 2026-09-29 — content distribution (see [content-distribution decisions](../decisions/content-distribution.md)).
 Updated: 2026-10-23 — remote runtime status; post-beta order for group chat and the mobile companion.
-Updated: 2026-11-15 — scientific trust work items (see [scientific-trust-implementation.md](scientific-trust-implementation.md)); P1 addition, not a scope change.
+Updated: 2026-11-15 — scientific trust work items (P1 addition, not a scope change; historical T1–T8 plan archived in Git history).
 Updated: 2026-12-11 — execution resource serialization design (post-beta increment), OS sandbox landing gaps, and release/workspace hygiene gates.
 
 This roadmap turns the internal beta decisions into implementation phases. The beta success criterion is a reliable local desktop workbench for heavy Pi/OMX users: project-bound sessions, multiple concurrent runs, understandable approvals, visible resources, and recoverable local history.
@@ -128,7 +128,7 @@ Goal: avoid exposing a global legacy package manager as if it were a project cap
 
 Goal: give Phi its own managed runtime so skills, specialist agents, notebooks, and wrappers stop depending on the host, then make content installable on top of it. Built inside-out; no public distribution in the beta.
 
-Foundation (confirmed 2026-09-29): [phi-runtime-foundation.md](../design/phi-runtime-foundation.md). Decisions: [content-distribution.md](../decisions/content-distribution.md). (Historical distribution design and step-by-step plan archived in Git history.)
+Foundation decisions: [content-distribution.md](../decisions/content-distribution.md) and [environment.md](../contracts/environment.md). (Historical runtime foundation and distribution plans archived in Git history.)
 
 - Step 0 — preparation: clean `resources/` leftovers and block new ones; delete the `create-database-connector` skill; commit `scripts/eval/`; dependency inventory for all script content.
 - Step 1 — runtime and environment model: bundled `uv` for Python across all 4 platforms, built-in `phi-r` (shared portable R runtime + read-only store + isolated `libPath`) for R on Windows/macOS, and on-demand `micromamba` (`dl.omicsagent.cn` primary + `micro.mamba.pm` fallback, never downloaded on Windows) for Linux R and POSIX Nextflow wrappers; `~/.phi/runtime`; environments built from explicit locks, read-only, reference-counted.
@@ -136,27 +136,28 @@ Foundation (confirmed 2026-09-29): [phi-runtime-foundation.md](../design/phi-run
 - Step 3 — skills in environments: `skill_run`, declared script tools, `phi-python`, all script skills migrated.
 - Step 4 — agents bound to environments: bash injection for specialist sessions; visualization rewritten as the `scripts/viz.py` CLI with declared script tools (tool names unchanged) running in the shared `phi-r` environment, and removed from the engine; `env_request` for extra packages. Includes the omp delegation spike.
 - Step 5 — remaining consumers: Nextflow and Jupyter default to managed environments, with explicit, version-checked host versions for Nextflow and host kernels for notebooks; MCP stdio; environment panel.
-- The main agent's bash originally used the host environment; as of 2026-12-10 (`083eb406`, `1c5b8260`), it uses managed-first per-ecosystem shim routing (see [auto-risk-policy-and-managed-env-routing.zh-CN.md](../design/auto-risk-policy-and-managed-env-routing.zh-CN.md)).
+- The main agent's bash originally used the host environment; as of 2026-12-10 (`083eb406`, `1c5b8260`), it uses managed-first per-ecosystem shim routing (historical design archived in Git history).
 - Plugins (step 6), content distribution (step 7), and remote / HPC runtime (step 8) follow after the beta, except the local skill catalog and enablement, which may land in the beta if time allows.
 - Status (2026-10-23): SSH projects now use the remote OMP RPC runtime exclusively; the rollback flag and desktop-side remote agent tools are removed. Legacy SSH sessions remain readable but cannot continue. First-use asset delivery remains release-verification work and does not change the internal beta's local workbench scope.
 - Windows x64 acceptance (zero-WSL2 native path, **still pending clean-machine verification**): install the NSIS preview on a clean Windows account (no system Python, R, Rtools, Conda, or WSL2) and verify local chat, `uv`-backed Python environments, `phi-r`-backed R environments, and Notebook execution with top-bar progress and completion toast. Nextflow wrappers are hidden/disabled on Windows with remote Linux/HPC guidance. **Cutover gate (completed 2026-12-11 in `167577e6`)**: `ensure.ts` uses `backend-dispatch.ts`, and the implicit `win32-x64 -> linux-x64 (wsl2)` fallback in `resolveManagedLockPlatform` (`src/main/agent/envs/platform.ts`) has been retired.
 
 ## P1: Scientific Trust (completion, accuracy, reproducibility)
 
+Status: **Substantially implemented (audited 2026-12-11; reconciled with `env_request`/SSH/CRAN on 2026-12-29).** Core T1–T8 items have landed; treat this section as a completed baseline with incremental follow-ups only, not an unstarted P1 backlog.
+
 Goal: make a finished run carry evidence that it did what it reported, so a scientific result can be inspected and re-run rather than trusted on the agent's word.
 
-Plan: [scientific-trust-implementation.md](scientific-trust-implementation.md). Items T1–T8, ordered by correctness gain over change size. This is an addition inside the existing P1 wrapper reliability and P2 polish scope, not a new product surface.
+Historical plan archived in Git history (originally T1–T8). This was an addition inside the existing P1 wrapper reliability and P2 polish scope, not a new product surface.
 
-- T1: one primary-output verdict for every run path. A local single-wrapper run currently reports `completed` on `exitCode === 0` without checking declared primary outputs, while the composition path already fails on a missing one. Share the existing validator.
-- T2: snapshot the manifest into the run directory at creation, so upgrading a wrapper cannot retroactively change what an old run records.
-- T3: write the executing managed `envId` and lock digest into saved notebook metadata, so a `.ipynb` identifies its own environment.
-- T4: capture Nextflow version, container runtime and image digest, host OS/arch and environment digest at run time; write `unknown` with a reason rather than omitting a field.
-- T5: reject invalid samplesheet inputs consistently and report duplicate mates, ambiguous lanes, and missing mates for explicitly paired-end input before submission.
-- T6: optional closed-list machine verification on plan steps (`file_exists`, `json_path`, `tsv_columns`, `command_exit_zero`), so a self-reported `completed` can be downgraded by an objective check.
-- T7: optional `expect` assertions on manifest outputs (non-empty, minimum rows, required columns, parse-as), so an empty or truncated output is not reported as usable.
-- T8: declared QC metric extraction for a small initial wrapper set, so downstream steps receive objective numbers instead of a model's reading of a log.
-
-Sequencing: T1, T2 and T3 ship first as separate commits, none changing a shared contract. T4 follows T2; T5 is independent; T6 follows T1 and T2; T7 follows T4; T8 follows T7. T6 and T7 change shared contracts and need their renderer and Phi Packages counterparts in the same change.
+- T1 (done): one primary-output verdict for every run path (shared validator across local single-wrapper, composition, and remote jobs).
+- T2 (done): snapshot the manifest into the run directory at creation, so upgrading a wrapper cannot retroactively change what an old run records.
+- T3 (done, updated 2026-12-29): write the executing managed `envId`, lock digest, remote host identity, and `sourcePackages` (CRAN source builds) into saved notebook metadata, so a `.ipynb` identifies its own environment.
+- T4 (done): capture Nextflow version, container runtime and image digest, host OS/arch and environment digest at run time; write `unknown` with a reason rather than omitting a field.
+- T5 (done): reject invalid samplesheet inputs consistently and report duplicate mates, ambiguous lanes, and missing mates for explicitly paired-end input before submission.
+- T6 (done, extended to remote SSH): optional closed-list machine verification on plan steps (`file_exists`, `non_empty_file`, `json_valid`, `table_schema`) plus scientific cross-check and staleness tracking.
+- T7 (done): optional `expect` assertions on manifest outputs (non-empty, minimum rows, required columns, parse-as), so an empty or truncated output is not reported as usable.
+- T8 (scoped/closed 2026-12-29): declared QC metric extraction remains bounded to the initial local wrapper set (`qc-extractors.ts`); do not add new bespoke log parsers in main process (future remote QC summaries should be emitted as structured JSON from the remote job side).
+- Session provenance extension (2026-12-29): `exportPhiSession` now emits `provenance.json` (`phi-session-provenance-v1`) covering the primary `env_request` + remote SSH + CRAN `sourcePackages` workflow and written artifacts.
 
 Does not include: provenance signing, remote attestation, deterministic bit-identical replay, a generic verification framework, or any change to the run state machine, approval model, or kernel protocol.
 

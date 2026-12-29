@@ -5,7 +5,7 @@ contractVersion: 1.2.0
 This contract defines a Phi skill: its files, its frontmatter, how its scripts run
 (`skill_run`), and how it declares **script tools**. It builds on the
 [environment contract](environment.md) and the [execution contract](execution.md). See
-[runtime foundation](../design/phi-runtime-foundation.md) §5.1, §6, and §10.
+historical runtime foundation (§5.1, §6, and §10, archived in Git history).
 
 ## 1. Files
 

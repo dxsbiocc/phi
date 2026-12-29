@@ -70,7 +70,7 @@ than plain URL fetching and about twice as slow (design Appendix A).
     their global catalog or install/remove controls until project-scoped
     enablement and callable integration are defined. "Plugin" in the UI means
     Phi plugins.
-12. **Runtime foundation first** ([phi-runtime-foundation.md](../design/phi-runtime-foundation.md), confirmed 2026-09-29):
+12. **Runtime foundation first** (`phi-runtime-foundation.md`, confirmed 2026-09-29, archived in Git history):
     only the main agent's `bash` uses the host environment; all other
     execution runs in managed environments. Official environments install from
     explicit locks without client-side solving. Environment prefixes are
