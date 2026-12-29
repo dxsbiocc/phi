@@ -5,6 +5,7 @@ import {
   lstat,
   mkdir,
   mkdtemp,
+  readFile,
   readdir,
   realpath,
   rename,
@@ -17,6 +18,7 @@ import { basename, dirname, join, resolve } from 'node:path'
 import type { SessionExportResult } from '../../../shared/sessionExportTypes'
 import { getPhiAgentDir } from '../runtime-paths'
 import { findPhiSessionById, getSessionDir } from './session-store'
+import { buildSessionProvenance } from './session-provenance'
 import { assertLocalRuntimeAccess } from './runtime-reference'
 import { isPathInsideRoot as inside } from '../../../shared/pathContainment'
 
@@ -169,13 +171,28 @@ export async function exportPhiSession(
       throw new Error('导出期间会话发生变化，请等待后重试')
     }
 
+    const exportedAt = new Date().toISOString()
+    const copiedMessages = await readFile(join(temporary, 'phi-session', 'messages.jsonl'), 'utf8')
+    const provenance = buildSessionProvenance({
+      manifest,
+      messagesJsonl: copiedMessages,
+      exportedAt
+    })
+    const provenanceText = `${JSON.stringify(provenance, null, 2)}\n`
+    await writeFile(join(temporary, 'provenance.json'), provenanceText, 'utf8')
+    totals.fileCount += 1
+    totals.bytes += Buffer.byteLength(provenanceText)
+
     const info = {
       format: 'phi-session-export-v1',
-      exportedAt: new Date().toISOString(),
+      exportedAt,
       sessionId,
       runtimeIncluded: runtime.runtimeIncluded,
       blobCount: runtime.blobCount,
-      note: '包含完整会话内容、思考内容、工具输出和图片；仅作本地备份，不可直接导入 Phi。'
+      provenanceIncluded: true,
+      environmentCount: provenance.environments.length,
+      artifactCount: provenance.artifacts.length,
+      note: '包含完整会话内容、思考内容、工具输出、图片与可复现性溯源（provenance.json）；仅作本地备份，不可直接导入 Phi。'
     }
     const infoText = `${JSON.stringify(info, null, 2)}\n`
     await writeFile(join(temporary, 'export-info.json'), infoText, 'utf8')

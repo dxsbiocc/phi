@@ -69,12 +69,21 @@ export async function bindReadyRemoteEnvironment(
   const ready = await findReadyRemoteEnvironment(workspace, target, request, previous, signal)
   if (!ready) return undefined
   await writeEnvironmentAliases(workspace, request.environment, ready.record, signal)
+  const sourcePackages = ready.record.sourcePackages?.length
+    ? ready.record.sourcePackages.map((pkg) => ({
+        name: pkg.name,
+        source: pkg.source,
+        ref: pkg.ref,
+        ...(pkg.sha256 ? { sha256: pkg.sha256 } : {})
+      }))
+    : undefined
   return {
     ref: ready.record.ref,
     envId: ready.record.envId,
     name: ready.record.name,
     added: request.packages.length > 0 ? [...request.packages] : ready.record.added,
-    ...(ready.superset ? { notice: formatSupersetReuseNotice(ready.record.envId) } : {})
+    ...(ready.superset ? { notice: formatSupersetReuseNotice(ready.record.envId) } : {}),
+    ...(sourcePackages ? { sourcePackages } : {})
   }
 }
 

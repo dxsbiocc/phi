@@ -1,3 +1,10 @@
+/**
+ * Bounded local QC summary extractors for the initial T8 wrapper set (FastQC, Picard, etc.).
+ *
+ * Boundary (2026-12-29): keep this module intentionally small and closed — do not accumulate
+ * bespoke per-tool log parsers in the Electron main process. Remote SSH/Slurm wrappers should
+ * emit structured JSON summaries from the remote job side rather than scanning local paths here.
+ */
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
 import { basename, join, relative, resolve, sep } from 'node:path'
 

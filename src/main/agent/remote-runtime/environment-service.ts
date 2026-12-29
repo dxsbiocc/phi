@@ -864,12 +864,21 @@ export class RemoteEnvironmentService {
     signal.throwIfAborted()
     await writeEnvironmentAliases(workspace, input.environment, activeRecord, signal)
     const notice = reusedNotice ?? (usedLocalCache ? 'Used the local cache' : undefined)
+    const sourcePackages = activeRecord.sourcePackages?.length
+      ? activeRecord.sourcePackages.map((pkg) => ({
+          name: pkg.name,
+          source: pkg.source,
+          ref: pkg.ref,
+          ...(pkg.sha256 ? { sha256: pkg.sha256 } : {})
+        }))
+      : undefined
     return {
       ref: activeRecord.ref,
       envId: activeRecord.envId,
       name: activeRecord.name,
       added: reusedNotice ? [...input.packages] : activeRecord.added,
-      ...(notice ? { notice } : {})
+      ...(notice ? { notice } : {}),
+      ...(sourcePackages ? { sourcePackages } : {})
     }
   }
 

@@ -201,7 +201,7 @@ export class RemoteKernelspecAdapter {
       await prepareJupyterDirectories(workspace)
       if (this.options.allowUserPrefixes !== true) await removeUserSpecs(workspace)
       return {
-        kernels: existingDiagnostics(existing),
+        kernels: existingDiagnostics(existing, workspace.hostId ?? workspace.hostProfileId),
         launch: remoteJupyterLaunch(workspace, existing.jupyter, this.options.serverRootDir),
         source: 'existing'
       }
@@ -264,8 +264,8 @@ export class RemoteKernelspecAdapter {
 
   async list(input: ListRemoteKernelsInput): Promise<AnalysisKernelDiagnostics> {
     const handle = await this.bindManagedEnvironment(input.runtimeSessionId, input.signal)
-    await this.writeManagedSpec(input.runtimeSessionId, handle, input.signal)
-    return managedDiagnostics(handle, remoteJupyterPackages(this.options.environmentsDir))
+    const hostId = await this.writeManagedSpec(input.runtimeSessionId, handle, input.signal)
+    return managedDiagnostics(handle, remoteJupyterPackages(this.options.environmentsDir), hostId)
   }
 
   select(diagnostics: AnalysisKernelDiagnostics, name?: string): AnalysisKernelSummary {
@@ -287,7 +287,11 @@ export class RemoteKernelspecAdapter {
     try {
       await checkUserPrefix(workspace, prefix)
       await writeSpec(workspace, kernel.name, userPythonSpec(kernel.label, prefix))
-      return userKernelSummary(kernel.label, kernel.name)
+      return userKernelSummary(
+        kernel.label,
+        kernel.name,
+        workspace.hostId ?? workspace.hostProfileId
+      )
     } finally {
       await workspace.close?.().catch(() => undefined)
     }
@@ -320,7 +324,7 @@ export class RemoteKernelspecAdapter {
     runtimeSessionId: string,
     handle: RemoteEnvironmentHandle,
     signal?: AbortSignal
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const workspace = await this.options.openWorkspace(runtimeSessionId, signal)
     try {
       signal?.throwIfAborted()
@@ -328,6 +332,7 @@ export class RemoteKernelspecAdapter {
       await writeSpec(workspace, MANAGED_KERNEL_NAME, managedPythonSpec(handle))
       if (this.options.allowUserPrefixes !== true) await removeUserSpecs(workspace)
       signal?.throwIfAborted()
+      return workspace.hostId ?? workspace.hostProfileId
     } finally {
       await workspace.close?.().catch(() => undefined)
     }
@@ -543,7 +548,10 @@ function serverPythonSpec(existing: ExistingRemoteJupyter): KernelSpecFile {
   }
 }
 
-function existingDiagnostics(existing: ExistingRemoteJupyter): AnalysisKernelDiagnostics {
+function existingDiagnostics(
+  existing: ExistingRemoteJupyter,
+  hostId?: string
+): AnalysisKernelDiagnostics {
   const kernel: AnalysisKernelSummary = {
     name: SERVER_KERNEL_NAME,
     displayName: `Python (${SERVER_KERNEL_LABEL})`,
@@ -551,7 +559,8 @@ function existingDiagnostics(existing: ExistingRemoteJupyter): AnalysisKernelDia
     rawLanguage: 'python',
     executable: existing.python,
     label: SERVER_KERNEL_LABEL,
-    status: 'ready'
+    status: 'ready',
+    host: { kind: 'remote', ...(hostId ? { hostId } : {}) }
   }
   return {
     jupyterServer: {
@@ -612,7 +621,7 @@ function userPythonSpec(label: string, prefix: string): KernelSpecFile {
   }
 }
 
-function userKernelSummary(label: string, name: string): AnalysisKernelSummary {
+function userKernelSummary(label: string, name: string, hostId?: string): AnalysisKernelSummary {
   return {
     name,
     displayName: `Python (${label}, user prefix) · ${HOST_KERNEL_LABEL}`,
@@ -621,7 +630,8 @@ function userKernelSummary(label: string, name: string): AnalysisKernelSummary {
     source: 'host',
     label: HOST_KERNEL_LABEL,
     status: 'ready',
-    hostName: label
+    hostName: label,
+    host: { kind: 'remote', ...(hostId ? { hostId } : {}) }
   }
 }
 
@@ -660,8 +670,17 @@ async function removeUserSpecs(workspace: RemoteRuntimeWorkspace): Promise<void>
 
 function managedDiagnostics(
   handle: RemoteEnvironmentHandle,
-  packages: readonly string[]
+  packages: readonly string[],
+  hostId?: string
 ): AnalysisKernelDiagnostics {
+  const sourcePackages = handle.sourcePackages?.length
+    ? handle.sourcePackages.map((pkg) => ({
+        name: pkg.name,
+        source: pkg.source,
+        ref: pkg.ref,
+        ...(pkg.sha256 ? { sha256: pkg.sha256 } : {})
+      }))
+    : undefined
   const kernel: AnalysisKernelSummary = {
     name: MANAGED_KERNEL_NAME,
     displayName: MANAGED_KERNEL_DISPLAY_NAME,
@@ -669,7 +688,12 @@ function managedDiagnostics(
     rawLanguage: 'python',
     source: 'managed',
     status: 'ready',
-    environment: { ref: REMOTE_JUPYTER_REF, envId: handle.envId }
+    host: { kind: 'remote', ...(hostId ? { hostId } : {}) },
+    environment: {
+      ref: REMOTE_JUPYTER_REF,
+      envId: handle.envId,
+      ...(sourcePackages ? { sourcePackages } : {})
+    }
   }
   return {
     jupyterServer: {

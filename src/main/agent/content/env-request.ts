@@ -59,8 +59,22 @@ export interface EnvironmentRequestConfirm {
   question: string
 }
 
+export interface EnvRequestSourcePackageSummary {
+  name: string
+  source: string
+  ref: string
+  sha256?: string
+}
+
 export type EnvRequestResult =
-  | { ref: string; envId: string; name: string; added: string[]; notice?: string }
+  | {
+      ref: string
+      envId: string
+      name: string
+      added: string[]
+      notice?: string
+      sourcePackages?: EnvRequestSourcePackageSummary[]
+    }
   | { declined: true }
   | { error: string; guidance?: EnvironmentIssueGuidance }
 
@@ -453,7 +467,21 @@ async function extendProjectEnvironment(
     )
   }
   retargetOverrides(projectDir, request.environment, base.ref, newRef)
-  return { ref: newRef, envId: handle.envId, name, added: [...request.packages] }
+  const sourcePackages = spec.sourcePackages?.length
+    ? spec.sourcePackages.map((pkg) => ({
+        name: pkg.name,
+        source: pkg.source,
+        ref: pkg.ref,
+        ...(pkg.sha256 ? { sha256: pkg.sha256 } : {})
+      }))
+    : undefined
+  return {
+    ref: newRef,
+    envId: handle.envId,
+    name,
+    added: [...request.packages],
+    ...(sourcePackages ? { sourcePackages } : {})
+  }
 }
 
 interface ValidRequest {

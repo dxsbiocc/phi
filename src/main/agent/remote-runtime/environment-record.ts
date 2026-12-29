@@ -90,7 +90,10 @@ export function handleFromRecord(
     name: env.name,
     prefix: posix.join(workspace.runtimeRoot, 'envs', env.envId),
     packages: [...env.packages],
-    channels: [...env.channels]
+    channels: [...env.channels],
+    ...(env.sourcePackages?.length
+      ? { sourcePackages: env.sourcePackages.map((pkg) => ({ ...pkg })) }
+      : {})
   }
 }
 
@@ -103,6 +106,9 @@ export function bindSessionPayload(handle: RemoteEnvironmentHandle): Record<stri
     prefix: handle.prefix,
     packages: [...handle.packages],
     channels: [...handle.channels],
+    ...(handle.sourcePackages?.length
+      ? { sourcePackages: handle.sourcePackages.map((pkg) => ({ ...pkg })) }
+      : {}),
     variables: remoteEnvironmentVariables(handle.prefix, handle.backend, runtimeKind)
   }
 }

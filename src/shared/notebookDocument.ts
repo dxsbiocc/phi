@@ -4,6 +4,18 @@ export type JsonPrimitive = string | number | boolean | null
 export type JsonValue = JsonPrimitive | JsonObject | JsonValue[]
 export type JsonObject = { [key: string]: JsonValue }
 
+export interface NotebookSourcePackageProvenance {
+  name: string
+  source: string
+  ref: string
+  sha256?: string
+}
+
+export interface NotebookExecutionHostProvenance {
+  kind: 'local' | 'remote'
+  hostId?: string
+}
+
 export interface ManagedNotebookEnvironmentProvenance {
   managed: true
   envId: string
@@ -11,6 +23,8 @@ export interface ManagedNotebookEnvironmentProvenance {
   ref: string
   interpreterVersion: string
   phiVersion: string
+  host?: NotebookExecutionHostProvenance
+  sourcePackages?: NotebookSourcePackageProvenance[]
 }
 
 export interface UnmanagedNotebookEnvironmentProvenance {
@@ -19,6 +33,7 @@ export interface UnmanagedNotebookEnvironmentProvenance {
   displayName: string
   interpreterVersion: string
   phiVersion: string
+  host?: NotebookExecutionHostProvenance
 }
 
 export type NotebookEnvironmentProvenance =
@@ -30,10 +45,12 @@ export interface NotebookExecutionKernelInfo {
   language?: string
   rawLanguage?: string
   source?: 'managed' | 'host'
+  host?: NotebookExecutionHostProvenance
   environment?: {
     ref?: string
     envId?: string
     lockSha256?: string
+    sourcePackages?: readonly NotebookSourcePackageProvenance[]
   }
 }
 
@@ -1085,19 +1102,50 @@ function resolveInterpreterVersion(
   )
 }
 
+function normalizeNotebookHostProvenance(
+  host: NotebookExecutionHostProvenance | undefined
+): NotebookExecutionHostProvenance | undefined {
+  if (!host) return undefined
+  const hostId = nonEmptyString(host.hostId)
+  return {
+    kind: host.kind,
+    ...(hostId ? { hostId } : {})
+  }
+}
+
+function normalizeNotebookSourcePackages(
+  packages: readonly NotebookSourcePackageProvenance[] | undefined
+): NotebookSourcePackageProvenance[] | undefined {
+  if (!packages?.length) return undefined
+  const normalized: NotebookSourcePackageProvenance[] = []
+  for (const pkg of packages) {
+    const name = nonEmptyString(pkg.name)
+    const source = nonEmptyString(pkg.source)
+    const ref = nonEmptyString(pkg.ref)
+    if (!name || !source || !ref) continue
+    const sha256 = nonEmptyString(pkg.sha256)
+    normalized.push({ name, source, ref, ...(sha256 ? { sha256 } : {}) })
+  }
+  return normalized.length > 0 ? normalized : undefined
+}
+
 function buildManagedEnvironmentProvenance(
   kernel: NotebookExecutionKernelInfo,
   interpreterVersion: string,
   phiVersion: string
 ): ManagedNotebookEnvironmentProvenance {
   const env = kernel.environment
+  const host = normalizeNotebookHostProvenance(kernel.host)
+  const sourcePackages = normalizeNotebookSourcePackages(env?.sourcePackages)
   return {
     managed: true,
     envId: nonEmptyString(env?.envId) ?? 'unknown',
     lockSha256: nonEmptyString(env?.lockSha256) ?? 'unknown',
     ref: nonEmptyString(env?.ref) ?? 'unknown',
     interpreterVersion,
-    phiVersion
+    phiVersion,
+    ...(host ? { host } : {}),
+    ...(sourcePackages ? { sourcePackages } : {})
   }
 }
 
@@ -1111,12 +1159,14 @@ function buildUnmanagedEnvironmentProvenance(
   const resolvedKernelName = nonEmptyString(kernel?.name) ?? kernelName ?? 'unknown'
   const resolvedDisplayName =
     nonEmptyString(kernel?.displayName) ?? nonEmptyString(kernelDisplayName) ?? resolvedKernelName
+  const host = normalizeNotebookHostProvenance(kernel?.host)
   return {
     managed: false,
     kernelName: resolvedKernelName,
     displayName: resolvedDisplayName,
     interpreterVersion,
-    phiVersion
+    phiVersion,
+    ...(host ? { host } : {})
   }
 }
 
@@ -1147,6 +1197,12 @@ export function notebookMetadataWithEnvironmentProvenance(
 ): JsonObject {
   const cloned = cloneJsonObject(metadata)
   const phiMetadata = isJsonObject(cloned.phi) ? cloned.phi : {}
+  const hostJson: JsonObject | undefined = environment.host
+    ? {
+        kind: environment.host.kind,
+        ...(environment.host.hostId ? { hostId: environment.host.hostId } : {})
+      }
+    : undefined
   const serialized: JsonObject = environment.managed
     ? {
         managed: true,
@@ -1154,14 +1210,26 @@ export function notebookMetadataWithEnvironmentProvenance(
         lockSha256: environment.lockSha256,
         ref: environment.ref,
         interpreterVersion: environment.interpreterVersion,
-        phiVersion: environment.phiVersion
+        phiVersion: environment.phiVersion,
+        ...(hostJson ? { host: hostJson } : {}),
+        ...(environment.sourcePackages?.length
+          ? {
+              sourcePackages: environment.sourcePackages.map((pkg) => ({
+                name: pkg.name,
+                source: pkg.source,
+                ref: pkg.ref,
+                ...(pkg.sha256 ? { sha256: pkg.sha256 } : {})
+              }))
+            }
+          : {})
       }
     : {
         managed: false,
         kernelName: environment.kernelName,
         displayName: environment.displayName,
         interpreterVersion: environment.interpreterVersion,
-        phiVersion: environment.phiVersion
+        phiVersion: environment.phiVersion,
+        ...(hostJson ? { host: hostJson } : {})
       }
   return markOwnedJsonObject({
     ...cloned,

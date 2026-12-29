@@ -1,3 +1,4 @@
+import type { SourcePackage } from '../envs'
 import type { CommandResult, WorkspaceHost } from '../workspace-host/types'
 
 export interface RemoteRuntimeInputOptions {
@@ -47,6 +48,7 @@ export interface RemoteEnvironmentHandle {
   prefix: string
   packages: string[]
   channels: string[]
+  sourcePackages?: SourcePackage[]
 }
 
 export interface RemoteSkillBundleFile {

@@ -265,3 +265,115 @@ test('notebook environment provenance records managed and unmanaged host kernels
     phiVersion: packageJson.version
   })
 })
+
+test('notebook metadata records remote SSH host identity and CRAN sourcePackages', () => {
+  const remoteDiagnostics = {
+    jupyterServer: { available: true, command: 'jupyter' as const, managed: true },
+    kernels: [
+      {
+        name: 'phi-r',
+        displayName: 'R 4.4 (phi-r)',
+        language: 'r' as const,
+        rawLanguage: 'R',
+        source: 'managed' as const,
+        status: 'ready' as const,
+        host: { kind: 'remote' as const, hostId: 'ssh-config:GPU' },
+        environment: {
+          ref: 'project:remote-4c731ed9b8bdfa98',
+          envId: '4c731ed9b8bdfa98',
+          lockSha256: 'c'.repeat(64),
+          sourcePackages: [
+            {
+              name: 'dadjoke',
+              source: 'cran',
+              ref: '1.0',
+              sha256: 'd'.repeat(64)
+            }
+          ]
+        }
+      },
+      {
+        name: 'server-python',
+        displayName: 'Python (服务器现有环境)',
+        language: 'python' as const,
+        rawLanguage: 'python',
+        source: 'host' as const,
+        status: 'ready' as const,
+        host: { kind: 'remote' as const, hostId: 'ssh-config:GPU' }
+      }
+    ],
+    hasPythonKernel: true,
+    hasRKernel: true,
+    messages: []
+  }
+
+  const execEnv = notebookExecutionEnvironmentForKernel('phi-r', remoteDiagnostics)
+  assert.deepEqual(execEnv, {
+    kernelName: 'phi-r',
+    source: 'managed',
+    ref: 'project:remote-4c731ed9b8bdfa98',
+    envId: '4c731ed9b8bdfa98',
+    lockSha256: 'c'.repeat(64),
+    host: { kind: 'remote', hostId: 'ssh-config:GPU' },
+    sourcePackages: [{ name: 'dadjoke', source: 'cran', ref: '1.0', sha256: 'd'.repeat(64) }]
+  })
+
+  const docExecMeta = notebookDocumentMetadataWithExecutionEnvironment(
+    { phi: { created_by: 'Phi analysis workbench' } },
+    execEnv!,
+    execution.completedAt
+  )
+  assert.deepEqual((docExecMeta.phi as JsonObject).executionEnvironment, {
+    kernelName: 'phi-r',
+    source: 'managed',
+    ref: 'project:remote-4c731ed9b8bdfa98',
+    envId: '4c731ed9b8bdfa98',
+    lockSha256: 'c'.repeat(64),
+    host: { kind: 'remote', hostId: 'ssh-config:GPU' },
+    sourcePackages: [{ name: 'dadjoke', source: 'cran', ref: '1.0', sha256: 'd'.repeat(64) }],
+    recordedAt: execution.completedAt
+  })
+
+  const provenance = buildNotebookEnvironmentProvenance({
+    kernelName: 'phi-r',
+    kernels: remoteDiagnostics.kernels
+  })
+  assert.deepEqual(provenance, {
+    managed: true,
+    envId: '4c731ed9b8bdfa98',
+    lockSha256: 'c'.repeat(64),
+    ref: 'project:remote-4c731ed9b8bdfa98',
+    interpreterVersion: 'R 4.4',
+    phiVersion: packageJson.version,
+    host: { kind: 'remote', hostId: 'ssh-config:GPU' },
+    sourcePackages: [{ name: 'dadjoke', source: 'cran', ref: '1.0', sha256: 'd'.repeat(64) }]
+  })
+
+  const savedMeta = notebookMetadataWithEnvironmentProvenance(
+    { phi: { created_by: 'Phi analysis workbench' } },
+    provenance!
+  )
+  assert.deepEqual((savedMeta.phi as JsonObject).environment, {
+    managed: true,
+    envId: '4c731ed9b8bdfa98',
+    lockSha256: 'c'.repeat(64),
+    ref: 'project:remote-4c731ed9b8bdfa98',
+    interpreterVersion: 'R 4.4',
+    phiVersion: packageJson.version,
+    host: { kind: 'remote', hostId: 'ssh-config:GPU' },
+    sourcePackages: [{ name: 'dadjoke', source: 'cran', ref: '1.0', sha256: 'd'.repeat(64) }]
+  })
+
+  const remoteServerProvenance = buildNotebookEnvironmentProvenance({
+    kernelName: 'server-python',
+    kernels: remoteDiagnostics.kernels
+  })
+  assert.deepEqual(remoteServerProvenance, {
+    managed: false,
+    kernelName: 'server-python',
+    displayName: 'Python (服务器现有环境)',
+    interpreterVersion: 'unknown',
+    phiVersion: packageJson.version,
+    host: { kind: 'remote', hostId: 'ssh-config:GPU' }
+  })
+})

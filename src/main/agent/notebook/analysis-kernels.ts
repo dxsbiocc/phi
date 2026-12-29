@@ -15,6 +15,10 @@ import {
 } from './managed-kernels'
 
 import { errorMessage } from '../../../shared/errorCodes'
+import type {
+  NotebookExecutionHostProvenance,
+  NotebookSourcePackageProvenance
+} from '../../../shared/notebookDocument'
 import type { NotebookExecutionEnvironment } from '../../../shared/notebookExecutionMetadata'
 export const JUPYTER_ENVIRONMENT_REF = 'phi:jupyter@1'
 export const DEFAULT_KERNEL_NAME = 'phi-python'
@@ -34,8 +38,16 @@ export interface AnalysisKernelSummary {
   label?: string
   /** Managed kernels whose environment is not built are listed as `not-built`. */
   status?: 'ready' | 'not-built'
+  /** Execution host where the kernel runs (remote kernels tag `kind: 'remote'`). */
+  host?: NotebookExecutionHostProvenance
   /** The environment a managed kernel runs in. */
-  environment?: { ref: string; envId?: string; lockSha256?: string; pluginId?: string }
+  environment?: {
+    ref: string
+    envId?: string
+    lockSha256?: string
+    pluginId?: string
+    sourcePackages?: NotebookSourcePackageProvenance[]
+  }
   /** The host kernelspec name of a host kernel (its listed name is `host-<name>`). */
   hostName?: string
 }
@@ -277,6 +289,15 @@ function managedJupyterServerStatus(ctx: ManagedEnvironmentContext): JupyterServ
 
 function managedKernelSummary(state: ManagedKernelState): AnalysisKernelSummary {
   const { definition } = state
+  const sourcePackages =
+    state.status === 'ready' && state.handle.metadata.sourcePackages?.length
+      ? state.handle.metadata.sourcePackages.map((pkg) => ({
+          name: pkg.name,
+          source: pkg.source,
+          ref: pkg.ref,
+          ...(pkg.sha256 ? { sha256: pkg.sha256 } : {})
+        }))
+      : undefined
   const summary: AnalysisKernelSummary = {
     name: definition.name,
     displayName: definition.displayName,
@@ -288,7 +309,8 @@ function managedKernelSummary(state: ManagedKernelState): AnalysisKernelSummary 
       ref: definition.ref,
       ...(state.envId ? { envId: state.envId } : {}),
       ...(state.status === 'ready' ? { lockSha256: state.handle.metadata.lockSha256 } : {}),
-      ...(definition.pluginId ? { pluginId: definition.pluginId } : {})
+      ...(definition.pluginId ? { pluginId: definition.pluginId } : {}),
+      ...(sourcePackages ? { sourcePackages } : {})
     }
   }
   if (state.status === 'ready') {
@@ -391,11 +413,16 @@ export function notebookExecutionEnvironmentForKernel(
       source: 'managed',
       ...(kernel.environment?.ref ? { ref: kernel.environment.ref } : {}),
       ...(kernel.environment?.envId ? { envId: kernel.environment.envId } : {}),
-      ...(kernel.environment?.lockSha256 ? { lockSha256: kernel.environment.lockSha256 } : {})
+      ...(kernel.environment?.lockSha256 ? { lockSha256: kernel.environment.lockSha256 } : {}),
+      ...(kernel.host ? { host: kernel.host } : {}),
+      ...(kernel.environment?.sourcePackages?.length
+        ? { sourcePackages: kernel.environment.sourcePackages }
+        : {})
     }
   }
   return {
     kernelName: kernel.name,
-    ...(kernel.source ? { source: kernel.source } : {})
+    ...(kernel.source ? { source: kernel.source } : {}),
+    ...(kernel.host ? { host: kernel.host } : {})
   }
 }

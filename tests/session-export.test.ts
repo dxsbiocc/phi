@@ -17,10 +17,12 @@ import test from 'node:test'
 
 import { remoteReference, remoteReferenceScope } from './helpers/sessionRuntimeReferenceFixture'
 import { exportPhiSession } from '../src/main/agent/session/session-export'
+import { buildSessionProvenance } from '../src/main/agent/session/session-provenance'
 import {
   appendSessionEvent,
   beginRuntimeReferenceAdoption,
   createPhiSession,
+  findPhiSessionById,
   updateSessionManifest
 } from '../src/main/agent/session/session-store'
 
@@ -199,5 +201,102 @@ test('remote full export reports missing server capability before touching a sam
     writeFileSync(join(sessionDir, 'manifest.json'), JSON.stringify(raw))
     await assert.rejects(exportPhiSession(sessionId, destination), /服务器操作/)
     assert.deepEqual(readdirSync(destination), [])
+  })
+})
+
+test('full export writes provenance.json with env_request CRAN sourcePackages and written artifacts', async () => {
+  await withFixture(async ({ destination, sessionId }) => {
+    appendSessionEvent(sessionId, {
+      type: 'tool_call_completed',
+      toolCallId: 'call-env-1',
+      toolName: 'env_request',
+      isError: false,
+      output:
+        '已添加 r-dadjoke。环境 r-x1（project:r-x1）。Not on conda-forge/bioconda; built from CRAN source: dadjoke 1.0. Dependencies from conda: none',
+      details: {
+        ref: 'project:r-x1',
+        envId: 'env_r_x1',
+        name: 'r-x1',
+        added: ['r-dadjoke'],
+        sourcePackages: [
+          {
+            name: 'dadjoke',
+            source: 'cran',
+            ref: '1.0',
+            sha256: 'b'.repeat(64)
+          }
+        ]
+      }
+    })
+    appendSessionEvent(sessionId, {
+      type: 'tool_call_started',
+      toolCallId: 'call-write-1',
+      toolName: 'write',
+      args: { path: 'results/summary.tsv' }
+    })
+    appendSessionEvent(sessionId, {
+      type: 'tool_call_completed',
+      toolCallId: 'call-write-1',
+      toolName: 'write',
+      isError: false,
+      output: 'wrote results/summary.tsv'
+    })
+
+    const result = await exportPhiSession(sessionId, destination)
+    const exportInfo = JSON.parse(readFileSync(join(result.path, 'export-info.json'), 'utf8'))
+    assert.equal(exportInfo.provenanceIncluded, true)
+    assert.equal(exportInfo.environmentCount, 1)
+    assert.equal(exportInfo.artifactCount, 1)
+
+    const provenance = JSON.parse(readFileSync(join(result.path, 'provenance.json'), 'utf8'))
+    assert.equal(provenance.format, 'phi-session-provenance-v1')
+    assert.equal(provenance.sessionId, sessionId)
+    assert.deepEqual(provenance.executionHost, { kind: 'local' })
+    assert.equal(provenance.environments.length, 1)
+    assert.equal(provenance.environments[0].ref, 'project:r-x1')
+    assert.equal(provenance.environments[0].envId, 'env_r_x1')
+    assert.deepEqual(provenance.environments[0].sourcePackages, [
+      { name: 'dadjoke', source: 'cran', ref: '1.0', sha256: 'b'.repeat(64) }
+    ])
+    assert.deepEqual(provenance.artifacts, ['results/summary.tsv'])
+  })
+})
+
+test('buildSessionProvenance captures remote SSH host identity and parses text-only CRAN fallback records', async () => {
+  await withFixture(async ({ sessionId }) => {
+    updateSessionManifest(sessionId, {
+      projectLocation: {
+        kind: 'ssh',
+        hostProfileId: 'ssh-config:GPU',
+        remoteRoot: '/data/project',
+        canonicalRoot: '/data/project'
+      }
+    })
+    const manifest = findPhiSessionById(sessionId)!
+    const messagesJsonl = [
+      JSON.stringify({
+        type: 'tool_call_completed',
+        toolCallId: 'call-remote-env',
+        toolName: 'env_request',
+        isError: false,
+        output:
+          '已添加 r-dadjoke。环境 remote-4c731ed9b8bdfa98（project:remote-4c731ed9b8bdfa98）。Not on conda-forge/bioconda; built from CRAN source: dadjoke 1.0. Dependencies from conda: none'
+      })
+    ].join('\n')
+
+    const provenance = buildSessionProvenance({
+      manifest,
+      messagesJsonl,
+      exportedAt: '2026-12-29T12:00:00.000Z'
+    })
+    assert.deepEqual(provenance.executionHost, {
+      kind: 'remote',
+      hostProfileId: 'ssh-config:GPU'
+    })
+    assert.equal(provenance.environments.length, 1)
+    assert.equal(provenance.environments[0]?.ref, 'project:remote-4c731ed9b8bdfa98')
+    assert.deepEqual(provenance.environments[0]?.sourcePackages, [
+      { name: 'dadjoke', source: 'cran', ref: '1.0' }
+    ])
   })
 })

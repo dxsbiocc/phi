@@ -33,6 +33,7 @@ export interface ReusedEnvironment {
   name: string
   added: string[]
   notice: string
+  sourcePackages?: Array<{ name: string; source: string; ref: string; sha256?: string }>
 }
 
 export async function reuseCompatibleEnvironment(input: {
@@ -63,12 +64,21 @@ export async function reuseCompatibleEnvironment(input: {
   if (reusable.ref !== input.base.ref) {
     retargetOverrides(input.projectDir, input.requestedRef, input.base.ref, reusable.ref)
   }
+  const sourcePackages = reusable.spec.sourcePackages?.length
+    ? reusable.spec.sourcePackages.map((pkg) => ({
+        name: pkg.name,
+        source: pkg.source,
+        ref: pkg.ref,
+        ...(pkg.sha256 ? { sha256: pkg.sha256 } : {})
+      }))
+    : undefined
   return {
     ref: reusable.ref,
     envId: handle.envId,
     name: reusable.spec.name,
     added: [...input.packages],
-    notice: `Reused existing environment ${reusable.ref}, which already provides these packages; nothing new was installed`
+    notice: `Reused existing environment ${reusable.ref}, which already provides these packages; nothing new was installed`,
+    ...(sourcePackages ? { sourcePackages } : {})
   }
 }
 

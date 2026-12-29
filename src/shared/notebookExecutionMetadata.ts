@@ -1,4 +1,8 @@
-import type { JsonObject } from './notebookDocument'
+import type {
+  JsonObject,
+  NotebookExecutionHostProvenance,
+  NotebookSourcePackageProvenance
+} from './notebookDocument'
 
 export interface NotebookExecutionEnvironment {
   kernelName: string
@@ -6,6 +10,8 @@ export interface NotebookExecutionEnvironment {
   ref?: string
   envId?: string
   lockSha256?: string
+  host?: NotebookExecutionHostProvenance
+  sourcePackages?: NotebookSourcePackageProvenance[]
 }
 
 function serializeExecutionEnvironment(
@@ -19,6 +25,20 @@ function serializeExecutionEnvironment(
   if (environment.ref) result.ref = environment.ref
   if (environment.envId) result.envId = environment.envId
   if (environment.lockSha256) result.lockSha256 = environment.lockSha256
+  if (environment.host) {
+    result.host = {
+      kind: environment.host.kind,
+      ...(environment.host.hostId ? { hostId: environment.host.hostId } : {})
+    }
+  }
+  if (environment.sourcePackages?.length) {
+    result.sourcePackages = environment.sourcePackages.map((pkg) => ({
+      name: pkg.name,
+      source: pkg.source,
+      ref: pkg.ref,
+      ...(pkg.sha256 ? { sha256: pkg.sha256 } : {})
+    }))
+  }
   if (recordedAt) result.recordedAt = recordedAt
   return result
 }
