@@ -6,9 +6,8 @@ import {
   classifyBindingEcosystem,
   createEvalEnvGuardPool,
   createEvalEnvIdentityResolver,
-  deriveManagedEnvExtensionFromBinding,
-  managedResolutionToEnvRef,
   createOsSandboxRuntime,
+  type ManagedEcosystemOverride,
   createPendingSandboxOverrideStore,
   createSpecialistExtensions,
   deriveSandboxOverrideFromApproval,
@@ -23,8 +22,11 @@ import {
   attachSubagentAbortCleanup,
   bindSpecialistEnvironment,
   buildSubagentPlanStepReceiptExtension,
+  computeNextSubagentBinding,
   logAuditWorkspaceDrift,
+  registerBindingOnShimController,
   resolveSpecialistEnvironmentBinding,
+  resolveSubagentEcosystemRef,
   specialistThinkingLevel,
   stringRecord,
   type SubagentDirectRunContext
@@ -144,6 +146,7 @@ export async function createPhiAgentSession(
       wrapperRunId: string
     ) => ExecutionEvidenceRecord | undefined
     parentEnvironmentBinding?: PhiExtensionEnvironmentBinding
+    parentLocalExtensions?: Partial<Record<'python' | 'r', ManagedEcosystemOverride>>
     skillTools?: ScriptToolDescriptor[]
     getSkillTools?: () => ScriptToolDescriptor[] | undefined
     parentAllowedSkills?: () => readonly string[]
@@ -313,10 +316,7 @@ export async function createPhiAgentSession(
     ...(liveBinding ? { environmentBinding: liveBinding } : {}),
     ...(owningPluginId ? { pluginId: owningPluginId } : {}),
     resolveEcosystemEnvironment: (eco) =>
-      managedResolutionToEnvRef(
-        subagentShimController?.sync().resolutions.find((r) => r.ecosystem === eco),
-        eco
-      )
+      resolveSubagentEcosystemRef(subagentShimController, eco, deps.executionHost)
   }
   const settings = (await Settings.init({ cwd: sessionCwd, agentDir })).overlay()
   disableSpeculativeCompactionDeferral(settings)
@@ -533,6 +533,9 @@ export async function createPhiAgentSession(
           ...(liveBinding
             ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } }
             : { requireEnvironment: true }),
+          resolveEcosystemEnvironment: (eco) =>
+            skillHost.resolveEcosystemEnvironment?.(eco) ??
+            (eco === 'r' ? 'phi:r@1' : 'phi:python@1'),
           agent: runtimeDefinition.name,
           onEnvironmentReady: (next) => applySubagentEnvReady(next)
         })
@@ -581,6 +584,8 @@ export async function createPhiAgentSession(
       ...(liveBinding
         ? { binding: { ...liveBinding, variables: { ...liveBinding.variables } } }
         : { requireEnvironment: true }),
+      resolveEcosystemEnvironment: (eco) =>
+        skillHost.resolveEcosystemEnvironment?.(eco) ?? (eco === 'r' ? 'phi:r@1' : 'phi:python@1'),
       agent: runtimeDefinition.name,
       onEnvironmentReady: (next) => applySubagentEnvReady(next)
     })
@@ -594,19 +599,11 @@ export async function createPhiAgentSession(
           sessionId: deps.agentRunId ? `${sessionId}-${deps.agentRunId}` : sessionId,
           cwd: sessionCwd,
           agentDir,
+          ...(deps.parentLocalExtensions ? { localExtensions: deps.parentLocalExtensions } : {}),
           allowHostBypass: false
         })
       : undefined
-  if (subagentShimController && liveBinding) {
-    const initExt = deriveManagedEnvExtensionFromBinding(liveBinding)
-    if (initExt)
-      subagentShimController.setLocalExtension(initExt.ecosystem, {
-        envName: initExt.envName,
-        prefix: initExt.prefix,
-        source: initExt.source,
-        ...(initExt.rLibs ? { rLibs: initExt.rLibs } : {})
-      })
-  }
+  registerBindingOnShimController(subagentShimController, liveBinding, deps.parentLocalExtensions)
   let subagentShimLease: ReturnType<ManagedEnvShimController['acquireLease']> | undefined =
     subagentShimController?.acquireLease()
   const syncPy = (b?: PhiExtensionEnvironmentBinding): void => {
@@ -617,32 +614,30 @@ export async function createPhiAgentSession(
     )
   }
   const initiallyBound = Boolean(liveBinding)
+  const sshSubagentBindings: Partial<Record<'python' | 'r', PhiExtensionEnvironmentBinding>> = {}
+  if (deps.executionHost === 'ssh' && liveBinding) {
+    sshSubagentBindings[classifyBindingEcosystem(liveBinding.ref, liveBinding.variables)] =
+      liveBinding
+  }
   const applySubagentEnvReady = (next: PhiExtensionEnvironmentBinding): void => {
-    const canAdoptPrimaryBinding =
-      (initiallyBound &&
-        (!liveBinding ||
-          classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
-            classifyBindingEcosystem(next.ref, next.variables))) ||
-      (!initiallyBound &&
-        !owningPluginId &&
-        (!liveBinding ||
-          classifyBindingEcosystem(liveBinding.ref, liveBinding.variables) ===
-            classifyBindingEcosystem(next.ref, next.variables)))
-    if (canAdoptPrimaryBinding) {
-      liveBinding = next
-      skillHost.environmentBinding = next
-      const effectiveNextPluginId = next.pluginId ?? owningPluginId
-      if (effectiveNextPluginId) skillHost.pluginId = effectiveNextPluginId
-      else delete skillHost.pluginId
+    const step = computeNextSubagentBinding({
+      next,
+      current: liveBinding,
+      initiallyBound,
+      owningPluginId,
+      executionHost: deps.executionHost,
+      sshBindings: sshSubagentBindings
+    })
+    liveBinding = step.binding
+    if (step.updatedSsh || step.adoptedPrimary) {
+      if (liveBinding) skillHost.environmentBinding = liveBinding
+      if (!step.updatedSsh) {
+        const effectiveNextPluginId = next.pluginId ?? owningPluginId
+        if (effectiveNextPluginId) skillHost.pluginId = effectiveNextPluginId
+        else delete skillHost.pluginId
+      }
     }
-    const ext = subagentShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
-    if (ext && subagentShimController) {
-      subagentShimController.setLocalExtension(ext.ecosystem, {
-        envName: ext.envName,
-        prefix: ext.prefix,
-        source: ext.source,
-        ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
-      })
+    if (registerBindingOnShimController(subagentShimController, next) && subagentShimController) {
       const nextLease = subagentShimController.acquireLease()
       subagentShimLease?.release()
       subagentShimLease = nextLease

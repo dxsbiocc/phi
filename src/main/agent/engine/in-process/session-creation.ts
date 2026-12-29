@@ -14,6 +14,7 @@ import {
   createMainSessionExtensions,
   deriveManagedEnvExtensionFromBinding,
   managedResolutionToEnvRef,
+  mergeCrossEcosystemSshBinding,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createPlanStepRetryExtension,
@@ -301,6 +302,14 @@ async function createSessionBody(input: {
   const managedShimController = !noTools
     ? new ManagedEnvShimController({ sessionId, cwd, agentDir, allowHostBypass: false })
     : undefined
+  const sshEcosystemBindings: Partial<
+    Record<'python' | 'r', NonNullable<typeof liveEnvironmentBinding>>
+  > = {}
+  if (isSshHost && liveEnvironmentBinding) {
+    sshEcosystemBindings[
+      classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables)
+    ] = liveEnvironmentBinding
+  }
   if (managedShimController && liveEnvironmentBinding) {
     const initialExt = deriveManagedEnvExtensionFromBinding(liveEnvironmentBinding)
     if (initialExt) {
@@ -646,19 +655,37 @@ async function createSessionBody(input: {
         ...(eco.lockSha256 ? { lockSha256: eco.lockSha256 } : {})
       }
     },
+    getLocalExtensions: () => managedShimController?.getLocalExtensions(),
     resolveEcosystemEnvironment: (ecosystem) => {
       const synced = managedShimController?.sync()
       const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
-      return (
-        managedResolutionToEnvRef(eco, ecosystem) ??
-        (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1')
-      )
+      const localRef = managedResolutionToEnvRef(eco, ecosystem)
+      if (localRef) return localRef
+      if (isSshHost) {
+        const extRef = managedShimController?.getLocalExtensions()[ecosystem]?.envName
+        if (extRef && /^(?:phi:|project:|plugin:)/i.test(extRef)) return extRef
+      }
+      return ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1'
     },
     onEnvironmentReady: (next) => {
-      if (
+      const nextEco = classifyBindingEcosystem(next.ref, next.variables)
+      if (isSshHost) {
+        sshEcosystemBindings[nextEco] = next
+        const other = sshEcosystemBindings[nextEco === 'python' ? 'r' : 'python']
+        if (!liveEnvironmentBinding) {
+          liveEnvironmentBinding = next
+        } else if (
+          classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables) ===
+          nextEco
+        ) {
+          liveEnvironmentBinding = other ? mergeCrossEcosystemSshBinding(next, other) : next
+        } else {
+          liveEnvironmentBinding = mergeCrossEcosystemSshBinding(liveEnvironmentBinding, next)
+        }
+      } else if (
         !liveEnvironmentBinding ||
         classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables) ===
-          classifyBindingEcosystem(next.ref, next.variables)
+          nextEco
       ) {
         liveEnvironmentBinding = next
       }

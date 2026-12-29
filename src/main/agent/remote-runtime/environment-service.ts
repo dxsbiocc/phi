@@ -70,6 +70,7 @@ import {
   formatCranFallbackNotice
 } from '../envs/cran-source-fallback'
 import { missingCondaSpecsOf, remoteCranFallbackTransport } from './cran-fallback'
+import { condaMatchSpecToPep508 } from './uv-environment'
 
 export interface RemoteEnvironmentBuildConfirm {
   runtimeSessionId: string
@@ -151,6 +152,9 @@ export class RemoteEnvironmentService {
           : await this.baseEnvironment(target, input)
       signal.throwIfAborted()
       const checked = requestedRecord(target, input, previous, base)
+      if (base.backend === 'uv') {
+        for (const spec of input.packages) condaMatchSpecToPep508(spec, checked.name)
+      }
       const run = (approved: boolean): Promise<EnvRequestResult | undefined> =>
         this.withLock(this.projectLockKey(target, input.environment), signal, async () => {
           // Approval can outlast another request extending this alias.

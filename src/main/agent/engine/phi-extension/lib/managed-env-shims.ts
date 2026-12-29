@@ -253,6 +253,10 @@ export class ManagedEnvShimController {
     this.lastSourceFingerprint = undefined
   }
 
+  getLocalExtensions(): Partial<Record<ManagedEcosystemId, ManagedEcosystemOverride>> {
+    return { ...this.localExtensions }
+  }
+
   /**
    * Acquires an immutable ref-counted lease on the current shim directory so
    * child runs, background jobs, or kernels keep their exact shim snapshot even

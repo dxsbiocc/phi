@@ -471,10 +471,14 @@ function validateRequest(params: unknown): ValidRequest {
   const cwd = requireText(record, 'cwd')
   const packages = validatePackages(record.packages)
   const reason = validateReason(record.reason)
-  const environment = record.environment
-  if (typeof environment !== 'string' || environment.length === 0) {
+  const rawEnvironment = record.environment
+  if (typeof rawEnvironment !== 'string' || rawEnvironment.length === 0) {
     throw new Error('environment is required')
   }
+  const isPureRRequest =
+    packages.length > 0 &&
+    packages.every((pkg) => /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i.test(pkg))
+  const environment = rawEnvironment === 'phi:base@1' && isPureRRequest ? 'phi:r@1' : rawEnvironment
   const parsed = parseEnvironmentRef(environment)
   if (parsed.kind === 'path') {
     throw new Error('environment must be phi:<name>@<major>, plugin:<name>, or project:<name>')

@@ -122,6 +122,8 @@ export async function createSessionToolRegistry(deps: {
   ) => readonly import('../../../../shared/planRunTypes').PlanMethodIntent[]
   resolveDefaultEnvIdentity?: (ecosystem: 'python' | 'r') => RuntimeEnvironmentIdentity | undefined
   resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
+  getLocalExtensions?: () =>
+    Partial<Record<'python' | 'r', import('../phi-extension').ManagedEcosystemOverride>> | undefined
   onEnvironmentReady?: (binding: PhiExtensionEnvironmentBinding) => void
 }): Promise<{
   resources: DefaultResourceLoader | undefined
@@ -373,6 +375,7 @@ export async function createSessionToolRegistry(deps: {
           ...((deps.getEnvironmentBinding?.() ?? environmentBinding)
             ? { parentEnvironmentBinding: deps.getEnvironmentBinding?.() ?? environmentBinding }
             : {}),
+          ...(deps.getLocalExtensions ? { parentLocalExtensions: deps.getLocalExtensions() } : {}),
           ...(skillTools ? { skillTools } : {}),
           getSkillTools: () => skillTools,
           parentAllowedSkills: () => [...liveSkills.allowedSkills],
@@ -652,12 +655,18 @@ export async function createSessionToolRegistry(deps: {
             runtimeSessionId: sessionId,
             binding: { ...environmentBinding, variables: { ...environmentBinding.variables } },
             agent: 'Main',
+            ...(deps.resolveEcosystemEnvironment
+              ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+              : {}),
             ...(deps.onEnvironmentReady ? { onEnvironmentReady: deps.onEnvironmentReady } : {})
           }
         : {
             runtimeSessionId: sessionId,
             requireEnvironment: true,
             agent: 'Main',
+            ...(deps.resolveEcosystemEnvironment
+              ? { resolveEcosystemEnvironment: deps.resolveEcosystemEnvironment }
+              : {}),
             ...(deps.onEnvironmentReady ? { onEnvironmentReady: deps.onEnvironmentReady } : {})
           }
     ),

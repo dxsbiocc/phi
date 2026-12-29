@@ -97,9 +97,9 @@ export interface SkillToolHostOptions {
   resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
   /**
    * Live binding shared with `env_request`. `ref` is read on each call and wins
-   * over `sessionEnvironment`.
+   * over `sessionEnvironment` when its ecosystem matches the target script.
    */
-  environmentBinding?: { ref: string }
+  environmentBinding?: { ref: string; variables?: Readonly<Record<string, string>> }
   /** Verified remote identity forwarded only to the remote runtime controller. */
   remoteProject?: { sessionId: string; projectId: string }
 }
@@ -136,23 +136,36 @@ export function inferScriptEcosystem(scriptPath: string | undefined): 'python' |
   return undefined
 }
 
-function refMatchesEcosystem(ref: string, ecosystem: 'python' | 'r'): boolean {
+function variablesMatchEcosystem(
+  variables: Readonly<Record<string, string>> | undefined,
+  ecosystem: 'python' | 'r'
+): boolean | undefined {
+  if (!variables) return undefined
+  const runtime = variables.PHI_ENV_RUNTIME?.trim().toLowerCase()
+  if (runtime === 'python' || runtime === 'r') return runtime === ecosystem
+  if (variables.VIRTUAL_ENV && !variables.R_HOME) return ecosystem === 'python'
+  if (variables.R_HOME && !variables.VIRTUAL_ENV) return ecosystem === 'r'
+  return undefined
+}
+
+function refMatchesEcosystem(
+  ref: string,
+  ecosystem: 'python' | 'r',
+  variables?: Readonly<Record<string, string>>
+): boolean {
+  const fromVars = variablesMatchEcosystem(variables, ecosystem)
+  if (fromVars !== undefined) return fromVars
   const lower = ref.toLowerCase()
   const looksR =
     /(?:^|[:/_-])phi[:-]r(?:$|[-@:_/])/.test(lower) ||
     /(?:^|[:/_-])(?:r-env|r-bio|r-base|rscript|bioconductor|seurat|deseq2|tidyverse)(?:$|[-@:_/])/.test(
       lower
     ) ||
-    /(?:[-_:])r(?:$|[@:])/.test(lower)
+    /(?:[-_:])r(?:$|[-@:])/.test(lower)
   const looksPython =
-    /(?:^|[:/_-])phi[:-]python(?:$|[-@:_/])/.test(lower) ||
-    /(?:^|[:/_-])(?:python|py3|py-env|venv|scanpy|anndata|pytorch)(?:$|[-@:_/])/.test(lower)
-  if (ecosystem === 'python') {
-    if (looksR && !looksPython) return false
-    return true
-  }
-  if (looksPython && !looksR) return false
-  return true
+    /(?:^|[:/_-])phi[:-](?:python|base)(?:$|[-@:_/])/.test(lower) ||
+    /(?:^|[:/_-])(?:python|base|py3|py-env|venv|scanpy|anndata|pytorch)(?:$|[-@:_/])/.test(lower)
+  return ecosystem === 'python' ? !(looksR && !looksPython) : !(looksPython && !looksR)
 }
 
 function liveSessionEnvironment(
@@ -161,20 +174,18 @@ function liveSessionEnvironment(
 ): string | undefined {
   const ecosystem = inferScriptEcosystem(scriptPath)
   const live = options.environmentBinding?.ref
-  if (typeof live === 'string' && live.length > 0) {
-    if (!ecosystem || refMatchesEcosystem(live, ecosystem)) return live
+  if (
+    live &&
+    (!ecosystem || refMatchesEcosystem(live, ecosystem, options.environmentBinding?.variables))
+  ) {
+    return live
   }
-  if (ecosystem) {
-    const resolved =
-      options.resolveEcosystemEnvironment?.(ecosystem) ?? options.sessionEnvironments?.[ecosystem]
-    if (typeof resolved === 'string' && resolved.length > 0) return resolved
-  }
-  if (typeof options.sessionEnvironment === 'string' && options.sessionEnvironment.length > 0) {
-    if (!ecosystem || refMatchesEcosystem(options.sessionEnvironment, ecosystem)) {
-      return options.sessionEnvironment
-    }
-    return undefined
-  }
+  const resolved = ecosystem
+    ? (options.resolveEcosystemEnvironment?.(ecosystem) ?? options.sessionEnvironments?.[ecosystem])
+    : undefined
+  if (resolved) return resolved
+  const fallback = options.sessionEnvironment
+  if (fallback && (!ecosystem || refMatchesEcosystem(fallback, ecosystem))) return fallback
   return undefined
 }
 

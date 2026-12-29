@@ -287,6 +287,7 @@ export {
   createEvalEnvIdentityResolver,
   deriveManagedEnvExtensionFromBinding,
   managedResolutionToEnvRef,
+  mergeCrossEcosystemSshBinding,
   resolveBindingPrefix,
   resolveBoundPythonInterpreter,
   type EvalEnvIdentityResolverSource

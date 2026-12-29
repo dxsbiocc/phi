@@ -37,8 +37,15 @@ import {
   type EnvironmentRecord
 } from '../src/main/agent/remote-runtime/environment-record'
 import {
+  buildEnvRequestTool,
+  type EnvRequestBinding
+} from '../src/main/agent/content/env-request-tool'
+import { requestProjectEnvironment } from '../src/main/agent/content/env-request'
+import { buildSkillRunTool } from '../src/main/agent/content/skill-tools'
+import {
   classifyBindingEcosystem,
-  deriveManagedEnvExtensionFromBinding
+  deriveManagedEnvExtensionFromBinding,
+  mergeCrossEcosystemSshBinding
 } from '../src/main/agent/engine/phi-extension/lib/eval-env-guard'
 import {
   isCompatibleSupersetRecord,
@@ -1189,4 +1196,192 @@ test('handleFromRecord preserves r runtimeKind for rSpec-only remote environment
     }),
     undefined
   )
+})
+
+test('non-module R env_request routes away from phi:base@1 and uv Python bindings across bound, explicit, and resumed opaque-alias paths', async () => {
+  const requestedEnvs: string[] = []
+  const readyBindings: EnvRequestBinding[] = []
+  const uvBinding: EnvRequestBinding = {
+    ref: 'phi:base@1',
+    variables: {
+      VIRTUAL_ENV: '/srv/phi/base/venv',
+      PHI_ENV_RUNTIME: 'python',
+      PATH: '/srv/phi/base/venv/bin:/usr/bin:/bin'
+    }
+  }
+  let activeRRef = 'phi:r@1'
+  const hostRequest = async (method: string, params: unknown): Promise<unknown> => {
+    const rec = params as Record<string, unknown>
+    if (method === 'environments.request') {
+      const env = String(rec.environment)
+      requestedEnvs.push(env)
+      if (env === 'project:remote-opaqueuv001') {
+        return {
+          error:
+            "Cannot install R/Bioconductor package 'r-wgcna' into uv Python environment 'remote-opaqueuv001'"
+        }
+      }
+      return {
+        ref: 'project:remote-r001',
+        envId: 'b'.repeat(64),
+        name: 'remote-r001',
+        added: rec.packages as string[]
+      }
+    }
+    if (method === 'environments.bindSession') {
+      return {
+        ref: String(rec.ref),
+        envId: 'b'.repeat(64),
+        variables: {
+          CONDA_PREFIX: '/srv/phi/r001',
+          PHI_ENV_RUNTIME: 'r',
+          PATH: '/srv/phi/r001/bin:/usr/bin:/bin'
+        }
+      }
+    }
+    throw new Error(`unexpected host method: ${method}`)
+  }
+
+  const boundTool = buildEnvRequestTool(hostRequest, {
+    runtimeSessionId: 'sess-nonmod-1',
+    binding: uvBinding,
+    agent: 'PlanStep',
+    resolveEcosystemEnvironment: (eco) => (eco === 'r' ? activeRRef : uvBinding.ref),
+    onEnvironmentReady: (next) => {
+      readyBindings.push(next)
+      activeRRef = next.ref
+    }
+  })
+  const omittedRes = await boundTool.execute(
+    'call-1',
+    { packages: ['r-wgcna', 'bioconductor-deseq2'], reason: 'co-expression' } as never,
+    undefined,
+    { cwd: '/tmp/proj' } as never
+  )
+  assert.equal(omittedRes.isError, undefined)
+  assert.equal(requestedEnvs[0], 'phi:r@1')
+  assert.equal(
+    uvBinding.ref,
+    'phi:base@1',
+    'Python uv binding must not be overwritten by R install'
+  )
+  assert.equal(readyBindings[0]?.ref, 'project:remote-r001')
+
+  // Resumed unbound Main session passing an opaque remote uv alias from earlier history
+  const resumedMainTool = buildEnvRequestTool(hostRequest, {
+    runtimeSessionId: 'sess-nonmod-1',
+    requireEnvironment: true,
+    agent: 'Main',
+    resolveEcosystemEnvironment: (eco) => (eco === 'r' ? activeRRef : 'phi:python@1'),
+    onEnvironmentReady: (next) => readyBindings.push(next)
+  })
+  const fallbackRes = await resumedMainTool.execute(
+    'call-2',
+    {
+      environment: 'project:remote-opaqueuv001',
+      packages: ['r-wgcna'],
+      reason: 'resume install R'
+    } as never,
+    undefined,
+    { cwd: '/tmp/proj' } as never
+  )
+  assert.equal(fallbackRes.isError, undefined)
+  assert.deepEqual(requestedEnvs.slice(1), ['project:remote-opaqueuv001', 'project:remote-r001'])
+})
+
+test('local project:r-x1 with transitive python, Windows Rscript layout, SSH cross-ecosystem PATH merge, skill_run R isolation, and phi:base@1 R routing', async () => {
+  const tmp = mkdtempSync(join(tmpdir(), 'phi-r-uv-guard-'))
+  try {
+    const condaRWithPy = join(tmp, 'r-with-py')
+    mkdirSync(join(condaRWithPy, 'bin'), { recursive: true })
+    writeFileSync(join(condaRWithPy, 'bin', 'Rscript'), '#!/bin/sh\n')
+    writeFileSync(join(condaRWithPy, 'bin', 'python3'), '#!/bin/sh\n')
+    assert.equal(
+      classifyBindingEcosystem('project:r-x1', { CONDA_PREFIX: condaRWithPy }),
+      'r',
+      'project:r-x1 must classify as r even when conda pulled transitive bin/python3'
+    )
+
+    const winRPrefix = join(tmp, 'win-r')
+    mkdirSync(join(winRPrefix, 'lib', 'R', 'bin', 'x64'), { recursive: true })
+    writeFileSync(join(winRPrefix, 'lib', 'R', 'bin', 'x64', 'Rscript.exe'), 'MZ')
+    assert.equal(
+      classifyBindingEcosystem('project:custom-stat', { PHI_ENV_PREFIX: winRPrefix }),
+      'r'
+    )
+
+    const merged = mergeCrossEcosystemSshBinding(
+      {
+        ref: 'phi:base@1',
+        variables: {
+          VIRTUAL_ENV: '/srv/base/venv',
+          PHI_ENV_RUNTIME: 'python',
+          PATH: '/srv/base/venv/bin:/usr/bin:/bin'
+        }
+      },
+      {
+        ref: 'project:remote-r001',
+        variables: {
+          CONDA_PREFIX: '/srv/r001',
+          PHI_ENV_RUNTIME: 'r',
+          PATH: '/srv/r001/bin:/usr/bin:/bin'
+        }
+      }
+    )
+    assert.equal(merged.variables.PATH, '/srv/base/venv/bin:/srv/r001/bin:/usr/bin:/bin')
+    assert.equal(merged.variables.VIRTUAL_ENV, '/srv/base/venv')
+    assert.equal(merged.variables.CONDA_PREFIX, '/srv/r001')
+    assert.equal(merged.variables.PHI_ENV_RUNTIME, 'python')
+
+    // skill_run must not route .R scripts into phi:base@1 or opaque remote uv Python bindings
+    let capturedSessionEnv: unknown
+    const skillTool = buildSkillRunTool(
+      async (_method, params) => {
+        capturedSessionEnv = (params as Record<string, unknown>).sessionEnvironment
+        return { exitCode: 0, stdout: 'ok', stderr: '' }
+      },
+      {
+        runtimeSessionId: 'sess-skill-r',
+        environmentBinding: {
+          ref: 'project:remote-opaqueuv001',
+          variables: { VIRTUAL_ENV: '/srv/uv/venv', PHI_ENV_RUNTIME: 'python' }
+        },
+        resolveEcosystemEnvironment: (eco) => (eco === 'r' ? 'project:remote-r001' : 'phi:base@1')
+      }
+    )
+    await skillTool.execute(
+      'call-skill-r',
+      { skill: 'demo', script: 'scripts/run.R', args: [] } as never,
+      undefined,
+      { cwd: tmp } as never
+    )
+    assert.equal(capturedSessionEnv, 'project:remote-r001')
+
+    // Local requestProjectEnvironment against real bundled dual-manifest phi:base@1 routes R specs to phi:r@1
+    const projDir = join(tmp, 'proj')
+    mkdirSync(projDir, { recursive: true })
+    let confirmedTarget = ''
+    const localRes = await requestProjectEnvironment(
+      {
+        runtimeSessionId: 'sess-local-r',
+        cwd: projDir,
+        environment: 'phi:base@1',
+        packages: ['r-wgcna'],
+        reason: 'local R routing'
+      },
+      {
+        root: join(tmp, 'rt'),
+        environmentsDir: join(process.cwd(), 'resources', 'runtime', 'environments'),
+        platform: 'darwin-arm64',
+        confirm: async (req) => {
+          confirmedTarget = req.environment
+          return false
+        }
+      }
+    )
+    assert.deepEqual(localRes, { declined: true })
+    assert.equal(confirmedTarget, 'phi:r@1')
+  } finally {
+    rmSync(tmp, { recursive: true, force: true })
+  }
 })

@@ -88,7 +88,7 @@ export function createEvalEnvGuardPool(): (ecosystem: string) => PersistentProce
   }
 }
 
-const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base)(?:$|[-@:_/])/i
+const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base|r)(?:$|[-@:_/])/i
 
 function isRegularFile(path: string): boolean {
   try {
@@ -96,6 +96,10 @@ function isRegularFile(path: string): boolean {
   } catch {
     return false
   }
+}
+
+function hasPrefixExecutable(prefix: string, candidates: readonly string[]): boolean {
+  return candidates.some((rel) => isRegularFile(join(prefix, rel)))
 }
 
 /**
@@ -113,12 +117,22 @@ export function classifyBindingEcosystem(
   if (ref && R_REF_RE.test(ref)) return 'r'
   if (variables.R_HOME) return 'r'
   if (variables.VIRTUAL_ENV) return 'python'
-  const prefix = variables.CONDA_PREFIX?.trim()
+  const prefix = (variables.CONDA_PREFIX ?? variables.PHI_ENV_PREFIX)?.trim()
   if (prefix) {
-    const hasR =
-      isRegularFile(join(prefix, 'bin', 'Rscript')) || isRegularFile(join(prefix, 'bin', 'R'))
-    const hasPy =
-      isRegularFile(join(prefix, 'bin', 'python3')) || isRegularFile(join(prefix, 'bin', 'python'))
+    const hasR = hasPrefixExecutable(prefix, [
+      'bin/Rscript',
+      'bin/R',
+      'bin/Rscript.exe',
+      'bin/x64/Rscript.exe',
+      'lib/R/bin/x64/Rscript.exe',
+      'lib/R/bin/Rscript.exe'
+    ])
+    const hasPy = hasPrefixExecutable(prefix, [
+      'bin/python3',
+      'bin/python',
+      'python.exe',
+      'Scripts/python.exe'
+    ])
     if (hasR && !hasPy) return 'r'
   }
   return 'python'
@@ -172,6 +186,54 @@ export function deriveManagedEnvExtensionFromBinding(binding: {
       ? binding.variables.R_LIBS.trim()
       : undefined
   return { ecosystem, envName: binding.ref, prefix, source: 'managed', ...(rLibs ? { rLibs } : {}) }
+}
+
+const SYSTEM_POSIX_BINS = new Set(['/usr/local/bin', '/usr/bin', '/bin', '/usr/sbin', '/sbin'])
+
+/**
+ * Composes disjoint Python (`uv`) and R (`micromamba`) remote SSH bindings so
+ * remote `bash` resolves both `python`/`python3` and `R`/`Rscript` simultaneously
+ * without clobbering either ecosystem's runtime variables.
+ */
+export function mergeCrossEcosystemSshBinding<
+  T extends { ref: string; variables: Record<string, string>; pluginId?: string }
+>(
+  primary: T,
+  secondary: { readonly ref: string; readonly variables: Readonly<Record<string, string>> }
+): T {
+  const primaryEco = classifyBindingEcosystem(primary.ref, primary.variables)
+  const secondaryEco = classifyBindingEcosystem(secondary.ref, secondary.variables)
+  if (primaryEco === secondaryEco) return primary
+  const pyVars = primaryEco === 'python' ? primary.variables : secondary.variables
+  const rVars = primaryEco === 'r' ? primary.variables : secondary.variables
+  const collectEnvBins = (pathValue: string | undefined): string[] =>
+    (pathValue ?? '')
+      .split(':')
+      .filter((entry) => entry.length > 0 && !SYSTEM_POSIX_BINS.has(entry))
+  const pyBins = collectEnvBins(pyVars.PATH)
+  const rBins = collectEnvBins(rVars.PATH)
+  const orderedBins = pyVars.VIRTUAL_ENV
+    ? [...pyBins, ...rBins]
+    : primaryEco === 'r'
+      ? [...rBins, ...pyBins]
+      : [...pyBins, ...rBins]
+  const sysBins = (primary.variables.PATH ?? secondary.variables.PATH ?? '/usr/bin:/bin')
+    .split(':')
+    .filter((entry) => SYSTEM_POSIX_BINS.has(entry))
+  const mergedPath = [
+    ...new Set([...orderedBins, ...(sysBins.length > 0 ? sysBins : ['/usr/bin', '/bin'])])
+  ].join(':')
+  return {
+    ...primary,
+    variables: {
+      ...secondary.variables,
+      ...primary.variables,
+      ...(rVars.CONDA_PREFIX ? { CONDA_PREFIX: rVars.CONDA_PREFIX } : {}),
+      ...(pyVars.VIRTUAL_ENV ? { VIRTUAL_ENV: pyVars.VIRTUAL_ENV } : {}),
+      PHI_ENV_RUNTIME: primaryEco,
+      PATH: mergedPath
+    }
+  }
 }
 
 /**

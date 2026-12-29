@@ -9,12 +9,20 @@ export interface ValidRemoteEnvironmentRequest {
   pluginId?: string
 }
 
+const REMOTE_R_OR_BIOC_SPEC_RE = /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i
+
 export function validRemoteEnvironmentRequest(params: unknown): ValidRemoteEnvironmentRequest {
   const record = requireRecord(params)
   const packages = validPackages(record.packages)
   const reason = requireText(record, 'reason').trim()
   if (reason.length > 500) throw new Error('reason must be 1 to 500 characters')
-  const environment = requireText(record, 'environment')
+  const rawEnvironment = requireText(record, 'environment')
+  const environment =
+    rawEnvironment === 'phi:base@1' &&
+    packages.length > 0 &&
+    packages.every((pkg) => REMOTE_R_OR_BIOC_SPEC_RE.test(pkg.trim()))
+      ? 'phi:r@1'
+      : rawEnvironment
   const requestId = optionalText(record.requestId)
   const pluginId = optionalText(record.pluginId)
   remoteEnvironmentRefKind(environment, pluginId)

@@ -8,6 +8,9 @@ import { isRecord } from '../../../shared/guards'
 import { errorMessage } from '../../../shared/errorCodes'
 
 const R_REF_RE = /(?:^|[:/_-])(?:phi[:-]r|r-env|r-bio|r-base|r)(?:$|[-@:_/])/i
+const R_OR_BIOC_SPEC_RE = /^(?:[^:\s]+::)?(?:r-base\b|r-|bioconductor-)/i
+const PYTHON_PROJECT_REF_RE = /^project:(?:phi-)?(?:base|python)(?:-x\d+)?$/i
+const UV_R_REJECTION_RE = /Cannot install R\/Bioconductor package .* into uv Python environment/i
 
 function classifyBindingEcosystem(
   ref: string | undefined,
@@ -18,11 +21,82 @@ function classifyBindingEcosystem(
   if (explicit === 'python') return 'python'
   if (ref && R_REF_RE.test(ref)) return 'r'
   if (variables.R_HOME) return 'r'
+  if (variables.VIRTUAL_ENV) return 'python'
   return 'python'
 }
 
+function isNonPluginSession(options: EnvRequestToolOptions): boolean {
+  return (
+    !options.pluginId && !options.binding?.pluginId && !options.binding?.ref.startsWith('plugin:')
+  )
+}
+
+function isPureRPackageBatch(packages: unknown): boolean {
+  if (!isStringArray(packages) || packages.length === 0) return false
+  return packages.every((pkg) => R_OR_BIOC_SPEC_RE.test(pkg.trim()))
+}
+
+function hasAnyRPackageSpec(packages: unknown): boolean {
+  return isStringArray(packages) && packages.some((pkg) => R_OR_BIOC_SPEC_RE.test(pkg.trim()))
+}
+
+function isRedirectablePythonTarget(explicit: string, options: EnvRequestToolOptions): boolean {
+  if (explicit === 'phi:base@1' || explicit === 'phi:python@1') return true
+  if (PYTHON_PROJECT_REF_RE.test(explicit)) return true
+  if (
+    options.binding &&
+    explicit === options.binding.ref &&
+    classifyBindingEcosystem(options.binding.ref, options.binding.variables) === 'python'
+  ) {
+    return true
+  }
+  const activePyRef = options.resolveEcosystemEnvironment?.('python')
+  return Boolean(activePyRef && explicit === activePyRef && !R_REF_RE.test(explicit))
+}
+
+function boundEcosystemOf(options: EnvRequestToolOptions): 'python' | 'r' | undefined {
+  if (!options.binding) return undefined
+  return classifyBindingEcosystem(options.binding.ref, options.binding.variables)
+}
+
+function shouldRedirectPureRRequest(
+  explicit: string | undefined,
+  options: EnvRequestToolOptions
+): boolean {
+  if (explicit === 'phi:base@1') return true
+  if (!isNonPluginSession(options)) return false
+  if (!explicit) return boundEcosystemOf(options) === 'python'
+  return isRedirectablePythonTarget(explicit, options)
+}
+
+function shouldRedirectNonRRequest(
+  explicit: string | undefined,
+  packages: unknown,
+  options: EnvRequestToolOptions
+): boolean {
+  if (explicit || !isNonPluginSession(options)) return false
+  if (!isStringArray(packages) || packages.length === 0 || hasAnyRPackageSpec(packages)) {
+    return false
+  }
+  return boundEcosystemOf(options) === 'r'
+}
+
+function resolveRequestedTargetEnvironment(
+  explicit: string | undefined,
+  packages: unknown,
+  options: EnvRequestToolOptions
+): string | undefined {
+  if (isPureRPackageBatch(packages) && shouldRedirectPureRRequest(explicit, options)) {
+    return options.resolveEcosystemEnvironment?.('r') ?? 'phi:r@1'
+  }
+  if (shouldRedirectNonRRequest(explicit, packages, options)) {
+    return options.resolveEcosystemEnvironment?.('python') ?? 'phi:python@1'
+  }
+  return explicit ?? options.binding?.ref
+}
+
 export const PHI_ENV_REQUEST_DESCRIPTION =
-  'Add conda packages to an environment in this project, or reuse an already-ready compatible environment without prompting or re-solving. When every requested spec is already satisfied by a ready target or compatible superset environment, Phi binds it immediately; otherwise Phi asks the user for confirmation, solves a new project environment, installs it, and (in a bound session) switches the session to it without modifying the original environment. Because any new build triggers a user approval prompt and a full conda solve, plan ahead and bundle all packages needed for the task into a single call (up to 20 specs) instead of making incremental or channel-split calls. On Linux/macOS both conda-forge and bioconda are searched automatically. R packages use `r-<lowercase>` (CRAN) or `bioconductor-<lowercase>` names; a requested `r-*` package missing from conda but present on CRAN is built from CRAN source automatically (its dependencies still come from conda), so never fall back to install.packages or re-implementing the package. If a solve fails, identify the offending spec and retry once with the complete corrected package list. Before requesting standalone bioinformatics CLI tools (e.g. BLAST, FastQC, SAMtools, aligners, assemblers), check `capability_search` first for an official Phi Wrapper.'
+  'Add conda packages to an environment in this project, or reuse an already-ready compatible environment without prompting or re-solving. When every requested spec is already satisfied by a ready target or compatible superset environment, Phi binds it immediately; otherwise Phi asks the user for confirmation, solves a new project environment, installs it, and (in a bound session) switches the session to it without modifying the original environment. Because any new build triggers a user approval prompt and a full conda solve, plan ahead and bundle all packages needed for the task into a single call (up to 20 specs) instead of making incremental or channel-split calls. On Linux/macOS both conda-forge and bioconda are searched automatically. R packages use `r-<lowercase>` (CRAN) or `bioconductor-<lowercase>` names and target `phi:r@1` (never a `uv` Python environment); a requested `r-*` package missing from conda but present on CRAN is built from CRAN source automatically (its dependencies still come from conda), so never fall back to install.packages or re-implementing the package. If a solve fails, identify the offending spec and retry once with the complete corrected package list. Before requesting standalone bioinformatics CLI tools (e.g. BLAST, FastQC, SAMtools, aligners, assemblers), check `capability_search` first for an official Phi Wrapper.'
 
 /** Live session binding. `env_request` replaces `ref` and `variables` after a successful rebind. */
 export interface EnvRequestBinding {
@@ -39,6 +113,8 @@ export interface EnvRequestToolOptions {
   binding?: EnvRequestBinding
   /** Owning installed plugin ID for unbound plugin specialists (e.g. Clinical). */
   pluginId?: string
+  /** Live per-ecosystem active environment ref resolver (`'python' | 'r'`). */
+  resolveEcosystemEnvironment?: (ecosystem: 'python' | 'r') => string | undefined
   /** Whether a successful request should mutate `options.binding` into a single bound ref (defaults to `Boolean(binding)`). */
   lockSessionBinding?: boolean
   /** Agent name sent to `environments.bindSession` after a bound request succeeds. */
@@ -71,7 +147,7 @@ const PROPERTIES = {
   environment: {
     type: 'string',
     description:
-      'Environment reference to extend (phi:<name>@<major>, plugin:<name>, or project:<name>). SSH accepts supported phi: bases, plugin: bases owned by the requesting plugin, or existing server-created project: aliases. Required for the main agent. In a bound session, defaults to the session environment.'
+      'Environment reference to extend (phi:<name>@<major>, plugin:<name>, or project:<name>). Use phi:r@1 (or an existing R project: alias) for R/Bioconductor packages (`r-*`, `bioconductor-*`) and phi:python@1 (or an existing Python project: alias) for Python packages. SSH accepts supported phi: bases, plugin: bases owned by the requesting plugin, or existing server-created project: aliases. Required for the main agent. In a bound session, defaults to the matching ecosystem session environment.'
   }
 } as const
 
@@ -102,6 +178,53 @@ export function buildEnvRequestTool(
   }
 }
 
+async function dispatchEnvRequestWithUvRFallback(
+  scopedRequest: SkillHostRequest,
+  body: Record<string, unknown>,
+  requestId: string,
+  signal: AbortSignal | undefined,
+  options: EnvRequestToolOptions
+): Promise<unknown> {
+  const first = await callCancellable(
+    scopedRequest,
+    'environments.request',
+    body,
+    requestId,
+    signal
+  )
+  if (
+    isFailure(first) &&
+    UV_R_REJECTION_RE.test(first.error) &&
+    isNonPluginSession(options) &&
+    isPureRPackageBatch(body.packages)
+  ) {
+    const rFallback = options.resolveEcosystemEnvironment?.('r') ?? 'phi:r@1'
+    if (rFallback !== body.environment) {
+      const retryId = randomUUID()
+      return callCancellable(
+        scopedRequest,
+        'environments.request',
+        { ...body, environment: rFallback, requestId: retryId },
+        retryId,
+        signal
+      )
+    }
+  }
+  return first
+}
+
+function resolveRequestPluginId(
+  environment: string,
+  options: EnvRequestToolOptions
+): string | undefined {
+  const candidatePluginId = options.binding?.pluginId ?? options.pluginId
+  if (!candidatePluginId) return undefined
+  const isOwnPluginRef =
+    environment === options.binding?.ref ||
+    (environment.startsWith('plugin:') && !environment.slice('plugin:'.length).includes('/'))
+  return isOwnPluginRef ? candidatePluginId : undefined
+}
+
 async function runEnvRequest(
   request: SkillHostRequest,
   params: unknown,
@@ -111,7 +234,11 @@ async function runEnvRequest(
 ): Promise<ToolResult> {
   if (signal?.aborted) return errorResult('aborted')
   const input = isRecord(params) ? params : {}
-  const environment = explicitEnvironment(input.environment) ?? options.binding?.ref
+  const environment = resolveRequestedTargetEnvironment(
+    explicitEnvironment(input.environment),
+    input.packages,
+    options
+  )
   if (!environment) return errorResult('environment is required')
   if (input.packages !== undefined && !isStringArray(input.packages)) {
     return errorResult('packages must contain 1 to 20 conda match specs')
@@ -122,17 +249,11 @@ async function runEnvRequest(
 
   try {
     const requestId = randomUUID()
-    const scopedRequest: SkillHostRequest = (method, params) =>
-      request(method, params, options.agentRunId ? { agentRunId: options.agentRunId } : undefined)
-    const candidatePluginId = options.binding?.pluginId ?? options.pluginId
-    const effectivePluginId =
-      candidatePluginId &&
-      (environment === options.binding?.ref ||
-        (environment.startsWith('plugin:') && !environment.slice('plugin:'.length).includes('/')))
-        ? candidatePluginId
-        : undefined
+    const scopedRequest: SkillHostRequest = (method, p) =>
+      request(method, p, options.agentRunId ? { agentRunId: options.agentRunId } : undefined)
+    const effectivePluginId = resolveRequestPluginId(environment, options)
     const shouldLockBinding = options.lockSessionBinding ?? Boolean(options.binding)
-    const body = {
+    const body: Record<string, unknown> = {
       runtimeSessionId: options.runtimeSessionId,
       cwd,
       packages: input.packages,
@@ -148,12 +269,12 @@ async function runEnvRequest(
         : {}),
       ...(effectivePluginId ? { pluginId: effectivePluginId } : {})
     }
-    const result = await callCancellable(
+    const result = await dispatchEnvRequestWithUvRFallback(
       scopedRequest,
-      'environments.request',
       body,
       requestId,
-      signal
+      signal,
+      options
     )
     if (isDeclined(result)) {
       return {
