@@ -8,6 +8,8 @@
  * availability from naming conventions.
  */
 
+import { compareRVersion } from './spec-satisfaction'
+
 /**
  * Base-priority packages ship inside every R build (including conda-forge `r-base`) and are
  * never requested. Recommended packages (MASS, Matrix, survival, ...) are NOT bundled by
@@ -34,6 +36,17 @@ export const R_BUILTIN_PACKAGES: ReadonlySet<string> = new Set([
 /** Upper bound on packages Phi will compile from source without a narrower request. */
 export const MAX_CRAN_SOURCE_PACKAGES = 10
 
+const VALID_CRAN_PACKAGE_NAME_RE = /^[A-Za-z](?:[A-Za-z0-9.]*[A-Za-z0-9])?$/
+
+/**
+ * True when `name` obeys R's DESCRIPTION `Package:` syntax (ASCII letters, digits,
+ * and dots, starting with a letter and not ending with a dot). Rejects hyphenated or
+ * underscored non-R names (`umap-learn`, `foo_bar`) before any CRAN lookup or shell query.
+ */
+export function isValidCranPackageName(name: string): boolean {
+  return VALID_CRAN_PACKAGE_NAME_RE.test(name)
+}
+
 export interface CranPackageEntry {
   name: string
   version: string
@@ -49,12 +62,251 @@ export interface CranSourcePlan {
   condaSpecs: string[]
 }
 
-import { compareRVersion } from './spec-satisfaction'
+export interface CranPackagesStanzaSliceIndex {
+  readonly text: string
+  /** Lower-cased package name -> flat `[start0, end0, start1, end1, ...]` stanza offsets. */
+  readonly rangesByLower: ReadonlyMap<string, readonly number[]>
+}
 
 const cranLowerIndexCache = new WeakMap<
   ReadonlyMap<string, CranPackageEntry>,
   { size: number; byLower: Map<string, CranPackageEntry> }
 >()
+
+function isBlankAsciiSpan(text: string, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    if (text.charCodeAt(i) > 32) return false
+  }
+  return true
+}
+
+function trimAsciiBounds(text: string, start: number, end: number): [number, number] {
+  let s = start
+  let e = end
+  while (s < e && text.charCodeAt(s) <= 32) s += 1
+  while (e > s && text.charCodeAt(e - 1) <= 32) e -= 1
+  return [s, e]
+}
+
+function matchPackageHeaderValue(text: string, lineStart: number, lineEnd: number): string | null {
+  if (lineEnd - lineStart < 9) return null
+  const first = text.charCodeAt(lineStart)
+  if (first === 32 || first === 9) return null
+  const colon = text.indexOf(':', lineStart)
+  if (colon <= lineStart || colon >= lineEnd) return null
+  const [keyStart, keyEnd] = trimAsciiBounds(text, lineStart, colon)
+  if (keyEnd - keyStart !== 7 || text.slice(keyStart, keyEnd).toLowerCase() !== 'package') {
+    return null
+  }
+  const [valStart, valEnd] = trimAsciiBounds(text, colon + 1, lineEnd)
+  return valEnd > valStart ? text.slice(valStart, valEnd) : null
+}
+
+function scanSingleCranStanza(
+  text: string,
+  stanzaStart: number
+): { pkgLower: string | null; stanzaEnd: number; nextPos: number } {
+  const len = text.length
+  let pos = stanzaStart
+  let pkgLower: string | null = null
+  let stanzaEnd = len
+
+  while (pos < len) {
+    const nl = text.indexOf('\n', pos)
+    const lineEnd = nl === -1 ? len : nl
+    const rawEnd = lineEnd > pos && text.charCodeAt(lineEnd - 1) === 13 ? lineEnd - 1 : lineEnd
+    const currentLineStart = pos
+    pos = lineEnd + 1
+
+    if (isBlankAsciiSpan(text, currentLineStart, rawEnd)) {
+      stanzaEnd = currentLineStart
+      break
+    }
+    if (pkgLower === null) {
+      const pkgName = matchPackageHeaderValue(text, currentLineStart, rawEnd)
+      if (pkgName !== null) pkgLower = pkgName.toLowerCase()
+    }
+  }
+  return { pkgLower, stanzaEnd, nextPos: pos }
+}
+
+/**
+ * Indexes stanza byte/character offsets by lower-cased `Package:` name in a single
+ * pass without parsing dependency fields for the ~21,000 unrequested CRAN packages.
+ */
+export function buildCranPackagesStanzaIndex(text: string): CranPackagesStanzaSliceIndex {
+  const rangesByLower = new Map<string, number[]>()
+  const len = text.length
+  let pos = 0
+
+  while (pos < len) {
+    while (pos < len && text.charCodeAt(pos) <= 32) pos += 1
+    if (pos >= len) break
+    const stanzaStart = pos
+    const scanned = scanSingleCranStanza(text, stanzaStart)
+    pos = scanned.nextPos
+    if (scanned.pkgLower !== null) {
+      let bucket = rangesByLower.get(scanned.pkgLower)
+      if (!bucket) {
+        bucket = []
+        rangesByLower.set(scanned.pkgLower, bucket)
+      }
+      bucket.push(stanzaStart, scanned.stanzaEnd)
+    }
+  }
+
+  return { text, rangesByLower }
+}
+
+/** Extract only the DCF stanzas matching `lowerNames` in O(k) time (`k = lowerNames.length`). */
+export function extractCranPackagesStanzas(
+  stanzaIndex: CranPackagesStanzaSliceIndex,
+  lowerNames: readonly string[]
+): string {
+  if (lowerNames.length === 0 || stanzaIndex.rangesByLower.size === 0) return ''
+  const chunks: string[] = []
+  const seen = lowerNames.length > 1 ? new Set<string>() : undefined
+  for (let i = 0; i < lowerNames.length; i += 1) {
+    const key = lowerNames[i]!.toLowerCase()
+    if (seen) {
+      if (seen.has(key)) continue
+      seen.add(key)
+    }
+    const ranges = stanzaIndex.rangesByLower.get(key)
+    if (!ranges) continue
+    for (let r = 0; r < ranges.length; r += 2) {
+      chunks.push(stanzaIndex.text.slice(ranges[r]!, ranges[r + 1]!))
+    }
+  }
+  return chunks.length > 0 ? `${chunks.join('\n\n')}\n` : ''
+}
+
+function appendUniqueDep(dep: string, dependencies: string[], seenDeps?: Set<string>): void {
+  if (seenDeps) {
+    if (seenDeps.has(dep)) return
+    seenDeps.add(dep)
+    dependencies.push(dep)
+    return
+  }
+  if (!dependencies.includes(dep)) dependencies.push(dep)
+}
+
+function appendParsedCranDeps(raw: string | undefined, dependencies: string[]): void {
+  if (!raw) return
+  let seenDeps = dependencies.length > 6 ? new Set(dependencies) : undefined
+  let start = 0
+  const rLen = raw.length
+  while (start <= rLen) {
+    const comma = raw.indexOf(',', start)
+    const end = comma === -1 ? rLen : comma
+    const dep = parseSingleCranDepToken(raw, start, end)
+    if (dep !== null) {
+      appendUniqueDep(dep, dependencies, seenDeps)
+      if (!seenDeps && dependencies.length > 6) seenDeps = new Set(dependencies)
+    }
+    if (comma === -1) break
+    start = comma + 1
+  }
+}
+
+function parseSingleCranDepToken(raw: string, start: number, end: number): string | null {
+  let i = start
+  while (i < end && raw.charCodeAt(i) <= 32) i += 1
+  let j = i
+  while (j < end) {
+    const c = raw.charCodeAt(j)
+    if (
+      (c >= 65 && c <= 90) ||
+      (c >= 97 && c <= 122) ||
+      (j > i && ((c >= 48 && c <= 57) || c === 46))
+    ) {
+      j += 1
+    } else {
+      break
+    }
+  }
+  if (j <= i) return null
+  const first = raw.charCodeAt(i)
+  if (!((first >= 65 && first <= 90) || (first >= 97 && first <= 122))) return null
+  const dep = raw.slice(i, j)
+  if (dep === 'R') return null
+  let k = j
+  while (k < end) {
+    const rc = raw.charCodeAt(k)
+    if (rc <= 32) {
+      k += 1
+      continue
+    }
+    if (rc === 40) {
+      const close = raw.indexOf(')', k + 1)
+      k = close === -1 || close >= end ? end : close + 1
+      continue
+    }
+    return null
+  }
+  return dep
+}
+
+type CranStanzaFieldKey =
+  'package' | 'version' | 'path' | 'needscompilation' | 'depends' | 'imports' | 'linkingto'
+
+interface RawCranStanzaFields {
+  pkgName?: string
+  pkgVersion?: string
+  routedPath?: string
+  needsCompilation: boolean
+  dependsRaw?: string
+  importsRaw?: string
+  linkingToRaw?: string
+  lastKey?: CranStanzaFieldKey
+}
+
+function applyCranContinuation(fields: RawCranStanzaFields, cont: string): void {
+  if (fields.lastKey === 'depends') {
+    fields.dependsRaw = fields.dependsRaw ? `${fields.dependsRaw} ${cont}` : cont
+  } else if (fields.lastKey === 'imports') {
+    fields.importsRaw = fields.importsRaw ? `${fields.importsRaw} ${cont}` : cont
+  } else if (fields.lastKey === 'linkingto') {
+    fields.linkingToRaw = fields.linkingToRaw ? `${fields.linkingToRaw} ${cont}` : cont
+  } else if (fields.lastKey === 'path') {
+    fields.routedPath = fields.routedPath ? `${fields.routedPath} ${cont}` : cont
+  }
+}
+
+function applyCranHeaderLine(fields: RawCranStanzaFields, key: string, val: string): void {
+  switch (key) {
+    case 'package':
+      fields.pkgName = val
+      fields.lastKey = 'package'
+      break
+    case 'version':
+      fields.pkgVersion = val
+      fields.lastKey = 'version'
+      break
+    case 'path':
+      fields.routedPath = val
+      fields.lastKey = 'path'
+      break
+    case 'needscompilation':
+      fields.needsCompilation = val.length === 3 && val.toLowerCase() === 'yes'
+      fields.lastKey = 'needscompilation'
+      break
+    case 'depends':
+      fields.dependsRaw = val
+      fields.lastKey = 'depends'
+      break
+    case 'imports':
+      fields.importsRaw = val
+      fields.lastKey = 'imports'
+      break
+    case 'linkingto':
+      fields.linkingToRaw = val
+      fields.lastKey = 'linkingto'
+      break
+    default:
+      fields.lastKey = undefined
+  }
+}
 
 /** Parse a Debian-control-format CRAN `PACKAGES` index (or a subset of its stanzas). */
 export function parseCranPackagesIndex(text: string): Map<string, CranPackageEntry> {
@@ -62,6 +314,7 @@ export function parseCranPackagesIndex(text: string): Map<string, CranPackageEnt
   const byLower = new Map<string, CranPackageEntry>()
   const len = text.length
   let pos = 0
+
   while (pos < len) {
     while (pos < len) {
       const ch = text.charCodeAt(pos)
@@ -69,23 +322,8 @@ export function parseCranPackagesIndex(text: string): Map<string, CranPackageEnt
       else break
     }
     if (pos >= len) break
-    let pkgName: string | undefined
-    let pkgVersion: string | undefined
-    let routedPath: string | undefined
-    let needsCompilation = false
-    let dependsRaw: string | undefined
-    let importsRaw: string | undefined
-    let linkingToRaw: string | undefined
-    let lastKey:
-      | 'package'
-      | 'version'
-      | 'path'
-      | 'needscompilation'
-      | 'depends'
-      | 'imports'
-      | 'linkingto'
-      | undefined
 
+    const fields: RawCranStanzaFields = { needsCompilation: false }
     while (pos < len) {
       let lineEnd = text.indexOf('\n', pos)
       if (lineEnd === -1) lineEnd = len
@@ -96,125 +334,38 @@ export function parseCranPackagesIndex(text: string): Map<string, CranPackageEnt
       if (line.length === 0 || line.trim().length === 0) break
 
       const firstChar = line.charCodeAt(0)
-      if ((firstChar === 32 || firstChar === 9) && lastKey) {
-        const cont = line.trim()
-        if (lastKey === 'depends') dependsRaw = dependsRaw ? `${dependsRaw} ${cont}` : cont
-        else if (lastKey === 'imports') importsRaw = importsRaw ? `${importsRaw} ${cont}` : cont
-        else if (lastKey === 'linkingto') {
-          linkingToRaw = linkingToRaw ? `${linkingToRaw} ${cont}` : cont
-        } else if (lastKey === 'path') routedPath = routedPath ? `${routedPath} ${cont}` : cont
+      if ((firstChar === 32 || firstChar === 9) && fields.lastKey) {
+        applyCranContinuation(fields, line.trim())
         continue
       }
-
       const sep = line.indexOf(':')
       if (sep <= 0) continue
-      const key = line.slice(0, sep).trim().toLowerCase()
-      const val = line.slice(sep + 1).trim()
-      if (key === 'package') {
-        pkgName = val
-        lastKey = 'package'
-      } else if (key === 'version') {
-        pkgVersion = val
-        lastKey = 'version'
-      } else if (key === 'path') {
-        routedPath = val
-        lastKey = 'path'
-      } else if (key === 'needscompilation') {
-        needsCompilation = val.length === 3 && val.toLowerCase() === 'yes'
-        lastKey = 'needscompilation'
-      } else if (key === 'depends') {
-        dependsRaw = val
-        lastKey = 'depends'
-      } else if (key === 'imports') {
-        importsRaw = val
-        lastKey = 'imports'
-      } else if (key === 'linkingto') {
-        linkingToRaw = val
-        lastKey = 'linkingto'
-      } else {
-        lastKey = undefined
-      }
+      applyCranHeaderLine(
+        fields,
+        line.slice(0, sep).trim().toLowerCase(),
+        line.slice(sep + 1).trim()
+      )
     }
 
-    if (!pkgName || !pkgVersion) continue
-    if (routedPath) continue
-    const existing = entries.get(pkgName)
-    if (existing && compareRVersion(pkgVersion, existing.version) < 0) continue
+    if (!fields.pkgName || !fields.pkgVersion || fields.routedPath) continue
+    const existing = entries.get(fields.pkgName)
+    if (existing && compareRVersion(fields.pkgVersion, existing.version) < 0) continue
+
     const dependencies: string[] = []
-    let seenDeps: Set<string> | undefined
-    const pushDeps = (raw: string | undefined): void => {
-      if (!raw) return
-      let start = 0
-      const rLen = raw.length
-      while (start <= rLen) {
-        const comma = raw.indexOf(',', start)
-        const end = comma === -1 ? rLen : comma
-        let i = start
-        while (i < end && raw.charCodeAt(i) <= 32) i += 1
-        let j = i
-        while (j < end) {
-          const c = raw.charCodeAt(j)
-          if (
-            (c >= 65 && c <= 90) ||
-            (c >= 97 && c <= 122) ||
-            (j > i && ((c >= 48 && c <= 57) || c === 46))
-          ) {
-            j += 1
-          } else {
-            break
-          }
-        }
-        if (j > i) {
-          const first = raw.charCodeAt(i)
-          if ((first >= 65 && first <= 90) || (first >= 97 && first <= 122)) {
-            const dep = raw.slice(i, j)
-            if (dep !== 'R') {
-              let restValid = true
-              let k = j
-              while (k < end) {
-                const rc = raw.charCodeAt(k)
-                if (rc <= 32) {
-                  k += 1
-                  continue
-                }
-                if (rc === 40) {
-                  const close = raw.indexOf(')', k + 1)
-                  k = close === -1 || close >= end ? end : close + 1
-                  continue
-                }
-                restValid = false
-                break
-              }
-              if (restValid) {
-                if (!seenDeps) {
-                  if (dependencies.indexOf(dep) === -1) {
-                    dependencies.push(dep)
-                    if (dependencies.length > 6) seenDeps = new Set(dependencies)
-                  }
-                } else if (!seenDeps.has(dep)) {
-                  seenDeps.add(dep)
-                  dependencies.push(dep)
-                }
-              }
-            }
-          }
-        }
-        if (comma === -1) break
-        start = comma + 1
-      }
-    }
-    pushDeps(dependsRaw)
-    pushDeps(importsRaw)
-    pushDeps(linkingToRaw)
+    appendParsedCranDeps(fields.dependsRaw, dependencies)
+    appendParsedCranDeps(fields.importsRaw, dependencies)
+    appendParsedCranDeps(fields.linkingToRaw, dependencies)
+
     const entry: CranPackageEntry = {
-      name: pkgName,
-      version: pkgVersion,
+      name: fields.pkgName,
+      version: fields.pkgVersion,
       dependencies,
-      needsCompilation
+      needsCompilation: fields.needsCompilation
     }
-    entries.set(pkgName, entry)
-    byLower.set(pkgName.toLowerCase(), entry)
+    entries.set(fields.pkgName, entry)
+    byLower.set(fields.pkgName.toLowerCase(), entry)
   }
+
   cranLowerIndexCache.set(entries, { size: entries.size, byLower })
   return entries
 }
@@ -267,6 +418,20 @@ export function condaSpecConstraint(spec: string): string {
   return withoutChannel.slice(nameLen).trim()
 }
 
+function rebuildCranLowerIndex(index: ReadonlyMap<string, CranPackageEntry>): {
+  size: number
+  byLower: Map<string, CranPackageEntry>
+} {
+  const byLower = new Map<string, CranPackageEntry>()
+  for (const entry of index.values()) {
+    const lower = entry.name.toLowerCase()
+    if (!byLower.has(lower)) byLower.set(lower, entry)
+  }
+  const built = { size: index.size, byLower }
+  cranLowerIndexCache.set(index, built)
+  return built
+}
+
 /** Find a CRAN entry for a conda `r-*` name, case-insensitively, in O(1) amortized time. */
 export function findCranEntryForCondaName(
   index: ReadonlyMap<string, CranPackageEntry>,
@@ -274,17 +439,17 @@ export function findCranEntryForCondaName(
 ): CranPackageEntry | undefined {
   const name = condaSpecName(condaName)
   if (!name.startsWith('r-')) return undefined
+  const bareLower = name.slice(2)
   let cached = cranLowerIndexCache.get(index)
   if (!cached || cached.size !== index.size) {
-    const byLower = new Map<string, CranPackageEntry>()
-    for (const entry of index.values()) {
-      const lower = entry.name.toLowerCase()
-      if (!byLower.has(lower)) byLower.set(lower, entry)
-    }
-    cached = { size: index.size, byLower }
-    cranLowerIndexCache.set(index, cached)
+    cached = rebuildCranLowerIndex(index)
   }
-  return cached.byLower.get(name.slice(2))
+  const hit = cached.byLower.get(bareLower)
+  if (hit && index.get(hit.name) !== hit) {
+    cached = rebuildCranLowerIndex(index)
+    return cached.byLower.get(bareLower)
+  }
+  return hit
 }
 
 export interface PlanCranSourceInstallOptions {

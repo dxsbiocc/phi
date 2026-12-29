@@ -274,13 +274,16 @@ export {
 } from './lib/managed-env-shims'
 export {
   classifyBindingEcosystem,
+  computeNextSubagentBinding,
   createEvalEnvGuardPool,
   createEvalEnvIdentityResolver,
   deriveManagedEnvExtensionFromBinding,
   managedResolutionToEnvRef,
   mergeCrossEcosystemSshBinding,
+  registerBindingOnShimController,
   resolveBindingPrefix,
   resolveBoundPythonInterpreter,
+  resolveSubagentEcosystemRef,
   type EvalEnvIdentityResolverSource
 } from './lib/eval-env-guard'
 export {

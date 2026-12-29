@@ -515,11 +515,12 @@ export function installInput(params: unknown): {
   }
 }
 
-export function parseLocalCandidateId(
-  candidateId: string
+function parsePrefixedCandidateId(
+  candidateId: string,
+  prefix: 'local:' | 'official:'
 ): { type: PackageType; id: string } | undefined {
-  if (!candidateId.startsWith('local:')) return undefined
-  const rest = candidateId.slice('local:'.length)
+  if (!candidateId.startsWith(prefix)) return undefined
+  const rest = candidateId.slice(prefix.length)
   const sep = rest.indexOf(':')
   if (sep <= 0 || sep === rest.length - 1) return undefined
   const type = rest.slice(0, sep)
@@ -528,17 +529,16 @@ export function parseLocalCandidateId(
   return { type: type as PackageType, id }
 }
 
+export function parseLocalCandidateId(
+  candidateId: string
+): { type: PackageType; id: string } | undefined {
+  return parsePrefixedCandidateId(candidateId, 'local:')
+}
+
 export function parseOfficialCandidateId(
   candidateId: string
 ): { type: PackageType; id: string } | undefined {
-  if (!candidateId.startsWith('official:')) return undefined
-  const rest = candidateId.slice('official:'.length)
-  const sep = rest.indexOf(':')
-  if (sep <= 0 || sep === rest.length - 1) return undefined
-  const type = rest.slice(0, sep)
-  const id = rest.slice(sep + 1)
-  if (!PACKAGE_TYPES.includes(type as PackageType) || !id) return undefined
-  return { type: type as PackageType, id }
+  return parsePrefixedCandidateId(candidateId, 'official:')
 }
 
 export function computeNextAction(

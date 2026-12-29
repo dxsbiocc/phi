@@ -441,7 +441,8 @@ function isDirectWrapperDetailReady(d: Record<string, unknown>): boolean {
     d.installed === true &&
     d.enabled === true &&
     d.nextAction !== 'install' &&
-    d.nextAction !== 'enable'
+    d.nextAction !== 'enable' &&
+    d.nextAction !== 'authenticate'
   )
 }
 

@@ -17,13 +17,12 @@ export type FileTreeVirtualItem = VirtualListItem
 export type FileTreeVirtualViewport = VirtualViewport
 export type FileTreeVirtualWindow<T extends FileTreeVirtualItem> = VirtualWindow<T>
 
-// File tree rows are small, near-fixed-height single lines (an icon and a
-// name), so the estimate is tight and overscan can stay modest. A directory
-// listing is capped at 400 entries server-side, but a user can expand several
-// large directories at once — the threshold below only kicks in once that
-// aggregate gets large enough that rendering every row would matter.
-export const fileTreeVirtualMinimumRowHeight = 24
+// File tree rows are compact single-line buttons (`minHeight: 32` in FileTreeRow),
+// so both the unmeasured row estimate and the measurement floor match 32px instead
+// of inheriting the 48px chat/notebook message floor (which previously inflated
+// large file-tree scroll height by +50% and bypassed sparse geometry).
 export const fileTreeVirtualEstimatedRowHeight = 32
+export const fileTreeVirtualMinimumRowHeight = 32
 export const fileTreeVirtualOverscanPx = 800
 export const fileTreeVirtualMinimumRowCount = 150
 
@@ -36,12 +35,13 @@ export function normalizedFileTreeVirtualRowHeight(height: number): number {
 }
 
 function fileTreeVirtualOptions(options: Partial<VirtualWindowOptions>): VirtualWindowOptions {
-  const minimumRowHeight = Math.max(1, options.minimumRowHeight ?? fileTreeVirtualMinimumRowHeight)
+  const rawEstimate = options.estimatedRowHeight ?? fileTreeVirtualEstimatedRowHeight
+  const minimumRowHeight = Math.max(
+    1,
+    options.minimumRowHeight ?? Math.min(fileTreeVirtualMinimumRowHeight, rawEstimate)
+  )
   return {
-    estimatedRowHeight: Math.max(
-      minimumRowHeight,
-      options.estimatedRowHeight ?? fileTreeVirtualEstimatedRowHeight
-    ),
+    estimatedRowHeight: Math.max(minimumRowHeight, rawEstimate),
     overscanPx: Math.max(0, options.overscanPx ?? fileTreeVirtualOverscanPx),
     minimumRowCount: Math.max(0, options.minimumRowCount ?? fileTreeVirtualMinimumRowCount),
     minimumRowHeight

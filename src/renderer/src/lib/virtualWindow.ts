@@ -171,8 +171,9 @@ export function createMeasuredVirtualWindowIndex<T extends VirtualListItem>(
     minimumRowHeight = virtualMinimumMeasuredRowHeight
   } = options
   const estimatedTotal = order.items.length * estimatedRowHeight
-  if (!canUseSparseGeometry(order, measuredHeights, estimatedRowHeight, minimumRowHeight))
+  if (!canUseSparseGeometry(order, measuredHeights, estimatedRowHeight, minimumRowHeight)) {
     return flatIndex()
+  }
 
   // Dense histories benefit from contiguous arrays rather than sorting and
   // storing nearly one correction object per row. A snapshot's known count

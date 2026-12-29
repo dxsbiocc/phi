@@ -9,11 +9,12 @@ import {
   ENTER_PLAN_MODE_TOOL_NAME,
   ManagedEnvShimController,
   classifyBindingEcosystem,
+  computeNextSubagentBinding,
   createCheckEnvironmentExtension,
   createEvalEnvIdentityResolver,
   createMainSessionExtensions,
-  deriveManagedEnvExtensionFromBinding,
-  mergeCrossEcosystemSshBinding,
+  registerBindingOnShimController,
+  resolveSubagentEcosystemRef,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createPlanStepRetryExtension,
@@ -85,7 +86,6 @@ import {
 import { autoCompactionOverrides, enterSessionPlanMode } from './session-runtime'
 import { sessions } from './state'
 import { createSessionToolRegistry } from './tool-registry'
-import { resolveSubagentEcosystemRef } from './subagent-env-helpers'
 import {
   formatMainClusterPromptOption,
   resolveSessionClusterExecutionEnv
@@ -314,17 +314,7 @@ async function createSessionBody(input: {
       classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables)
     ] = liveEnvironmentBinding
   }
-  if (managedShimController && liveEnvironmentBinding) {
-    const initialExt = deriveManagedEnvExtensionFromBinding(liveEnvironmentBinding)
-    if (initialExt) {
-      managedShimController.setLocalExtension(initialExt.ecosystem, {
-        envName: initialExt.envName,
-        prefix: initialExt.prefix,
-        source: initialExt.source,
-        ...(initialExt.rLibs ? { rLibs: initialExt.rLibs } : {})
-      })
-    }
-  }
+  registerBindingOnShimController(managedShimController, liveEnvironmentBinding)
   const sessionResourceLoader: { current?: DefaultResourceLoader } = {}
   const extensionConfig: PhiExtensionConfig = {
     cwd,
@@ -659,41 +649,18 @@ async function createSessionBody(input: {
     },
     getLocalExtensions: () => managedShimController?.getLocalExtensions(),
     resolveEcosystemEnvironment: (ecosystem) =>
-      resolveSubagentEcosystemRef(managedShimController, ecosystem, isSshHost ? 'ssh' : 'local'),
+      resolveSubagentEcosystemRef(managedShimController, ecosystem, isSshHost ? 'ssh' : 'local') ??
+      (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1'),
     onEnvironmentReady: (next) => {
-      const nextEco = classifyBindingEcosystem(next.ref, next.variables)
-      if (isSshHost) {
-        sshEcosystemBindings[nextEco] = next
-        const other = sshEcosystemBindings[nextEco === 'python' ? 'r' : 'python']
-        if (!liveEnvironmentBinding) {
-          liveEnvironmentBinding = next
-        } else if (
-          classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables) ===
-          nextEco
-        ) {
-          liveEnvironmentBinding = other ? mergeCrossEcosystemSshBinding(next, other) : next
-        } else {
-          liveEnvironmentBinding = mergeCrossEcosystemSshBinding(
-            other ?? liveEnvironmentBinding,
-            next
-          )
-        }
-      } else if (
-        !liveEnvironmentBinding ||
-        classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables) ===
-          nextEco
-      ) {
-        liveEnvironmentBinding = next
-      }
-      const ext = managedShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
-      if (ext && managedShimController) {
-        managedShimController.setLocalExtension(ext.ecosystem, {
-          envName: ext.envName,
-          prefix: ext.prefix,
-          source: ext.source,
-          ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
-        })
-      }
+      liveEnvironmentBinding = computeNextSubagentBinding({
+        next,
+        current: liveEnvironmentBinding,
+        initiallyBound: false,
+        owningPluginId: undefined,
+        executionHost: isSshHost ? 'ssh' : 'local',
+        sshBindings: sshEcosystemBindings
+      }).binding
+      registerBindingOnShimController(managedShimController, next)
       applyEvalPythonInterpreterOverride(settings, next, () =>
         managedShimController ? managedShimController.sync() : { resolutions: [] }
       )

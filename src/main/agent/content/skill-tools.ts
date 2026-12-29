@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto'
 
+import { classifyBindingEcosystem, R_REF_RE } from '../engine/phi-extension/lib/eval-env-guard'
 import type { PhiTool } from '../engine/types'
 
 import type { ScriptToolResult } from './script-tools'
@@ -136,16 +137,20 @@ export function inferScriptEcosystem(scriptPath: string | undefined): 'python' |
   return undefined
 }
 
-function variablesMatchEcosystem(
-  variables: Readonly<Record<string, string>> | undefined,
-  ecosystem: 'python' | 'r'
-): boolean | undefined {
-  if (!variables) return undefined
+const SKILL_PYTHON_REF_RE =
+  /(?:^|[:/_-])(?:phi[:-](?:python|base)|python|base|py3|py-env|venv|scanpy|anndata|pytorch)(?:$|[-@:_/])/i
+const SKILL_EXTRA_R_REF_RE =
+  /(?:^|[:/_-])(?:rscript|bioconductor|seurat|deseq2|tidyverse)(?:$|[-@:_/])/i
+
+function hasAuthoritativeBindingSignals(
+  variables: Readonly<Record<string, string>> | undefined
+): variables is Readonly<Record<string, string>> {
+  if (!variables) return false
   const runtime = variables.PHI_ENV_RUNTIME?.trim().toLowerCase()
-  if (runtime === 'python' || runtime === 'r') return runtime === ecosystem
-  if (variables.VIRTUAL_ENV && !variables.R_HOME) return ecosystem === 'python'
-  if (variables.R_HOME && !variables.VIRTUAL_ENV) return ecosystem === 'r'
-  return undefined
+  if (runtime === 'python' || runtime === 'r') return true
+  return Boolean(
+    variables.VIRTUAL_ENV || variables.R_HOME || variables.CONDA_PREFIX || variables.PHI_ENV_PREFIX
+  )
 }
 
 function refMatchesEcosystem(
@@ -153,18 +158,11 @@ function refMatchesEcosystem(
   ecosystem: 'python' | 'r',
   variables?: Readonly<Record<string, string>>
 ): boolean {
-  const fromVars = variablesMatchEcosystem(variables, ecosystem)
-  if (fromVars !== undefined) return fromVars
-  const lower = ref.toLowerCase()
-  const looksR =
-    /(?:^|[:/_-])phi[:-]r(?:$|[-@:_/])/.test(lower) ||
-    /(?:^|[:/_-])(?:r-env|r-bio|r-base|rscript|bioconductor|seurat|deseq2|tidyverse)(?:$|[-@:_/])/.test(
-      lower
-    ) ||
-    /(?:[-_:])r(?:$|[-@:])/.test(lower)
-  const looksPython =
-    /(?:^|[:/_-])phi[:-](?:python|base)(?:$|[-@:_/])/.test(lower) ||
-    /(?:^|[:/_-])(?:python|base|py3|py-env|venv|scanpy|anndata|pytorch)(?:$|[-@:_/])/.test(lower)
+  if (hasAuthoritativeBindingSignals(variables)) {
+    return classifyBindingEcosystem(ref, variables) === ecosystem
+  }
+  const looksR = R_REF_RE.test(ref) || SKILL_EXTRA_R_REF_RE.test(ref)
+  const looksPython = SKILL_PYTHON_REF_RE.test(ref)
   return ecosystem === 'python' ? !(looksR && !looksPython) : !(looksPython && !looksR)
 }
 

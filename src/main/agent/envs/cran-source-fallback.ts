@@ -11,6 +11,7 @@ import {
   condaSpecConstraint,
   condaSpecName,
   findCranEntryForCondaName,
+  isValidCranPackageName,
   parseCranPackagesIndex,
   planCranSourceInstall,
   type CranPackageEntry
@@ -78,45 +79,58 @@ function stripRPrefix(spec: string): string {
   return name.startsWith('r-') ? name.slice(2) : name
 }
 
-async function loadCranIndexForMissing(
+function mergeParsedCranEntries(
+  current: Map<string, CranPackageEntry>,
+  text: string
+): Map<string, CranPackageEntry> {
+  const parsed = parseCranPackagesIndex(text)
+  if (parsed.size === 0) return current
+  const next = new Map(current)
+  for (const [name, entry] of parsed) next.set(name, entry)
+  return next
+}
+
+async function queryValidMissingSpecs(
   ctx: CranIndexResolutionContext,
-  missingSpecs: readonly string[],
-  original: unknown
-): Promise<CranPackageEntry[]> {
-  const wanted = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
+  missingSpecs: readonly string[]
+): Promise<void> {
+  const queryableSpecs = missingSpecs.filter((spec) => isValidCranPackageName(stripRPrefix(spec)))
+  const wanted = queryableSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
   if (wanted.length > 0) {
     const text = await ctx.transport.queryIndex(wanted.map(stripRPrefix), ctx.signal)
-    const parsed = parseCranPackagesIndex(text)
-    if (parsed.size > 0) {
-      const nextIndex = new Map(ctx.index)
-      for (const [name, entry] of parsed) nextIndex.set(name, entry)
-      ctx.index = nextIndex
-    }
+    ctx.index = mergeParsedCranEntries(ctx.index, text)
   }
-  let unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
+  const unresolved = queryableSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
   if (unresolved.length > 0 && !ctx.refreshedIndex) {
     ctx.refreshedIndex = true
     const refreshedText = await ctx.transport.queryIndex(unresolved.map(stripRPrefix), ctx.signal, {
       refresh: true
     })
-    const parsed = parseCranPackagesIndex(refreshedText)
-    if (parsed.size > 0) {
-      const nextIndex = new Map(ctx.index)
-      for (const [name, entry] of parsed) nextIndex.set(name, entry)
-      ctx.index = nextIndex
-    }
-    unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
+    ctx.index = mergeParsedCranEntries(ctx.index, refreshedText)
   }
+}
+
+async function loadCranIndexForMissing(
+  ctx: CranIndexResolutionContext,
+  missingSpecs: readonly string[],
+  original: unknown
+): Promise<CranPackageEntry[]> {
+  await queryValidMissingSpecs(ctx, missingSpecs)
+
   const resolvedEntries: CranPackageEntry[] = []
   const hardUnresolved: string[] = []
   for (const spec of missingSpecs) {
+    const bare = stripRPrefix(spec)
+    if (!isValidCranPackageName(bare)) {
+      hardUnresolved.push(spec)
+      continue
+    }
     const entry = findCranEntryForCondaName(ctx.index, spec)
     if (entry) {
       resolvedEntries.push(entry)
       continue
     }
     const normalized = condaSpecName(spec)
-    const bare = stripRPrefix(spec)
     if (
       !ctx.approved.has(normalized) &&
       bare.length > 0 &&
@@ -177,16 +191,17 @@ export async function buildWithCranFallback<T>(
 ): Promise<CranFallbackOutcome<T>> {
   const approved = new Set(options.requestedPackages.map(condaSpecName))
   const requestedConstraints = collectRequestedRConstraints(options.requestedPackages)
-  const satisfiedSourceLower = new Set(
-    (options.baseSourcePackages ?? [])
-      .filter((pkg) => pkg.language === 'r')
-      .map((pkg) => pkg.name.toLowerCase())
-  )
+  const rBaseSources = (options.baseSourcePackages ?? []).filter((pkg) => pkg.language === 'r')
+  const satisfiedSourceLower = new Set(rBaseSources.map((pkg) => pkg.name.toLowerCase()))
   const satisfiedSourceVersions = new Map(
-    (options.baseSourcePackages ?? [])
-      .filter((pkg) => pkg.language === 'r')
-      .map((pkg) => [pkg.name.toLowerCase(), pkg.ref])
+    rBaseSources.map((pkg) => [pkg.name.toLowerCase(), pkg.ref])
   )
+  const isSatisfiedByBaseSource = (spec: string): boolean =>
+    satisfiedSourceLower.size > 0 &&
+    specsSatisfied([spec], [], {
+      installedRPackages: satisfiedSourceLower,
+      installedRPackageVersions: satisfiedSourceVersions
+    })
   const indexCtx: CranIndexResolutionContext = {
     index: new Map<string, CranPackageEntry>(),
     approved,
@@ -202,18 +217,8 @@ export async function buildWithCranFallback<T>(
   const shaByKey = new Map<string, string>()
   const sourceNames: string[] = []
   const sourceNameSet = new Set<string>()
-  // Skip requested `r-*` specs already satisfied by `baseSourcePackages` so Round 0 does not
-  // pass CRAN-only packages back to micromamba when extending a CRAN-backed environment.
-  let packages =
-    satisfiedSourceLower.size > 0
-      ? options.requestedPackages.filter(
-          (spec) =>
-            !specsSatisfied([spec], [], {
-              installedRPackages: satisfiedSourceLower,
-              installedRPackageVersions: satisfiedSourceVersions
-            })
-        )
-      : [...options.requestedPackages]
+  // Skip requested `r-*` specs already satisfied by `baseSourcePackages` across Round 0 and retries.
+  let packages = options.requestedPackages.filter((spec) => !isSatisfiedByBaseSource(spec))
   let condaSpecs: string[] = []
   let sourcePackages: SourcePackage[] = []
   let builtSourceNameSet = new Set<string>()
@@ -256,10 +261,12 @@ export async function buildWithCranFallback<T>(
     builtSourceNameSet = new Set(resolved.map((pkg) => pkg.name))
     condaSpecs = plan.condaSpecs
     const sourceConda = new Set(sourceNames.map(condaNameForCranPackage))
-    packages = uniqueSpecs([
-      ...options.requestedPackages.filter((spec) => !sourceConda.has(condaSpecName(spec))),
-      ...plan.condaSpecs
-    ])
+    packages = mergeRequestedAndPlanCondaSpecs(
+      options.requestedPackages.filter(
+        (spec) => !sourceConda.has(condaSpecName(spec)) && !isSatisfiedByBaseSource(spec)
+      ),
+      plan.condaSpecs
+    )
     return true
   }
 
@@ -349,14 +356,30 @@ export function cranExtraSourceQuestion(extra: readonly CranPackageEntry[]): str
     .join('、')}。`
 }
 
-function uniqueSpecs(specs: readonly string[]): string[] {
-  const seen = new Set<string>()
+/**
+ * Preserves distinct version constraints on the same requested package (e.g.
+ * `["r-rcpp>=1.0", "r-rcpp<2.0"]`) while omitting redundant unconstrained `planSpecs`
+ * whose package name is already present in `retainedRequested`.
+ */
+function mergeRequestedAndPlanCondaSpecs(
+  retainedRequested: readonly string[],
+  planSpecs: readonly string[]
+): string[] {
+  const seenExact = new Set<string>()
+  const coveredNames = new Set<string>()
   const result: string[] = []
-  for (const spec of specs) {
-    const name = condaSpecName(spec)
-    if (seen.has(name)) continue
-    seen.add(name)
+  for (const spec of retainedRequested) {
+    const trimmed = spec.trim()
+    if (seenExact.has(trimmed)) continue
+    seenExact.add(trimmed)
+    coveredNames.add(condaSpecName(trimmed))
     result.push(spec)
+  }
+  for (const planSpec of planSpecs) {
+    const name = condaSpecName(planSpec)
+    if (coveredNames.has(name)) continue
+    coveredNames.add(name)
+    result.push(planSpec)
   }
   return result
 }

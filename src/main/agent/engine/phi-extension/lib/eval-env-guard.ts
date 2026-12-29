@@ -13,6 +13,8 @@ import {
   type RuntimeEnvironmentIdentity
 } from './managed-env-identity'
 import type { ManagedEcosystemResolution } from './managed-env-resolution'
+import type { ManagedEnvShimController } from './managed-env-shims'
+import type { PhiExtensionEnvironmentBinding } from '../host'
 
 export interface EvalEnvGuardOptions {
   readonly evalEnvGuard?: PersistentProcessEnvGuard
@@ -195,6 +197,73 @@ const SYSTEM_POSIX_BINS = new Set(['/usr/local/bin', '/usr/bin', '/bin', '/usr/s
  * remote `bash` resolves both `python`/`python3` and `R`/`Rscript` simultaneously
  * without clobbering either ecosystem's runtime variables.
  */
+export function resolveSubagentEcosystemRef(
+  controller: Pick<ManagedEnvShimController, 'getLocalExtensions' | 'sync'> | undefined,
+  ecosystem: 'python' | 'r',
+  executionHost?: 'local' | 'ssh'
+): string | undefined {
+  if (executionHost === 'ssh') {
+    const extRef = controller?.getLocalExtensions()[ecosystem]?.envName
+    if (extRef && /^(?:phi:|project:|plugin:)/i.test(extRef)) return extRef
+    return undefined
+  }
+  const localRef = managedResolutionToEnvRef(
+    controller?.sync().resolutions.find((r) => r.ecosystem === ecosystem),
+    ecosystem
+  )
+  return localRef ?? undefined
+}
+
+export function computeNextSubagentBinding(input: {
+  next: PhiExtensionEnvironmentBinding
+  current: PhiExtensionEnvironmentBinding | undefined
+  initiallyBound: boolean
+  owningPluginId: string | undefined
+  executionHost?: 'local' | 'ssh'
+  sshBindings: Partial<Record<'python' | 'r', PhiExtensionEnvironmentBinding>>
+}): {
+  binding: PhiExtensionEnvironmentBinding | undefined
+  adoptedPrimary: boolean
+  updatedSsh: boolean
+} {
+  const { next, current, initiallyBound, owningPluginId, executionHost, sshBindings } = input
+  const nextEco = classifyBindingEcosystem(next.ref, next.variables)
+  const sameAsCurrent =
+    !current || classifyBindingEcosystem(current.ref, current.variables) === nextEco
+  const canAdopt = (initiallyBound || !owningPluginId) && sameAsCurrent
+  if (executionHost === 'ssh' && !owningPluginId) {
+    sshBindings[nextEco] = next
+    const other = sshBindings[nextEco === 'python' ? 'r' : 'python']
+    const primary = other ?? current
+    const binding = canAdopt
+      ? other
+        ? mergeCrossEcosystemSshBinding(next, other)
+        : next
+      : primary
+        ? mergeCrossEcosystemSshBinding(primary, next)
+        : next
+    return { binding, adoptedPrimary: canAdopt, updatedSsh: true }
+  }
+  return { binding: canAdopt ? next : current, adoptedPrimary: canAdopt, updatedSsh: false }
+}
+
+export function registerBindingOnShimController(
+  controller: Pick<ManagedEnvShimController, 'setLocalExtension'> | undefined,
+  binding: PhiExtensionEnvironmentBinding | undefined,
+  skipIfPresentIn?: Partial<Record<'python' | 'r', unknown>>
+): boolean {
+  if (!controller || !binding) return false
+  const ext = deriveManagedEnvExtensionFromBinding(binding)
+  if (!ext || skipIfPresentIn?.[ext.ecosystem]) return false
+  controller.setLocalExtension(ext.ecosystem, {
+    envName: ext.envName,
+    prefix: ext.prefix,
+    source: ext.source,
+    ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
+  })
+  return true
+}
+
 export function mergeCrossEcosystemSshBinding<
   T extends { ref: string; variables: Record<string, string>; pluginId?: string }
 >(

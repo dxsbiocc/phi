@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 
 import {
@@ -10,6 +10,7 @@ import {
   type EnvironmentSpec,
   type PhiPlatform
 } from './contract'
+import { getMicromambaPath } from './paths'
 import {
   ensureMambarc,
   ensureRuntimeLayout,
@@ -128,8 +129,7 @@ export async function solveExplicitLock(input: SolveExplicitLockInput): Promise<
   ensureRuntimeLayout(input.root)
   ensureMambarc(input.root)
   const options = await solveRuntimeOptions(input)
-  const micromambaVersion = await readMicromambaVersion(options)
-  const strictChannelPriority = await supportsStrictChannelPriority(options)
+  const { micromambaVersion, strictChannelPriority } = await probeSolverCapabilities(options)
   const solverRoot = options.wsl
     ? toUncPath(options.wsl.ready.distro, options.wsl.linuxRoot)
     : input.root
@@ -406,6 +406,49 @@ function parseSolverJson(stdout: string): unknown {
     }
     throw new Error(`micromamba dry-run did not return JSON:\n${trimmed}`)
   }
+}
+
+interface SolverBinaryCapabilities {
+  readonly micromambaVersion: string
+  readonly strictChannelPriority: boolean
+}
+
+const solverCapabilitiesCache = new Map<string, SolverBinaryCapabilities>()
+
+function solverBinaryCacheKey(options: RunMicromambaOptions): string | undefined {
+  if (options.wsl) {
+    return `wsl:${options.wsl.ready.distro}:${options.wsl.linuxMicromamba}`
+  }
+  const executable = options.executable ?? getMicromambaPath()
+  try {
+    const st = statSync(executable, { bigint: true })
+    return `native:${executable}:${st.ino}:${st.mtimeNs}:${st.size}`
+  } catch {
+    return undefined
+  }
+}
+
+async function probeSolverCapabilities(
+  options: RunMicromambaOptions
+): Promise<SolverBinaryCapabilities> {
+  const cacheKey = solverBinaryCacheKey(options)
+  if (cacheKey) {
+    const hit = solverCapabilitiesCache.get(cacheKey)
+    if (hit) return hit
+  }
+  const [micromambaVersion, strictChannelPriority] = await Promise.all([
+    readMicromambaVersion(options),
+    supportsStrictChannelPriority(options)
+  ])
+  const capabilities: SolverBinaryCapabilities = { micromambaVersion, strictChannelPriority }
+  if (cacheKey) {
+    if (solverCapabilitiesCache.size >= 8) {
+      const oldest = solverCapabilitiesCache.keys().next().value
+      if (oldest !== undefined) solverCapabilitiesCache.delete(oldest)
+    }
+    solverCapabilitiesCache.set(cacheKey, capabilities)
+  }
+  return capabilities
 }
 
 async function readMicromambaVersion(options: RunMicromambaOptions): Promise<string> {
