@@ -102,6 +102,13 @@ test('offsetTopRelativeTo resolves positioned viewport and shared offsetParent i
 
   assert.equal(offsetTopRelativeTo(directChild, viewport, sharedParent, 64, getRectTop), 180)
   assert.equal(offsetTopRelativeTo(siblingOffsetChild, viewport, sharedParent, 64, getRectTop), 200)
+
+  const nestedScroller = { offsetParent: viewport, offsetTop: 220, scrollTop: 450 } as HTMLElement
+  const nestedScrolledRow = { offsetParent: nestedScroller, offsetTop: 548 } as HTMLElement
+  assert.equal(
+    offsetTopRelativeTo(nestedScrolledRow, viewport, sharedParent, 64, getRectTop),
+    220 + 548 - 450
+  )
   assert.equal(rectCalls, 0)
 })
 

@@ -293,6 +293,12 @@ test('BackgroundJobGroup omits 220px max-height when bodyMaxHeight is null', () 
   assert.match(animatedGroup, /data-phi-overlay-scroll="true"/)
   assert.match(animatedGroup, /data-phi-animated-list="true"/)
   assert.match(animatedGroup, /max-height:751px/)
+  assert.doesNotMatch(animatedGroup, /\.css-[a-z0-9]+\s+[01]\b/)
+  assert.match(animatedGroup, /border-top:1px solid/)
+  assert.match(
+    animatedGroup,
+    /\.css-[a-z0-9]+\s+\[data-phi-animated-row="true"\]:not\(\[data-al-state\]\)\{opacity:0;\}/
+  )
 })
 
 test('computeBackgroundJobGroupMaxHeights keeps bounded per-group internal scroll across single and multi-expanded categories', () => {
@@ -349,6 +355,31 @@ test('computeBackgroundJobGroupMaxHeights keeps bounded per-group internal scrol
   )
   assert.equal(shortAndTall.subagents, MIN_EXPANDED_GROUP_MAX_HEIGHT_PX)
   assert.equal(shortAndTall.shell, 628)
+
+  // Short sibling groups (subagents=1, workflows=1, system=2) keep an invariant 160px ceiling
+  // across all 16 expand/collapse permutations so toggling system or workflows never mutates
+  // subagents' bodyMaxHeight prop or triggers cross-group re-renders.
+  const fourSections = [
+    makeSection('subagents', 1, true),
+    makeSection('workflows', 1, false),
+    makeSection('shell', 47, true),
+    makeSection('system', 2, false)
+  ]
+  for (let mask = 0; mask < 16; mask += 1) {
+    const heights = computeBackgroundJobGroupMaxHeights(
+      fourSections,
+      {
+        subagents: Boolean(mask & 1),
+        workflows: Boolean(mask & 2),
+        shell: Boolean(mask & 4),
+        system: Boolean(mask & 8)
+      },
+      776
+    )
+    assert.equal(heights.subagents, MIN_EXPANDED_GROUP_MAX_HEIGHT_PX)
+    assert.equal(heights.workflows, MIN_EXPANDED_GROUP_MAX_HEIGHT_PX)
+    assert.equal(heights.system, MIN_EXPANDED_GROUP_MAX_HEIGHT_PX)
+  }
 
   // 2 tall expanded groups split available height evenly and floor at MIN_EXPANDED_GROUP_MAX_HEIGHT_PX on tiny viewports.
   const tallSubagents = makeSection('subagents', 24, true)

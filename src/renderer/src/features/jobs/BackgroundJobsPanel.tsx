@@ -100,12 +100,34 @@ const BackgroundJobCategorySectionView = memo(function BackgroundJobCategorySect
   const handleToggle = useCallback((): void => {
     onToggleCategory(section.id, section.defaultExpanded)
   }, [onToggleCategory, section.defaultExpanded, section.id])
+  const headerIcon = useMemo(() => <CategoryGroupIcon categoryId={section.id} />, [section.id])
+  const headerSummary = useMemo(() => <CategorySummaryBadges section={section} />, [section])
+  const jobRows = useMemo(
+    () =>
+      section.items.length > 0
+        ? section.items.map((entry) =>
+            entry.kind === 'job' ? (
+              <Box key={entry.job.key} data-phi-animated-row="true">
+                <BackgroundJobRow
+                  item={entry.job}
+                  busy={sectionBusyKeys.size > 0 && sectionBusyKeys.has(entry.job.key)}
+                  compact
+                  onOpen={onOpenJob}
+                  onStop={onStopJob}
+                  {...(canRetry(entry.job) ? { onRetry: onRetryJob } : {})}
+                />
+              </Box>
+            ) : null
+          )
+        : null,
+    [onOpenJob, onRetryJob, onStopJob, section.items, sectionBusyKeys]
+  )
 
   return (
     <BackgroundJobGroup
       id={section.id}
       title={backgroundJobCategoryTitle(section.id)}
-      icon={<CategoryGroupIcon categoryId={section.id} />}
+      icon={headerIcon}
       count={section.totalCount}
       countTooltip={backgroundJobCategoryBreakdown(section)}
       divider={divider}
@@ -113,25 +135,11 @@ const BackgroundJobCategorySectionView = memo(function BackgroundJobCategorySect
       bodyMaxHeight={bodyMaxHeight}
       animatedList
       animatedListDisabled={animatedListDisabled}
-      summary={<CategorySummaryBadges section={section} />}
+      summary={headerSummary}
       onToggle={handleToggle}
     >
       {section.includeAppUpdate && appUpdateRow}
-      {section.items.length > 0 &&
-        section.items.map((entry) =>
-          entry.kind === 'job' ? (
-            <Box key={entry.job.key} data-phi-animated-row="true">
-              <BackgroundJobRow
-                item={entry.job}
-                busy={sectionBusyKeys.size > 0 && sectionBusyKeys.has(entry.job.key)}
-                compact
-                onOpen={onOpenJob}
-                onStop={onStopJob}
-                {...(canRetry(entry.job) ? { onRetry: onRetryJob } : {})}
-              />
-            </Box>
-          ) : null
-        )}
+      {jobRows}
     </BackgroundJobGroup>
   )
 })

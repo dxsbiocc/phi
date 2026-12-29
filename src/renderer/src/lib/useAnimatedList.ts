@@ -90,9 +90,9 @@ function updateViewportFades(state: EngineState): void {
     span
   )
   const shouldMask = top > 0 || bottom > 0
-  if (shouldMask !== state.maskActive) {
+  const maskValue = shouldMask ? ANIMATED_LIST_FADE_MASK : 'none'
+  if (shouldMask !== state.maskActive || state.viewport.style.maskImage !== maskValue) {
     state.maskActive = shouldMask
-    const maskValue = shouldMask ? ANIMATED_LIST_FADE_MASK : 'none'
     state.viewport.style.maskImage = maskValue
     state.viewport.style.webkitMaskImage = maskValue
   }
@@ -229,16 +229,26 @@ function updateRowAtIndex(
   applyRowRevealState(item, state.currentMode, nextState)
 }
 
-function revealRows(state: EngineState, entrance: boolean): void {
+function revealRows(state: EngineState, entrance: boolean, reconcileAll = false): void {
   const opts = state.optionsRef.current
-  if (opts.disabled || state.viewport.clientHeight <= 0) return
+  if (opts.disabled || state.viewport.clientHeight <= 0) {
+    if (entrance) state.pendingFullEntrance = true
+    return
+  }
   const hadPending = flushPendingTransitions(state)
   // Apply multi-row stagger only on explicit initial/reset entrances; incremental DOM mutations reveal immediately.
-  const useEntrance = entrance
+  const useEntrance = entrance || state.pendingFullEntrance
+  state.pendingFullEntrance = false
   const { scrollTop, clientHeight } = state.viewport
   const orderRef = { value: 0 }
 
-  if (state.boxesSorted && !useEntrance && !hadPending && state.currentMode !== 'none') {
+  if (
+    state.boxesSorted &&
+    !useEntrance &&
+    !reconcileAll &&
+    !hadPending &&
+    state.currentMode !== 'none'
+  ) {
     const [nextStart, nextEnd] = findVisibleRowRangeTyped(
       state.boxTops,
       state.boxHeights,
@@ -288,7 +298,7 @@ function schedulePostPaintEntrance(state: EngineState, fullEntrance: boolean): v
     state.pendingFullEntrance = false
     measureRows(state)
     updateViewportFades(state)
-    revealRows(state, runFullEntrance)
+    revealRows(state, runFullEntrance, true)
     state.scrollDirection = 0
   })
 }
@@ -353,7 +363,7 @@ function syncRows(state: EngineState, forceReset: boolean): void {
   if (state.revealRafOuter !== 0) return
   measureRows(state)
   updateViewportFades(state)
-  if (state.pendingElements.size === 0) revealRows(state, false)
+  if (state.pendingElements.size === 0) revealRows(state, false, true)
 }
 
 function createAnimatedListEngine(
@@ -421,10 +431,11 @@ function createAnimatedListEngine(
         return
       }
 
-      if (state.dirtyMeasure) measureRows(state)
+      const remeasured = state.dirtyMeasure
+      if (remeasured) measureRows(state)
       updateViewportFades(state)
       if (state.revealRafOuter === 0) {
-        revealRows(state, false)
+        revealRows(state, false, remeasured)
       }
     })
   }

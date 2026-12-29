@@ -59,21 +59,13 @@ function waterFillExpandedMaxHeights(
     if (!lockedAny) break
   }
 
-  if (remainingCount === 0) {
-    const extraPerGroup = Math.floor(remainingBudget / count)
-    for (let i = 0; i < count; i += 1) {
-      result[expandedSections[i]!.id] = Math.max(
-        MIN_EXPANDED_GROUP_MAX_HEIGHT_PX,
-        naturalHeights[i]! + extraPerGroup
-      )
-    }
-    return
-  }
-
-  const tallCap = Math.max(
-    MIN_EXPANDED_GROUP_MAX_HEIGHT_PX,
-    Math.floor(remainingBudget / remainingCount)
-  )
+  // Short groups (locked[i] === true, naturalHeight <= fairShare) keep a deterministic
+  // content-derived ceiling independent of sibling expand/collapse state so toggling
+  // another group never mutates their bodyMaxHeight prop or triggers sibling re-renders.
+  const tallCap =
+    remainingCount > 0
+      ? Math.max(MIN_EXPANDED_GROUP_MAX_HEIGHT_PX, Math.floor(remainingBudget / remainingCount))
+      : MIN_EXPANDED_GROUP_MAX_HEIGHT_PX
   for (let i = 0; i < count; i += 1) {
     result[expandedSections[i]!.id] = locked[i]
       ? Math.max(MIN_EXPANDED_GROUP_MAX_HEIGHT_PX, naturalHeights[i]!)
@@ -84,7 +76,8 @@ function waterFillExpandedMaxHeights(
 /**
  * Computes a positive per-group `bodyMaxHeight` for every category section so
  * each expanded `BackgroundJobGroup` always scrolls internally (`OverlayScroll`)
- * without pushing sibling group headers off-screen or leaving dead space below.
+ * without pushing sibling group headers off-screen, leaving dead space below,
+ * or thrashing short sibling groups' props when another section toggles.
  */
 export function computeBackgroundJobGroupMaxHeights(
   sections: readonly BackgroundJobCategorySection[],
@@ -94,6 +87,14 @@ export function computeBackgroundJobGroupMaxHeights(
   const result = defaultGroupMaxHeights()
   if (sections.length === 0 || viewportHeight <= 0) return result
 
+  for (let i = 0; i < sections.length; i += 1) {
+    const section = sections[i]!
+    const natural = estimateBackgroundJobSectionBodyHeight(section)
+    if (natural <= MIN_EXPANDED_GROUP_MAX_HEIGHT_PX) {
+      result[section.id] = MIN_EXPANDED_GROUP_MAX_HEIGHT_PX
+    }
+  }
+
   const expandedSections = sections.filter((section) => Boolean(expandedById[section.id]))
   if (expandedSections.length === 0) return result
 
@@ -102,11 +103,6 @@ export function computeBackgroundJobGroupMaxHeights(
     Math.max(0, sections.length - 1) * GROUP_DIVIDER_PX +
     PANEL_VERTICAL_PADDING_PX
   const availableHeight = Math.max(0, Math.floor(viewportHeight - chromeHeight))
-
-  if (expandedSections.length === 1) {
-    result[expandedSections[0]!.id] = Math.max(MIN_EXPANDED_GROUP_MAX_HEIGHT_PX, availableHeight)
-    return result
-  }
 
   waterFillExpandedMaxHeights(expandedSections, availableHeight, result)
   return result
