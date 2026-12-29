@@ -50,10 +50,17 @@ export function OverlayScroll({
 } & Omit<BoxProps, 'children'>): React.JSX.Element {
   const scrollerRef = useRef<HTMLDivElement>(null)
   const mergedViewportRef = useForkRef(scrollerRef, viewportRef)
-  const mergedRootSx = useMemo(() => (sx ? ([rootSx, sx] as SxProps<Theme>) : rootSx), [sx])
-  const mergedContentSx = useMemo(
+  const mergedRootSx = useMemo<SxProps<Theme>>(
+    () => (sx ? (Array.isArray(sx) ? [rootSx, ...sx] : [rootSx, sx]) : rootSx),
+    [sx]
+  )
+  const mergedContentSx = useMemo<SxProps<Theme>>(
     () =>
-      contentSx ? ([overlayScrollContentSx, contentSx] as SxProps<Theme>) : overlayScrollContentSx,
+      contentSx
+        ? Array.isArray(contentSx)
+          ? [overlayScrollContentSx, ...contentSx]
+          : [overlayScrollContentSx, contentSx]
+        : overlayScrollContentSx,
     [contentSx]
   )
 

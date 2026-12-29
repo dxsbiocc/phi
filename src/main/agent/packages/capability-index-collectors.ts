@@ -403,6 +403,47 @@ export function readCustomRegistryEntries(agentDir: string): {
   return acc
 }
 
+function extractWrapperManifestIoPorts(rawManifest: Record<string, unknown>): {
+  inputs?: string[]
+  outputs?: string[]
+} {
+  let inputs = clampStringList(rawManifest.inputs, 64, 256)
+  if (!inputs && isRecord(rawManifest.params)) {
+    const paramEntries = Object.entries(rawManifest.params)
+      .filter(([, val]) => isRecord(val) && val.kind === 'input')
+      .sort(([, a], [, b]) => {
+        const reqA = isRecord(a) && a.required === true ? 1 : 0
+        const reqB = isRecord(b) && b.required === true ? 1 : 0
+        return reqB - reqA
+      })
+      .map(([key, val]) => {
+        const assetKind = isRecord(val) ? clampText(val.assetKind, 64) : ''
+        return assetKind ? `${key} (${assetKind})` : key
+      })
+    inputs = clampStringList(paramEntries, 64, 256)
+  }
+
+  let outputs = clampStringList(rawManifest.outputs, 64, 256)
+  if (!outputs && isRecord(rawManifest.outputs)) {
+    const outputEntries = Object.entries(rawManifest.outputs)
+      .sort(([, a], [, b]) => {
+        const primA = isRecord(a) && a.primary === true ? 1 : 0
+        const primB = isRecord(b) && b.primary === true ? 1 : 0
+        return primB - primA
+      })
+      .map(([key, val]) => {
+        const outPath = isRecord(val) ? clampText(val.path, 96) : ''
+        return outPath ? `${key} (${outPath})` : key
+      })
+    outputs = clampStringList(outputEntries, 64, 256)
+  }
+
+  return {
+    ...(inputs ? { inputs } : {}),
+    ...(outputs ? { outputs } : {})
+  }
+}
+
 function collectLocalCatalogWrapperEntries(
   agentDir: string,
   byId: Map<string, CapabilityIndexEntry>
@@ -418,8 +459,7 @@ function collectLocalCatalogWrapperEntries(
       const name = clampText(manifest.name || id, 256) || id
       const tags = manifest.shortId ? clampStringList([manifest.shortId], 32, 256) : undefined
       const platforms = clampStringList(rawManifest.platforms, 16, 32)
-      const inputs = clampStringList(rawManifest.inputs, 64, 256)
-      const outputs = clampStringList(rawManifest.outputs, 64, 256)
+      const { inputs, outputs } = extractWrapperManifestIoPorts(rawManifest)
       const version = clampText(rawManifest.version, 64) || undefined
       const executionLocality = validLocality(rawManifest.executionLocality)
       const wrapperKind = inferWrapperKind({
@@ -490,8 +530,7 @@ export function collectInstalledWrapperEntries(
         64
       )
       const platforms = clampStringList(rawManifest.platforms, 16, 32)
-      const inputs = clampStringList(rawManifest.inputs, 64, 256)
-      const outputs = clampStringList(rawManifest.outputs, 64, 256)
+      const { inputs, outputs } = extractWrapperManifestIoPorts(rawManifest)
       const version = clampText(rawManifest.version, 64) || undefined
       const executionLocality = validLocality(rawManifest.executionLocality)
       const wrapperKind = inferWrapperKind({

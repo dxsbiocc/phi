@@ -64,7 +64,16 @@ export const providerErrorCopy = defineCopy(
       'Phi’s local storage is currently busy or locked by another process. Wait a moment and retry.',
     localDatabaseTitle: 'Local database error',
     localDatabaseBody:
-      'Phi hit a local storage error before completing this run. This is not a model or provider issue. Review the technical details below, restart Phi, and try again.'
+      'Phi hit a local storage error before completing this run. This is not a model or provider issue. Review the technical details below, restart Phi, and try again.',
+    thinkingLoopTitle: 'Reasoning loop interrupted',
+    thinkingLoopBody:
+      'The model remained in repetitive or overly long internal reasoning across automatic recovery attempts without emitting a tool call or visible reply. Aborted reasoning turns were rolled back to protect context; send "continue", specify the next tool/step explicitly, or lower the thinking level and retry.',
+    outputLengthLimitTitle: 'Output length limit reached',
+    outputLengthLimitBody:
+      'The model hit its per-turn output token limit (max_tokens) and exhausted automatic continuations. Send "continue" to resume from where it stopped, or raise max output tokens in model settings.',
+    unexpectedAbortTitle: 'Response interrupted',
+    unexpectedAbortBody:
+      'The model stream ended unexpectedly before completing the current task. Send "continue" or retry the request.'
   },
   {
     requestFailed: '请求失败',
@@ -124,6 +133,14 @@ export const providerErrorCopy = defineCopy(
       'Phi 的本地存储当前被占用或锁定，并非模型或 Provider 连接问题。请稍候片刻后重试。',
     localDatabaseTitle: '本地数据库错误',
     localDatabaseBody:
-      'Phi 在本次运行前遇到了本地存储错误，并非模型或 Provider 连接问题。请查看下方技术详情，重启 Phi 后重试。'
+      'Phi 在本次运行前遇到了本地存储错误，并非模型或 Provider 连接问题。请查看下方技术详情，重启 Phi 后重试。',
+    thinkingLoopTitle: '思考循环已中断',
+    thinkingLoopBody:
+      '模型在连续自动恢复后仍陷入重复或超长内部思考，未能产出工具调用或可见回复（并非 Provider 连接异常）。无效思考已回滚以保护上下文；可直接发送“继续”、明确指定下一步工具（如调用 Wrapper），或调低思考挡位后重试。',
+    outputLengthLimitTitle: '输出达到长度上限',
+    outputLengthLimitBody:
+      '单轮模型输出达到最大 Token 限制（max_tokens）且自动续写已达上限。请发送“继续”从断点接着完成，或在模型设置中调高单轮最大输出长度。',
+    unexpectedAbortTitle: '响应意外中断',
+    unexpectedAbortBody: '模型流式生成在完成当前任务前意外中断。请发送“继续”或重试当前请求。'
   }
 )

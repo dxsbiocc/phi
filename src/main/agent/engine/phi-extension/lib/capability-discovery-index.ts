@@ -24,7 +24,7 @@ import {
   getPreparedWrapperStageMeta,
   type PreparedWrapperStageMeta
 } from './capability-stage-disambiguation'
-import { codePointLength } from './capability-text-utils'
+import { codePointLength, joinHyphenatedCompoundToken } from './capability-text-utils'
 
 export interface PreparedAliasEntry {
   readonly lower: string
@@ -110,6 +110,18 @@ function pushPosting(map: Map<string, number[]>, key: string, docIdx: number): v
   }
 }
 
+function isIndexedNonStopToken(
+  candidate: string,
+  bm25Index: CatalogBm25Index,
+  docIdx: number
+): boolean {
+  return (
+    candidate.length >= 2 &&
+    !ASCII_STOPWORDS.has(candidate) &&
+    Boolean(bm25Index.postings.get(candidate)?.has(docIdx))
+  )
+}
+
 function findFirstAsciiSeedToken(
   lowerTerm: string,
   bm25Index: CatalogBm25Index,
@@ -118,19 +130,13 @@ function findFirstAsciiSeedToken(
   for (const match of lowerTerm.matchAll(/[a-z0-9][a-z0-9_./-]{1,}/gu)) {
     const token = match[0].replace(/[./-]+$/u, '')
     if (token.length < 2) continue
-    if (!ASCII_STOPWORDS.has(token) && bm25Index.postings.get(token)?.has(docIdx)) {
-      return token
-    }
-    const segs = token.split(/[/_.-]+/u)
+    if (isIndexedNonStopToken(token, bm25Index, docIdx)) return token
+    const segs = token.split(/[/_.-]+/u).filter((s) => s.length > 0)
+    const joined = joinHyphenatedCompoundToken(token, segs)
+    if (joined && isIndexedNonStopToken(joined, bm25Index, docIdx)) return joined
     for (let i = 0; segs.length > 1 && i < segs.length; i += 1) {
       const seg = segs[i]!
-      if (
-        seg.length >= 2 &&
-        !ASCII_STOPWORDS.has(seg) &&
-        bm25Index.postings.get(seg)?.has(docIdx)
-      ) {
-        return seg
-      }
+      if (isIndexedNonStopToken(seg, bm25Index, docIdx)) return seg
     }
   }
   return undefined
@@ -210,28 +216,14 @@ function buildScoredBm25Postings(
 
 function computeStaticWorkspaceSignalBonus(
   derivedSignals: readonly string[],
-  fields: {
-    idLower: string
-    titleLower: string
-    aliasText: string
-    summaryLower: string
-    tagText: string
-  }
+  strongText: string,
+  weakText: string
 ): number {
   let best = 0
   for (let k = 0; k < derivedSignals.length; k += 1) {
     const sig = derivedSignals[k]!
-    if (
-      textMatchesToken(fields.idLower, sig) ||
-      textMatchesToken(fields.titleLower, sig) ||
-      textMatchesToken(fields.aliasText, sig)
-    ) {
-      return 14
-    }
-    if (
-      best < 10 &&
-      (textMatchesToken(fields.summaryLower, sig) || textMatchesToken(fields.tagText, sig))
-    ) {
+    if (textMatchesToken(strongText, sig)) return 14
+    if (best < 10 && textMatchesToken(weakText, sig)) {
       best = 10
     }
   }
@@ -300,6 +292,44 @@ interface CatalogPostingAccumulators {
   readonly byWrapperOperation: Map<string, number[]>
 }
 
+const KNOWN_PORT_FORMAT_TOKENS = new Set(Object.keys(WORKSPACE_EXTENSION_SIGNALS))
+
+function collectNormalizedInputExtTokens(rawInput: string, out: Set<string>): void {
+  const lower = rawInput.trim().toLowerCase().replace(/^\./, '')
+  if (!lower) return
+  out.add(lower)
+  // Extract canonical format/extension tokens from structured `wrapper.yaml` port labels
+  // like `ms_files (mzml_files)`, `fasta (protein_fasta)`, `reads (.fastq.gz)`, `fastq_gz_files`.
+  for (const match of lower.matchAll(/[a-z0-9]+(?:[._]gz)?/gu)) {
+    const tok = match[0].replace('_gz', '.gz')
+    if (KNOWN_PORT_FORMAT_TOKENS.has(tok)) {
+      out.add(tok)
+      if (tok.endsWith('.gz')) out.add(tok.slice(0, -3))
+    }
+  }
+}
+
+function collectPreparedAliases(
+  aliases: readonly string[] | undefined,
+  bm25Index: CatalogBm25Index,
+  docIdx: number,
+  exactMentionByToken: Map<string, number[]>
+): { preparedAliases: readonly PreparedAliasEntry[]; aliasMissedSeed: boolean } {
+  const preparedAliases: PreparedAliasEntry[] = []
+  let aliasMissedSeed = false
+  for (const rawAlias of aliases ?? []) {
+    const aliasLower = rawAlias.trim().toLowerCase()
+    if (aliasLower.length < 2) continue
+    const pureAscii = isPureAsciiTerm(aliasLower)
+    if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
+    preparedAliases.push({ lower: aliasLower, pureAscii })
+    const seed = findFirstIndexedSeedToken(aliasLower, bm25Index, docIdx)
+    if (seed) pushPosting(exactMentionByToken, seed, docIdx)
+    else aliasMissedSeed = true
+  }
+  return { preparedAliases, aliasMissedSeed }
+}
+
 function indexEntryMentionsAndInputs(
   entry: CatalogCapabilityEntry,
   docIdx: number,
@@ -310,38 +340,29 @@ function indexEntryMentionsAndInputs(
   preparedAliases: readonly PreparedAliasEntry[]
   inputExtSet: ReadonlySet<string>
 } {
-  const preparedAliases: PreparedAliasEntry[] = []
-  let needsFallback = false
+  let idMissedSeed = false
   if (isSpecificExactId && idLower.length >= 2) {
     const seed = findFirstIndexedSeedToken(idLower, acc.bm25Index, docIdx)
     if (seed) pushPosting(acc.exactMentionByToken, seed, docIdx)
-    else needsFallback = true
+    else idMissedSeed = true
   }
-  for (const rawAlias of entry.aliases ?? []) {
-    const aliasLower = rawAlias.trim().toLowerCase()
-    if (aliasLower.length < 2) continue
-    const pureAscii = isPureAsciiTerm(aliasLower)
-    if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
-    preparedAliases.push({ lower: aliasLower, pureAscii })
-    const seed = findFirstIndexedSeedToken(aliasLower, acc.bm25Index, docIdx)
-    if (seed) pushPosting(acc.exactMentionByToken, seed, docIdx)
-    else needsFallback = true
-  }
-  if (needsFallback) acc.specialMentionDocIdxs.push(docIdx)
+  const { preparedAliases, aliasMissedSeed } = collectPreparedAliases(
+    entry.aliases,
+    acc.bm25Index,
+    docIdx,
+    acc.exactMentionByToken
+  )
+  if (idMissedSeed || aliasMissedSeed) acc.specialMentionDocIdxs.push(docIdx)
 
-  let inputExtSet: ReadonlySet<string> = EMPTY_STRING_SET
-  if (entry.inputs && entry.inputs.length > 0) {
-    const set = new Set<string>()
-    for (let i = 0; i < entry.inputs.length; i += 1) {
-      const ext = entry.inputs[i]!.toLowerCase().replace(/^\./, '')
-      if (ext) {
-        set.add(ext)
-        pushPosting(acc.byInputExt, ext, docIdx)
-      }
-    }
-    if (set.size > 0) inputExtSet = set
+  if (!entry.inputs || entry.inputs.length === 0) {
+    return { preparedAliases, inputExtSet: EMPTY_STRING_SET }
   }
-  return { preparedAliases, inputExtSet }
+  const set = new Set<string>()
+  for (let i = 0; i < entry.inputs.length; i += 1) {
+    collectNormalizedInputExtTokens(entry.inputs[i]!, set)
+  }
+  for (const ext of set) pushPosting(acc.byInputExt, ext, docIdx)
+  return { preparedAliases, inputExtSet: set.size > 0 ? set : EMPTY_STRING_SET }
 }
 
 function pushDerivedWorkspaceBonus(
@@ -360,6 +381,101 @@ function pushDerivedWorkspaceBonus(
   } else {
     docs.push(docIdx)
     bonuses.push(signalBonus)
+  }
+}
+
+function collectWorkspaceSignalBonuses(
+  fields: {
+    idLower: string
+    titleLower: string
+    aliasText: string
+    summaryLower: string
+    tagText: string
+  },
+  docIdx: number,
+  acc: CatalogPostingAccumulators
+): ReadonlyMap<string, number> {
+  const strongSignalText = `${fields.idLower}\n${fields.titleLower}\n${fields.aliasText}`
+  const weakSignalText = `${fields.summaryLower}\n${fields.tagText}`
+  let bonusMap: Map<string, number> | null = null
+  for (let s = 0; s < WORKSPACE_SIGNAL_ENTRIES.length; s += 1) {
+    const [extKey, derivedSignals] = WORKSPACE_SIGNAL_ENTRIES[s]!
+    const signalBonus = computeStaticWorkspaceSignalBonus(
+      derivedSignals,
+      strongSignalText,
+      weakSignalText
+    )
+    if (signalBonus > 0) {
+      bonusMap ??= new Map<string, number>()
+      bonusMap.set(extKey, signalBonus)
+      pushDerivedWorkspaceBonus(acc, extKey, docIdx, signalBonus)
+    }
+  }
+  return bonusMap ?? EMPTY_BONUS_MAP
+}
+
+function indexWrapperEntryMetadata(
+  entry: CatalogCapabilityEntry,
+  docIdx: number,
+  acc: CatalogPostingAccumulators
+): {
+  wrapperStageMeta: PreparedWrapperStageMeta
+  derivedWrapperKind: 'module' | 'subworkflow' | 'workflow' | undefined
+  hasValidWrapperKind: boolean
+} {
+  const wrapperMeta = deriveEntryWrapperMeta(entry)
+  const wrapperStageMeta = getPreparedWrapperStageMeta(entry)
+  const derivedWrapperKind = entry.wrapperKind ?? wrapperMeta.wrapperKind
+  const hasValidWrapperKind = entry.ref.kind !== 'wrapper' || Boolean(derivedWrapperKind)
+  if (entry.ref.kind === 'wrapper') {
+    if (wrapperMeta.wrapperKind === 'module' && wrapperMeta.familyId) {
+      acc.knownWrapperFamilies.add(wrapperMeta.familyId)
+      pushPosting(acc.byWrapperFamily, wrapperMeta.familyId, docIdx)
+    }
+    if (wrapperMeta.operation) pushPosting(acc.byWrapperOperation, wrapperMeta.operation, docIdx)
+    if (derivedWrapperKind === 'subworkflow' || derivedWrapperKind === 'workflow') {
+      acc.subworkflowOrWorkflowDocIdxs.push(docIdx)
+    }
+  }
+  return { wrapperStageMeta, derivedWrapperKind, hasValidWrapperKind }
+}
+
+function projectEntryDisplayFields(entry: CatalogCapabilityEntry): {
+  compactSummary: string | undefined
+  safeLimitations: string | undefined
+  safeAcceptance: string | undefined
+  safeId: string
+  safeInputs6: readonly string[]
+  safeOutputs6: readonly string[]
+} {
+  const rawSummary = sanitizeCapabilityMetadataText(entry.summary || entry.title)
+  const compactSummary =
+    rawSummary && rawSummary.length > 120 ? `${rawSummary.slice(0, 119).trimEnd()}…` : rawSummary
+  return {
+    compactSummary,
+    safeLimitations: entry.limitations
+      ? sanitizeCapabilityMetadataText(entry.limitations)
+      : undefined,
+    safeAcceptance: entry.acceptance ? sanitizeCapabilityMetadataText(entry.acceptance) : undefined,
+    safeId: sanitizeCapabilityMetadataText(entry.ref.id) ?? '',
+    safeInputs6: (entry.inputs ?? [])
+      .slice(0, 6)
+      .map((item) => sanitizeCapabilityMetadataText(item) ?? ''),
+    safeOutputs6: (entry.outputs ?? [])
+      .slice(0, 6)
+      .map((item) => sanitizeCapabilityMetadataText(item) ?? '')
+  }
+}
+
+function buildSafeCapabilityRef(ref: CanonicalCapabilityRef): CanonicalCapabilityRef {
+  return {
+    kind: ref.kind,
+    id: ref.id,
+    ...(ref.source ? { source: ref.source } : {}),
+    ...(ref.packageId ? { packageId: ref.packageId } : {}),
+    ...(ref.versionConstraint ? { versionConstraint: ref.versionConstraint } : {}),
+    ...(ref.server ? { server: ref.server } : {}),
+    ...(ref.tool ? { tool: ref.tool } : {})
   }
 }
 
@@ -387,50 +503,14 @@ function buildPreparedDiscoveryEntry(params: {
     isSpecificExactId,
     acc
   )
-
-  let bonusMap: Map<string, number> | null = null
-  for (let s = 0; s < WORKSPACE_SIGNAL_ENTRIES.length; s += 1) {
-    const [extKey, derivedSignals] = WORKSPACE_SIGNAL_ENTRIES[s]!
-    const signalBonus = computeStaticWorkspaceSignalBonus(derivedSignals, fields)
-    if (signalBonus > 0) {
-      bonusMap ??= new Map<string, number>()
-      bonusMap.set(extKey, signalBonus)
-      pushDerivedWorkspaceBonus(acc, extKey, docIdx, signalBonus)
-    }
-  }
-
-  const wrapperMeta = deriveEntryWrapperMeta(entry)
-  const wrapperStageMeta = getPreparedWrapperStageMeta(entry)
-  const derivedWrapperKind = entry.wrapperKind ?? wrapperMeta.wrapperKind
-  const hasValidWrapperKind = entry.ref.kind !== 'wrapper' || Boolean(derivedWrapperKind)
-  if (entry.ref.kind === 'wrapper') {
-    if (wrapperMeta.wrapperKind === 'module' && wrapperMeta.familyId) {
-      acc.knownWrapperFamilies.add(wrapperMeta.familyId)
-      pushPosting(acc.byWrapperFamily, wrapperMeta.familyId, docIdx)
-    }
-    if (wrapperMeta.operation) pushPosting(acc.byWrapperOperation, wrapperMeta.operation, docIdx)
-    if (derivedWrapperKind === 'subworkflow' || derivedWrapperKind === 'workflow') {
-      acc.subworkflowOrWorkflowDocIdxs.push(docIdx)
-    }
-  }
+  const workspaceSignalBonusByExt = collectWorkspaceSignalBonuses(fields, docIdx, acc)
+  const { wrapperStageMeta, derivedWrapperKind, hasValidWrapperKind } = indexWrapperEntryMetadata(
+    entry,
+    docIdx,
+    acc
+  )
   pushPosting(acc.byIdLower, idLower, docIdx)
-
-  const rawSummary = sanitizeCapabilityMetadataText(entry.summary || entry.title)
-  const compactSummary =
-    rawSummary && rawSummary.length > 120 ? `${rawSummary.slice(0, 119).trimEnd()}…` : rawSummary
-  const safeLimitations = entry.limitations
-    ? sanitizeCapabilityMetadataText(entry.limitations)
-    : undefined
-  const safeAcceptance = entry.acceptance
-    ? sanitizeCapabilityMetadataText(entry.acceptance)
-    : undefined
-  const safeId = sanitizeCapabilityMetadataText(entry.ref.id) ?? ''
-  const safeInputs6 = (entry.inputs ?? [])
-    .slice(0, 6)
-    .map((item) => sanitizeCapabilityMetadataText(item) ?? '')
-  const safeOutputs6 = (entry.outputs ?? [])
-    .slice(0, 6)
-    .map((item) => sanitizeCapabilityMetadataText(item) ?? '')
+  const display = projectEntryDisplayFields(entry)
 
   return {
     entry,
@@ -440,37 +520,24 @@ function buildPreparedDiscoveryEntry(params: {
     isSpecificExactId,
     preparedAliases,
     inputExtSet,
-    workspaceSignalBonusByExt: bonusMap ?? EMPTY_BONUS_MAP,
+    workspaceSignalBonusByExt,
     forbiddenCandidates: buildForbiddenCandidates(entry, idLower, canonicalKey),
     wrapperStageMeta,
     derivedWrapperKind,
     hasValidWrapperKind,
     fastUnconstrainedAvailCode: computeFastUnconstrainedAvailCode(entry, inputExtSet.size > 0),
     staticPrepPenalty: computeStaticPrepPenalty(entry),
-    compactSummary,
-    safeLimitations,
-    safeAcceptance,
-    safeId,
-    safeInputs6,
-    safeOutputs6,
+    ...display,
     baseProjectedMinPoints: computeBaseProjectedMinPoints({
-      safeId,
+      safeId: display.safeId,
       kindLen: entry.ref.kind.length,
       derivedWrapperKind,
-      compactSummary,
-      safeInputs6,
-      safeOutputs6,
-      safeLimitations
+      compactSummary: display.compactSummary,
+      safeInputs6: display.safeInputs6,
+      safeOutputs6: display.safeOutputs6,
+      safeLimitations: display.safeLimitations
     }),
-    safeCapabilityRef: {
-      kind: entry.ref.kind,
-      id: entry.ref.id,
-      ...(entry.ref.source ? { source: entry.ref.source } : {}),
-      ...(entry.ref.packageId ? { packageId: entry.ref.packageId } : {}),
-      ...(entry.ref.versionConstraint ? { versionConstraint: entry.ref.versionConstraint } : {}),
-      ...(entry.ref.server ? { server: entry.ref.server } : {}),
-      ...(entry.ref.tool ? { tool: entry.ref.tool } : {})
-    }
+    safeCapabilityRef: buildSafeCapabilityRef(entry.ref)
   }
 }
 

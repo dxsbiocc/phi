@@ -9,6 +9,7 @@
 
 import { bm25TermFrequencyScore, cjkBigrams, type Bm25InvertedIndex } from './bm25-core'
 import type { CatalogCapabilityEntry } from './capability-discovery-types'
+import { joinHyphenatedCompoundToken } from './capability-text-utils'
 
 const BM25_SCALE = 10
 
@@ -19,6 +20,23 @@ const WEIGHT_SUMMARY_OR_TAG = 1
 export type CatalogBm25Index = Bm25InvertedIndex
 
 const indexCache = new WeakMap<readonly CatalogCapabilityEntry[], CatalogBm25Index>()
+
+function addAsciiCompoundSubtokens(
+  token: string,
+  weight: number,
+  fieldTf: Map<string, number>
+): number {
+  const rawSegs = token.split(/[/_.-]+/u).filter((seg) => seg.length > 0)
+  const joined = joinHyphenatedCompoundToken(token, rawSegs)
+  if (joined) {
+    fieldTf.set(joined, (fieldTf.get(joined) ?? 0) + weight)
+  }
+  const segs = rawSegs.filter((seg) => seg.length >= 2 && seg !== token)
+  for (const seg of segs) {
+    fieldTf.set(seg, (fieldTf.get(seg) ?? 0) + weight)
+  }
+  return weight * Math.max(1, segs.length)
+}
 
 function addFieldTokens(
   text: string | undefined,
@@ -32,16 +50,7 @@ function addFieldTokens(
   for (const match of lower.matchAll(/[a-z0-9][a-z0-9_./-]{1,}/gu)) {
     const token = match[0]
     fieldTf.set(token, (fieldTf.get(token) ?? 0) + weight)
-    if (/[/_.-]/u.test(token)) {
-      const segs = token.split(/[/_.-]+/u).filter((seg) => seg.length >= 2 && seg !== token)
-      for (const seg of segs) {
-        fieldTf.set(seg, (fieldTf.get(seg) ?? 0) + weight)
-      }
-      // Count semantic length once per compound token (by its subsegments, not full + all subsegments).
-      added += weight * Math.max(1, segs.length)
-    } else {
-      added += weight
-    }
+    added += /[/_.-]/u.test(token) ? addAsciiCompoundSubtokens(token, weight, fieldTf) : weight
   }
 
   for (const match of lower.matchAll(/[\u4e00-\u9fff]{2,}/gu)) {

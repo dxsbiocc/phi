@@ -17,9 +17,9 @@ import {
   extractThinkingLoopExcerpt,
   getThinkingLoopInterruption,
   isThinkingLoopInterruptedMessage,
-  isThinkingRecoveryClampApplied,
-  stripSyntheticRedactedThinkingFromMessages
+  isThinkingRecoveryClampApplied
 } from '../lib/thinking-loop-guard'
+import { prepareThinkingLoopWireMessages } from '../lib/thinking-loop-distill'
 import {
   CapabilityOrientationGate,
   PollingCircuitBreaker,
@@ -156,6 +156,7 @@ function extractMessageText(message: unknown): {
   thinkingLoopHitMaxTokens: boolean
   recoveryClampApplied: boolean
   thinkingLoopExcerpt?: string
+  thinkingLoopPreLoopPrefix?: string
 } {
   if (!message || typeof message !== 'object') {
     return {
@@ -203,7 +204,9 @@ function extractMessageText(message: unknown): {
     : isPureThinkingLength
       ? extractRawThinkingExcerpt(message)
       : undefined
-  const interruptionReason = getThinkingLoopInterruption(message)?.detection.reason
+  const interruptionMeta = getThinkingLoopInterruption(message)
+  const interruptionReason = interruptionMeta?.detection.reason
+  const thinkingLoopPreLoopPrefix = interruptionMeta?.preLoopPrefix
   const thinkingLoopHitMaxTokens =
     isPureThinkingLength ||
     interruptionReason === 'pure_thinking_max_tokens' ||
@@ -216,7 +219,8 @@ function extractMessageText(message: unknown): {
     thinkingLoopInterrupted,
     thinkingLoopHitMaxTokens,
     recoveryClampApplied,
-    ...(thinkingLoopExcerpt ? { thinkingLoopExcerpt } : {})
+    ...(thinkingLoopExcerpt ? { thinkingLoopExcerpt } : {}),
+    ...(thinkingLoopPreLoopPrefix ? { thinkingLoopPreLoopPrefix } : {})
   }
 }
 
@@ -253,6 +257,7 @@ class HarnessTracker {
   private consecutiveContinuations = 0
   private consecutiveThinkingFailures = 0
   private totalContinuations = 0
+  private thinkingContinuationsInRun = 0
   private readonly loopGuard = new ToolLoopGuard()
   private readonly pollingBreaker = new PollingCircuitBreaker()
   private readonly capabilityOrientationGate = new CapabilityOrientationGate()
@@ -320,6 +325,7 @@ class HarnessTracker {
     this.consecutiveContinuations = 0
     this.consecutiveThinkingFailures = 0
     this.totalContinuations = 0
+    this.thinkingContinuationsInRun = 0
     this.loopGuard.reset()
     this.pollingBreaker.reset()
     // CapabilityOrientationGate is session-scoped so retries, "continue", and follow-up
@@ -843,6 +849,9 @@ class HarnessTracker {
       ...(extracted.thinkingLoopExcerpt
         ? { thinkingLoopExcerpt: extracted.thinkingLoopExcerpt }
         : {}),
+      ...(extracted.thinkingLoopPreLoopPrefix
+        ? { thinkingLoopPreLoopPrefix: extracted.thinkingLoopPreLoopPrefix }
+        : {}),
       ...(this.allowRecoveryDowngrade !== undefined
         ? { allowRecoveryDowngrade: this.allowRecoveryDowngrade }
         : {}),
@@ -855,6 +864,7 @@ class HarnessTracker {
       consecutiveContinuations: this.consecutiveContinuations,
       consecutiveThinkingFailures: this.consecutiveThinkingFailures,
       totalContinuations: this.totalContinuations,
+      thinkingContinuationsInRun: this.thinkingContinuationsInRun,
       signalAborted: Boolean(event.signal?.aborted)
     })
     if (!decision.continue) {
@@ -876,9 +886,13 @@ class HarnessTracker {
       return this.evaluateMethodConstraintsOnStop(ctx, withinContinuationBudget)
     }
     this.consecutiveContinuations += 1
-    this.consecutiveThinkingFailures =
-      decision.kind === 'thinking_loop' ? this.consecutiveThinkingFailures + 1 : 0
-    this.totalContinuations += 1
+    if (decision.kind === 'thinking_loop') {
+      this.consecutiveThinkingFailures += 1
+      this.thinkingContinuationsInRun += 1
+    } else {
+      this.consecutiveThinkingFailures = 0
+      this.totalContinuations += 1
+    }
     return { continue: true, additionalContext: decision.additionalContext }
   }
 }
@@ -929,9 +943,7 @@ export function createExecutionHarnessExtension(
       if (!isMainAgentContext(ctx)) return undefined
       const messages = (event as { messages?: unknown[] } | undefined)?.messages
       if (!Array.isArray(messages)) return undefined
-      return stripSyntheticRedactedThinkingFromMessages(messages)
-        ? { messages: event.messages }
-        : undefined
+      return prepareThinkingLoopWireMessages(messages) ? { messages: event.messages } : undefined
     })
     pi.on('before_agent_start', (event, ctx) => {
       if (!isMainAgentContext(ctx)) return undefined

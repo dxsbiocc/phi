@@ -78,6 +78,9 @@ export function offsetTopRelativeTo(
   while (node && node !== ancestor) {
     top += node.offsetTop
     const nextParent = node.offsetParent as HTMLElement | null
+    if (nextParent !== null && nextParent !== ancestor && nextParent.scrollTop > 0) {
+      top -= nextParent.scrollTop
+    }
     if (nextParent !== null && nextParent === ancestorOffsetParent) {
       return top - ancestorOffsetTop
     }

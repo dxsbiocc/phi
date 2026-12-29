@@ -112,7 +112,12 @@ function shouldSkipCatalogPackage(
     mcpServers: ReadonlySet<string>
   }
 ): boolean {
-  if (pkg.type === 'wrapper') return installed.wrappers.has(pkg.id)
+  if (pkg.type === 'wrapper') {
+    return (
+      installed.wrappers.has(pkg.id) ||
+      (pkg.entry !== undefined && installed.wrappers.has(pkg.entry))
+    )
+  }
   if (pkg.type === 'skill') return installed.skills.has(pkg.id)
   if (pkg.type === 'mcp') return installed.mcpServers.has(normalizeMcpCatalogAlias(pkg.id))
   if (pkg.type === 'plugin') {
@@ -135,15 +140,40 @@ function appendRemoteWrappersAndMcp(
   const connectedMcpServers = new Set<string>()
   for (const w of capabilities?.wrappers ?? []) {
     installedWrappers.add(w.id)
+    if (w.entry) installedWrappers.add(w.entry)
+    if (w.packageId) installedWrappers.add(w.packageId)
     const platforms = filterValidPlatforms(w.platforms)
+    const mergedAliases = [
+      ...(w.aliases ?? []),
+      ...(w.tools ?? []),
+      ...(w.includedTools ?? []),
+      ...(w.entry ? [w.entry] : [])
+    ]
+    const requiredSteps = optionalNonEmptyArray(w.requiredSteps)
+    const includedTools = optionalNonEmptyArray(w.includedTools)
+    const tags = optionalNonEmptyArray(w.tags)
+    const inputs = optionalNonEmptyArray(w.inputs)
+    const outputs = optionalNonEmptyArray(w.outputs)
     entries.push({
-      ref: { kind: 'wrapper', source: 'official_package', id: w.id },
-      title: w.title,
+      ref: {
+        kind: 'wrapper',
+        source: 'official_package',
+        id: w.id,
+        ...(w.packageId ? { packageId: w.packageId } : {})
+      },
+      title: w.title ?? w.id,
       summary: w.summary,
       ...(w.wrapperKind ? { wrapperKind: w.wrapperKind } : {}),
+      ...(w.familyId ? { familyId: w.familyId } : {}),
+      ...(w.operation ? { operation: w.operation } : {}),
       ...(w.stage ? { stage: w.stage } : {}),
+      ...(requiredSteps ? { requiredSteps } : {}),
+      ...(includedTools ? { includedTools } : {}),
       ...(platforms ? { platforms } : {}),
-      ...(w.tools && w.tools.length > 0 ? { aliases: w.tools } : {}),
+      ...(tags ? { tags } : {}),
+      ...(mergedAliases.length > 0 ? { aliases: [...new Set(mergedAliases)] } : {}),
+      ...(inputs ? { inputs } : {}),
+      ...(outputs ? { outputs } : {}),
       generation,
       executionLocality: inferCatalogExecutionLocality('wrapper', w.executionLocality),
       installed: true,

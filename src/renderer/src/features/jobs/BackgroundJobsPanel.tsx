@@ -1,15 +1,9 @@
 import type { BackgroundAgentJob } from '../../../../shared/backgroundJobTypes'
 import { jobsCopy } from './lib/jobsCopy'
 import { OverlayScroll } from '../../components/OverlayScroll'
-import {
-  ANIMATED_LIST_VIEWPORT_STYLE,
-  ANIMATED_LIST_VIEWPORT_SX,
-  useAnimatedList
-} from '../../lib/useAnimatedList'
 import { useUiLanguage } from '../../lib/i18n'
-import { formatUserFacingError } from '../../lib/userFacingError'
 import { Box, Typography } from '@mui/material'
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useRef } from 'react'
 
 import { workspacePanelText } from '../../layout'
 import { BackgroundJobGroup } from '../../components/BackgroundJobGroup'
@@ -26,8 +20,13 @@ import {
   useBackgroundJobsClockNowMs,
   useBackgroundJobsListData
 } from './hooks/useBackgroundJobsData'
+import {
+  filterSectionBusyKeys,
+  useBackgroundJobActions,
+  useBackgroundJobCategoryExpansion,
+  useBackgroundJobSelection
+} from './hooks/useBackgroundJobsPanelState'
 import type { UnifiedBackgroundJob } from './lib/backgroundJobs'
-import { cancelOlderKernelWaitJob } from './lib/olderKernelWaitRunner'
 import {
   backgroundJobCategoryBreakdown,
   backgroundJobCategoryTitle,
@@ -36,14 +35,12 @@ import {
   type BackgroundJobCategorySection
 } from './lib/backgroundJobCategories'
 import {
-  resolveRequestedBackgroundJobKey,
-  resolveSelectedBackgroundJob
-} from './lib/requestedBackgroundJob'
+  computeBackgroundJobGroupMaxHeights,
+  useBackgroundJobViewportHeight
+} from './lib/backgroundJobGroupHeights'
 
 export { CategoryGroupIcon, CategorySummaryBadges }
 export { LATEST_JUPYTER_JOB_KEY } from './lib/requestedBackgroundJob'
-
-const EMPTY_BUSY_KEYS: ReadonlySet<string> = new Set()
 
 function canRetry(item: UnifiedBackgroundJob): boolean {
   return (
@@ -79,7 +76,8 @@ const BackgroundJobCategorySectionView = memo(function BackgroundJobCategorySect
   divider,
   expanded,
   bodyMaxHeight,
-  busyKeys,
+  animatedListDisabled,
+  sectionBusyKeys,
   appUpdateRow,
   onToggleCategory,
   onOpenJob,
@@ -89,8 +87,9 @@ const BackgroundJobCategorySectionView = memo(function BackgroundJobCategorySect
   section: BackgroundJobCategorySection
   divider: boolean
   expanded: boolean
-  bodyMaxHeight: number | null
-  busyKeys: ReadonlySet<string>
+  bodyMaxHeight: number
+  animatedListDisabled: boolean
+  sectionBusyKeys: ReadonlySet<string>
   appUpdateRow: React.JSX.Element | null
   onToggleCategory: (id: BackgroundJobCategoryId, defaultExpanded: boolean) => void
   onOpenJob: (job: UnifiedBackgroundJob) => void
@@ -101,36 +100,46 @@ const BackgroundJobCategorySectionView = memo(function BackgroundJobCategorySect
   const handleToggle = useCallback((): void => {
     onToggleCategory(section.id, section.defaultExpanded)
   }, [onToggleCategory, section.defaultExpanded, section.id])
+  const headerIcon = useMemo(() => <CategoryGroupIcon categoryId={section.id} />, [section.id])
+  const headerSummary = useMemo(() => <CategorySummaryBadges section={section} />, [section])
+  const jobRows = useMemo(
+    () =>
+      section.items.length > 0
+        ? section.items.map((entry) =>
+            entry.kind === 'job' ? (
+              <Box key={entry.job.key} data-phi-animated-row="true">
+                <BackgroundJobRow
+                  item={entry.job}
+                  busy={sectionBusyKeys.size > 0 && sectionBusyKeys.has(entry.job.key)}
+                  compact
+                  onOpen={onOpenJob}
+                  onStop={onStopJob}
+                  {...(canRetry(entry.job) ? { onRetry: onRetryJob } : {})}
+                />
+              </Box>
+            ) : null
+          )
+        : null,
+    [onOpenJob, onRetryJob, onStopJob, section.items, sectionBusyKeys]
+  )
 
   return (
     <BackgroundJobGroup
       id={section.id}
       title={backgroundJobCategoryTitle(section.id)}
-      icon={<CategoryGroupIcon categoryId={section.id} />}
+      icon={headerIcon}
       count={section.totalCount}
       countTooltip={backgroundJobCategoryBreakdown(section)}
       divider={divider}
       expanded={expanded}
       bodyMaxHeight={bodyMaxHeight}
-      summary={<CategorySummaryBadges section={section} />}
+      animatedList
+      animatedListDisabled={animatedListDisabled}
+      summary={headerSummary}
       onToggle={handleToggle}
     >
       {section.includeAppUpdate && appUpdateRow}
-      {section.items.length > 0 &&
-        section.items.map((entry) =>
-          entry.kind === 'job' ? (
-            <Box key={entry.job.key} data-phi-animated-row="true">
-              <BackgroundJobRow
-                item={entry.job}
-                busy={busyKeys.size > 0 && busyKeys.has(entry.job.key)}
-                compact
-                onOpen={onOpenJob}
-                onStop={onStopJob}
-                {...(canRetry(entry.job) ? { onRetry: onRetryJob } : {})}
-              />
-            </Box>
-          ) : null
-        )}
+      {jobRows}
     </BackgroundJobGroup>
   )
 })
@@ -172,18 +181,7 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
     cancelDownload: cancelAppUpdateDownload,
     installUpdate: installAppUpdate
   } = useAppUpdateDownload(active)
-  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(EMPTY_BUSY_KEYS)
-  const [selectedKey, setSelectedKey] = useState<string | null>(null)
-  const [expandedOverrides, setExpandedOverrides] = useState<
-    Partial<Record<BackgroundJobCategoryId, { expanded: boolean; defaultAtOverride: boolean }>>
-  >({})
-  const scrollViewportRef = useRef<HTMLDivElement | null>(null)
-  const scrollContentRef = useRef<HTMLDivElement | null>(null)
-  const needsCombinedList = selectedKey !== null || Boolean(requestedJobKey)
-  const all = useMemo(
-    () => (needsCombinedList ? [...jobs.active, ...jobs.recent] : []),
-    [jobs.active, jobs.recent, needsCombinedList]
-  )
+
   const appUpdateActive = isAppUpdateDownloadActive(appUpdateDownloadState)
   const appUpdatePinned =
     appUpdateDownloadState.stage === 'downloaded' || appUpdateDownloadState.stage === 'error'
@@ -192,187 +190,25 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
     [jobs.active, jobs.recent, appUpdateDownloadState.stage]
   )
 
-  const selected = resolveSelectedBackgroundJob(selectedKey, all, data.notebookAiJobs)
-  useAnimatedList(scrollViewportRef, {
-    contentRef: scrollContentRef,
-    resetKey: selected ? 'detail' : 'list',
-    enabled: visible && !selected
+  const { expandedById, toggleCategory, forceExpandCategory } =
+    useBackgroundJobCategoryExpansion(sections)
+  const { selected, openJob, backToList } = useBackgroundJobSelection({
+    loaded,
+    data,
+    activeJobs: jobs.active,
+    recentJobs: jobs.recent,
+    sections,
+    requestedConnectorJobId,
+    onRequestedConnectorJobHandled,
+    requestedJobKey,
+    onRequestedJobHandled,
+    forceExpandCategory
   })
+  const { busyKeys, stopJob, retryJob } = useBackgroundJobActions(refresh, setError)
 
-  useEffect(() => {
-    if (!requestedConnectorJobId || !loaded) return
-    const exists =
-      jobs.active.some((item) => item.key === `connector:${requestedConnectorJobId}`) ||
-      jobs.recent.some((item) => item.key === `connector:${requestedConnectorJobId}`)
-    let cancelled = false
-    queueMicrotask(() => {
-      if (cancelled) return
-      if (exists) setSelectedKey(`connector:${requestedConnectorJobId}`)
-      onRequestedConnectorJobHandled?.(requestedConnectorJobId)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [jobs.active, jobs.recent, loaded, onRequestedConnectorJobHandled, requestedConnectorJobId])
-
-  useEffect(() => {
-    if (!requestedJobKey || !loaded) return
-    if (requestedJobKey.startsWith('workflow:')) {
-      const workflowId = requestedJobKey.slice('workflow:'.length)
-      const matching = all
-        .filter((job) => job.kind === 'wrapper' && job.run.workflow?.id === workflowId)
-        .sort((left, right) => {
-          if (left.active !== right.active) return left.active ? -1 : 1
-          return right.timestamp > left.timestamp ? 1 : right.timestamp < left.timestamp ? -1 : 0
-        })
-      const target = matching[0]
-      const workflowsDefaultExpanded =
-        sections.find((section) => section.id === 'workflows')?.defaultExpanded ?? false
-      let cancelled = false
-      queueMicrotask(() => {
-        if (cancelled) return
-        if (target) {
-          setExpandedOverrides((current) => ({
-            ...current,
-            workflows: { expanded: true, defaultAtOverride: workflowsDefaultExpanded }
-          }))
-          setSelectedKey(target.key)
-        }
-        onRequestedJobHandled?.(requestedJobKey)
-      })
-      return () => {
-        cancelled = true
-      }
-    }
-    const key = resolveRequestedBackgroundJobKey(requestedJobKey, data, jobs.recent)
-    if (!key) {
-      onRequestedJobHandled?.(requestedJobKey)
-      return
-    }
-    const resolved = resolveSelectedBackgroundJob(key, all, data.notebookAiJobs)
-    let cancelled = false
-    queueMicrotask(() => {
-      if (cancelled) return
-      if (resolved) setSelectedKey(key)
-      onRequestedJobHandled?.(requestedJobKey)
-    })
-    return () => {
-      cancelled = true
-    }
-  }, [all, data, jobs.recent, loaded, onRequestedJobHandled, requestedJobKey, sections])
-
-  const run = useCallback(
-    async (
-      item: UnifiedBackgroundJob,
-      action: () => Promise<unknown>,
-      failure: string
-    ): Promise<void> => {
-      setBusyKeys((current) => {
-        const next = new Set(current)
-        next.add(item.key)
-        return next
-      })
-      setError('')
-      try {
-        await action()
-        await refresh()
-      } catch (cause) {
-        setError(formatUserFacingError(cause, failure))
-      } finally {
-        setBusyKeys((current) => {
-          if (!current.has(item.key)) return current
-          if (current.size === 1) return EMPTY_BUSY_KEYS
-          const next = new Set(current)
-          next.delete(item.key)
-          return next
-        })
-      }
-    },
-    [refresh, setError]
-  )
-
-  const handleOpenJob = useCallback((job: UnifiedBackgroundJob): void => {
-    setSelectedKey(job.key)
-  }, [])
-
-  const handleBackToList = useCallback((): void => {
-    setSelectedKey(null)
-  }, [])
-
-  const handleToggleCategory = useCallback(
-    (id: BackgroundJobCategoryId, defaultExpanded: boolean): void => {
-      setExpandedOverrides((current) => {
-        const currentOverride = current[id]
-        const currentExpanded =
-          currentOverride && !(currentOverride.defaultAtOverride === false && defaultExpanded)
-            ? currentOverride.expanded
-            : defaultExpanded
-        const nextExpanded = !currentExpanded
-        if (nextExpanded === defaultExpanded) {
-          if (!(id in current)) return current
-          const next = { ...current }
-          delete next[id]
-          return next
-        }
-        return {
-          ...current,
-          [id]: {
-            expanded: nextExpanded,
-            defaultAtOverride: defaultExpanded
-          }
-        }
-      })
-    },
-    []
-  )
-
-  const stopJob = useCallback(
-    (item: UnifiedBackgroundJob): void => {
-      const api = window.api
-      const action = (): Promise<unknown> => {
-        switch (item.kind) {
-          case 'agent':
-            return api.stopAgentRun(item.run.agentSessionId, item.run.agentRunId)
-          case 'shell':
-            return api.stopShellJob(item.run.agentSessionId, item.run.jobId)
-          case 'wrapper':
-            return api.cancelWrapperRun(item.run.runId)
-          case 'upload':
-            return api.cancelRemoteProjectUpload(item.upload.id)
-          case 'environment':
-            return api.cancelEnvironmentBuild(item.build.envId)
-          case 'connector':
-            return api.cancelLocalConnectorAdd(item.setup.id)
-          case 'older-kernel-wait':
-            cancelOlderKernelWaitJob(item.wait.sessionId)
-            return Promise.resolve()
-          case 'jupyter':
-          case 'notebook-ai':
-          case 'plugin':
-          case 'uninstall':
-          case 'history':
-            return Promise.resolve()
-        }
-      }
-      void run(item, action, jobsCopy.unableToStopTask)
-    },
-    [run]
-  )
-
-  const retryJob = useCallback(
-    (item: UnifiedBackgroundJob): void => {
-      if (item.kind === 'connector') {
-        void run(item, () => window.api.retryLocalConnectorAdd(item.setup.id), jobsCopy.retryFailed)
-      } else if (item.kind === 'upload') {
-        void run(
-          item,
-          () => window.api.retryRemoteProjectUpload(item.upload.id),
-          jobsCopy.unableToRetryUpload
-        )
-      }
-    },
-    [run]
-  )
+  const scrollViewportRef = useRef<HTMLDivElement | null>(null)
+  const listViewActive = visible && !selected
+  const viewportHeight = useBackgroundJobViewportHeight(scrollViewportRef, listViewActive)
 
   const handleCancelAppUpdate = useCallback(() => {
     void cancelAppUpdateDownload()
@@ -399,16 +235,18 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
     [appUpdateDownloadState, handleCancelAppUpdate, handleInstallAppUpdate, handleRetryAppUpdate]
   )
 
-  let expandedSectionCount = 0
-  for (const section of sections) {
-    const override = expandedOverrides[section.id]
-    const activeOverride =
-      override && !(override.defaultAtOverride === false && section.defaultExpanded)
-        ? override.expanded
-        : undefined
-    if (activeOverride ?? section.defaultExpanded) expandedSectionCount += 1
-  }
-  const groupBodyMaxHeight = expandedSectionCount <= 1 ? null : 320
+  const groupMaxHeights = useMemo(
+    () => computeBackgroundJobGroupMaxHeights(sections, expandedById, viewportHeight),
+    [expandedById, sections, viewportHeight]
+  )
+
+  const busyKeysBySectionId = useMemo(() => {
+    const map = new Map<BackgroundJobCategoryId, ReadonlySet<string>>()
+    for (const section of sections) {
+      map.set(section.id, filterSectionBusyKeys(section, busyKeys))
+    }
+    return map
+  }, [busyKeys, sections])
 
   return (
     <Box
@@ -439,7 +277,7 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
           item={selected}
           busy={busyKeys.size > 0 && busyKeys.has(selected.key)}
           currentSessionPath={currentSessionPath}
-          onBack={handleBackToList}
+          onBack={backToList}
           onStop={stopJob}
           {...(canRetry(selected) ? { onRetry: retryJob } : {})}
           onOpenSession={onOpenSession}
@@ -451,11 +289,9 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
       ) : (
         <OverlayScroll
           data-phi-background-jobs-groups="true"
-          data-phi-animated-list="true"
           viewportRef={scrollViewportRef}
-          viewportStyle={ANIMATED_LIST_VIEWPORT_STYLE}
           sx={{ flex: 1 }}
-          contentSx={{ pt: 1, pb: 1, ...ANIMATED_LIST_VIEWPORT_SX }}
+          contentSx={{ pt: 1, pb: 1 }}
         >
           <PinnedAppUpdateSlot
             loaded={loaded}
@@ -482,33 +318,23 @@ export const BackgroundJobsPanel = memo(function BackgroundJobsPanel({
             </Typography>
           )}
           {loaded && sections.length > 0 && (
-            <Box
-              ref={scrollContentRef}
-              sx={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}
-            >
-              {sections.map((section, index) => {
-                const override = expandedOverrides[section.id]
-                const activeOverride =
-                  override && !(override.defaultAtOverride === false && section.defaultExpanded)
-                    ? override.expanded
-                    : undefined
-                const expanded = activeOverride ?? section.defaultExpanded
-                return (
-                  <BackgroundJobCategorySectionView
-                    key={section.id}
-                    section={section}
-                    divider={index > 0}
-                    expanded={expanded}
-                    bodyMaxHeight={groupBodyMaxHeight}
-                    busyKeys={busyKeys}
-                    appUpdateRow={section.includeAppUpdate ? appUpdateRow : null}
-                    onToggleCategory={handleToggleCategory}
-                    onOpenJob={handleOpenJob}
-                    onStopJob={stopJob}
-                    onRetryJob={retryJob}
-                  />
-                )
-              })}
+            <Box sx={{ minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+              {sections.map((section, index) => (
+                <BackgroundJobCategorySectionView
+                  key={section.id}
+                  section={section}
+                  divider={index > 0}
+                  expanded={Boolean(expandedById[section.id])}
+                  bodyMaxHeight={groupMaxHeights[section.id]}
+                  animatedListDisabled={!listViewActive}
+                  sectionBusyKeys={busyKeysBySectionId.get(section.id) ?? busyKeys}
+                  appUpdateRow={section.includeAppUpdate ? appUpdateRow : null}
+                  onToggleCategory={toggleCategory}
+                  onOpenJob={openJob}
+                  onStopJob={stopJob}
+                  onRetryJob={retryJob}
+                />
+              ))}
             </Box>
           )}
         </OverlayScroll>

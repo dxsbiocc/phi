@@ -38,6 +38,21 @@ export function codePointLength(text: string): number {
   return count
 }
 
+/**
+ * Joins 2–3 hyphen/underscore-separated segments (e.g. `"dia-nn"` -> `"diann"`,
+ * `"rna-seq"` -> `"rnaseq"`) while ignoring slash paths and dotted filenames.
+ */
+export function joinHyphenatedCompoundToken(
+  token: string,
+  rawSegs: readonly string[]
+): string | undefined {
+  if (token.includes('/') || token.includes('.') || rawSegs.length < 2 || rawSegs.length > 3) {
+    return undefined
+  }
+  const joined = rawSegs.join('')
+  return joined.length >= 4 && joined !== token ? joined : undefined
+}
+
 /** Optimal String Alignment (Damerau-Levenshtein) distance: adjacent transpositions cost 1. */
 export function damerauLevenshtein(a: string, b: string): number {
   if (a === b) return 0

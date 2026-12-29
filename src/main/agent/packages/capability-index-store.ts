@@ -437,8 +437,9 @@ function compactEntryForDisk(e: CapabilityIndexEntry): Record<string, unknown> {
   for (const key of COMPACT_TRUTHY_KEYS) {
     if (e[key]) out[key] = e[key]
   }
-  if (e.wrapperKind !== 'module' && e.inputs) out.inputs = e.inputs.slice(0, 8)
-  if (e.wrapperKind !== 'module' && e.outputs) out.outputs = e.outputs.slice(0, 8)
+  const ioLimit = e.wrapperKind === 'module' ? 6 : 8
+  if (e.inputs && e.inputs.length > 0) out.inputs = e.inputs.slice(0, ioLimit)
+  if (e.outputs && e.outputs.length > 0) out.outputs = e.outputs.slice(0, ioLimit)
   if (e.authRequired !== undefined) out.authRequired = e.authRequired
   return out
 }

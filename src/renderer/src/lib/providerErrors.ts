@@ -179,6 +179,46 @@ function localDatabaseDisplay(rawMessage: string): ProviderErrorDisplay | undefi
   }
 }
 
+function runtimeTerminationDisplay(
+  rawMessage: string,
+  detail: ProviderErrorDetail | undefined
+): ProviderErrorDisplay | undefined {
+  if (
+    rawMessage.includes('模型陷入重复或超长思考循环') ||
+    /\bthinking[- ]loop\b|repetitive or excessively long thinking loop/i.test(rawMessage)
+  ) {
+    return {
+      title: providerErrorCopy.thinkingLoopTitle,
+      description: providerErrorCopy.thinkingLoopBody,
+      rawMessage,
+      showRawMessage: false,
+      technicalDetails: buildTechnicalDetails(rawMessage, detail, true),
+      action: null
+    }
+  }
+  if (rawMessage.includes('模型输出达到长度上限被截断')) {
+    return {
+      title: providerErrorCopy.outputLengthLimitTitle,
+      description: providerErrorCopy.outputLengthLimitBody,
+      rawMessage,
+      showRawMessage: false,
+      technicalDetails: buildTechnicalDetails(rawMessage, detail, true),
+      action: null
+    }
+  }
+  if (rawMessage.includes('模型响应意外中断，未完成当前任务')) {
+    return {
+      title: providerErrorCopy.unexpectedAbortTitle,
+      description: providerErrorCopy.unexpectedAbortBody,
+      rawMessage,
+      showRawMessage: false,
+      technicalDetails: buildTechnicalDetails(rawMessage, detail, true),
+      action: null
+    }
+  }
+  return undefined
+}
+
 interface ProviderErrorKindSpec {
   readonly title: (provider?: string) => string
   readonly description: () => string
@@ -270,6 +310,61 @@ function displayForProviderErrorKind(
   }
 }
 
+export interface ProviderErrorNoticeView {
+  readonly title: string
+  readonly detail: string
+  readonly expandedBodyText: string | null
+  readonly technicalDetails?: string
+  readonly defaultExpandTechnicalDetails: boolean
+  readonly action: ProviderErrorAction
+  readonly actionLabel?: string
+}
+
+function firstLineTrimmed(text: string): string {
+  return (text.trim().split('\n', 1)[0] ?? '').trim()
+}
+
+/**
+ * Pure presentation view-model selector for error `NoticeRow` rendering in `ChatBubble`,
+ * separating disclosure state derivation from JSX components.
+ */
+export function resolveProviderErrorNoticeView(
+  message: string,
+  structured?: ProviderErrorDetail
+): ProviderErrorNoticeView {
+  const display = getProviderErrorDisplay(message, structured)
+  const detail = firstLineTrimmed(display.description)
+  const trimmedRaw = display.rawMessage.trim()
+  const trimmedDesc = display.description.trim()
+  const hasDistinctRaw = display.showRawMessage && Boolean(trimmedRaw) && trimmedRaw !== trimmedDesc
+  const isSingleLineDescription = trimmedDesc === detail
+  const surfaceRawDirectlyOnExpand = isSingleLineDescription && hasDistinctRaw
+  const trimmedTech = display.technicalDetails?.trim()
+  const showTechnicalDrawer =
+    Boolean(trimmedTech) && (!surfaceRawDirectlyOnExpand || trimmedTech !== trimmedRaw)
+  const omitShortDuplicateDescription =
+    isSingleLineDescription &&
+    detail.length <= 42 &&
+    !surfaceRawDirectlyOnExpand &&
+    showTechnicalDrawer
+
+  return {
+    title: display.title,
+    detail,
+    expandedBodyText: omitShortDuplicateDescription
+      ? null
+      : surfaceRawDirectlyOnExpand
+        ? display.rawMessage
+        : display.description,
+    ...(showTechnicalDrawer && display.technicalDetails
+      ? { technicalDetails: display.technicalDetails }
+      : {}),
+    defaultExpandTechnicalDetails: true,
+    action: display.action,
+    ...(display.actionLabel ? { actionLabel: display.actionLabel } : {})
+  }
+}
+
 export function getProviderErrorDisplay(
   message: string,
   structured?: ProviderErrorDetail
@@ -289,7 +384,9 @@ export function getProviderErrorDisplay(
     }
   }
 
+  const parsedStructured = parseProviderErrorDetail(structured)
   const kernelDisplay =
+    runtimeTerminationDisplay(rawMessage, parsedStructured) ??
     environmentBindingDisplay(rawMessage) ??
     localDatabaseDisplay(rawMessage) ??
     kernelLockDisplay(rawMessage) ??
@@ -297,7 +394,6 @@ export function getProviderErrorDisplay(
     remoteConnectionDisplay(rawMessage)
   if (kernelDisplay) return kernelDisplay
 
-  const parsedStructured = parseProviderErrorDetail(structured)
   if (parsedStructured && parsedStructured.kind !== 'unknown') {
     return displayForProviderErrorKind(parsedStructured.kind, rawMessage, parsedStructured)
   }

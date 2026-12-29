@@ -102,6 +102,13 @@ test('offsetTopRelativeTo resolves positioned viewport and shared offsetParent i
 
   assert.equal(offsetTopRelativeTo(directChild, viewport, sharedParent, 64, getRectTop), 180)
   assert.equal(offsetTopRelativeTo(siblingOffsetChild, viewport, sharedParent, 64, getRectTop), 200)
+
+  const nestedScroller = { offsetParent: viewport, offsetTop: 220, scrollTop: 450 } as HTMLElement
+  const nestedScrolledRow = { offsetParent: nestedScroller, offsetTop: 548 } as HTMLElement
+  assert.equal(
+    offsetTopRelativeTo(nestedScrolledRow, viewport, sharedParent, 64, getRectTop),
+    220 + 548 - 450
+  )
   assert.equal(rectCalls, 0)
 })
 
@@ -165,6 +172,7 @@ test('animated list panels gate observer allocation with enabled and avoid neste
     'src/renderer/src/components/SidebarAccordionGroup.tsx',
     'utf8'
   )
+  const jobGroupSource = readFileSync('src/renderer/src/components/BackgroundJobGroup.tsx', 'utf8')
   const jobsSource = readFileSync('src/renderer/src/features/jobs/BackgroundJobsPanel.tsx', 'utf8')
   const messagesSource = readFileSync(
     'src/renderer/src/features/messages/MessagesPanel.tsx',
@@ -179,7 +187,12 @@ test('animated list panels gate observer allocation with enabled and avoid neste
     accordionSource,
     /enabled:\s*selfScrollAnimated\s*&&\s*expanded\s*&&\s*!animatedListDisabled/
   )
-  assert.match(jobsSource, /enabled:\s*visible\s*&&\s*!selected/)
+  assert.match(
+    jobGroupSource,
+    /enabled:\s*selfScrollAnimated\s*&&\s*expanded\s*&&\s*!animatedListDisabled/
+  )
+  assert.match(jobsSource, /const listViewActive = visible && !selected/)
+  assert.match(jobsSource, /animatedListDisabled=\{!listViewActive\}/)
   assert.doesNotMatch(jobsSource, /AnimatedListItem/)
   assert.match(messagesSource, /enabled:\s*visible\s*&&\s*visibleMessages\.length\s*>\s*0/)
 

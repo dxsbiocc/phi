@@ -1,8 +1,13 @@
 import {
   PHI_THINKING_RECOVERY_CLAMP_TAG,
-  isStrictNoThinkingRecoveryDowngradeEnv,
-  sliceHeadUtf16Safe
+  isStrictNoThinkingRecoveryDowngradeEnv
 } from './thinking-loop-guard'
+import {
+  PHI_THINKING_CHECKPOINT_CLOSE_TAG,
+  PHI_THINKING_CHECKPOINT_OPEN_TAG,
+  PHI_THINKING_RECOVERY_STAGE1_TAG,
+  distillPreLoopThinkingInsights
+} from './thinking-loop-distill'
 import {
   extractCommandSubstitutions,
   extractQuoteAwareHeredocs,
@@ -67,6 +72,7 @@ export const MAX_CONSECUTIVE_HARNESS_CONTINUATIONS = 3
 export const MAX_INCOMPLETE_TODO_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
+export const MAX_RUN_THINKING_RECOVERY_CONTINUATIONS = 24
 export const WRAPPER_DRIFT_BASH_THRESHOLD = 3
 
 const WRAPPER_TROUBLESHOOTING_BASH_RE =
@@ -162,6 +168,8 @@ export interface PrematureStopInput {
   /** True when the pure-thinking turn ended specifically due to `length` / `max_tokens`. */
   thinkingLoopHitMaxTokens?: boolean
   thinkingLoopExcerpt?: string
+  /** Reasoning text captured strictly before the first detected repetition boundary. */
+  thinkingLoopPreLoopPrefix?: string
   /** True when the settled assistant turn already executed under a one-shot recovery clamp. */
   recoveryClampApplied?: boolean
   /**
@@ -184,6 +192,12 @@ export interface PrematureStopInput {
    */
   consecutiveThinkingFailures?: number
   totalContinuations: number
+  /**
+   * Run-scoped count of thinking-loop recovery continuations, decoupled from
+   * `MAX_PROMPT_HARNESS_CONTINUATIONS` so long multi-step runs that make tool
+   * progress never terminate abruptly on a 7th isolated thinking hiccup.
+   */
+  thinkingContinuationsInRun?: number
   signalAborted: boolean
 }
 
@@ -351,8 +365,7 @@ function shouldSkipPrematureStop(input: PrematureStopInput): boolean {
     input.signalAborted ||
     (input.stopReason !== 'stop' && !isLengthStopReason(input.stopReason)) ||
     input.hasToolCalls ||
-    input.consecutiveContinuations >= MAX_CONSECUTIVE_HARNESS_CONTINUATIONS ||
-    input.totalContinuations >= MAX_PROMPT_HARNESS_CONTINUATIONS
+    input.consecutiveContinuations >= MAX_CONSECUTIVE_HARNESS_CONTINUATIONS
   )
 }
 
@@ -387,66 +400,67 @@ export function extractIncompleteTodosFromToolResult(details: unknown): string[]
   return undefined
 }
 
-export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDecision {
-  if (shouldSkipPrematureStop(input)) return { continue: false }
+function buildThinkingRecoveryDecision(
+  input: PrematureStopInput,
+  isPureThinkingLengthStop: boolean
+): PrematureStopDecision {
+  const thinkingTotal = input.thinkingContinuationsInRun ?? input.totalContinuations
+  if (
+    input.awaitingUserOrBackground ||
+    input.recoveryClampApplied ||
+    thinkingTotal >= MAX_RUN_THINKING_RECOVERY_CONTINUATIONS
+  ) {
+    return { continue: false }
+  }
+  const allowRecoveryDowngrade =
+    input.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
+  const maxContinuations = allowRecoveryDowngrade ? MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS : 1
+  const thinkingFailures = input.consecutiveThinkingFailures ?? input.consecutiveContinuations
+  if (thinkingFailures >= maxContinuations) return { continue: false }
 
-  const hasVisibleText = input.text.trim().length > 0
-  const isPureThinkingLengthStop =
-    isLengthStopReason(input.stopReason) && !hasVisibleText && !input.hasNonTextOutput
-  const isPureThinkingFailure =
-    (Boolean(input.thinkingLoopInterrupted) || isPureThinkingLengthStop) &&
-    !hasVisibleText &&
-    !input.hasNonTextOutput
-
-  if (isPureThinkingFailure) {
-    if (input.awaitingUserOrBackground || input.recoveryClampApplied) {
-      return { continue: false }
-    }
-    const allowRecoveryDowngrade =
-      input.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
-    const maxContinuations = allowRecoveryDowngrade
-      ? MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS
-      : 1
-    const thinkingFailures = input.consecutiveThinkingFailures ?? input.consecutiveContinuations
-    if (thinkingFailures >= maxContinuations) {
-      return { continue: false }
-    }
-    const excerpt = input.thinkingLoopExcerpt?.trim()
-    const excerptBlock = excerpt
-      ? `\n\nKey reasoning excerpt before interruption:\n"""\n${sliceHeadUtf16Safe(excerpt, 2_000)}\n"""`
+  if (thinkingFailures === 0) {
+    const distilled = distillPreLoopThinkingInsights(
+      input.thinkingLoopPreLoopPrefix ?? input.thinkingLoopExcerpt
+    )
+    const checkpointBlock = distilled
+      ? `\n\n${PHI_THINKING_CHECKPOINT_OPEN_TAG}\n${distilled}\n${PHI_THINKING_CHECKPOINT_CLOSE_TAG}`
       : ''
-
-    if (thinkingFailures === 0) {
-      const reasonLine =
-        isPureThinkingLengthStop || input.thinkingLoopHitMaxTokens
-          ? 'The previous turn exhausted the model output length limit (`length` / `max_tokens`) during internal reasoning without producing any visible response or tool call.'
-          : 'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.'
-      return {
-        continue: true,
-        kind: 'thinking_loop',
-        additionalContext:
-          '<phi_execution_harness>\n' +
-          reasonLine +
-          excerptBlock +
-          '\n\nDo not keep deliberating in circles — commit to a concrete decision now: either invoke the next tool directly, deliver your final answer, or ask the user if a missing decision blocks progress.\n' +
-          '</phi_execution_harness>'
-      }
-    }
-
+    const reasonLine =
+      isPureThinkingLengthStop || input.thinkingLoopHitMaxTokens
+        ? 'The previous turn exhausted the model output length limit (`length` / `max_tokens`) during internal reasoning without producing any visible response or tool call.'
+        : 'The previous turn was interrupted because internal reasoning entered a repetitive or excessively long thinking loop without producing a response or tool call.'
     return {
       continue: true,
       kind: 'thinking_loop',
       additionalContext:
         '<phi_execution_harness>\n' +
-        `${PHI_THINKING_RECOVERY_CLAMP_TAG}\n` +
-        'This is the second consecutive turn that ended in pure internal reasoning without producing any visible response or tool call. ' +
-        'A one-shot thinking clamp is active for this recovery turn only (session thinking level is unchanged).' +
-        excerptBlock +
-        '\n\nStop deliberating immediately: emit a single concrete tool call or a concise direct response now.\n' +
+        `${PHI_THINKING_RECOVERY_STAGE1_TAG}\n` +
+        reasonLine +
+        ' The aborted reasoning block was rolled back to keep context clean.' +
+        checkpointBlock +
+        '\n\nDo not re-derive from scratch or keep deliberating in circles — commit to one concrete action now: invoke the single next tool call directly, deliver your final answer, or ask the user if a missing decision blocks progress.\n' +
         '</phi_execution_harness>'
     }
   }
 
+  return {
+    continue: true,
+    kind: 'thinking_loop',
+    additionalContext:
+      '<phi_execution_harness>\n' +
+      `${PHI_THINKING_RECOVERY_CLAMP_TAG}\n` +
+      'This is the second consecutive turn that ended in pure internal reasoning without producing any visible response or tool call. ' +
+      'Prior aborted reasoning attempts have been rolled back cleanly, and a one-shot thinking clamp is active for this recovery turn only (session thinking level is unchanged).' +
+      '\n\nTie-breaker rule — stop deliberating immediately (/no_think): if deciding between plausible approaches, pick the simplest verifiable tool call or check and execute it now, or emit a concise direct response.\n' +
+      '</phi_execution_harness>'
+  }
+}
+
+function buildNonThinkingStopDecision(
+  input: PrematureStopInput,
+  hasVisibleText: boolean
+): PrematureStopDecision {
+  if (input.totalContinuations >= MAX_PROMPT_HARNESS_CONTINUATIONS) return { continue: false }
   if (isLengthStopReason(input.stopReason)) {
     return {
       continue: true,
@@ -458,9 +472,7 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
         '</phi_execution_harness>'
     }
   }
-
   if (input.awaitingUserOrBackground) return { continue: false }
-
   if (!input.hasNonTextOutput && !hasVisibleText) {
     return {
       continue: true,
@@ -471,7 +483,6 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
         '</phi_execution_harness>'
     }
   }
-
   const incompleteTodoCount = input.incompleteTodoCount ?? 0
   if (
     incompleteTodoCount > 0 &&
@@ -491,8 +502,21 @@ export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDe
         '</phi_execution_harness>'
     }
   }
-
   return { continue: false }
+}
+
+export function inspectPrematureStop(input: PrematureStopInput): PrematureStopDecision {
+  if (shouldSkipPrematureStop(input)) return { continue: false }
+  const hasVisibleText = input.text.trim().length > 0
+  const isPureThinkingLengthStop =
+    isLengthStopReason(input.stopReason) && !hasVisibleText && !input.hasNonTextOutput
+  const isPureThinkingFailure =
+    (Boolean(input.thinkingLoopInterrupted) || isPureThinkingLengthStop) &&
+    !hasVisibleText &&
+    !input.hasNonTextOutput
+  return isPureThinkingFailure
+    ? buildThinkingRecoveryDecision(input, isPureThinkingLengthStop)
+    : buildNonThinkingStopDecision(input, hasVisibleText)
 }
 
 function capabilityOrMissingDepNotice(input: ToolResultGuidanceInput): string | undefined {

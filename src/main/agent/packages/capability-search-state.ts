@@ -126,7 +126,9 @@ function buildWrapperInvokeGuidance(
   canonicalWrapperId?: string
 ): string {
   const target = canonicalWrapperId || candidate.id
-  if (ready) return `Call Wrapper for "${target}" (wrapper_inspect then wrapper_run).`
+  if (ready) {
+    return `Delegate execution to Wrapper for "${target}" (wrapper_inspect then wrapper_run; Phi provisions Nextflow/containers automatically even if nextflow is absent from interactive bash PATH).`
+  }
   if (candidate.installed) {
     return `Enable via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then run via Wrapper ("${target}").`
   }

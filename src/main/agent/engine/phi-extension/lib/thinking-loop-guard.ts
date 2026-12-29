@@ -1,31 +1,11 @@
 import { deflateSync } from 'node:zlib'
+import {
+  getThinkingLoopInterruption,
+  isThinkingLoopInterruptedMessage,
+  type ThinkingLoopDetection
+} from './thinking-loop-meta'
 
-export type ThinkingLoopReason =
-  | 'repetitive_loop'
-  | 'excessive_thinking'
-  | 'excessive_thinking_duration'
-  | 'pure_thinking_max_tokens'
-
-export interface ThinkingLoopDetection {
-  readonly reason: ThinkingLoopReason
-  readonly totalChars: number
-  readonly elapsedMs?: number
-  readonly repeatedCount?: number
-  readonly uniqueRatio?: number
-  readonly compressionRatio?: number
-}
-
-export interface ThinkingLoopInterruptionMeta {
-  readonly detection: ThinkingLoopDetection
-  readonly excerpt: string
-}
-
-export interface ThinkingRecoveryMeta {
-  readonly recoveryClampApplied: true
-  readonly recoveryDowngraded: boolean
-  readonly originalReasoning?: string
-  readonly effectiveReasoning?: string
-}
+export * from './thinking-loop-meta'
 
 export interface ThinkingLoopDetectorOptions {
   /** Minimum pure-thinking characters before repetition checks run. */
@@ -92,244 +72,12 @@ export const RECOVERY_CLAMP_THINKING_LOOP_OPTIONS: Readonly<
   minCharsForRepetitionCheck: 3_000,
   checkIntervalChars: 1_000,
   windowChars: 6_000,
-  maxPureThinkingChars: 6_000,
-  maxPureThinkingMs: 30_000
+  maxPureThinkingChars: 20_000,
+  maxPureThinkingMs: 60_000
 })
 
-/**
- * Marker placed inside `<phi_execution_harness>` on the 2nd pure-thinking recovery turn
- * so the stream wrapper applies a strictly one-shot clamp and optional reasoning downgrade.
- */
-export const PHI_THINKING_RECOVERY_CLAMP_TAG =
-  '<phi_thinking_recovery mode="one_shot_clamp" />' as const
-
-const EFFORT_LADDER = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
-const DOWNGRADABLE_REASONING_LEVELS = new Set(['medium', 'high', 'xhigh', 'max', 'persistent'])
-
-export function isStrictNoThinkingRecoveryDowngradeEnv(
-  env: Readonly<Record<string, string | undefined>> = process.env
-): boolean {
-  const raw = env.PHI_DISABLE_THINKING_RECOVERY_DOWNGRADE?.trim().toLowerCase()
-  return raw === '1' || raw === 'true' || raw === 'yes'
-}
-
-function resolveModelSupportedEfforts(model: unknown): readonly string[] | undefined {
-  if (!model || typeof model !== 'object') return undefined
-  const record = model as { reasoning?: unknown; thinking?: unknown }
-  if (record.reasoning === false) return []
-  if (!record.thinking || typeof record.thinking !== 'object') return undefined
-  const efforts = (record.thinking as { efforts?: unknown }).efforts
-  if (!Array.isArray(efforts)) return undefined
-  return efforts
-    .filter((item): item is string => typeof item === 'string')
-    .map((item) => item.trim().toLowerCase())
-    .filter((item) => item.length > 0)
-}
-
-/**
- * Computes a safe single-turn reasoning downgrade that respects `model.reasoning`
- * and `model.thinking.efforts` so `@oh-my-pi/pi-ai`'s `requireSupportedEffort`
- * never throws on models whose supported efforts omit `'low'` (e.g. `['high', 'xhigh']`,
- * `['minimal', 'high']`, or `['medium', 'high']`).
- */
-export function downgradeReasoningForRecovery(
-  reasoning: unknown,
-  model?: unknown
-): {
-  readonly downgraded: boolean
-  readonly originalReasoning?: string
-  readonly effectiveReasoning?: string
-} {
-  if (typeof reasoning !== 'string') return { downgraded: false }
-  const normalized = reasoning.trim().toLowerCase()
-  if (!DOWNGRADABLE_REASONING_LEVELS.has(normalized)) {
-    return { downgraded: false, originalReasoning: reasoning, effectiveReasoning: reasoning }
-  }
-  const supportedEfforts = resolveModelSupportedEfforts(model)
-  if (supportedEfforts === undefined) {
-    return {
-      downgraded: true,
-      originalReasoning: reasoning,
-      effectiveReasoning: 'low'
-    }
-  }
-  const currentIdx =
-    normalized === 'persistent'
-      ? EFFORT_LADDER.length
-      : EFFORT_LADDER.indexOf(normalized as (typeof EFFORT_LADDER)[number])
-  if (currentIdx <= 0 || supportedEfforts.length === 0) {
-    return { downgraded: false, originalReasoning: reasoning, effectiveReasoning: reasoning }
-  }
-  let target: string | undefined
-  if (supportedEfforts.includes('low')) {
-    target = 'low'
-  } else if (supportedEfforts.includes('minimal')) {
-    target = 'minimal'
-  } else {
-    for (let i = 0; i < currentIdx; i += 1) {
-      const candidate = EFFORT_LADDER[i]
-      if (supportedEfforts.includes(candidate)) {
-        target = candidate
-        break
-      }
-    }
-  }
-  if (!target) {
-    return { downgraded: false, originalReasoning: reasoning, effectiveReasoning: reasoning }
-  }
-  return {
-    downgraded: true,
-    originalReasoning: reasoning,
-    effectiveReasoning: target
-  }
-}
-
-/**
- * Coerces a recovery-turn `reasoning` option to a level actually supported by an
- * authoritative `model` (used by Desktop ModelGatewayManager when a remote SSH proxy
- * downgraded to `'low'` without knowing custom/restricted desktop `thinking.efforts`).
- * Returns `undefined` when `model.reasoning === false` or `efforts` is empty.
- */
-export function coerceRecoveryReasoningForModel(
-  reasoning: unknown,
-  model: unknown
-): string | undefined {
-  if (typeof reasoning !== 'string') return undefined
-  const normalized = reasoning.trim().toLowerCase()
-  if (!normalized) return undefined
-  const supportedEfforts = resolveModelSupportedEfforts(model)
-  if (supportedEfforts === undefined) return normalized
-  if (supportedEfforts.length === 0) return undefined
-  if (supportedEfforts.includes(normalized)) return normalized
-  for (let i = 0; i < EFFORT_LADDER.length; i += 1) {
-    const candidate = EFFORT_LADDER[i]
-    if (supportedEfforts.includes(candidate)) return candidate
-  }
-  return supportedEfforts[0]
-}
-
-const HARNESS_OPEN_TAG = '<phi_execution_harness>'
-const HARNESS_CLOSE_TAG = '</phi_execution_harness>'
-
-function textHasRecoveryClampMarker(text: string): boolean {
-  if (!text.includes(PHI_THINKING_RECOVERY_CLAMP_TAG)) return false
-  let searchFrom = 0
-  while (searchFrom < text.length) {
-    const openIdx = text.indexOf(HARNESS_OPEN_TAG, searchFrom)
-    if (openIdx === -1) return false
-    const bodyStart = openIdx + HARNESS_OPEN_TAG.length
-    const closeIdx = text.indexOf(HARNESS_CLOSE_TAG, bodyStart)
-    const bodyEnd = closeIdx === -1 ? text.length : closeIdx
-    const tagIdx = text.indexOf(PHI_THINKING_RECOVERY_CLAMP_TAG, bodyStart)
-    if (tagIdx !== -1 && tagIdx < bodyEnd) return true
-    if (closeIdx === -1) return false
-    searchFrom = closeIdx + HARNESS_CLOSE_TAG.length
-  }
-  return false
-}
-
-function contentHasRecoveryClampMarker(content: unknown): boolean {
-  if (typeof content === 'string') return textHasRecoveryClampMarker(content)
-  if (!Array.isArray(content)) return false
-  for (let i = 0; i < content.length; i += 1) {
-    const item = content[i]
-    if (
-      item &&
-      typeof item === 'object' &&
-      (item as { type?: unknown }).type === 'text' &&
-      typeof (item as { text?: unknown }).text === 'string' &&
-      textHasRecoveryClampMarker((item as { text: string }).text)
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
-/**
- * Checks trailing non-assistant messages (after the latest assistant turn) without
- * concatenating multi-block message bodies so one-shot recovery clamping works with
- * both OMP's `role: 'developer'` (`session-stop-continuation`) and `role: 'user'` /
- * `role: 'custom'` adapters, while never leaking past the next assistant message.
- */
-export function contextHasThinkingRecoveryClampMarker(context: unknown): boolean {
-  if (!context || typeof context !== 'object') return false
-  const messages = (context as { messages?: unknown }).messages
-  if (!Array.isArray(messages) || messages.length === 0) return false
-  for (let i = messages.length - 1; i >= 0; i -= 1) {
-    const entry = messages[i]
-    if (!entry || typeof entry !== 'object') continue
-    const record = entry as { role?: unknown; content?: unknown }
-    if (record.role === 'assistant') break
-    if (record.role !== 'developer' && record.role !== 'user' && record.role !== 'custom') {
-      continue
-    }
-    if (contentHasRecoveryClampMarker(record.content)) {
-      return true
-    }
-  }
-  return false
-}
-
-export const PHI_THINKING_LOOP_INTERRUPTED_FIELD = 'phiThinkingLoopInterrupted' as const
-export const PHI_THINKING_RECOVERY_CLAMP_FIELD = 'phiThinkingRecoveryClampApplied' as const
-
-/**
- * Out-of-band WeakMap linking synthetic thinking-loop-interrupted AssistantMessage
- * objects to their structured interruption metadata (avoiding magic-string parsing
- * in model content).
- */
-const interruptedMessages = new WeakMap<object, ThinkingLoopInterruptionMeta>()
-const recoveryMessages = new WeakMap<object, ThinkingRecoveryMeta>()
-
-export function recordThinkingRecoveryMeta(message: object, meta: ThinkingRecoveryMeta): void {
-  recoveryMessages.set(message, meta)
-  if (meta.recoveryClampApplied && Object.isExtensible(message)) {
-    ;(message as Record<string, unknown>)[PHI_THINKING_RECOVERY_CLAMP_FIELD] = true
-  }
-}
-
-export function getThinkingRecoveryMeta(message: unknown): ThinkingRecoveryMeta | undefined {
-  if (!message || typeof message !== 'object') return undefined
-  return recoveryMessages.get(message)
-}
-
-/**
- * Clone- and RPC-safe predicate for whether an assistant message executed under
- * a one-shot thinking recovery clamp.
- */
-export function isThinkingRecoveryClampApplied(message: unknown): boolean {
-  if (!message || typeof message !== 'object') return false
-  if (recoveryMessages.get(message)?.recoveryClampApplied) return true
-  return (message as Record<string, unknown>)[PHI_THINKING_RECOVERY_CLAMP_FIELD] === true
-}
-
-export function recordThinkingLoopInterruption(
-  message: object,
-  meta: ThinkingLoopInterruptionMeta
-): void {
-  interruptedMessages.set(message, meta)
-}
-
-export function getThinkingLoopInterruption(
-  message: unknown
-): ThinkingLoopInterruptionMeta | undefined {
-  if (!message || typeof message !== 'object') return undefined
-  return interruptedMessages.get(message)
-}
-
-/**
- * Clone- and RPC-safe predicate: checks both the in-process WeakMap and the
- * lightweight serializable boolean stamp on the synthetic AssistantMessage
- * (which survives `translateOmpEvent` shallow cloning and SSH JSON RPC).
- */
-export function isThinkingLoopInterruptedMessage(message: unknown): boolean {
-  if (!message || typeof message !== 'object') return false
-  if (interruptedMessages.has(message)) return true
-  return (message as Record<string, unknown>)[PHI_THINKING_LOOP_INTERRUPTED_FIELD] === true
-}
-
 function isSegmentDelimiterCode(code: number): boolean {
+  if (code > 63 && code < 0x3002) return false
   return (
     code === 10 || // \n
     code === 46 || // .
@@ -359,59 +107,21 @@ export function sliceHeadUtf16Safe(text: string, maxChars: number): string {
   return stripTrailingLoneHighSurrogate(text.slice(0, maxChars))
 }
 
-/**
- * Strips synthetic empty `{ type: 'redactedThinking', data: '' }` sentinel blocks
- * (attached so OMP's built-in `isEmptyAssistantStop` / `isUnexpectedStopCandidate`
- * defer to Phi's `session_stop` harness) before messages reach any LLM provider.
- * Real provider-issued `redactedThinking` blocks always carry non-empty encrypted `data`.
- */
-export function isSyntheticEmptyRedactedThinkingBlock(block: unknown): boolean {
-  return (
-    Boolean(block) &&
-    typeof block === 'object' &&
-    (block as { type?: unknown }).type === 'redactedThinking' &&
-    (block as { data?: unknown }).data === ''
-  )
-}
-
-export function stripSyntheticRedactedThinkingFromMessages<T>(messages: T[]): boolean {
-  let mutated = false
-  for (let i = 0; i < messages.length; i += 1) {
-    const entry = messages[i]
-    if (!entry || typeof entry !== 'object') continue
-    const record = entry as { role?: unknown; content?: unknown }
-    if (record.role !== 'assistant' || !Array.isArray(record.content)) continue
-    if (!record.content.some(isSyntheticEmptyRedactedThinkingBlock)) continue
-    const cloned = {
-      ...(entry as Record<string, unknown>),
-      content: record.content.filter((block) => !isSyntheticEmptyRedactedThinkingBlock(block))
-    } as T
-    const interruptedMeta = interruptedMessages.get(entry as object)
-    if (interruptedMeta) interruptedMessages.set(cloned as object, interruptedMeta)
-    const recMeta = recoveryMessages.get(entry as object)
-    if (recMeta) recoveryMessages.set(cloned as object, recMeta)
-    messages[i] = cloned
-    mutated = true
-  }
-  return mutated
-}
+const ASCII_WS_FLAGS = new Uint8Array(33)
+ASCII_WS_FLAGS[9] = 1
+ASCII_WS_FLAGS[10] = 1
+ASCII_WS_FLAGS[11] = 1
+ASCII_WS_FLAGS[12] = 1
+ASCII_WS_FLAGS[13] = 1
+ASCII_WS_FLAGS[32] = 1
+const HIGH_UNICODE_WS_SET = new Set([
+  0x00a0, 0x1680, 0x2000, 0x2001, 0x2002, 0x2003, 0x2004, 0x2005, 0x2006, 0x2007, 0x2008, 0x2009,
+  0x200a, 0x2028, 0x2029, 0x202f, 0x205f, 0x3000, 0xfeff
+])
 
 function isWhitespaceCode(code: number): boolean {
-  if (code <= 32) {
-    return code === 32 || code === 10 || code === 13 || code === 9 || code === 11 || code === 12
-  }
-  if (code < 0x00a0 || code > 0xfeff) return false
-  return (
-    code === 0x00a0 ||
-    code === 0x1680 ||
-    (code >= 0x2000 && code <= 0x200a) ||
-    code === 0x2028 ||
-    code === 0x2029 ||
-    code === 0x202f ||
-    code === 0x205f ||
-    code === 0x3000 ||
-    code === 0xfeff
-  )
+  if (code <= 32) return ASCII_WS_FLAGS[code] === 1
+  return code >= 0x00a0 && code <= 0xfeff && HIGH_UNICODE_WS_SET.has(code)
 }
 
 function findTrimStartIndex(text: string): number {
@@ -549,8 +259,6 @@ export function extractThinkingLoopExcerpt(message: unknown): string | undefined
   if (blocks.length === 0) return undefined
   const combined = (blocks.length === 1 ? blocks[0] : blocks.join('\n')).trim()
   if (!combined) return undefined
-  // Interrupted messages already carry a compacted head+divider+tail block; only cap
-  // pathological external inputs without re-truncating normal compacted excerpts.
   return combined.length <= 16_384 ? combined : sliceHeadUtf16Safe(combined, 16_384)
 }
 
@@ -627,105 +335,260 @@ export function compactMessageThinkingOnLoop(
 
 interface WindowSegmentEntry {
   readonly endPos: number
-  readonly norm: string
+  readonly hash: number
 }
 
-function normalizeSegmentSlice(
+function foldCaseCodePoint(code: number): number {
+  if (code >= 65 && code <= 90) return code | 32
+  if (code < 0x00c0) return code
+  if ((code >= 0x00c0 && code <= 0x052f) || (code >= 0xff21 && code <= 0xff3a)) {
+    return String.fromCharCode(code).toLowerCase().charCodeAt(0)
+  }
+  return code
+}
+
+/**
+ * Zero-allocation 53-bit dual-FNV normalized segment hash.
+ * Collapses arbitrary whitespace runs and folds case directly over `[start, end)`
+ * without allocating substrings or lowercase string copies.
+ */
+function hashNormalizedSegmentSlice(
   text: string,
   start: number,
   end: number,
   minChars: number
-): string | undefined {
+): number | undefined {
   let s = start
   while (s < end && isWhitespaceCode(text.charCodeAt(s))) s += 1
   let e = end
   while (e > s && isWhitespaceCode(text.charCodeAt(e - 1))) e -= 1
   if (e - s < minChars) return undefined
 
-  let needsTransform = false
-  let hasNonAscii = false
-  let prevSpace = false
-  for (let i = s; i < e; i += 1) {
-    const code = text.charCodeAt(i)
-    if (code >= 0x80) hasNonAscii = true
-    if (isWhitespaceCode(code)) {
-      if (code !== 32 || prevSpace) needsTransform = true
-      prevSpace = true
-    } else {
-      if (code >= 65 && code <= 90) needsTransform = true
-      prevSpace = false
-    }
-  }
-  if (!needsTransform && !hasNonAscii) {
-    return text.slice(s, e)
-  }
-
-  let out = ''
-  let chunkStart = -1
+  let h1 = 0x811c9dc5
+  let h2 = 0x9e3779b9
+  let normLen = 0
   let inWs = false
   for (let i = s; i < e; i += 1) {
-    const code = text.charCodeAt(i)
-    if (isWhitespaceCode(code)) {
-      if (chunkStart !== -1) {
-        out += text.slice(chunkStart, i)
-        chunkStart = -1
-      }
-      if (!inWs) {
-        out += ' '
-        inWs = true
-      }
+    const raw = text.charCodeAt(i)
+    let folded: number
+    if (raw > 32 && raw < 127) {
+      inWs = false
+      folded = raw >= 65 && raw <= 90 ? raw | 32 : raw
+    } else if (isWhitespaceCode(raw)) {
+      if (inWs) continue
+      inWs = true
+      folded = 32
     } else {
       inWs = false
-      if (code >= 65 && code <= 90) {
-        if (chunkStart !== -1) {
-          out += text.slice(chunkStart, i)
-          chunkStart = -1
-        }
-        out += String.fromCharCode(code | 32)
-      } else if (chunkStart === -1) {
-        chunkStart = i
-      }
+      folded = foldCaseCodePoint(raw)
+    }
+    normLen += 1
+    h1 = Math.imul(h1 ^ folded, 0x01000193)
+    h2 = Math.imul(h2 ^ ((folded << 5) | (folded >>> 11)), 0x85ebca6b)
+  }
+  if (normLen < minChars) return undefined
+  h1 = Math.imul(h1 ^ normLen, 0x01000193) >>> 0
+  h2 = (Math.imul(h2 ^ normLen, 0x85ebca6b) >>> 0) & 0x1fffff
+  return h1 * 0x200000 + h2
+}
+
+function extractTailWindowFromChunks(
+  chunks: readonly string[],
+  totalLength: number,
+  windowChars: number
+): string {
+  if (chunks.length === 0 || totalLength === 0 || windowChars <= 0) return ''
+  const targetChars = Math.min(totalLength, windowChars)
+  if (chunks.length === 1) {
+    const only = chunks[0]!
+    return only.length <= targetChars
+      ? only
+      : stripLeadingLoneLowSurrogate(only.slice(only.length - targetChars))
+  }
+  let remaining = targetChars
+  let startChunkIdx = chunks.length - 1
+  let startOffset = 0
+  while (startChunkIdx >= 0) {
+    const len = chunks[startChunkIdx]!.length
+    if (len >= remaining) {
+      startOffset = len - remaining
+      break
+    }
+    remaining -= len
+    startChunkIdx -= 1
+  }
+  const parts: string[] = []
+  for (let i = Math.max(0, startChunkIdx); i < chunks.length; i += 1) {
+    const ch = chunks[i]!
+    parts.push(i === startChunkIdx && startOffset > 0 ? ch.slice(startOffset) : ch)
+  }
+  return stripLeadingLoneLowSurrogate(parts.join(''))
+}
+
+const ANCHOR_TABLE_SLOTS = 2048
+const ANCHOR_TABLE_MASK = ANCHOR_TABLE_SLOTS - 1
+const sharedAnchorStamps = new Int32Array(ANCHOR_TABLE_SLOTS)
+const sharedAnchorValues = new Int32Array(ANCHOR_TABLE_SLOTS)
+let sharedAnchorGenCounter = 1
+
+function allocateAnchorGeneration(): number {
+  sharedAnchorGenCounter += 1
+  if (sharedAnchorGenCounter >= 0x7ffffff0) {
+    sharedAnchorStamps.fill(0)
+    sharedAnchorGenCounter = 1
+  }
+  return sharedAnchorGenCounter
+}
+
+function extractTailSampleAtBackOffset(
+  chunks: readonly string[],
+  backFromEnd: number,
+  length: number
+): string {
+  let idx = chunks.length - 1
+  let skipFromTail = backFromEnd
+  while (idx >= 0) {
+    const chLen = chunks[idx]!.length
+    if (chLen > skipFromTail) break
+    skipFromTail -= chLen
+    idx -= 1
+  }
+  if (idx < 0) return ''
+  const endInChunk = chunks[idx]!.length - skipFromTail
+  if (endInChunk >= length) {
+    return chunks[idx]!.slice(endInChunk - length, endInChunk)
+  }
+  let acc = chunks[idx]!.slice(0, endInChunk)
+  let prev = idx - 1
+  while (prev >= 0 && acc.length < length) {
+    const ch = chunks[prev]!
+    const need = length - acc.length
+    acc = (ch.length <= need ? ch : ch.slice(ch.length - need)) + acc
+    prev -= 1
+  }
+  return acc
+}
+
+/**
+ * Translation-invariant Winnowing anchor hash over `[start, end)` in `source` (zero slice copy).
+ * Selects the local minimum 2-char signature in `[start..start+10)` and hashes 40 consecutive
+ * non-whitespace case-folded characters from that anchor, making the tag invariant to
+ * arbitrary chunk boundaries, period lengths (1..8000), and whitespace/case variations
+ * while spanning wider than ~35-char structured enumeration template fragments.
+ */
+function computeWinnowingAnchorTagRange(source: string, start: number, end: number): number {
+  const span = end - start
+  if (span < 64) return 0
+  const winEnd = start + Math.min(24, span - 48)
+  let bestStart = start
+  let bestScore = 0xffffffff
+  for (let i = start; i <= winEnd; i += 1) {
+    const c0 = source.charCodeAt(i) | 32
+    const c1 = source.charCodeAt(i + 1) | 32
+    const score = (Math.imul(c0, 0x9e3779b1) ^ Math.imul(c1, 0x85ebca77)) >>> 0
+    if (score < bestScore) {
+      bestScore = score
+      bestStart = i
     }
   }
-  if (chunkStart !== -1) {
-    out += text.slice(chunkStart, e)
+  let h = 0x811c9dc5
+  let count = 0
+  for (let i = bestStart; i < end && count < 40; i += 1) {
+    const raw = source.charCodeAt(i)
+    if (raw <= 32) continue
+    const folded = raw >= 65 && raw <= 90 ? raw | 32 : raw
+    h = Math.imul(h ^ folded, 0x01000193)
+    count += 1
   }
-  const normalized = hasNonAscii ? out.toLowerCase() : out
-  return normalized.length >= minChars ? normalized : undefined
+  return count >= 36 ? h | 1 : 0
+}
+
+function tailMayCompressBelowThreshold(
+  tail: string,
+  minTailBytes: number,
+  maxCompressionRatio: number
+): boolean {
+  const len = tail.length
+  if (len * 3 < minTailBytes) return false
+  if (maxCompressionRatio > 0.25) return true
+  const probeLen = Math.min(
+    36,
+    Math.max(16, Math.floor(2.88 / Math.max(0.01, maxCompressionRatio)))
+  )
+  if (len < probeLen * 4) return true
+  const startSpan = Math.floor(len * 0.45)
+  const usableSpan = len - probeLen - startSpan
+  if (usableSpan <= 0) return true
+
+  let hits = 0
+  for (let p = 0; p < 8; p += 1) {
+    const pos = startSpan + Math.floor((usableSpan * p) / 7)
+    const firstIdx = tail.indexOf(tail.slice(pos, pos + probeLen))
+    if (firstIdx >= 0 && firstIdx < pos) {
+      hits += 1
+      if (hits >= 2) return true
+    } else if (p === 6 && hits === 0) {
+      return false
+    }
+  }
+  return false
 }
 
 export class ThinkingLoopDetector {
   private readonly cfg: Required<Omit<ThinkingLoopDetectorOptions, 'now'>>
   private readonly now: () => number
+  private readonly isDefaultClock: boolean
   private chunks: string[] = []
-  private readonly unparsedChunks: string[] = []
-  private tailWindow = ''
+  private unparsedChunks: string[] | null = null
   private pendingSegment = ''
   private parsedChars = 0
-  private segQueue: WindowSegmentEntry[] = []
+  private segQueue: WindowSegmentEntry[] | null = null
   private segHead = 0
-  private readonly windowCounts = new Map<string, number>()
-  private readonly freqHistogram: number[] = [0]
+  private windowCounts: Map<number, number> | null = null
+  private freqHistogram: number[] | null = null
   private maxRepeatCount = 0
   private windowSegmentCount = 0
   private totalLength = 0
+  private firstRepeatedOffset: number | undefined
   private nextCheckAt: number
+  private nextClockSampleAt = 0
   private startedAtMs: number | undefined
   private triggered: ThinkingLoopDetection | undefined
+  private exactMode: boolean
+  private lastAnchorOffset = 0
+  private anchorGen = 0
 
   constructor(options?: ThinkingLoopDetectorOptions) {
-    const { now, ...rest } = options ?? {}
-    this.cfg = {
-      ...DEFAULT_THINKING_LOOP_OPTIONS,
-      ...rest
+    if (options === undefined) {
+      this.cfg = DEFAULT_THINKING_LOOP_OPTIONS
+      this.isDefaultClock = true
+      this.now = Date.now
+    } else {
+      const { now, ...rest } = options
+      this.cfg = { ...DEFAULT_THINKING_LOOP_OPTIONS, ...rest }
+      this.isDefaultClock = now === undefined
+      this.now = now ?? Date.now
     }
-    this.now = now ?? Date.now
     this.nextCheckAt = this.cfg.minCharsForRepetitionCheck
+    // Small test windows (<= 4096 chars) or short segments (< 32 chars) run exact tracking immediately.
+    this.exactMode = this.cfg.windowChars <= 4_096 || this.cfg.minSegmentChars < 32
+    if (this.exactMode) {
+      this.ensureExactStructures()
+    }
+  }
+
+  private ensureExactStructures(): void {
+    if (!this.windowCounts) {
+      this.unparsedChunks = []
+      this.segQueue = []
+      this.windowCounts = new Map<number, number>()
+      this.freqHistogram = [0]
+    }
   }
 
   private materializeBuffer(): string {
     if (this.chunks.length === 0) return ''
-    if (this.chunks.length === 1) return this.chunks[0]
+    if (this.chunks.length === 1) return this.chunks[0]!
     const merged = this.chunks.join('')
     this.chunks = [merged]
     return merged
@@ -768,6 +631,37 @@ export class ThinkingLoopDetector {
     return formatCompactedThinkingFromChunks(this.chunks, detection, options)
   }
 
+  /**
+   * Extracts bounded reasoning text strictly before `firstRepeatedOffset` (the exact onset
+   * of segment repetition) in O(maxChars) without copying the degenerate loop body.
+   */
+  extractPreLoopPrefix(maxChars = 2_400): string | undefined {
+    if (this.totalLength === 0 || maxChars <= 0) return undefined
+    const cutoff =
+      this.firstRepeatedOffset !== undefined && this.firstRepeatedOffset > 0
+        ? Math.min(this.firstRepeatedOffset, this.totalLength)
+        : Math.min(this.totalLength, maxChars)
+    if (cutoff <= 0) return undefined
+    const prefixChunks: string[] = []
+    let remaining = cutoff
+    for (let i = 0; i < this.chunks.length && remaining > 0; i += 1) {
+      const ch = this.chunks[i]!
+      if (ch.length <= remaining) {
+        prefixChunks.push(ch)
+        remaining -= ch.length
+      } else {
+        prefixChunks.push(stripTrailingLoneHighSurrogate(ch.slice(0, remaining)))
+        remaining = 0
+      }
+    }
+    const headBudget = Math.min(900, Math.floor(maxChars * 0.45))
+    const tailBudget = Math.max(0, maxChars - headBudget)
+    const sliced = extractHeadTailSlices(prefixChunks, '', headBudget, tailBudget)
+    if (sliced.trimmedLength === 0) return undefined
+    if (sliced.fullTrimmed !== undefined) return sliced.fullTrimmed
+    return `${sliced.head}\n${sliced.tail}`.trim()
+  }
+
   checkElapsed(): ThinkingLoopDetection | undefined {
     if (this.triggered || this.startedAtMs === undefined) return this.triggered
     if (this.cfg.maxPureThinkingMs <= 0) return undefined
@@ -783,32 +677,39 @@ export class ThinkingLoopDetector {
     return undefined
   }
 
-  private incrementSegmentCount(norm: string): void {
-    const prev = this.windowCounts.get(norm) ?? 0
-    const next = prev + 1
-    this.windowCounts.set(norm, next)
-    if (prev > 0) {
-      this.freqHistogram[prev] = (this.freqHistogram[prev] ?? 1) - 1
+  private incrementSegmentCount(hash: number, segStartOffset?: number): void {
+    const counts = this.windowCounts!
+    const hist = this.freqHistogram!
+    const prev = counts.get(hash) ?? 0
+    if (prev >= 1 && this.firstRepeatedOffset === undefined && segStartOffset !== undefined) {
+      this.firstRepeatedOffset = segStartOffset
     }
-    this.freqHistogram[next] = (this.freqHistogram[next] ?? 0) + 1
+    const next = prev + 1
+    counts.set(hash, next)
+    if (prev > 0) {
+      hist[prev] = (hist[prev] ?? 1) - 1
+    }
+    hist[next] = (hist[next] ?? 0) + 1
     if (next > this.maxRepeatCount) {
       this.maxRepeatCount = next
     }
     this.windowSegmentCount += 1
   }
 
-  private decrementSegmentCount(norm: string): void {
-    const prev = this.windowCounts.get(norm) ?? 0
+  private decrementSegmentCount(hash: number): void {
+    const counts = this.windowCounts!
+    const hist = this.freqHistogram!
+    const prev = counts.get(hash) ?? 0
     if (prev <= 0) return
-    this.freqHistogram[prev] = Math.max(0, (this.freqHistogram[prev] ?? 1) - 1)
+    hist[prev] = Math.max(0, (hist[prev] ?? 1) - 1)
     if (prev === 1) {
-      this.windowCounts.delete(norm)
+      counts.delete(hash)
     } else {
       const next = prev - 1
-      this.windowCounts.set(norm, next)
-      this.freqHistogram[next] = (this.freqHistogram[next] ?? 0) + 1
+      counts.set(hash, next)
+      hist[next] = (hist[next] ?? 0) + 1
     }
-    while (this.maxRepeatCount > 0 && (this.freqHistogram[this.maxRepeatCount] ?? 0) === 0) {
+    while (this.maxRepeatCount > 0 && (hist[this.maxRepeatCount] ?? 0) === 0) {
       this.maxRepeatCount -= 1
     }
     this.windowSegmentCount -= 1
@@ -816,16 +717,8 @@ export class ThinkingLoopDetector {
 
   private ingestIncrementalBatch(newBatch: string): void {
     if (!newBatch) return
-    const combinedTail = this.tailWindow + newBatch
-    this.tailWindow =
-      combinedTail.length > this.cfg.windowChars
-        ? stripLeadingLoneLowSurrogate(
-            combinedTail.slice(combinedTail.length - this.cfg.windowChars)
-          )
-        : combinedTail
-
     const minSegChars = this.cfg.minSegmentChars
-    const toSplit = this.pendingSegment + newBatch
+    const toSplit = this.pendingSegment ? this.pendingSegment + newBatch : newBatch
     const baseOffset = this.parsedChars - this.pendingSegment.length
     this.parsedChars += newBatch.length
 
@@ -843,10 +736,10 @@ export class ThinkingLoopDetector {
         i += 1
       }
       if (segEnd - segStart >= minSegChars) {
-        const norm = normalizeSegmentSlice(toSplit, segStart, segEnd, minSegChars)
-        if (norm !== undefined) {
-          this.segQueue.push({ endPos: baseOffset + segEnd, norm })
-          this.incrementSegmentCount(norm)
+        const hash = hashNormalizedSegmentSlice(toSplit, segStart, segEnd, minSegChars)
+        if (hash !== undefined) {
+          this.segQueue!.push({ endPos: baseOffset + segEnd, hash })
+          this.incrementSegmentCount(hash, Math.max(0, baseOffset + segStart))
         }
       }
       segStart = i
@@ -870,37 +763,164 @@ export class ThinkingLoopDetector {
   }
 
   private evictExpiredSegments(cutoff: number): void {
+    const queue = this.segQueue!
     const minVisibleChars = this.cfg.minSegmentChars
-    while (
-      this.segHead < this.segQueue.length &&
-      this.segQueue[this.segHead].endPos - cutoff < minVisibleChars
-    ) {
-      const expired = this.segQueue[this.segHead]
+    while (this.segHead < queue.length && queue[this.segHead]!.endPos - cutoff < minVisibleChars) {
+      const expired = queue[this.segHead]!
       this.segHead += 1
-      this.decrementSegmentCount(expired.norm)
+      this.decrementSegmentCount(expired.hash)
     }
-    if (this.segHead > 64 && this.segHead * 2 >= this.segQueue.length) {
-      this.segQueue = this.segQueue.slice(this.segHead)
+    if (this.segHead > 64 && this.segHead * 2 >= queue.length) {
+      this.segQueue = queue.slice(this.segHead)
       this.segHead = 0
     }
+  }
+
+  /**
+   * Samples 4 Winnowing anchors per newly arrived interval directly from `this.chunks`
+   * (zero full-string join, O(1) typed-array lookup). Returns `true` and switches to
+   * permanent `exactMode` the instant any 34-char non-whitespace anchor recurs.
+   */
+  private checkOrRecordAnchorTag(gen: number, tag: number): boolean {
+    if (tag === 0) return false
+    const slot = (tag >>> 0) & ANCHOR_TABLE_MASK
+    if (sharedAnchorStamps[slot] === gen && sharedAnchorValues[slot] === tag) return true
+    sharedAnchorStamps[slot] = gen
+    sharedAnchorValues[slot] = tag
+    return false
+  }
+
+  private probeWinnowingAnchorsForRecurrence(): boolean {
+    const SAMPLE_LEN = 80
+    const endPos = this.totalLength
+    const span = endPos - this.lastAnchorOffset
+    if (endPos < SAMPLE_LEN * 2 || span < SAMPLE_LEN) return false
+    if (this.anchorGen === 0) this.anchorGen = allocateAnchorGeneration()
+    const gen = this.anchorGen
+    const isInitialSweep = this.lastAnchorOffset === 0
+    this.lastAnchorOffset = endPos
+    const lastChunk = this.chunks[this.chunks.length - 1]!
+    const singleInterval = span <= this.cfg.checkIntervalChars * 2
+    if (!isInitialSweep && singleInterval && lastChunk.length >= SAMPLE_LEN) {
+      return this.checkOrRecordAnchorTag(
+        gen,
+        computeWinnowingAnchorTagRange(lastChunk, lastChunk.length - SAMPLE_LEN, lastChunk.length)
+      )
+    }
+    const numProbes = isInitialSweep
+      ? 4
+      : singleInterval
+        ? 1
+        : Math.min(16, Math.max(3, Math.ceil(span / 1000)))
+    const maxBack = Math.min(endPos - SAMPLE_LEN, span - SAMPLE_LEN)
+    for (let p = 0; p < numProbes; p += 1) {
+      const backOffset = numProbes === 1 ? 0 : Math.floor((maxBack * p) / (numProbes - 1))
+      const tag =
+        backOffset + SAMPLE_LEN <= lastChunk.length
+          ? computeWinnowingAnchorTagRange(
+              lastChunk,
+              lastChunk.length - backOffset - SAMPLE_LEN,
+              lastChunk.length - backOffset
+            )
+          : computeWinnowingAnchorTagRange(
+              extractTailSampleAtBackOffset(this.chunks, backOffset, SAMPLE_LEN),
+              0,
+              SAMPLE_LEN
+            )
+      if (this.checkOrRecordAnchorTag(gen, tag)) return true
+    }
+    return false
+  }
+
+  private activateExactModeWithBackfill(): void {
+    this.exactMode = true
+    this.ensureExactStructures()
+    this.unparsedChunks!.length = 0
+    const backfillChars = Math.min(this.totalLength, this.cfg.windowChars + 2_048)
+    const windowSlice = extractTailWindowFromChunks(this.chunks, this.totalLength, backfillChars)
+    this.parsedChars = this.totalLength - windowSlice.length
+    this.pendingSegment = ''
+    this.ingestIncrementalBatch(windowSlice)
+    this.evictExpiredSegments(this.totalLength - this.cfg.windowChars)
+  }
+
+  private recordRepetitiveTrigger(
+    total: number,
+    details: { repeatedCount?: number; uniqueRatio?: number; compressionRatio?: number }
+  ): ThinkingLoopDetection {
+    const elapsedMs = this.elapsedMs
+    this.triggered = {
+      reason: 'repetitive_loop',
+      totalChars: total,
+      ...details,
+      ...(elapsedMs !== undefined ? { elapsedMs } : {})
+    }
+    return this.triggered
+  }
+
+  private evaluateExactWindowLoop(total: number): ThinkingLoopDetection | undefined {
+    const counts = this.windowCounts!
+    let segmentCount = this.windowSegmentCount
+    let uniqueCount = counts.size
+    let topCount = this.maxRepeatCount
+    if (this.pendingSegment.length >= this.cfg.minSegmentChars) {
+      const pendingHash = hashNormalizedSegmentSlice(
+        this.pendingSegment,
+        0,
+        this.pendingSegment.length,
+        this.cfg.minSegmentChars
+      )
+      if (pendingHash !== undefined) {
+        segmentCount += 1
+        const pendingNext = (counts.get(pendingHash) ?? 0) + 1
+        if (pendingNext === 1) uniqueCount += 1
+        if (pendingNext > topCount) topCount = pendingNext
+      }
+    }
+    if (segmentCount >= this.cfg.minSegmentsInWindow) {
+      const uniqueRatio = uniqueCount / segmentCount
+      if (
+        topCount >= this.cfg.maxSegmentRepeats ||
+        (segmentCount >= this.cfg.minSegmentsForRatioCheck &&
+          uniqueRatio < this.cfg.minUniqueSegmentRatio)
+      ) {
+        return this.recordRepetitiveTrigger(total, { repeatedCount: topCount, uniqueRatio })
+      }
+    }
+    const tail = extractTailWindowFromChunks(this.chunks, total, this.cfg.windowChars)
+    if (
+      !tailMayCompressBelowThreshold(
+        tail,
+        this.cfg.minTailBytesForCompressionCheck,
+        this.cfg.maxCompressionRatio
+      )
+    )
+      return undefined
+    const tailBuf = Buffer.from(tail, 'utf8')
+    if (tailBuf.length < this.cfg.minTailBytesForCompressionCheck) return undefined
+    const compressionRatio = deflateSync(tailBuf, { level: 1 }).length / tailBuf.length
+    return compressionRatio < this.cfg.maxCompressionRatio
+      ? this.recordRepetitiveTrigger(total, { compressionRatio })
+      : undefined
   }
 
   feed(delta: string): ThinkingLoopDetection | undefined {
     if (this.triggered || !delta) return this.triggered
     if (this.startedAtMs === undefined) {
       this.startedAtMs = this.now()
+      this.nextClockSampleAt = 16_384
     }
     this.chunks.push(delta)
-    this.unparsedChunks.push(delta)
+    if (this.exactMode) this.unparsedChunks!.push(delta)
     this.totalLength += delta.length
     const total = this.totalLength
-
-    const elapsedHit = this.checkElapsed()
-    if (elapsedHit) return elapsedHit
-
-    const elapsedMs = this.elapsedMs
-
+    if (!this.isDefaultClock || total >= this.nextClockSampleAt) {
+      this.nextClockSampleAt = total + 16_384
+      const elapsedHit = this.checkElapsed()
+      if (elapsedHit) return elapsedHit
+    }
     if (total >= this.cfg.maxPureThinkingChars) {
+      const elapsedMs = this.elapsedMs
       this.triggered = {
         reason: 'excessive_thinking',
         totalChars: total,
@@ -908,74 +928,20 @@ export class ThinkingLoopDetector {
       }
       return this.triggered
     }
-
     if (total < this.nextCheckAt) return undefined
     this.nextCheckAt = total + this.cfg.checkIntervalChars
-
-    const newBatch =
-      this.unparsedChunks.length === 1 ? this.unparsedChunks[0] : this.unparsedChunks.join('')
-    this.unparsedChunks.length = 0
-    this.ingestIncrementalBatch(newBatch)
-    this.evictExpiredSegments(total - this.cfg.windowChars)
-
-    const tail = this.tailWindow
-
-    // 1. Language/punctuation-agnostic compression ratio check (single UTF-8 encode reused by zlib)
-    if (tail.length * 3 >= this.cfg.minTailBytesForCompressionCheck) {
-      const tailBuf = Buffer.from(tail, 'utf8')
-      const rawBytes = tailBuf.length
-      if (rawBytes >= this.cfg.minTailBytesForCompressionCheck) {
-        const compressedBytes = deflateSync(tailBuf, { level: 1 }).length
-        const compressionRatio = compressedBytes / rawBytes
-        if (compressionRatio < this.cfg.maxCompressionRatio) {
-          this.triggered = {
-            reason: 'repetitive_loop',
-            totalChars: total,
-            compressionRatio,
-            ...(elapsedMs !== undefined ? { elapsedMs } : {})
-          }
-          return this.triggered
-        }
-      }
+    if (!this.exactMode) {
+      if (delta.length < this.cfg.windowChars && !this.probeWinnowingAnchorsForRecurrence())
+        return undefined
+      this.activateExactModeWithBackfill()
+    } else {
+      const unparsed = this.unparsedChunks!
+      const newBatch =
+        unparsed.length === 0 ? '' : unparsed.length === 1 ? unparsed[0]! : unparsed.join('')
+      unparsed.length = 0
+      this.ingestIncrementalBatch(newBatch)
+      this.evictExpiredSegments(total - this.cfg.windowChars)
     }
-
-    // 2. O(1) incremental normalized sentence/line repetition check (including active trailing fragment)
-    let segmentCount = this.windowSegmentCount
-    let uniqueCount = this.windowCounts.size
-    let topCount = this.maxRepeatCount
-    if (this.pendingSegment.length >= this.cfg.minSegmentChars) {
-      const pendingNorm = normalizeSegmentSlice(
-        this.pendingSegment,
-        0,
-        this.pendingSegment.length,
-        this.cfg.minSegmentChars
-      )
-      if (pendingNorm !== undefined) {
-        segmentCount += 1
-        const pendingNext = (this.windowCounts.get(pendingNorm) ?? 0) + 1
-        if (pendingNext === 1) uniqueCount += 1
-        if (pendingNext > topCount) topCount = pendingNext
-      }
-    }
-
-    if (segmentCount < this.cfg.minSegmentsInWindow) return undefined
-
-    const uniqueRatio = uniqueCount / segmentCount
-    if (
-      topCount >= this.cfg.maxSegmentRepeats ||
-      (segmentCount >= this.cfg.minSegmentsForRatioCheck &&
-        uniqueRatio < this.cfg.minUniqueSegmentRatio)
-    ) {
-      this.triggered = {
-        reason: 'repetitive_loop',
-        totalChars: total,
-        repeatedCount: topCount,
-        uniqueRatio,
-        ...(elapsedMs !== undefined ? { elapsedMs } : {})
-      }
-      return this.triggered
-    }
-
-    return undefined
+    return this.evaluateExactWindowLoop(total)
   }
 }

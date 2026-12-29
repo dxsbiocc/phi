@@ -18,10 +18,10 @@ import { getContext, modelBySelector } from './runtime-context'
 import { isModelEnabled, readModelAvailability } from '../../model-availability'
 import { resolveCustomModelSampling } from '../../custom-providers'
 import { mergeCustomModelSamplingOptions } from '../../../../shared/customProviderTypes'
+import { prepareThinkingLoopWireMessages } from '../phi-extension/lib/thinking-loop-distill'
 import {
   coerceRecoveryReasoningForModel,
-  contextHasThinkingRecoveryClampMarker,
-  stripSyntheticRedactedThinkingFromMessages
+  contextHasThinkingRecoveryClampMarker
 } from '../phi-extension/lib/thinking-loop-guard'
 import { GatewayInputError, readGatewayJson, validateGatewayPayload } from './model-gateway-request'
 import {
@@ -575,16 +575,15 @@ export class ModelGatewayManager {
       // Already admitted streams keep their captured model until their own completion/stop.
       if (!isModelEnabled(readModelAvailability(state.context.agentDir), model.provider, model.id))
         return failure(403)
-      // Defense-in-depth: strip any synthetic empty `redactedThinking` sentinel blocks if a
-      // side-stream or non-projected request replays an interrupted assistant turn.
+      // Defense-in-depth: roll back pure-thinking interrupted turns and strip any synthetic
+      // empty `redactedThinking` sentinel blocks on non-projected or remote gateway requests.
       const contextMessages = Array.isArray(payload.context.messages)
         ? payload.context.messages.slice()
         : undefined
-      const strippedSyntheticBlocks =
-        contextMessages !== undefined && stripSyntheticRedactedThinkingFromMessages(contextMessages)
-      const effectiveContext = strippedSyntheticBlocks
-        ? { ...payload.context, messages: contextMessages }
-        : payload.context
+      const effectiveContext =
+        contextMessages !== undefined && prepareThinkingLoopWireMessages(contextMessages)
+          ? { ...payload.context, messages: contextMessages }
+          : payload.context
       const savedSampling = resolveCustomModelSampling(
         model.provider,
         model.id,

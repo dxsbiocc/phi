@@ -85,12 +85,12 @@ export type CapabilityDiagnosticEvent =
   | TaskDecisionDiagnosticEvent
 
 export type CapabilityDiagnosticInput =
-  | Omit<PromptRenderDiagnosticEvent, 'timestampMs'>
-  | Omit<CapabilityMutationDiagnosticEvent, 'timestampMs'>
-  | Omit<CapabilitySearchDiagnosticEvent, 'timestampMs'>
-  | Omit<ScientificAuditBoundaryDiagnosticEvent, 'timestampMs'>
-  | Omit<TaskDiscoveryDiagnosticEvent, 'timestampMs'>
-  | Omit<TaskDecisionDiagnosticEvent, 'timestampMs'>
+  | (Omit<PromptRenderDiagnosticEvent, 'timestampMs'> & { timestampMs?: number })
+  | (Omit<CapabilityMutationDiagnosticEvent, 'timestampMs'> & { timestampMs?: number })
+  | (Omit<CapabilitySearchDiagnosticEvent, 'timestampMs'> & { timestampMs?: number })
+  | (Omit<ScientificAuditBoundaryDiagnosticEvent, 'timestampMs'> & { timestampMs?: number })
+  | (Omit<TaskDiscoveryDiagnosticEvent, 'timestampMs'> & { timestampMs?: number })
+  | (Omit<TaskDecisionDiagnosticEvent, 'timestampMs'> & { timestampMs?: number })
 
 export interface CapabilityDiagnosticsSummary {
   readonly totalEvents: number
@@ -129,13 +129,26 @@ export interface CapabilityDiagnosticsCollector {
   summary(): CapabilityDiagnosticsSummary
 }
 
+const boundPerfNow: () => number = (() => {
+  const perf = (globalThis as { performance?: { now?: () => number } }).performance
+  return typeof perf?.now === 'function' ? () => perf.now!() : Date.now
+})()
+
+const anchorEpochMs = Date.now()
+const anchorPerfMs = boundPerfNow()
+let cachedFastEpochMs = anchorEpochMs
+let fastEpochSampleCounter = 0
+
 /** High-resolution monotonic timestamp in ms, falling back to `Date.now()`. */
 export function nowHighResMs(): number {
-  const perf = (globalThis as { performance?: { now?: () => number } }).performance
-  if (typeof perf?.now === 'function') {
-    return perf.now()
+  return boundPerfNow()
+}
+
+function fastEpochTimestampMs(): number {
+  if ((fastEpochSampleCounter++ & 63) === 0) {
+    cachedFastEpochMs = anchorEpochMs + Math.max(0, Math.floor(boundPerfNow() - anchorPerfMs))
   }
-  return Date.now()
+  return cachedFastEpochMs
 }
 
 function normalizeCapacity(maxEvents: number | undefined): number {
@@ -145,10 +158,91 @@ function normalizeCapacity(maxEvents: number | undefined): number {
   return Math.max(1, Math.floor(maxEvents))
 }
 
-/**
- * Creates a bounded O(1) circular ring-buffer collector for capability
- * diagnostics. Recording and `onEvent` callbacks are fully fault-isolated.
- */
+function summarizeDiagnosticEvents(
+  forEachEvent: (visitor: (event: CapabilityDiagnosticEvent) => void) => void,
+  count: number
+): CapabilityDiagnosticsSummary {
+  let promptRenders = 0
+  let promptCacheHits = 0
+  let maxPromptRenderMs = 0
+  let capabilityMutations = 0
+  let mutationRollbacks = 0
+  let totalActivatedMcp = 0
+  let totalDeferredDueToCap = 0
+  let capabilitySearches = 0
+  let totalSearchMs = 0
+  let maxSearchMs = 0
+  let officialTimeouts = 0
+  let bm25IndexedSearches = 0
+  let auditRuns = 0
+  let totalAuditWriteEditBlocked = 0
+  let auditWorkspaceDrifts = 0
+  let taskDiscoveries = 0
+  let totalDiscoveryMs = 0
+  let maxDiscoveryMs = 0
+  let taskDecisions = 0
+
+  forEachEvent((event) => {
+    switch (event.kind) {
+      case 'prompt_render':
+        promptRenders += 1
+        if (event.cacheHit) promptCacheHits += 1
+        if (event.renderMs > maxPromptRenderMs) maxPromptRenderMs = event.renderMs
+        break
+      case 'capability_mutation':
+        capabilityMutations += 1
+        if (event.rolledBack) mutationRollbacks += 1
+        totalActivatedMcp += event.activatedCount
+        totalDeferredDueToCap += event.deferredDueToCapCount
+        break
+      case 'capability_search':
+        capabilitySearches += 1
+        totalSearchMs += event.totalMs
+        if (event.totalMs > maxSearchMs) maxSearchMs = event.totalMs
+        if (event.officialTimedOut) officialTimeouts += 1
+        if (event.usedBm25Index) bm25IndexedSearches += 1
+        break
+      case 'scientific_audit_boundary':
+        auditRuns += 1
+        totalAuditWriteEditBlocked += event.writeEditBlockedCount
+        if (event.workspaceDriftDetected) auditWorkspaceDrifts += 1
+        break
+      case 'task_discovery':
+        taskDiscoveries += 1
+        totalDiscoveryMs += event.durationMs
+        if (event.durationMs > maxDiscoveryMs) maxDiscoveryMs = event.durationMs
+        break
+      case 'task_decision':
+        taskDecisions += 1
+        break
+    }
+  })
+
+  return {
+    totalEvents: count,
+    promptRenders,
+    promptCacheHits,
+    promptCacheHitRate: promptRenders > 0 ? promptCacheHits / promptRenders : 0,
+    maxPromptRenderMs,
+    capabilityMutations,
+    mutationRollbacks,
+    totalActivatedMcp,
+    totalDeferredDueToCap,
+    capabilitySearches,
+    avgSearchMs: capabilitySearches > 0 ? totalSearchMs / capabilitySearches : 0,
+    maxSearchMs,
+    officialTimeouts,
+    bm25IndexedSearches,
+    auditRuns,
+    totalAuditWriteEditBlocked,
+    auditWorkspaceDrifts,
+    taskDiscoveries,
+    avgDiscoveryMs: taskDiscoveries > 0 ? totalDiscoveryMs / taskDiscoveries : 0,
+    maxDiscoveryMs,
+    taskDecisions
+  }
+}
+
 export function createCapabilityDiagnosticsCollector(
   options?: CapabilityDiagnosticsCollectorOptions
 ): CapabilityDiagnosticsCollector {
@@ -172,12 +266,11 @@ export function createCapabilityDiagnosticsCollector(
 
     record(event: CapabilityDiagnosticInput): void {
       try {
-        const stamped = {
-          ...event,
-          timestampMs: Date.now()
-        } as CapabilityDiagnosticEvent
+        const stamped = event as CapabilityDiagnosticEvent & { timestampMs: number }
+        stamped.timestampMs = fastEpochTimestampMs()
         buffer[writeIndex] = stamped
-        writeIndex = (writeIndex + 1) % capacity
+        const nextIdx = writeIndex + 1
+        writeIndex = nextIdx === capacity ? 0 : nextIdx
         if (count < capacity) {
           count += 1
         }
@@ -208,89 +301,7 @@ export function createCapabilityDiagnosticsCollector(
     },
 
     summary(): CapabilityDiagnosticsSummary {
-      let promptRenders = 0
-      let promptCacheHits = 0
-      let maxPromptRenderMs = 0
-
-      let capabilityMutations = 0
-      let mutationRollbacks = 0
-      let totalActivatedMcp = 0
-      let totalDeferredDueToCap = 0
-
-      let capabilitySearches = 0
-      let totalSearchMs = 0
-      let maxSearchMs = 0
-      let officialTimeouts = 0
-      let bm25IndexedSearches = 0
-
-      let auditRuns = 0
-      let totalAuditWriteEditBlocked = 0
-      let auditWorkspaceDrifts = 0
-
-      let taskDiscoveries = 0
-      let totalDiscoveryMs = 0
-      let maxDiscoveryMs = 0
-      let taskDecisions = 0
-
-      forEachEvent((event) => {
-        switch (event.kind) {
-          case 'prompt_render':
-            promptRenders += 1
-            if (event.cacheHit) promptCacheHits += 1
-            if (event.renderMs > maxPromptRenderMs) maxPromptRenderMs = event.renderMs
-            break
-          case 'capability_mutation':
-            capabilityMutations += 1
-            if (event.rolledBack) mutationRollbacks += 1
-            totalActivatedMcp += event.activatedCount
-            totalDeferredDueToCap += event.deferredDueToCapCount
-            break
-          case 'capability_search':
-            capabilitySearches += 1
-            totalSearchMs += event.totalMs
-            if (event.totalMs > maxSearchMs) maxSearchMs = event.totalMs
-            if (event.officialTimedOut) officialTimeouts += 1
-            if (event.usedBm25Index) bm25IndexedSearches += 1
-            break
-          case 'scientific_audit_boundary':
-            auditRuns += 1
-            totalAuditWriteEditBlocked += event.writeEditBlockedCount
-            if (event.workspaceDriftDetected) auditWorkspaceDrifts += 1
-            break
-          case 'task_discovery':
-            taskDiscoveries += 1
-            totalDiscoveryMs += event.durationMs
-            if (event.durationMs > maxDiscoveryMs) maxDiscoveryMs = event.durationMs
-            break
-          case 'task_decision':
-            taskDecisions += 1
-            break
-        }
-      })
-
-      return {
-        totalEvents: count,
-        promptRenders,
-        promptCacheHits,
-        promptCacheHitRate: promptRenders > 0 ? promptCacheHits / promptRenders : 0,
-        maxPromptRenderMs,
-        capabilityMutations,
-        mutationRollbacks,
-        totalActivatedMcp,
-        totalDeferredDueToCap,
-        capabilitySearches,
-        avgSearchMs: capabilitySearches > 0 ? totalSearchMs / capabilitySearches : 0,
-        maxSearchMs,
-        officialTimeouts,
-        bm25IndexedSearches,
-        auditRuns,
-        totalAuditWriteEditBlocked,
-        auditWorkspaceDrifts,
-        taskDiscoveries,
-        avgDiscoveryMs: taskDiscoveries > 0 ? totalDiscoveryMs / taskDiscoveries : 0,
-        maxDiscoveryMs,
-        taskDecisions
-      }
+      return summarizeDiagnosticEvents(forEachEvent, count)
     }
   }
 }

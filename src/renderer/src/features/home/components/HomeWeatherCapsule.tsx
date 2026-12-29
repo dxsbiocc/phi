@@ -158,6 +158,41 @@ function formatOnlineWeatherPrimary(weather: HomeWeatherSnapshot, unit: Temperat
   return parts.join(' · ')
 }
 
+function resolveCelestialStatusSegments(
+  celestial: HomeCelestialState,
+  lunarText: string
+): { arcText: string; secondary: string; extraTooltip: string | null } {
+  if (celestial.sun.visible) {
+    const sunArcText = homeCopy.sunProgressLabel(Math.round(celestial.sun.progress * 100))
+    if (celestial.coVisible) {
+      const moonArcText = homeCopy.moonProgressLabel(Math.round(celestial.moon.progress * 100))
+      return {
+        arcText: `${sunArcText} · ${moonArcText}`,
+        secondary: `${homeCopy.sunAndMoonCoVisible} · ${lunarText}`,
+        extraTooltip: null
+      }
+    }
+    return { arcText: sunArcText, secondary: '', extraTooltip: null }
+  }
+
+  if (celestial.moon.renderVisible) {
+    return {
+      arcText: homeCopy.moonProgressLabel(Math.round(celestial.moon.progress * 100)),
+      secondary: lunarText,
+      extraTooltip: null
+    }
+  }
+
+  const nextRiseText = celestial.moon.nextRiseTimeText
+    ? homeCopy.moonriseAt(celestial.moon.nextRiseTimeText)
+    : homeCopy.moonBelowHorizon
+  return {
+    arcText: nextRiseText,
+    secondary: lunarText,
+    extraTooltip: celestial.moon.nextRiseTimeText ? homeCopy.moonBelowHorizon : null
+  }
+}
+
 function buildCapsuleCopy(
   celestial: HomeCelestialState,
   weather: HomeWeatherSnapshot | null,
@@ -169,22 +204,16 @@ function buildCapsuleCopy(
     typeof weather.temperatureC === 'number' &&
     Number.isFinite(weather.temperatureC)
   const lunarText = formatLunarPhaseLabel(celestial.lunarPhase)
-  const percent = Math.round(celestial.progress * 100)
-  const arcText =
-    celestial.body === 'sun'
-      ? homeCopy.sunProgressLabel(percent)
-      : homeCopy.moonProgressLabel(percent)
+  const { arcText, secondary, extraTooltip } = resolveCelestialStatusSegments(celestial, lunarText)
 
   const primary = isOnline
     ? formatOnlineWeatherPrimary(weather, unit)
     : `${homeCopy.celestialTrackOffline} · ${arcText}`
-  const secondary = celestial.body === 'moon' ? lunarText : ''
 
-  const tooltipParts = [
-    primary,
-    arcText,
-    `${lunarText} (${Math.round(celestial.lunarIllumination * 100)}%)`
-  ]
+  const tooltipParts = [primary]
+  if (isOnline) tooltipParts.push(arcText)
+  if (extraTooltip) tooltipParts.push(extraTooltip)
+  tooltipParts.push(`${lunarText} (${Math.round(celestial.lunarIllumination * 100)}%)`)
   if (isOnline && typeof weather.windSpeedKmh === 'number') {
     tooltipParts.push(formatRegionalWindSpeed(weather.windSpeedKmh, unit))
   }
@@ -490,6 +519,48 @@ function useLocationPopoverState(): {
   return { anchor, open, toggle, close, handleExited }
 }
 
+function resolveLocationPickerView(
+  enableLocationPicker: boolean,
+  weather: HomeWeatherSnapshot | null,
+  open: boolean,
+  anchor: HTMLElement | null
+): { hasMismatch: boolean; tooltip: string; popoverMounted: boolean } {
+  const hasMismatch = enableLocationPicker && weather?.status === 'location_mismatch'
+  return {
+    hasMismatch,
+    tooltip: hasMismatch
+      ? homeCopy.locationMismatchBubble(weather?.detectedCity || weather?.detectedCountryCode)
+      : homeCopy.locationSwitchTooltip,
+    popoverMounted: enableLocationPicker && (open || anchor !== null)
+  }
+}
+
+const LocationPickerButton = memo(function LocationPickerButton({
+  hasMismatch,
+  tooltip,
+  onToggle
+}: {
+  hasMismatch: boolean
+  tooltip: string
+  onToggle: (event: MouseEvent<HTMLElement>) => void
+}): React.JSX.Element {
+  return (
+    <Tooltip title={tooltip} arrow placement="top">
+      <Box
+        component="button"
+        type="button"
+        data-phi-home-weather-location-trigger="true"
+        data-phi-home-location-mismatch={hasMismatch ? 'true' : undefined}
+        aria-label={tooltip}
+        onClick={onToggle}
+        sx={hasMismatch ? LOCATION_BUTTON_WARNING_SX : LOCATION_BUTTON_SX}
+      >
+        <LocationPinGlyph size={12} />
+      </Box>
+    </Tooltip>
+  )
+})
+
 export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
   celestial,
   weather,
@@ -512,14 +583,13 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
   const locationPopover = useLocationPopoverState()
   const unit = resolveTemperatureUnit({ countryCode: weather?.countryCode, locale, timeZone })
   const interactive = typeof onAskForecast === 'function'
-  const isDisabled = disabled || submitting
   const copy = buildCapsuleCopy(celestial, weather, unit, interactive)
-  const hasMismatch = enableLocationPicker && weather?.status === 'location_mismatch'
-  const locationTooltip = hasMismatch
-    ? homeCopy.locationMismatchBubble(weather?.detectedCity || weather?.detectedCountryCode)
-    : homeCopy.locationSwitchTooltip
-  const locationPopoverMounted =
-    enableLocationPicker && (locationPopover.open || locationPopover.anchor !== null)
+  const locationView = resolveLocationPickerView(
+    enableLocationPicker,
+    weather,
+    locationPopover.open,
+    locationPopover.anchor
+  )
   const handleForecastClick = useCallback(() => {
     submit(buildWeatherForecastPrompt(celestial, weather, unit), disabled)
   }, [celestial, disabled, submit, unit, weather])
@@ -534,26 +604,18 @@ export const HomeWeatherCapsule = memo(function HomeWeatherCapsule({
           secondary={copy.secondary}
           tooltip={copy.tooltip}
           interactive={interactive}
-          isDisabled={isDisabled}
+          isDisabled={disabled || submitting}
           onClick={handleForecastClick}
         />
         {enableLocationPicker ? (
-          <Tooltip title={locationTooltip} arrow placement="top">
-            <Box
-              component="button"
-              type="button"
-              data-phi-home-weather-location-trigger="true"
-              data-phi-home-location-mismatch={hasMismatch ? 'true' : undefined}
-              aria-label={locationTooltip}
-              onClick={locationPopover.toggle}
-              sx={hasMismatch ? LOCATION_BUTTON_WARNING_SX : LOCATION_BUTTON_SX}
-            >
-              <LocationPinGlyph size={12} />
-            </Box>
-          </Tooltip>
+          <LocationPickerButton
+            hasMismatch={locationView.hasMismatch}
+            tooltip={locationView.tooltip}
+            onToggle={locationPopover.toggle}
+          />
         ) : null}
       </Box>
-      {locationPopoverMounted ? (
+      {locationView.popoverMounted ? (
         <HomeWeatherLocationPopover
           open={locationPopover.open}
           anchorEl={locationPopover.anchor}
