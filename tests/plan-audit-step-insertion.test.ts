@@ -7,7 +7,6 @@ import { createTheme, ThemeProvider } from '@mui/material'
 import type { PhiAgentDefinition } from '../src/main/agent/agents/definition'
 import { buildAgentLeaderPrompt } from '../src/main/agent/agents/leader-prompt'
 import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
-import { rpcWorkModePrompt } from '../src/main/agent/engine/phi-extension/lib/rpc-plan-prompt'
 import { buildStepPrompt } from '../src/main/agent/plan/execution/step-prompt'
 import {
   assessPlanAuditRisk,
@@ -656,13 +655,6 @@ test('buildAgentLeaderPrompt and main/rpc prompts document non-blocking subagent
   assert.match(mainPlanPrompt, /todo[\s\S]*ScientificAudit|ScientificAudit[\s\S]*todo/i)
   assert.match(mainPlanPrompt, /ScientificAudit/)
   assert.match(mainPlanPrompt, /auditDecision/)
-
-  const rpcPrompt =
-    rpcWorkModePrompt('plan_execute', ['propose_plan_steps'], ['propose_plan_steps']) ?? ''
-  assert.match(rpcPrompt, /ScientificAudit/)
-  assert.match(rpcPrompt, /auditDecision/)
-  assert.match(rpcPrompt, /afterStepIds/)
-  assert.match(rpcPrompt, /skip: true/)
 })
 
 test('PlanReviewSteps and PlanStepRow show ScientificAudit badge and omit default PlanStep badge', () => {

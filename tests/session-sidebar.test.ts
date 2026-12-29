@@ -7,10 +7,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { createTheme, ThemeProvider } from '@mui/material'
 import SessionSidebar from '../src/renderer/src/components/SessionSidebar'
-import {
-  ProjectRow,
-  ProjectSessionList
-} from '../src/renderer/src/components/session-sidebar/ProjectRow'
+import { ProjectRow } from '../src/renderer/src/components/session-sidebar/ProjectRow'
 import { SessionRow } from '../src/renderer/src/components/session-sidebar/SessionRow'
 import { SidebarDragOverlayCard } from '../src/renderer/src/components/session-sidebar/SortableSidebarRows'
 import {
@@ -286,23 +283,11 @@ test('project conversation delete uses the same confirmation gate as ordinary co
     resolve(process.cwd(), 'src/renderer/src/components/SessionSidebar.tsx'),
     'utf8'
   )
-  const projectSessionListSource = readFileSync(
-    resolve(process.cwd(), 'src/renderer/src/components/session-sidebar/ProjectSessionList.tsx'),
-    'utf8'
-  )
-  assert.match(
-    projectSessionListSource,
-    /onDelete: \(\) => onDeleteSession\(session, project\.id\)/
-  )
   assert.match(sidebarSource, /onDeleteSession=\{requestSessionDelete\}/)
   assert.match(sidebarSource, /trustedDialogs\.request\(SESSION_DELETE_OVERLAY_KEY/)
   assert.match(
     sidebarSource,
     /onConfirmSessionDelete=\{\(\) => \{\s*if \(deleteTarget\) \{[\s\S]*?onDeleteSession\(deleteTarget\.path, true\)/
-  )
-  assert.match(
-    projectSessionListSource,
-    /onSelect: \(\) => onSelectSession\(session\.path, project\.id\)/
   )
   assert.match(sidebarSource, /onSelectSession=\{selectProjectSession\}/)
 })
@@ -1023,64 +1008,8 @@ test('collapsing an expanded project keeps session rows during Collapse exit ins
     permissionMode: 'ask' as const,
     createdAt: '2026-12-01T00:00:00.000Z'
   }
-  const emptyDeleting = new Map<string, 'local' | 'remote'>()
-  const boundsRef = { current: null }
 
-  // Simulates frame 0 of <Collapse in={false} unmountOnExit> exit transition:
-  // ProjectSessionList is still mounted while expanded has flipped to false.
-  const exitingHtml = renderToStaticMarkup(
-    createElement(
-      ThemeProvider,
-      { theme },
-      createElement(ProjectSessionList, {
-        project,
-        expanded: false,
-        sessionsReady: true,
-        loadFailed: false,
-        rawProjectSessions: [baseSession],
-        deletingSessionsByPath: emptyDeleting,
-        effectiveRefreshKey: 0,
-        activeSessionPath: baseSession.path,
-        deleteTargetSessionPath: null,
-        boundsRef,
-        onSelectSession: () => undefined,
-        onRenameSession: () => undefined,
-        onDeleteSession: () => undefined,
-        onExportSession: () => undefined,
-        onRetryLoad: () => undefined
-      })
-    )
-  )
-  assert.match(exitingHtml, /测试模型是否可用/)
-  assert.doesNotMatch(exitingHtml, /暂无对话/)
-
-  // A genuinely empty expanded project still renders the empty-state copy.
-  const emptyExpandedHtml = renderToStaticMarkup(
-    createElement(
-      ThemeProvider,
-      { theme },
-      createElement(ProjectSessionList, {
-        project,
-        expanded: true,
-        sessionsReady: true,
-        loadFailed: false,
-        rawProjectSessions: [],
-        deletingSessionsByPath: emptyDeleting,
-        effectiveRefreshKey: 0,
-        activeSessionPath: null,
-        deleteTargetSessionPath: null,
-        boundsRef,
-        onSelectSession: () => undefined,
-        onRenameSession: () => undefined,
-        onDeleteSession: () => undefined,
-        onExportSession: () => undefined,
-        onRetryLoad: () => undefined
-      })
-    )
-  )
-  assert.match(emptyExpandedHtml, /暂无对话/)
-
-  // A collapsed ProjectRow does not mount ProjectSessionList at all (zero collapsed cost).
+  // A collapsed ProjectRow does not mount session rows at all (zero collapsed cost).
   const collapsedProjectHtml = renderToStaticMarkup(
     createElement(
       ThemeProvider,

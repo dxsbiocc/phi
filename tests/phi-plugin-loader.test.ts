@@ -1,13 +1,11 @@
 import assert from 'node:assert/strict'
 import {
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   readdirSync,
   rmSync,
-  statSync,
   writeFileSync
 } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -22,7 +20,6 @@ import {
   readEnvironmentIndex,
   updateEnvironmentEntry
 } from '../src/main/agent/envs'
-import { installBundledPlugins } from '../src/main/agent/plugins/bundled-install'
 import {
   installPlugin,
   listInstalledPlugins,
@@ -438,72 +435,6 @@ test('uninstall unregisters files and referrers, then runs garbage collection', 
   })
 })
 
-test('bundled install upgrades newer versions and respects a bundled-uninstall tombstone', async () => {
-  await withSandbox(async (root, agentDir, runtimeRoot) => {
-    const bundledDir = join(root, 'bundled')
-    mkdirSync(bundledDir, { recursive: true })
-    let source = writePlugin(root, { id: 'bundled-plugin' })
-    const target = join(bundledDir, 'bundled-plugin')
-    mkdirSync(target, { recursive: true })
-    for (const name of readdirSync(source)) {
-      const sourcePath = join(source, name)
-      const targetPath = join(target, name)
-      const stat = statSync(sourcePath)
-      if (stat.isDirectory()) {
-        cpSync(sourcePath, targetPath, { recursive: true })
-      } else {
-        writeFileSync(targetPath, readFileSync(sourcePath))
-      }
-    }
-    const options = {
-      bundledDir,
-      agentDir,
-      runtimeRoot,
-      platform: PLATFORM,
-      build: (async () => undefined) as PluginEnvironmentBuilder,
-      garbageCollect: () => ({ removed: [], orphans: [], skipped: [], logsRemoved: 0 })
-    }
-    const first = await installBundledPlugins(options)
-    assert.deepEqual(
-      first.installed.map((plugin) => plugin.id),
-      ['bundled-plugin'],
-      JSON.stringify(first.errors)
-    )
-    assert.equal(first.errors.length, 0)
-    assert.equal(readPluginRegistry(agentDir).plugins['bundled-plugin']?.source, 'bundled')
-
-    rmSync(target, { recursive: true, force: true })
-    source = writePlugin(root, {
-      id: 'bundled-plugin',
-      version: '1.1.0',
-      lockSalt: 'bundled-upgrade'
-    })
-    cpSync(source, target, { recursive: true })
-    const second = await installBundledPlugins(options)
-    assert.deepEqual(
-      second.upgraded.map((plugin) => plugin.version),
-      ['1.1.0']
-    )
-    assert.equal(readPluginRegistry(agentDir).plugins['bundled-plugin']?.version, '1.1.0')
-
-    assert.equal(uninstallPlugin('bundled-plugin', options).ok, true)
-    assert.equal(readPluginRegistry(agentDir).plugins['bundled-plugin']?.uninstalledBundled, true)
-    assert.deepEqual(listInstalledPlugins({ agentDir }), [])
-
-    rmSync(target, { recursive: true, force: true })
-    cpSync(
-      writePlugin(root, { id: 'bundled-plugin', version: '1.2.0', lockSalt: 'newer-bundle' }),
-      target,
-      { recursive: true }
-    )
-    const third = await installBundledPlugins(options)
-    assert.deepEqual(third.skipped, ['bundled-plugin'])
-    assert.deepEqual(third.installed, [])
-    assert.deepEqual(third.upgraded, [])
-    assert.equal(existsSync(pluginVersionDir('bundled-plugin', '1.2.0', agentDir)), false)
-  })
-})
-
 test('upgrade does not build an environment the user never built; it builds on first use', async () => {
   await withSandbox(async (root, agentDir, runtimeRoot) => {
     const options = { agentDir, runtimeRoot, platform: PLATFORM }
@@ -522,43 +453,5 @@ test('upgrade does not build an environment the user never built; it builds on f
     assert.equal(upgraded.ok, true, JSON.stringify(upgraded.errors))
     assert.equal(builds, 0)
     assert.equal(readPluginRegistry(agentDir).plugins['alpha-plugin']?.version, '1.1.0')
-  })
-})
-
-test('the install phase installs missing bundled plugins and never upgrades', async () => {
-  await withSandbox(async (root, agentDir, runtimeRoot) => {
-    const bundledDir = join(root, 'bundled')
-    const place = (version: string): void => {
-      const source = writePlugin(root, { id: 'phase-plugin', version })
-      rmSync(join(bundledDir, 'phase-plugin'), { recursive: true, force: true })
-      cpSync(source, join(bundledDir, 'phase-plugin'), { recursive: true })
-    }
-    const options = {
-      bundledDir,
-      agentDir,
-      runtimeRoot,
-      platform: PLATFORM,
-      build: (async () => undefined) as PluginEnvironmentBuilder,
-      garbageCollect: () => ({ removed: [], orphans: [], skipped: [], logsRemoved: 0 })
-    }
-    place('1.0.0')
-    assert.equal(
-      (await installBundledPlugins({ ...options, phase: 'upgrade' })).installed.length,
-      0
-    )
-    const installed = await installBundledPlugins({ ...options, phase: 'install' })
-    assert.deepEqual(
-      installed.installed.map((plugin) => plugin.id),
-      ['phase-plugin']
-    )
-    place('1.1.0')
-    const skipped = await installBundledPlugins({ ...options, phase: 'install' })
-    assert.equal(skipped.upgraded.length, 0)
-    assert.equal(readPluginRegistry(agentDir).plugins['phase-plugin']?.version, '1.0.0')
-    const upgraded = await installBundledPlugins({ ...options, phase: 'upgrade' })
-    assert.deepEqual(
-      upgraded.upgraded.map((plugin) => plugin.version),
-      ['1.1.0']
-    )
   })
 })

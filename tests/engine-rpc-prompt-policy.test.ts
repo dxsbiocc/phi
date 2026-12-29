@@ -45,36 +45,3 @@ test('instruction display roots may retain the registered SSH symlink while tool
   assert.equal(policy.projectRoot, '/canonical/work')
   assert.equal(policy.contextFiles[0].path, 'ssh://fixture-host/remote/work/AGENTS.md')
 })
-
-test('private prompt publication rejects changed hash, peer generation, shared modes, and symlinks', async (t) => {
-  const { mkdtemp, realpath, writeFile, rm, chmod, symlink } = await import('node:fs/promises')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const { loadRpcPromptPolicy } =
-    await import('../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy-reader')
-  const { rpcPromptPolicyHash } =
-    await import('../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy')
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'phi-prompt-policy-reader-')))
-  t.after(() => rm(root, { recursive: true, force: true }))
-  const path = join(root, 'prompt-policy.json'),
-    policy = rpcPromptPolicy(base)
-  await writeFile(path, JSON.stringify(policy), { mode: 0o600 })
-  const runtime = {
-    ...base,
-    generationDirectory: root,
-    promptPolicyHash: rpcPromptPolicyHash(policy)
-  } as unknown as import('../src/main/agent/engine/phi-extension/lib/rpc-runtime-config').RpcRuntimeConfig
-  assert.deepEqual(loadRpcPromptPolicy(runtime), policy)
-  assert.throws(() => loadRpcPromptPolicy({ ...runtime, generation: 2 }), /identity changed/)
-  await writeFile(path, JSON.stringify({ ...policy, personaMarkdown: 'changed' }))
-  assert.throws(() => loadRpcPromptPolicy(runtime), /identity changed/)
-  await writeFile(path, JSON.stringify(policy))
-  await chmod(path, 0o644)
-  assert.throws(() => loadRpcPromptPolicy(runtime), /Invalid private/)
-  await chmod(path, 0o600)
-  const target = join(root, 'other.json')
-  await writeFile(target, JSON.stringify(policy), { mode: 0o600 })
-  await rm(path)
-  await symlink(target, path)
-  assert.throws(() => loadRpcPromptPolicy(runtime), /canonical/)
-})

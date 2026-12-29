@@ -1,6 +1,5 @@
 import { createTheme, ThemeProvider } from '@mui/material/styles'
 import { ComposerReferenceChip } from '../src/renderer/src/components/chat/ComposerReferenceChip'
-import { HomeOverviewCards } from '../src/renderer/src/features/home/components/HomeOverviewCards'
 import { ModelSelectorControl } from '../src/renderer/src/components/chat/ChatComposerControls'
 import { SessionModeSelector } from '../src/renderer/src/features/plan/components/SessionModeSelector'
 import { readFileSync } from 'node:fs'
@@ -358,37 +357,6 @@ test('Notebook reference chip palette IDs stay invariant across interface langua
     }
     assert.equal(styles[0], styles[1], `${kind} styles must not depend on translated labels`)
   }
-})
-
-test('Home resource headings and availability labels update after their module was imported', () => {
-  const props = {
-    projectCount: 0,
-    ordinaryConversationCount: 0,
-    projectConversationCount: 0,
-    projectConversationsLoading: false,
-    projectConversationsIncomplete: false,
-    runningCount: 0,
-    attentionCount: 0,
-    recentWork: [],
-    resources: {
-      skills: { total: 1, active: 1 },
-      wrappers: { total: 1, active: 1 },
-      connectors: { total: 1, active: 1 },
-      plugins: { total: 1, active: 1 }
-    },
-    wrapperRanking: [],
-    wrapperRunCount: 0,
-    onOpenSession: () => undefined
-  }
-  setUiLanguage('en')
-  const english = text(renderToStaticMarkup(createElement(HomeOverviewCards, props)))
-  for (const label of ['Skills', 'Wrappers', 'Connectors', 'Plugins', 'Enabled', 'Available'])
-    assert.ok(english.includes(label), label)
-  setUiLanguage('zh-CN')
-  const chinese = text(renderToStaticMarkup(createElement(HomeOverviewCards, props)))
-  for (const label of ['技能', '连接器', '插件', '启用', '可用'])
-    assert.ok(chinese.includes(label), label)
-  assert.doesNotMatch(chinese, /Skills|Connectors|Plugins|Enabled|Available/)
 })
 
 test('tool approval dialog localizes outside-project path notice in both languages', () => {

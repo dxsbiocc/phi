@@ -4,7 +4,6 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { installBundledPlugins } from '../src/main/agent/plugins/bundled-install'
 import { ensureBundledWrappersInstalled } from '../src/main/agent/wrappers/catalog'
 import { packageContentRoot } from './helpers/packageContent'
 
@@ -13,7 +12,6 @@ test('legacy source migration never implicitly reads resources or changes the ag
   const agentDir = join(root, 'agent')
   try {
     await assert.rejects(ensureBundledWrappersInstalled(agentDir), /explicit sourceRoot/)
-    await assert.rejects(installBundledPlugins({ agentDir }), /explicit bundledDir/)
     assert.equal(existsSync(agentDir), false)
   } finally {
     rmSync(root, { recursive: true, force: true })

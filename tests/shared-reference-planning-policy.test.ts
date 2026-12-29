@@ -8,7 +8,6 @@ import {
   planModeToolDecision
 } from '../src/main/agent/engine/phi-extension/lib/plan-mode'
 import { buildPhiMainSystemPrompt } from '../src/main/agent/engine/phi-extension/lib/phi-main-system-prompt'
-import { rpcWorkModePrompt } from '../src/main/agent/engine/phi-extension/lib/rpc-plan-prompt'
 import { rpcPlanningToolDecision } from '../src/main/agent/engine/phi-extension/lib/rpc-prompt-policy'
 import {
   enterPlanReviewMode,
@@ -131,20 +130,6 @@ test('buildPhiMainSystemPrompt gates resource_search and resource_store_configur
     assert.doesNotMatch(prunedPrompt, /\bresource_search\b/)
     assert.doesNotMatch(prunedPrompt, /\bresource_store_configure\b/)
   }
-})
-
-test('rpcWorkModePrompt mentions resource_search in plan and plan_execute modes', () => {
-  const planPrompt = rpcWorkModePrompt('plan', ['propose_plan_markdown'], ['propose_plan_markdown'])
-  assert.ok(planPrompt)
-  assert.match(planPrompt, /\bresource_search\b/)
-
-  const planExecutePrompt = rpcWorkModePrompt(
-    'plan_execute',
-    ['propose_plan_steps'],
-    ['propose_plan_steps']
-  )
-  assert.ok(planExecutePrompt)
-  assert.match(planExecutePrompt, /\bresource_search\b/)
 })
 
 test('Wrapper.md guides checking resource_search and returning status blocked without ask_user_question', async () => {

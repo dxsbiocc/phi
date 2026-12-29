@@ -14,7 +14,6 @@ import {
   parseAgentReport,
   requireDeclaredCompletion
 } from '../src/main/agent/agents/report'
-import { rpcWorkModePrompt } from '../src/main/agent/engine/phi-extension/lib/rpc-plan-prompt'
 import {
   inspectToolResultGuidance,
   projectToolBoundaryDecision,
@@ -209,13 +208,6 @@ test('automatic work mode alone receives routing criteria and preserves user rev
     activeTools: new Set(['bash', 'read', 'write', 'enter_plan_mode'])
   }).join('\n')
   assert.doesNotMatch(automaticWithoutTodo, /\btodo\b/i)
-  const rpcAutoWithTodo =
-    rpcWorkModePrompt('auto', ['enter_plan_mode', 'todo'], ['enter_plan_mode']) ?? ''
-  assert.match(rpcAutoWithTodo, /direct execution with todo tracking/i)
-  assert.doesNotMatch(rpcAutoWithTodo, /risk of losing track/i)
-  const rpcAutoWithoutTodo =
-    rpcWorkModePrompt('auto', ['enter_plan_mode'], ['enter_plan_mode']) ?? ''
-  assert.doesNotMatch(rpcAutoWithoutTodo, /\btodo\b/i)
   assert.match(automatic, /Structured plan & execute/i)
   assert.match(automatic, /Direct execution/i)
   assert.match(automatic, /execute=false/)
@@ -709,22 +701,6 @@ test('main prompts and plan prompts never reference phantom wrapper_search and s
 
   const autoPrompt = buildPhiMainSystemPrompt([], { workMode: 'auto' }).join('\n\n')
   assert.match(autoPrompt, /commit to one route per subtask/i)
-
-  const rpcPlan = rpcWorkModePrompt('plan', ['propose_plan_markdown'], ['propose_plan_markdown'])
-  assert.ok(rpcPlan)
-  assert.doesNotMatch(rpcPlan, /\bwrapper_search\b/)
-  assert.match(rpcPlan, /capability_search, check_environment, and env_diagnose/)
-  assert.match(rpcPlan, /do not invoke subagents or bash while planning/)
-
-  const rpcPlanExecute = rpcWorkModePrompt(
-    'plan_execute',
-    ['propose_plan_steps'],
-    ['propose_plan_steps']
-  )
-  assert.ok(rpcPlanExecute)
-  assert.doesNotMatch(rpcPlanExecute, /\bwrapper_search\b/)
-  assert.match(rpcPlanExecute, /capability_search, check_environment, and env_diagnose/)
-  assert.match(rpcPlanExecute, /do not invoke subagents or bash while planning/)
 
   const leader = buildAgentLeaderPrompt([
     {

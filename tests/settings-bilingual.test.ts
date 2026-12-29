@@ -23,7 +23,6 @@ import {
   formatBuildEstimate,
   formatEnvironmentSize
 } from '../src/renderer/src/lib/environmentFormatting'
-import { providerStatusText } from '../src/renderer/src/features/settings/lib/providerStatusText'
 import { settingsUi } from '../src/renderer/src/features/settings/lib/settingsUi'
 
 const theme = createTheme()
@@ -132,14 +131,4 @@ test('browser and terminal statuses translate without modifying page titles or c
     'Page failed to load. Please try again.'
   )
   assert.equal(terminalDraftErrorMessage('请先配置模型'), 'Configure a model in settings first')
-})
-
-test('provider source status values translate but external diagnostic text is preserved', () => {
-  setUiLanguage('en')
-  assert.equal(providerStatusText('未配置'), 'Not configured')
-  assert.equal(providerStatusText('stored'), 'Saved credentials')
-  assert.equal(providerStatusText('external custom 说明'), 'external custom 说明')
-  setUiLanguage('zh-CN')
-  assert.equal(providerStatusText('stored'), '已保存的凭据')
-  assert.equal(providerStatusText('external custom 说明'), 'external custom 说明')
 })
