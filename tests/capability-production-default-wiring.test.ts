@@ -572,6 +572,78 @@ if (!bunRuntime) {
     )
   })
 
+  test('SSH subagent env resolution ignores local disk sync and repeated cross-ecosystem merge avoids stale R PATH shadowing', async () => {
+    const { resolveSubagentEcosystemRef, computeNextSubagentBinding } =
+      await import('../src/main/agent/engine/in-process/subagent-env-helpers')
+
+    let syncCalls = 0
+    const fakeController = {
+      sync: () => {
+        syncCalls += 1
+        return {
+          resolutions: [
+            { ecosystem: 'r', envName: 'project:local-mac-r-x1', prefix: '/Users/dev/.phi/envs/r1' }
+          ]
+        }
+      },
+      getLocalExtensions: () => ({
+        r: { envName: 'project:remote-r-srv1', prefix: '/srv/envs/r1' }
+      })
+    } as never
+    assert.equal(resolveSubagentEcosystemRef(fakeController, 'r', 'ssh'), 'project:remote-r-srv1')
+    assert.equal(
+      syncCalls,
+      0,
+      'SSH ecosystem resolution must not call local-disk controller.sync()'
+    )
+
+    const py1 = {
+      ref: 'phi:base@1',
+      variables: {
+        VIRTUAL_ENV: '/srv/py1/venv',
+        PHI_ENV_RUNTIME: 'python',
+        PATH: '/srv/py1/venv/bin:/usr/bin:/bin'
+      }
+    }
+    const r1 = {
+      ref: 'project:remote-r1',
+      variables: {
+        CONDA_PREFIX: '/srv/r1',
+        PHI_ENV_RUNTIME: 'r',
+        PATH: '/srv/r1/bin:/usr/bin:/bin'
+      }
+    }
+    const r2 = {
+      ref: 'project:remote-r2',
+      variables: {
+        CONDA_PREFIX: '/srv/r2',
+        PHI_ENV_RUNTIME: 'r',
+        PATH: '/srv/r2/bin:/usr/bin:/bin'
+      }
+    }
+    const sshBindings: Partial<Record<'python' | 'r', typeof py1>> = { python: py1 }
+    const first = computeNextSubagentBinding({
+      next: r1,
+      current: py1,
+      initiallyBound: true,
+      owningPluginId: undefined,
+      executionHost: 'ssh',
+      sshBindings
+    })
+    assert.equal(first.binding?.variables.PATH, '/srv/py1/venv/bin:/srv/r1/bin:/usr/bin:/bin')
+
+    const second = computeNextSubagentBinding({
+      next: r2,
+      current: first.binding,
+      initiallyBound: true,
+      owningPluginId: undefined,
+      executionHost: 'ssh',
+      sshBindings
+    })
+    assert.equal(second.binding?.variables.PATH, '/srv/py1/venv/bin:/srv/r2/bin:/usr/bin:/bin')
+    assert.equal(second.binding?.variables.CONDA_PREFIX, '/srv/r2')
+  })
+
   test('production-default PlanStep honors planForbiddenIntents in <phi_task_candidates>', async (t) => {
     const workDir = mkdtempSync(join(tmpdir(), 'phi-prod-default-forbid-'))
     const agentDir = mkdtempSync(join(tmpdir(), 'phi-prod-default-forbid-agent-'))

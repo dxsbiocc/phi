@@ -148,6 +148,7 @@ export function useProjectFileTreeData({
   const [directories, setDirectories] = useState<Record<string, DirectoryLoadState>>(() =>
     seedDirectories(treeStateKey, rootPath, initialListing, cacheRevision)
   )
+  const [rootReloadToken, setRootReloadToken] = useState(0)
   const normalizedQuery = deferredQuery.trim().toLowerCase()
   const directoryVersions = useRef(new Map<string, number>())
   const treeScope = `${treeStateKey}\0${rootPath}`
@@ -215,7 +216,8 @@ export function useProjectFileTreeData({
     (path: string): void => {
       invalidateDirectoryCacheForSubtree(path)
       setDirectories((prev) => ({ ...prev, [path]: { status: 'loading' } }))
-      if (path !== rootPath) loadDirectory(path)
+      if (path === rootPath) setRootReloadToken((n) => n + 1)
+      else loadDirectory(path)
     },
     [loadDirectory, rootPath]
   )
@@ -262,7 +264,15 @@ export function useProjectFileTreeData({
     backgroundRevalidatedScopeRef.current = treeScope
     loadDirectory(rootPath)
     return undefined
-  }, [initialListing, loadDirectory, remoteConnectionUnavailable, rootPath, rootStatus, treeScope])
+  }, [
+    initialListing,
+    loadDirectory,
+    remoteConnectionUnavailable,
+    rootPath,
+    rootReloadToken,
+    rootStatus,
+    treeScope
+  ])
 
   useDirectoryReloadEffect(reloadRequest, loadDirectory, setExpandedPaths, setDirectories)
 
@@ -316,7 +326,8 @@ export function useProjectFileTreeData({
         ),
         [parent]: { status: 'loading' }
       }))
-      if (parent !== rootPath) loadDirectory(parent)
+      if (parent === rootPath) setRootReloadToken((n) => n + 1)
+      else loadDirectory(parent)
     },
     [loadDirectory, rootPath]
   )

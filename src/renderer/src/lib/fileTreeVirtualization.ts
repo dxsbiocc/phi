@@ -4,7 +4,6 @@ import {
   createVirtualRowOrder,
   queryVirtualWindow,
   normalizedVirtualRowHeight,
-  virtualMinimumMeasuredRowHeight,
   type VirtualListItem,
   type VirtualViewport,
   type VirtualWindow,
@@ -23,22 +22,29 @@ export type FileTreeVirtualWindow<T extends FileTreeVirtualItem> = VirtualWindow
 // listing is capped at 400 entries server-side, but a user can expand several
 // large directories at once — the threshold below only kicks in once that
 // aggregate gets large enough that rendering every row would matter.
+export const fileTreeVirtualMinimumRowHeight = 24
 export const fileTreeVirtualEstimatedRowHeight = 32
 export const fileTreeVirtualOverscanPx = 800
 export const fileTreeVirtualMinimumRowCount = 150
 
 export function normalizedFileTreeVirtualRowHeight(height: number): number {
-  return normalizedVirtualRowHeight(height, fileTreeVirtualEstimatedRowHeight)
+  return normalizedVirtualRowHeight(
+    height,
+    fileTreeVirtualEstimatedRowHeight,
+    fileTreeVirtualMinimumRowHeight
+  )
 }
 
 function fileTreeVirtualOptions(options: Partial<VirtualWindowOptions>): VirtualWindowOptions {
+  const minimumRowHeight = Math.max(1, options.minimumRowHeight ?? fileTreeVirtualMinimumRowHeight)
   return {
     estimatedRowHeight: Math.max(
-      virtualMinimumMeasuredRowHeight,
+      minimumRowHeight,
       options.estimatedRowHeight ?? fileTreeVirtualEstimatedRowHeight
     ),
     overscanPx: Math.max(0, options.overscanPx ?? fileTreeVirtualOverscanPx),
-    minimumRowCount: Math.max(0, options.minimumRowCount ?? fileTreeVirtualMinimumRowCount)
+    minimumRowCount: Math.max(0, options.minimumRowCount ?? fileTreeVirtualMinimumRowCount),
+    minimumRowHeight
   }
 }
 

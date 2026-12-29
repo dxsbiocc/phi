@@ -60,6 +60,7 @@ import { runResourceUninstallInBackground } from '../../jobs/hooks/useBackground
 import {
   apiKeyErrorMessage,
   ipcErrorMessage,
+  matchingFeaturedConnector,
   matchingServer,
   useFeaturedConnectorCardHandlers
 } from '../lib/connectorCatalogHelpers'
@@ -280,9 +281,7 @@ export function McpConnectorCatalogDialog({
     try {
       if (server.packageId) await window.api.uninstallMcpConnector(server.packageId)
       else if (server.url) await window.api.removeRemoteMcpConnector(server.name, server.url)
-      const connector = connectors.find(
-        (entry) => entry.id === server.packageId || entry.url === server.url
-      )
+      const connector = matchingFeaturedConnector(connectors, server)
       if (connector) clearFeaturedToolNames(connector.id)
       if (connector?.apiKey) {
         await window.api.clearFeaturedMcpApiKey(connector.id)

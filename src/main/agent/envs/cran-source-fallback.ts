@@ -16,7 +16,7 @@ import {
   type CranPackageEntry
 } from './r-cran-closure'
 import { sourceArchiveUrls } from './source-packages'
-import { satisfiesRVersionConstraint } from './spec-satisfaction'
+import { satisfiesRVersionConstraint, specsSatisfied } from './spec-satisfaction'
 
 /** Solver rounds after the first failure; each round may promote more `r-*` specs to source. */
 export const MAX_CRAN_FALLBACK_ROUNDS = 3
@@ -64,7 +64,7 @@ export type CranFallbackOutcome<T> =
   { kind: 'built'; result: T; fallback?: CranFallbackSummary } | { kind: 'declined' }
 
 interface CranIndexResolutionContext {
-  readonly index: Map<string, CranPackageEntry>
+  index: Map<string, CranPackageEntry>
   readonly approved: ReadonlySet<string>
   readonly bioconductorLower: Set<string>
   readonly retriedBioconductorLower: Set<string>
@@ -86,7 +86,12 @@ async function loadCranIndexForMissing(
   const wanted = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
   if (wanted.length > 0) {
     const text = await ctx.transport.queryIndex(wanted.map(stripRPrefix), ctx.signal)
-    for (const [name, entry] of parseCranPackagesIndex(text)) ctx.index.set(name, entry)
+    const parsed = parseCranPackagesIndex(text)
+    if (parsed.size > 0) {
+      const nextIndex = new Map(ctx.index)
+      for (const [name, entry] of parsed) nextIndex.set(name, entry)
+      ctx.index = nextIndex
+    }
   }
   let unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
   if (unresolved.length > 0 && !ctx.refreshedIndex) {
@@ -94,7 +99,12 @@ async function loadCranIndexForMissing(
     const refreshedText = await ctx.transport.queryIndex(unresolved.map(stripRPrefix), ctx.signal, {
       refresh: true
     })
-    for (const [name, entry] of parseCranPackagesIndex(refreshedText)) ctx.index.set(name, entry)
+    const parsed = parseCranPackagesIndex(refreshedText)
+    if (parsed.size > 0) {
+      const nextIndex = new Map(ctx.index)
+      for (const [name, entry] of parsed) nextIndex.set(name, entry)
+      ctx.index = nextIndex
+    }
     unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
   }
   const resolvedEntries: CranPackageEntry[] = []
@@ -172,6 +182,11 @@ export async function buildWithCranFallback<T>(
       .filter((pkg) => pkg.language === 'r')
       .map((pkg) => pkg.name.toLowerCase())
   )
+  const satisfiedSourceVersions = new Map(
+    (options.baseSourcePackages ?? [])
+      .filter((pkg) => pkg.language === 'r')
+      .map((pkg) => [pkg.name.toLowerCase(), pkg.ref])
+  )
   const indexCtx: CranIndexResolutionContext = {
     index: new Map<string, CranPackageEntry>(),
     approved,
@@ -187,7 +202,18 @@ export async function buildWithCranFallback<T>(
   const shaByKey = new Map<string, string>()
   const sourceNames: string[] = []
   const sourceNameSet = new Set<string>()
-  let packages = [...options.requestedPackages]
+  // Skip requested `r-*` specs already satisfied by `baseSourcePackages` so Round 0 does not
+  // pass CRAN-only packages back to micromamba when extending a CRAN-backed environment.
+  let packages =
+    satisfiedSourceLower.size > 0
+      ? options.requestedPackages.filter(
+          (spec) =>
+            !specsSatisfied([spec], [], {
+              installedRPackages: satisfiedSourceLower,
+              installedRPackageVersions: satisfiedSourceVersions
+            })
+        )
+      : [...options.requestedPackages]
   let condaSpecs: string[] = []
   let sourcePackages: SourcePackage[] = []
   let builtSourceNameSet = new Set<string>()

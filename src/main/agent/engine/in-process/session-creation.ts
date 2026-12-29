@@ -13,7 +13,6 @@ import {
   createEvalEnvIdentityResolver,
   createMainSessionExtensions,
   deriveManagedEnvExtensionFromBinding,
-  managedResolutionToEnvRef,
   mergeCrossEcosystemSshBinding,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
@@ -86,6 +85,7 @@ import {
 import { autoCompactionOverrides, enterSessionPlanMode } from './session-runtime'
 import { sessions } from './state'
 import { createSessionToolRegistry } from './tool-registry'
+import { resolveSubagentEcosystemRef } from './subagent-env-helpers'
 import {
   formatMainClusterPromptOption,
   resolveSessionClusterExecutionEnv
@@ -656,17 +656,8 @@ async function createSessionBody(input: {
       }
     },
     getLocalExtensions: () => managedShimController?.getLocalExtensions(),
-    resolveEcosystemEnvironment: (ecosystem) => {
-      const synced = managedShimController?.sync()
-      const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
-      const localRef = managedResolutionToEnvRef(eco, ecosystem)
-      if (localRef) return localRef
-      if (isSshHost) {
-        const extRef = managedShimController?.getLocalExtensions()[ecosystem]?.envName
-        if (extRef && /^(?:phi:|project:|plugin:)/i.test(extRef)) return extRef
-      }
-      return ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1'
-    },
+    resolveEcosystemEnvironment: (ecosystem) =>
+      resolveSubagentEcosystemRef(managedShimController, ecosystem, isSshHost ? 'ssh' : 'local'),
     onEnvironmentReady: (next) => {
       const nextEco = classifyBindingEcosystem(next.ref, next.variables)
       if (isSshHost) {
@@ -680,7 +671,10 @@ async function createSessionBody(input: {
         ) {
           liveEnvironmentBinding = other ? mergeCrossEcosystemSshBinding(next, other) : next
         } else {
-          liveEnvironmentBinding = mergeCrossEcosystemSshBinding(liveEnvironmentBinding, next)
+          liveEnvironmentBinding = mergeCrossEcosystemSshBinding(
+            other ?? liveEnvironmentBinding,
+            next
+          )
         }
       } else if (
         !liveEnvironmentBinding ||

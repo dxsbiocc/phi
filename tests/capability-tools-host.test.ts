@@ -659,6 +659,25 @@ test('canInstall=false gates unauthenticated MCPs and disabled wrappers in direc
   assert.doesNotMatch(unauthMcp.invoke, /capability_install\s*\(/)
   assert.match(unauthMcp.invoke, /not yet authenticated/)
 
+  // Passing the sanitized unauthenticated MCP through buildCapabilityTools must NOT re-enrich it as ready
+  const [unauthMcpSearch] = buildCapabilityTools(async () => ({ ...empty(), detail: unauthMcp }), {
+    runtimeSessionId: 'runtime-1',
+    isToolActive: (name) => name !== 'capability_install',
+    getMcpRuntimeStatus: () => ({
+      summaries: [{ name: 'mcp__clinical-trials__search', active: false }],
+      unavailableServers: []
+    })
+  })
+  const unauthMcpRes = await unauthMcpSearch!.execute(
+    'tool-unauth-mcp-1',
+    { detail: 'cap:g:mcp:clinical-trials' },
+    undefined,
+    toolContext
+  )
+  const unauthMcpInvoke = (unauthMcpRes.details as { detail: { invoke: string } }).detail.invoke
+  assert.match(unauthMcpInvoke, /not yet authenticated/)
+  assert.doesNotMatch(unauthMcpInvoke, /capability_activate/)
+
   const disabledWrapper = sanitizeDetailForRole(
     {
       detailRef: 'cap:g:wrapper:nf-core-fastqc',

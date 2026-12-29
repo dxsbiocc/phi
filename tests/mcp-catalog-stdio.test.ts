@@ -4,6 +4,8 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import type { FeaturedMcpConnector } from '../src/shared/mcpConnectorCatalog'
+import type { McpServerSummary } from '../src/renderer/src/types'
+import { matchingFeaturedConnector } from '../src/renderer/src/features/mcp/lib/connectorCatalogHelpers'
 import { localConnectorToolsPrerequisite } from '../src/renderer/src/features/mcp/lib/connectorSetupPresentation'
 
 const path = 'src/renderer/src/features/mcp/components/McpConnectorCatalogDialog.tsx'
@@ -117,4 +119,47 @@ test('a failed local connector waits for an explicit retry before probing again'
   }
   assert.deepEqual(open(failed), [])
   assert.deepEqual(open(failed, true), ['biomcp'])
+})
+
+test('matchingFeaturedConnector does not match unrelated stdio connectors when url is undefined', () => {
+  const connectors: FeaturedMcpConnector[] = [
+    {
+      id: 'first-stdio-with-key',
+      name: 'First Stdio',
+      description: 'Has API key',
+      version: '1.0.0',
+      publisher: 'Test',
+      category: '健康与生命科学',
+      signIn: 'API 密钥',
+      transport: 'stdio',
+      command: 'python',
+      args: ['server.py'],
+      apiKey: { label: 'API Key', placeholder: 'key' },
+      added: true
+    },
+    {
+      id: 'second-stdio',
+      name: 'Second Stdio',
+      description: 'Other local server',
+      version: '1.0.0',
+      publisher: 'Test',
+      category: '健康与生命科学',
+      signIn: '本地服务',
+      transport: 'stdio',
+      command: 'python',
+      args: ['other.py'],
+      added: true
+    }
+  ]
+  const removedCustomStdio = {
+    name: 'unlisted-stdio',
+    packageId: 'unlisted-stdio-pkg'
+  } as McpServerSummary
+  assert.equal(matchingFeaturedConnector(connectors, removedCustomStdio), undefined)
+
+  const removedSecond = {
+    name: 'second-stdio',
+    packageId: 'second-stdio'
+  } as McpServerSummary
+  assert.equal(matchingFeaturedConnector(connectors, removedSecond)?.id, 'second-stdio')
 })

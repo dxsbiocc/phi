@@ -38,6 +38,7 @@ export type VirtualWindowOptions = {
   estimatedRowHeight: number
   overscanPx: number
   minimumRowCount: number
+  minimumRowHeight?: number
 }
 
 export type VirtualWindowIndex<T extends VirtualListItem> = {
@@ -51,9 +52,13 @@ export type VirtualWindowIndex<T extends VirtualListItem> = {
 
 export const virtualMinimumMeasuredRowHeight = 48
 
-export function normalizedVirtualRowHeight(height: number, estimatedRowHeight: number): number {
+export function normalizedVirtualRowHeight(
+  height: number,
+  estimatedRowHeight: number,
+  minimumRowHeight = virtualMinimumMeasuredRowHeight
+): number {
   return Number.isFinite(height) && height > 0
-    ? Math.max(virtualMinimumMeasuredRowHeight, Math.ceil(height))
+    ? Math.max(minimumRowHeight, Math.ceil(height))
     : estimatedRowHeight
 }
 
@@ -65,14 +70,20 @@ export function createVirtualWindowIndex<T extends VirtualListItem>(
   measuredHeights: Readonly<Record<string, number>>,
   options: VirtualWindowOptions
 ): VirtualWindowIndex<T> {
-  const { estimatedRowHeight, overscanPx, minimumRowCount } = options
+  const {
+    estimatedRowHeight,
+    overscanPx,
+    minimumRowCount,
+    minimumRowHeight = virtualMinimumMeasuredRowHeight
+  } = options
   const heights = new Array<number>(items.length)
   const offsets = new Array<number>(items.length + 1)
   offsets[0] = 0
   for (let index = 0; index < items.length; index += 1) {
     const height = normalizedVirtualRowHeight(
       measuredHeights[items[index].id] ?? estimatedRowHeight,
-      estimatedRowHeight
+      estimatedRowHeight,
+      minimumRowHeight
     )
     heights[index] = height
     offsets[index + 1] = offsets[index] + height
@@ -119,14 +130,15 @@ export type MeasuredVirtualWindowIndex<T extends VirtualListItem> = Pick<
 function canUseSparseGeometry(
   order: VirtualRowOrder<VirtualListItem>,
   heights: Readonly<Record<string, number>>,
-  estimate: number
+  estimate: number,
+  minimumRowHeight: number
 ): boolean {
   const prototype = Object.getPrototypeOf(heights)
   return (
     !order.duplicateKeys &&
     (prototype === Object.prototype || prototype === null) &&
     Number.isSafeInteger(estimate) &&
-    estimate >= virtualMinimumMeasuredRowHeight &&
+    estimate >= minimumRowHeight &&
     Number.isSafeInteger(order.items.length * estimate)
   )
 }
@@ -152,9 +164,15 @@ export function createMeasuredVirtualWindowIndex<T extends VirtualListItem>(
       heightAt: (row) => flat.heights[row]
     }
   }
-  const { estimatedRowHeight, overscanPx, minimumRowCount } = options
+  const {
+    estimatedRowHeight,
+    overscanPx,
+    minimumRowCount,
+    minimumRowHeight = virtualMinimumMeasuredRowHeight
+  } = options
   const estimatedTotal = order.items.length * estimatedRowHeight
-  if (!canUseSparseGeometry(order, measuredHeights, estimatedRowHeight)) return flatIndex()
+  if (!canUseSparseGeometry(order, measuredHeights, estimatedRowHeight, minimumRowHeight))
+    return flatIndex()
 
   // Dense histories benefit from contiguous arrays rather than sorting and
   // storing nearly one correction object per row. A snapshot's known count
@@ -168,7 +186,11 @@ export function createMeasuredVirtualWindowIndex<T extends VirtualListItem>(
   for (const key of measurementKeys) {
     const index = order.rowIndexById.get(key)
     if (index === undefined) continue
-    const height = normalizedVirtualRowHeight(measuredHeights[key], estimatedRowHeight)
+    const height = normalizedVirtualRowHeight(
+      measuredHeights[key],
+      estimatedRowHeight,
+      minimumRowHeight
+    )
     if (!Number.isSafeInteger(height)) return flatIndex()
     const delta = height - estimatedRowHeight
     if (delta !== 0) corrections.push({ index, delta })

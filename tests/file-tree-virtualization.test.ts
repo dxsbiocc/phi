@@ -24,9 +24,8 @@ test('file tree virtual window renders every row for a typical project', () => {
 
 test('file tree virtual window windows rows once many directories are expanded', () => {
   const items = rows(1000)
-  // estimatedRowHeight (32) is below virtualMinimumMeasuredRowHeight (48), so
-  // the effective row height used is the clamped 48 — matches how notebook
-  // and chat virtualization resolve their own estimates.
+  // File tree rows are ~32px single lines; they should keep their 32px estimate
+  // instead of being clamped up to the 48px chat/notebook minimum.
   const virtualWindow = fileTreeVirtualWindow(
     items,
     {},
@@ -35,13 +34,15 @@ test('file tree virtual window windows rows once many directories are expanded',
   )
 
   assert.equal(virtualWindow.enabled, true)
-  assert.equal(virtualWindow.startIndex, 66)
-  assert.equal(virtualWindow.endIndex, 76)
+  assert.equal(virtualWindow.totalHeight, 32_000)
+  assert.equal(virtualWindow.startIndex, 99)
+  assert.equal(virtualWindow.endIndex, 113)
 })
 
-test('file tree virtual row height normalization keeps rows measurable', () => {
+test('file tree virtual row height normalization keeps rows measurable without 48px inflation', () => {
   assert.equal(normalizedFileTreeVirtualRowHeight(0), 32)
   assert.equal(normalizedFileTreeVirtualRowHeight(Number.NaN), 32)
-  assert.equal(normalizedFileTreeVirtualRowHeight(12), 48)
+  assert.equal(normalizedFileTreeVirtualRowHeight(12), 24)
+  assert.equal(normalizedFileTreeVirtualRowHeight(32), 32)
   assert.equal(normalizedFileTreeVirtualRowHeight(60.2), 61)
 })

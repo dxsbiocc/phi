@@ -129,6 +129,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
   const cachedLocalByGen = new Map<string, readonly LocalInstalledCapability[]>()
   const lastRevisionByCwd = new Map<string, string>()
+  const sessionIdsByCwd = new Map<string, Set<string>>()
 
   const listInstalled =
     deps.listInstalled ?? (() => listInstalledPackages({ agentDir: deps.agentDir }))
@@ -139,14 +140,27 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     deps.officialSearchTimeoutMs ?? DEFAULT_OFFICIAL_SEARCH_TIMEOUT_MS
   )
 
-  function trackRevisionChange(cwd: string | undefined, revision: string): void {
+  function trackRevisionChange(
+    cwd: string | undefined,
+    revision: string,
+    sessionId?: string
+  ): void {
     if (!revision) return
     const cwdKey = cwd ?? ''
+    if (sessionId) {
+      let sessions = sessionIdsByCwd.get(cwdKey)
+      if (!sessions) {
+        if (sessionIdsByCwd.size > 32) sessionIdsByCwd.clear()
+        sessions = new Set<string>()
+        sessionIdsByCwd.set(cwdKey, sessions)
+      }
+      sessions.add(sessionId)
+    }
     const prev = lastRevisionByCwd.get(cwdKey)
     if (prev !== undefined && prev !== revision) {
-      // Remote trust-store file or TTL bucket changed: evict stale detail/cursor references
-      // so revoked remote skills or edited server skills cannot linger in session state.
-      searchState.invalidate()
+      const affected = sessionIdsByCwd.get(cwdKey)
+      if (affected && affected.size > 0) for (const sid of affected) searchState.invalidate(sid)
+      else if (sessionId) searchState.invalidate(sessionId)
       for (const key of [...cachedLocalByGen.keys()]) {
         if (key.includes(`\0${cwdKey}\0`)) cachedLocalByGen.delete(key)
       }
@@ -203,7 +217,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   ): Promise<readonly LocalInstalledCapability[]> {
     if (!deps.listLocalInstalledCapabilities) return []
     const revision = deps.localCapabilitiesRevision?.(cwd) ?? ''
-    trackRevisionChange(cwd, revision)
+    trackRevisionChange(cwd, revision, input.runtimeSessionId)
     if (deps.cacheLocalByGeneration && generationForCache) {
       const cacheKey = `${generationForCache}\0${cwd ?? ''}\0${input.runtimeSessionId}\0${revision}`
       const hit = cachedLocalByGen.get(cacheKey)
@@ -452,7 +466,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       const canInstall = callerCanInstall && profileCanInstall(profile)
       const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
       if (cwd && deps.localCapabilitiesRevision) {
-        trackRevisionChange(cwd, deps.localCapabilitiesRevision(cwd))
+        trackRevisionChange(cwd, deps.localCapabilitiesRevision(cwd), input.runtimeSessionId)
       }
       const cap = parseCapDetailRef(input.detailRef!)
       if (cap && shouldUseUnifiedIndex()) {
@@ -496,7 +510,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       const canInstall = callerCanInstall && profileCanInstall(profile)
       const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
       if (cwd && deps.localCapabilitiesRevision) {
-        trackRevisionChange(cwd, deps.localCapabilitiesRevision(cwd))
+        trackRevisionChange(cwd, deps.localCapabilitiesRevision(cwd), input.runtimeSessionId)
       }
       const page = searchState.consumeCursor(input.runtimeSessionId, input.cursor!)
       if (!page) throw new Error('分页游标已失效或不存在，请重新发起 capability_search')

@@ -522,3 +522,44 @@ test('CRAN transports reject captive-portal non-DCF payloads, support forced ref
     fixture.cleanup()
   }
 })
+
+test('buildWithCranFallback skips baseSourcePackages on Round 0 and extracts multiple offending specs', async () => {
+  const { classifyRemoteBuildFailure } =
+    await import('../src/main/agent/remote-runtime/build-failure-diagnostics')
+
+  // 1. Multiple "nothing provides requested" lines are all extracted; log-level lines are ignored.
+  const diag = classifyRemoteBuildFailure(
+    [
+      'warning libmamba /tmp/cache does not exist',
+      'nothing provides requested r-foo',
+      'nothing provides requested r-bar'
+    ].join('\n')
+  )
+  assert.deepEqual(diag?.offendingSpecs, ['r-foo', 'r-bar'])
+
+  // 2. Round 0 filters out r-* specs already satisfied by baseSourcePackages.
+  const seenAttempts: string[][] = []
+  const outcome = await buildWithCranFallback({
+    requestedPackages: ['r-omicwas', 'r-ggplot2'],
+    baseSourcePackages: [
+      { language: 'r', name: 'omicwas', source: 'cran', ref: '0.8.0', sha256: 'a'.repeat(64) }
+    ],
+    transport: {
+      queryIndex: async () => {
+        throw new Error('should not query CRAN when omicwas is already in baseSourcePackages')
+      },
+      fetchArchiveSha256: async () => {
+        throw new Error('should not fetch archive when omicwas is already in baseSourcePackages')
+      }
+    },
+    signal: new AbortController().signal,
+    missingSpecsOf: missingCondaSpecsOf,
+    confirmExtraSource: async () => true,
+    build: async (attempt) => {
+      seenAttempts.push([...attempt.packages])
+      return 'ok'
+    }
+  })
+  assert.equal(outcome.kind, 'built')
+  assert.deepEqual(seenAttempts, [['r-ggplot2']])
+})

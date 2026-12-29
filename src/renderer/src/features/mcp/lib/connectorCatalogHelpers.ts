@@ -44,6 +44,20 @@ export function matchingServer(
   )
 }
 
+export function matchingFeaturedConnector(
+  connectors: readonly FeaturedMcpConnector[],
+  server: McpServerSummary
+): FeaturedMcpConnector | undefined {
+  return connectors.find(
+    (connector) =>
+      (server.packageId !== undefined && connector.id === server.packageId) ||
+      (server.connectorId !== undefined && connector.id === server.connectorId) ||
+      (connector.url !== undefined &&
+        server.url === connector.url &&
+        (!connector.apiKey || server.name === connector.id))
+  )
+}
+
 export function buildMcpUpdateIds(updates: readonly PackageUpdateView[]): Set<string> {
   const ids = new Set<string>()
   for (const update of updates) {

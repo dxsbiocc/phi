@@ -296,15 +296,16 @@ export function resolveSubagentEcosystemRef(
   ecosystem: 'python' | 'r',
   executionHost?: 'local' | 'ssh'
 ): string | undefined {
+  if (executionHost === 'ssh') {
+    const extRef = controller?.getLocalExtensions()[ecosystem]?.envName
+    if (extRef && /^(?:phi:|project:|plugin:)/i.test(extRef)) return extRef
+    return undefined
+  }
   const localRef = managedResolutionToEnvRef(
     controller?.sync().resolutions.find((r) => r.ecosystem === ecosystem),
     ecosystem
   )
   if (localRef) return localRef
-  if (executionHost === 'ssh') {
-    const extRef = controller?.getLocalExtensions()[ecosystem]?.envName
-    if (extRef && /^(?:phi:|project:|plugin:)/i.test(extRef)) return extRef
-  }
   return undefined
 }
 
@@ -328,12 +329,13 @@ export function computeNextSubagentBinding(input: {
   if (executionHost === 'ssh' && !owningPluginId) {
     sshBindings[nextEco] = next
     const other = sshBindings[nextEco === 'python' ? 'r' : 'python']
+    const primary = other ?? current
     const binding = canAdopt
       ? other
         ? mergeCrossEcosystemSshBinding(next, other)
         : next
-      : current
-        ? mergeCrossEcosystemSshBinding(current, next)
+      : primary
+        ? mergeCrossEcosystemSshBinding(primary, next)
         : next
     return { binding, adoptedPrimary: canAdopt, updatedSsh: true }
   }

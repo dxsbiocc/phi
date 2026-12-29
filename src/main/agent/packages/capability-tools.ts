@@ -530,7 +530,8 @@ function isReadyMcpCandidate(
     candidate.enabled === true &&
     typeof candidate.id === 'string' &&
     candidate.id.trim().length > 0 &&
-    (candidate.nextAction === undefined || candidate.nextAction === 'ready')
+    (candidate.nextAction === undefined || candidate.nextAction === 'ready') &&
+    !(typeof candidate.invoke === 'string' && /not yet authenticated/i.test(candidate.invoke))
   )
 }
 

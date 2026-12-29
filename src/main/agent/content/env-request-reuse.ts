@@ -52,12 +52,12 @@ export async function reuseCompatibleEnvironment(input: {
   signal?: AbortSignal
 }): Promise<ReusedEnvironment | undefined> {
   const reusable = findReusableEnvironment(input.projectDir, input.base, input.packages, {
-    platform: input.platform
+    platform: input.platform,
+    ...(input.readyIn !== undefined
+      ? { isEligible: (desc) => isMaterialized(input.readyIn!, desc, input.agentDir) }
+      : {})
   })
   if (!reusable) return undefined
-  if (input.readyIn !== undefined && !isMaterialized(input.readyIn, reusable, input.agentDir)) {
-    return undefined
-  }
   const handle = await input.builds.start(reusable, { ref: reusable.ref })
   if (input.signal?.aborted) throw new Error('environment request aborted')
   if (reusable.ref !== input.base.ref) {
@@ -76,9 +76,11 @@ export function findReusableEnvironment(
   projectDir: string,
   base: EnvironmentDescriptor,
   packages: readonly string[],
-  options: { platform?: PhiPlatform } = {}
+  options: { platform?: PhiPlatform; isEligible?: (desc: EnvironmentDescriptor) => boolean } = {}
 ): EnvironmentDescriptor | undefined {
-  if (environmentProvides(base, packages)) return base
+  if (environmentProvides(base, packages) && (!options.isEligible || options.isEligible(base))) {
+    return base
+  }
   const baseName = baseNameOf(base.ref, base.spec.name)
   const channels = resolveEnvRequestChannels(base.spec.channels, {
     includeBioconda: base.platform !== 'win32-x64',
@@ -96,6 +98,7 @@ export function findReusableEnvironment(
       continue
     }
     if (candidate.platform !== base.platform || candidate.runtime !== base.runtime) continue
+    if (options.isEligible && !options.isEligible(candidate)) continue
     const candidateChannels = new Set(candidate.spec.channels)
     if (!channels.every((channel) => candidateChannels.has(channel))) continue
     if (!specsSatisfied(baseSpecs, condaStringSpecs(candidate))) continue
