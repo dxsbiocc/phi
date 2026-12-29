@@ -1,13 +1,10 @@
 import { homedir } from 'node:os'
 
 import type { ToolPolicyCall } from '../../../../shared/tool-policy'
-import type { PhiAgentDefinition } from '../../agents/definition'
-import type { AgentRunRegistry } from '../../agents/registry'
 import type { BrowserTextVault } from '../../browser/browser-text-vault'
 import {
   assessToolCallRisk,
   decideToolPolicyWithRealPath,
-  type PhiExtensionAgentConfig,
   type PhiExtensionEnvironmentBinding,
   type PhiExtensionHost,
   type PhiExtensionToolApprovalRequest
@@ -38,7 +35,6 @@ export interface InProcessExtensionHostOptions {
   }) => Promise<PlanStepsToolResult>
   enterAutoPlanMode?: (input: { execute: boolean; reason: string }) => Promise<void>
   browserTextVault?: BrowserTextVault
-  agentRuns?: AgentRunRegistry
   environmentBinding?: () => PhiExtensionEnvironmentBinding | undefined
   hostEnvironment?: () => Readonly<Record<string, string | undefined>>
   osSandboxActive?: () => boolean
@@ -150,31 +146,7 @@ export function createInProcessExtensionHost(
     markBrowserTextDenied: (toolCallId) => {
       options.browserTextVault?.markDenied(toolCallId)
     },
-    fallbackReadiness: (agent, afterFailures) => {
-      if (!options.agentRuns) {
-        return { allowed: false, failures: 0, reason: `${agent} must be delegated first.` }
-      }
-      return options.agentRuns.fallbackReadiness(agent, afterFailures)
-    },
     environmentBinding: options.environmentBinding ?? (() => undefined),
     hostEnvironment: options.hostEnvironment ?? (() => process.env)
   }
-}
-
-export function phiExtensionAgents(
-  definitions: readonly PhiAgentDefinition[]
-): PhiExtensionAgentConfig[] {
-  return definitions.map((agent) => ({
-    name: agent.name,
-    ...(agent.delegationMode ? { delegationMode: agent.delegationMode } : {}),
-    ...(agent.fallback
-      ? {
-          fallback: {
-            afterFailures: agent.fallback.afterFailures,
-            tools: [...agent.fallback.tools],
-            match: [...agent.fallback.match]
-          }
-        }
-      : {})
-  }))
 }

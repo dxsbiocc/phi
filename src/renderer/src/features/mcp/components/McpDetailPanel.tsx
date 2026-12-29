@@ -404,10 +404,12 @@ export const McpDetailPanel = memo(function McpDetailPanel({
     void window.api
       .authorizeFeaturedMcp(targetId)
       .then(() => {
+        if (authorizingIdRef.current !== targetId) return
         setAuthStatusById((current) => ({ ...current, [targetId]: 'authenticated' }))
         refreshTools()
       })
       .catch((cause: unknown) => {
+        if (authorizingIdRef.current !== targetId) return
         const message = formatUserFacingError(cause)
         setError(featuredAuthFailureNotice(message))
         setAuthStatusById((current) => ({

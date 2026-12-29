@@ -1,6 +1,5 @@
 import type { App, BrowserWindow, Dialog, IpcMain, NativeImage, Shell } from 'electron'
 
-import { registerSystemIpc } from './system-ipc'
 import { registerBrowserRendererIpc } from '../browser/browser-ipc'
 import { registerTerminalRendererIpc } from '../terminal/terminal-ipc'
 import { createDefaultSshBootstrapCoordinator } from '../agent/ssh-bootstrap/default-coordinator'
@@ -44,7 +43,6 @@ export interface RegisterWindowAndFileIpcDeps {
 
 export function registerAllWindowAndFileIpc(deps: RegisterWindowAndFileIpcDeps): FilesIpcOptions {
   const { ipcMain } = deps
-  registerSystemIpc({ ipcMain })
   registerBrowserRendererIpc(ipcMain, deps.browserIpcCoordinator)
   registerTerminalRendererIpc(ipcMain, deps.terminalIpcCoordinator)
   registerSshBootstrapIpc(

@@ -158,8 +158,9 @@ test('kernel deletion verifies first and removes only its validated persistent s
     remove,
     /\/srv\/runtime\/kernel-home\/agent\/phi-kernel\/sessions\/kernel-session-1/u
   )
-  assert.match(remove, /flock -n 9/u)
+  assert.match(remove, /flock -x -n 9/u)
   assert.match(remove, /mv --/u)
+  assert.match(remove, /exec 9>&-/u)
   assert.match(remove, /rm -rf --/u)
   assert.doesNotMatch(remove, /\bkill\b/u)
 })

@@ -24,6 +24,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { settingsUi } from '../lib/settingsUi'
 import { providerManagementUi as copy } from '../lib/providerManagementUi'
 import { availabilityTarget, type AvailabilityState } from '../lib/modelAvailabilityController'
+import { formatProviderUsage } from '../lib/providerUsageFormat'
 import { ProviderModelList } from './ProviderModelList'
 
 const providerCardHoverActionsSx = {
@@ -135,6 +136,7 @@ function ProviderHeader({
   const KeyIcon = PhiIcons.entity.apiKey
   const ShieldIcon = PhiIcons.settings.permissions
   const decision = provider.modelKinds?.includes('decision')
+  const usageDisplay = formatProviderUsage(provider.usage)
   const customConfig =
     provider.customConfig ?? defaultLocalProviderConfig(provider.providerId, false)
   return (
@@ -160,6 +162,68 @@ function ProviderHeader({
           {provider.hasApiKey && <Chip size="small" icon={<KeyIcon />} label="API Key" />}
           {provider.hasOAuth && <Chip size="small" icon={<ShieldIcon />} label="OAuth" />}
           {decision && <Chip size="small" variant="outlined" label={copy.decision} />}
+          {usageDisplay && (
+            <Tooltip
+              slotProps={{
+                tooltip: {
+                  sx: {
+                    maxWidth: 340,
+                    py: 0.75,
+                    px: 1.25
+                  }
+                }
+              }}
+              title={
+                usageDisplay.tooltipLines.length > 0 ? (
+                  <Stack spacing={0.35}>
+                    {usageDisplay.accountLine && (
+                      <Typography
+                        variant="caption"
+                        sx={{
+                          color: 'inherit',
+                          fontWeight: 600,
+                          ...(usageDisplay.detailLines.length > 0
+                            ? {
+                                pb: 0.4,
+                                mb: 0.15,
+                                borderBottom: '1px solid',
+                                borderColor: 'color-mix(in srgb, currentColor 18%, transparent)'
+                              }
+                            : {})
+                        }}
+                      >
+                        {usageDisplay.accountLine}
+                      </Typography>
+                    )}
+                    {usageDisplay.detailLines.map((line, index) => (
+                      <Typography
+                        key={`${index}-${line}`}
+                        variant="caption"
+                        sx={{ color: 'inherit', opacity: 0.9, lineHeight: 1.45 }}
+                      >
+                        {line}
+                      </Typography>
+                    ))}
+                  </Stack>
+                ) : (
+                  ''
+                )
+              }
+              disableHoverListener={usageDisplay.tooltipLines.length === 0}
+            >
+              <Chip
+                size="small"
+                variant="outlined"
+                color={usageDisplay.chipColor}
+                data-phi-provider-usage-chip="true"
+                label={
+                  usageDisplay.expiryLabel
+                    ? `${usageDisplay.balanceLabel} · ${usageDisplay.expiryLabel}`
+                    : usageDisplay.balanceLabel
+                }
+              />
+            </Tooltip>
+          )}
         </Stack>
       </Box>
       <ProviderActionButtons

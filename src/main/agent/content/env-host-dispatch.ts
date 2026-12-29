@@ -3,6 +3,7 @@ import { handleEnvironmentDiagnoseRequest } from './env-diagnose-tool'
 import { requestProjectEnvironment } from './env-request'
 import { handleEnvironmentStorageConfigureRequest } from './env-storage-tool'
 import { clearRemoteDiagnoseCache } from '../environment/remote-diagnose'
+import { clearAnalysisPythonPackageCache } from '../notebook/analysis-python-packages'
 import { getPhiAgentDir } from '../runtime-paths'
 
 type DiagnoseDeps = NonNullable<Parameters<typeof handleEnvironmentDiagnoseRequest>[1]>
@@ -59,10 +60,14 @@ export function dispatchEnvironmentStorageConfigure(
   }
 ): ReturnType<typeof handleEnvironmentStorageConfigureRequest> {
   const remoteHostProfileId = deps.resolveRemoteHostProfileId(params)
-  return handleEnvironmentStorageConfigureRequest(params, {
-    agentDir: deps.agentDir,
-    ...(remoteHostProfileId ? { remoteHostProfileId } : {})
-  })
+  try {
+    return handleEnvironmentStorageConfigureRequest(params, {
+      agentDir: deps.agentDir,
+      ...(remoteHostProfileId ? { remoteHostProfileId } : {})
+    })
+  } finally {
+    if (remoteHostProfileId) clearRemoteDiagnoseCache()
+  }
 }
 
 function normalizeRemoteBuildParams(params: unknown, agentDir: string): unknown {
@@ -87,11 +92,15 @@ export async function dispatchEnvironmentBuild(
       clearRemoteDiagnoseCache()
     }
   }
-  return handleEnvironmentBuildRequest(params, {
-    builds: deps.builds,
-    confirmBuild: deps.confirmBuild,
-    signal: deps.signal
-  })
+  try {
+    return await handleEnvironmentBuildRequest(params, {
+      builds: deps.builds,
+      confirmBuild: deps.confirmBuild,
+      signal: deps.signal
+    })
+  } finally {
+    clearAnalysisPythonPackageCache()
+  }
 }
 
 export async function dispatchEnvironmentRequest(
@@ -114,10 +123,14 @@ export async function dispatchEnvironmentRequest(
       clearRemoteDiagnoseCache()
     }
   }
-  return requestProjectEnvironment(normalizedParams, {
-    agentDir,
-    builds: deps.builds,
-    confirm: deps.confirm,
-    signal: deps.signal
-  })
+  try {
+    return await requestProjectEnvironment(normalizedParams, {
+      agentDir,
+      builds: deps.builds,
+      confirm: deps.confirm,
+      signal: deps.signal
+    })
+  } finally {
+    clearAnalysisPythonPackageCache()
+  }
 }

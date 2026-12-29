@@ -430,7 +430,8 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
               manifest.workMode ??
               fieldsFromMode(modeFromFields({ permissionMode: manifest.permissionMode })).workMode
           }
-      if (shouldBecomeCurrent) {
+      const isStillCurrent = shouldBecomeCurrent && request === state.getSessionSwitchRequest()
+      if (isStillCurrent) {
         acknowledgeSession(path, manifest.cwd)
       }
       const project = manifest.projectId ? getProject(manifest.projectId) : undefined
@@ -439,7 +440,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
         .activePromptEntries()
         .some(([, run]) => run.phiSessionId === manifest.sessionId)
       if (
-        shouldBecomeCurrent &&
+        isStillCurrent &&
         projectLocation?.kind === 'ssh' &&
         manifest.projectId &&
         !manifest.runtimeRef &&
@@ -525,7 +526,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
     if (!targetLifecycle.isCurrentGeneration(target.sessionGeneration)) {
       return null
     }
-    if (shouldBecomeCurrent && target.path) {
+    if (shouldBecomeCurrent && request === state.getSessionSwitchRequest() && target.path) {
       acknowledgeSession(target.path, target.cwd)
     }
     const sessionPath = session.sessionFile ?? path

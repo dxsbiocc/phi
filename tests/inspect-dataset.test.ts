@@ -6,7 +6,7 @@ import test, { type TestContext } from 'node:test'
 import { gzipSync } from 'node:zlib'
 
 import { MAX_ID_SET_SIZE } from '../src/main/agent/engine/phi-extension/lib/inspect-dataset-io'
-import { createInspectDatasetExtension } from '../src/main/agent/engine/phi-extension/extensions/inspect-dataset'
+import { buildInspectDatasetTool } from '../src/main/agent/engine/phi-extension/extensions/inspect-dataset'
 import {
   MAX_OUTPUT_BYTES,
   runInspectDataset
@@ -181,7 +181,7 @@ test('runInspectDataset inspects Parquet and HDF5/h5ad headers safely, blocks .r
   assert.ok(Buffer.byteLength(wide.text, 'utf8') <= MAX_OUTPUT_BYTES)
 })
 
-test('resolveSafeDatasetPath and createInspectDatasetExtension block path traversal and outside-project symlinks', async (t) => {
+test('resolveSafeDatasetPath and buildInspectDatasetTool block path traversal and outside-project symlinks', async (t) => {
   const cwd = workspace(t)
   const outsideDir = mkdtempSync(join(tmpdir(), 'phi-outside-secret-'))
   t.after(() => rmSync(outsideDir, { force: true, recursive: true }))
@@ -197,20 +197,8 @@ test('resolveSafeDatasetPath and createInspectDatasetExtension block path traver
   assert.equal(symlinkEscape.isError, true)
   assert.match(symlinkEscape.text, /symlink escapes project root/)
 
-  let registeredTool:
-    | {
-        execute: (
-          ...args: unknown[]
-        ) => Promise<{ isError?: boolean; content: Array<{ text: string }> }>
-      }
-    | undefined
-  createInspectDatasetExtension({} as never, { cwd })({
-    registerTool(def: typeof registeredTool) {
-      registeredTool = def
-    }
-  } as never)
-  assert.ok(registeredTool)
-  const badCall = await registeredTool.execute('t1', { unknownField: 1 })
+  const tool = buildInspectDatasetTool({ cwd })
+  const badCall = await tool.execute('t1', { unknownField: 1 }, undefined, undefined, undefined)
   assert.equal(badCall.isError, true)
 })
 

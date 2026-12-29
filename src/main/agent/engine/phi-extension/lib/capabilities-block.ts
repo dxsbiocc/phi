@@ -53,6 +53,8 @@ export interface CapabilitySkillSummary {
   readonly hide?: boolean
   readonly attachTo?: readonly string[]
   readonly platforms?: readonly string[]
+  readonly hasScripts?: boolean
+  readonly scripts?: readonly unknown[]
 }
 
 export interface CapabilitySpecialistSummary {
@@ -70,6 +72,7 @@ export interface CapabilityCatalogSummaryItem {
   readonly platforms?: readonly string[]
   readonly executionLocality?: string
   readonly authRequired?: boolean
+  readonly attachTo?: readonly string[]
 }
 
 export interface CapabilitiesBlockInput {
@@ -84,7 +87,7 @@ export interface CapabilitiesBlockInput {
 export interface GroupedCapabilitiesBlockInput {
   readonly executionProfile?: Pick<
     ExecutionProfile,
-    'platform' | 'hostKind' | 'wrapperSupported' | 'activeTools'
+    'platform' | 'hostKind' | 'wrapperSupported' | 'activeTools' | 'egressAuthorized'
   >
   readonly installedPlugins?: readonly CapabilitySpecialistSummary[]
   readonly installablePlugins?: readonly CapabilityCatalogSummaryItem[]
@@ -111,6 +114,7 @@ export interface ProjectableCatalogPackage {
   readonly platforms?: readonly string[]
   readonly executionLocality?: string
   readonly authRequired?: boolean
+  readonly attachTo?: readonly string[]
 }
 
 export function projectCatalogPackagesForGroupedBlock(
@@ -131,7 +135,8 @@ export function projectCatalogPackagesForGroupedBlock(
     ...(pkg.entry ? { entry: pkg.entry } : {}),
     ...(pkg.platforms ? { platforms: pkg.platforms } : {}),
     ...(pkg.executionLocality ? { executionLocality: pkg.executionLocality } : {}),
-    ...(pkg.authRequired !== undefined ? { authRequired: pkg.authRequired } : {})
+    ...(pkg.authRequired !== undefined ? { authRequired: pkg.authRequired } : {}),
+    ...(pkg.attachTo && pkg.attachTo.length > 0 ? { attachTo: pkg.attachTo } : {})
   })
   const mcpServerSummaries: Record<string, string> = {}
   for (const pkg of pkgs) {

@@ -4,20 +4,14 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { installBundledPlugins } from '../src/main/agent/plugins/bundled-install'
-import { ensureBundledWrappersInstalled } from '../src/main/agent/wrappers/catalog'
 import { packageContentRoot } from './helpers/packageContent'
 
-test('legacy source migration never implicitly reads resources or changes the agent directory', async () => {
-  const root = mkdtempSync(join(tmpdir(), 'phi-resource-source-boundary-'))
-  const agentDir = join(root, 'agent')
-  try {
-    await assert.rejects(ensureBundledWrappersInstalled(agentDir), /explicit sourceRoot/)
-    await assert.rejects(installBundledPlugins({ agentDir }), /explicit bundledDir/)
-    assert.equal(existsSync(agentDir), false)
-  } finally {
-    rmSync(root, { recursive: true, force: true })
-  }
+test('retired bundled plugin and wrapper legacy installers are removed', () => {
+  assert.equal(existsSync(join(process.cwd(), 'src/main/agent/plugins/bundled-install.ts')), false)
+  assert.equal(
+    existsSync(join(process.cwd(), 'src/main/agent/wrappers/legacy-pack-migration.ts')),
+    false
+  )
 })
 
 test('content integration reports a missing selected source instead of falling back to Phi', () => {

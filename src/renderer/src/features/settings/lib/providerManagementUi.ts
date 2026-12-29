@@ -21,7 +21,15 @@ export const providerManagementUi = defineCopy(
       'Credentials are kept. Changes affect new tasks and model selections; requests already running are not cancelled.',
     credentials: 'Provider credentials are not configured',
     providerOff: 'Enable this provider to use its models.',
-    authFailed: 'Could not refresh provider status'
+    authFailed: 'Could not refresh provider status',
+    creditsBalance: (remaining: string) => `Credits: ${remaining}`,
+    creditsBalanceWithLimit: (remaining: string, limit: string) =>
+      `Credits: ${remaining} / ${limit}`,
+    creditsExhausted: 'Credits exhausted',
+    creditsExpiry: (date: string) => `Expires ${date}`,
+    usageAccount: (account: string) => `Account: ${account}`,
+    usageMoreItems: (count: number) => `+${count} more packages`,
+    confirmAndContinue: 'Confirm and continue'
   },
   {
     enabled: '已启用',
@@ -42,6 +50,14 @@ export const providerManagementUi = defineCopy(
     disabledHelp: '保留凭据，对新任务和后续模型选择生效；不取消已在进行的请求。',
     credentials: '尚未配置提供商凭据',
     providerOff: '启用此提供商后即可使用其模型。',
-    authFailed: '无法刷新提供商状态'
+    authFailed: '无法刷新提供商状态',
+    creditsBalance: (remaining: string) => `积分余额：${remaining}`,
+    creditsBalanceWithLimit: (remaining: string, limit: string) =>
+      `积分余额：${remaining} / ${limit}`,
+    creditsExhausted: '积分已用尽',
+    creditsExpiry: (date: string) => `最近到期：${date}`,
+    usageAccount: (account: string) => `账号：${account}`,
+    usageMoreItems: (count: number) => `另有 ${count} 个资源包`,
+    confirmAndContinue: '确认并继续'
   }
 )

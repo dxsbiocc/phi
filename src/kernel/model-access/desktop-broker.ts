@@ -10,6 +10,10 @@ import {
 } from '../omp/model-access'
 
 import { listRemovedLocalProviders } from '../../main/agent/custom-providers'
+import {
+  listSubscriptionProviderIds,
+  registerSubscriptionProviders
+} from '../../main/agent/engine/providers/subscription-registry'
 import { createReadOnlyAuthStorage } from './auth-storage'
 import {
   projectDesktopBrokerModelsConfig,
@@ -37,6 +41,7 @@ export interface DesktopBrokerModelAccessOptions {
     context?: { signal?: AbortSignal }
   ): DesktopBrokerCredentialEntry | Promise<DesktopBrokerCredentialEntry>
   createModelRegistry?(authStorage: AuthStorage): ModelRegistry
+  agentDir?: string
   modelsPath?: string
   cacheDbPath?: string
   /** Kernel bootstrap defers the first host read until hello has installed a controller. */
@@ -63,7 +68,6 @@ function createBrokerAwareModelRegistry(
   authHeaderProviders: ReadonlySet<string>,
   syncConfig: () => void
 ): ModelRegistry {
-  if (credentialProviders.size === 0) return registry
   const decorated = new WeakSet<Model<Api>>()
   const decorate = (model: Model<Api>): Model<Api> => {
     if (!authHeaderProviders.has(model.provider) || decorated.has(model)) return model
@@ -140,7 +144,6 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
   private readonly configProjection: DesktopBrokerModelsConfigProjection | undefined
   private readonly sourceRegistry: ModelRegistry
   private readonly listeners = new Set<ModelAccessChangeListener>()
-  private offlineCatalogRefreshes = 0
   private brokerDisconnected = false
   private closed = false
 
@@ -150,10 +153,7 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
       : projectDesktopBrokerModelsConfig(options.modelsPath)
     this.configProjection = config
     this.store = new MemoryAuthCredentialStore({
-      refreshSnapshot: () =>
-        this.offlineCatalogRefreshes > 0
-          ? Promise.resolve(this.store.credentialSnapshot())
-          : this.loadCredentials(),
+      refreshSnapshot: () => this.loadCredentials(),
       refreshCredential: (
         provider: Provider,
         credentialId: number,
@@ -167,14 +167,10 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
       sourceLabel: 'desktop model-access broker',
       brokerBackedProviders: config?.credentialProviders,
       reloadBeforeCredentialRead: async (provider) => {
-        try {
-          const entries = await this.loadCredentials(provider)
-          if (provider) this.store.replaceProviderSnapshot(provider, entries)
-          else this.store.replaceSnapshot(entries)
-          await this.storage.credentials.reload()
-        } catch (error) {
-          if (this.offlineCatalogRefreshes === 0) throw error
-        }
+        const entries = await this.loadCredentials(provider)
+        if (provider) this.store.replaceProviderSnapshot(provider, entries)
+        else this.store.replaceSnapshot(entries)
+        await this.storage.credentials.reload()
       }
     })
     this.authStorage = auth.authStorage
@@ -186,6 +182,9 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
           ignoreLocalModelConfig: options.modelsPath === undefined,
           cacheDbPath: options.cacheDbPath
         })
+      if (!options.createModelRegistry) {
+        registerSubscriptionProviders(registry, { agentDir: options.agentDir })
+      }
       this.sourceRegistry = registry
       this.modelRegistry = createBrokerAwareModelRegistry(
         registry,
@@ -219,21 +218,29 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
 
   async refreshCatalog(): Promise<void> {
     this.configProjection?.sync()
-    this.offlineCatalogRefreshes += 1
-    try {
-      await this.storage.credentials.revalidate()
-      await this.sourceRegistry.reapplyModelPolicies()
-      const removed = listRemovedLocalProviders()
-      const discoverable = this.sourceRegistry
-        .getDiscoverableProviders()
-        .filter((providerId) => !removed.has(providerId))
-      if (discoverable.length > 0) {
-        await this.sourceRegistry
-          .refreshDiscoverableProviders(discoverable, 'online-if-uncached')
-          .catch(() => undefined)
-      }
-    } finally {
-      this.offlineCatalogRefreshes -= 1
+    // Sync AuthStorage with the in-memory credential snapshot without hitting the desktop broker
+    // or suppressing concurrent fail-closed credential reads on active requests.
+    await this.storage.credentials.reload()
+    await this.sourceRegistry.reapplyModelPolicies()
+    const removed = listRemovedLocalProviders()
+    const discoverable = this.sourceRegistry
+      .getDiscoverableProviders()
+      .filter((providerId) => !removed.has(providerId))
+    if (discoverable.length > 0) {
+      await this.sourceRegistry
+        .refreshDiscoverableProviders(discoverable, 'online-if-uncached')
+        .catch(() => undefined)
+    }
+    const configuredSubscriptions = listSubscriptionProviderIds().filter(
+      (providerId) =>
+        !removed.has(providerId) && this.storage.credentials.list(providerId).length > 0
+    )
+    if (configuredSubscriptions.length > 0) {
+      await Promise.allSettled(
+        configuredSubscriptions.map((providerId) =>
+          this.sourceRegistry.refreshProvider(providerId, 'online-if-uncached')
+        )
+      )
     }
   }
 
@@ -318,8 +325,10 @@ class DesktopBrokerModelAccess implements KernelModelAccess {
       this.setBrokerDisconnected(false)
       return entry
     } catch (error) {
-      this.store.replaceProviderSnapshot(provider, [])
-      if (isCapabilityUnavailable(error)) this.setBrokerDisconnected(true)
+      if (isCapabilityUnavailable(error)) {
+        this.store.replaceProviderSnapshot(provider, [])
+        this.setBrokerDisconnected(true)
+      }
       throw desktopBrokerError(error)
     }
   }

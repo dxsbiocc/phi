@@ -418,6 +418,18 @@ export type ChatItem =
   | WrapperPlanItem
   | AgentExecutionItem
 
+export interface ProviderUsageSummary {
+  fetchedAt: number
+  status: 'ok' | 'warning' | 'exhausted' | 'unknown'
+  remaining?: number
+  limit?: number
+  used?: number
+  unit: string
+  resetsAt?: number
+  accountLabel?: string
+  notes?: string[]
+}
+
 export interface ProviderAuthStatus {
   providerId: string
   name: string
@@ -425,8 +437,10 @@ export interface ProviderAuthStatus {
   source?:
     'stored' | 'runtime' | 'environment' | 'fallback' | 'models_json_key' | 'models_json_command'
   label?: string
+  usage?: ProviderUsageSummary
   hasApiKey: boolean
   hasOAuth: boolean
+  oauthTimeoutSeconds?: number
   customConfig?: SavedCustomProviderConfig
   modelKinds?: Array<'chat' | 'decision'>
   hasConfigError: boolean

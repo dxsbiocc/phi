@@ -139,7 +139,14 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
   private readonly refreshLeases = new Map<number, RefreshLease>()
   private readonly usageHistory: UsageHistoryEntry[] = []
   private readonly observedUsage: ClientUsageReport[] = []
-  private readonly refreshes = new Map<number, Promise<AuthCredentialSnapshotEntry>>()
+  private readonly refreshes = new Map<
+    number,
+    {
+      promise: Promise<AuthCredentialSnapshotEntry>
+      controller: AbortController
+      waiters: number
+    }
+  >()
   private closed = false
 
   constructor(
@@ -389,11 +396,14 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
     if (!this.options.refreshCredential) {
       throw new Error(`No desktop credential refresher is available for ${provider}.`)
     }
-    const existing = this.refreshes.get(credentialId)
-    const refresh =
-      existing ??
-      this.options
-        .refreshCredential(provider, credentialId, credential, signal, reason)
+    if (signal?.aborted) {
+      throw signal.reason ?? new DOMException('Aborted', 'AbortError')
+    }
+    let shared = this.refreshes.get(credentialId)
+    if (!shared) {
+      const controller = new AbortController()
+      const promise = this.options
+        .refreshCredential(provider, credentialId, credential, controller.signal, reason)
         .then((entry) => {
           if (entry.id !== credentialId || entry.provider !== provider) {
             throw new Error('Desktop credential refresh returned the wrong credential row.')
@@ -411,14 +421,34 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
           return entry
         })
         .finally(() => {
-          if (this.refreshes.get(credentialId) === refresh) this.refreshes.delete(credentialId)
+          if (this.refreshes.get(credentialId) === shared) this.refreshes.delete(credentialId)
         })
-    if (!existing) this.refreshes.set(credentialId, refresh)
-    const entry = await this.waitForSharedRefresh(refresh, signal)
-    if (entry.credential.type !== 'oauth') {
-      throw new Error('Desktop credential refresh did not return an OAuth credential.')
+      shared = { promise, controller, waiters: 0 }
+      this.refreshes.set(credentialId, shared)
     }
-    return cloneCredential(entry.credential)
+    shared.waiters += 1
+    let released = false
+    const releaseWaiter = (aborted: boolean): void => {
+      if (released) return
+      released = true
+      shared.waiters -= 1
+      if (aborted && shared.waiters === 0 && !shared.controller.signal.aborted) {
+        shared.controller.abort(signal?.reason)
+      }
+    }
+    try {
+      const entry = await this.waitForSharedRefresh(shared.promise, signal, () =>
+        releaseWaiter(true)
+      )
+      releaseWaiter(false)
+      if (entry.credential.type !== 'oauth') {
+        throw new Error('Desktop credential refresh did not return an OAuth credential.')
+      }
+      return cloneCredential(entry.credential)
+    } catch (error) {
+      releaseWaiter(Boolean(signal?.aborted))
+      throw error
+    }
   }
 
   invalidateUsageCache(): Promise<void> {
@@ -482,12 +512,19 @@ export class MemoryAuthCredentialStore implements AuthCredentialStore {
 
   private waitForSharedRefresh(
     refresh: Promise<AuthCredentialSnapshotEntry>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onAbort?: () => void
   ): Promise<AuthCredentialSnapshotEntry> {
     if (!signal) return refresh
-    if (signal.aborted) return Promise.reject(signal.reason)
+    if (signal.aborted) {
+      onAbort?.()
+      return Promise.reject(signal.reason)
+    }
     return new Promise((resolve, reject) => {
-      const abort = (): void => reject(signal.reason)
+      const abort = (): void => {
+        onAbort?.()
+        reject(signal.reason)
+      }
       signal.addEventListener('abort', abort, { once: true })
       refresh.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort))
     })

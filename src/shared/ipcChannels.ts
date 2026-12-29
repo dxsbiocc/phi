@@ -385,9 +385,6 @@ export const IPC = {
     saveConfig: 'sshBootstrap:saveConfig',
     verifyPassword: 'sshBootstrap:verifyPassword'
   },
-  system: {
-    ping: 'ping'
-  },
   teamPack: {
     acceptAdminSubmission: 'teamPack:acceptAdminSubmission',
     addAdminMember: 'teamPack:addAdminMember',

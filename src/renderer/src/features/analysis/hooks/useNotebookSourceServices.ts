@@ -87,18 +87,25 @@ export function useNotebookSourceServices({
         onFormatNotebookCell: format
       } = latestRef.current
       if (!currentFile || !currentDocument || !format) return
+      const targetPath = currentFile.path
       setFormattingError(null)
       try {
         const result = await format(currentFile, currentDocument, cellId, source, language)
+        if (latestRef.current.notebookFile?.path !== targetPath) return
         if (result.message && result.formatter === 'none') {
           setFormattingError(result.message)
         }
         if (!result.changed) return
-        setDraftDocument((document) =>
-          document ? updateNotebookCell(document, cellId, { source: result.source }) : document
-        )
+        setDraftDocument((document) => {
+          if (!document || latestRef.current.notebookFile?.path !== targetPath) return document
+          const currentCell = document.cells.find((candidate) => candidate.id === cellId)
+          if (!currentCell || currentCell.source !== source) return document
+          return updateNotebookCell(document, cellId, { source: result.source })
+        })
       } catch (error) {
-        setFormattingError(formatUserFacingError(error))
+        if (latestRef.current.notebookFile?.path === targetPath) {
+          setFormattingError(formatUserFacingError(error))
+        }
       }
     },
     [setDraftDocument]
@@ -106,35 +113,53 @@ export function useNotebookSourceServices({
 
   const onFormatNotebook = useCallback(async (): Promise<void> => {
     if (!draftDocument || !notebookFile || !onFormatNotebookCell || isFormattingNotebook) return
+    const targetPath = notebookFile.path
     setIsFormattingNotebook(true)
     setFormattingError(null)
     try {
-      let nextDocument = draftDocument
+      let workingDocument = draftDocument
       let lastMessage: string | undefined
+      const formattedByCellId = new Map<string, { original: string; formatted: string }>()
       const language = notebookSyntaxLanguage(draftDocument)
       for (const cell of draftDocument.cells) {
         if (cell.cellType !== 'code') continue
+        if (latestRef.current.notebookFile?.path !== targetPath) return
         const result = await onFormatNotebookCell(
           notebookFile,
-          nextDocument,
+          workingDocument,
           cell.id,
           cell.source,
           language
         )
+        if (latestRef.current.notebookFile?.path !== targetPath) return
         if (result.message && result.formatter === 'none') {
           lastMessage = result.message
         }
         if (result.changed) {
-          nextDocument = updateNotebookCell(nextDocument, cell.id, { source: result.source })
+          workingDocument = updateNotebookCell(workingDocument, cell.id, { source: result.source })
+          formattedByCellId.set(cell.id, { original: cell.source, formatted: result.source })
         }
       }
-      if (nextDocument !== draftDocument) {
-        setDraftDocument(nextDocument)
+      if (latestRef.current.notebookFile?.path !== targetPath) return
+      if (formattedByCellId.size > 0) {
+        setDraftDocument((current) => {
+          if (!current || latestRef.current.notebookFile?.path !== targetPath) return current
+          let updated = current
+          for (const [cellId, change] of formattedByCellId) {
+            const liveCell = updated.cells.find((candidate) => candidate.id === cellId)
+            if (liveCell && liveCell.source === change.original) {
+              updated = updateNotebookCell(updated, cellId, { source: change.formatted })
+            }
+          }
+          return updated
+        })
       } else if (lastMessage) {
         setFormattingError(lastMessage)
       }
     } catch (error) {
-      setFormattingError(formatUserFacingError(error))
+      if (latestRef.current.notebookFile?.path === targetPath) {
+        setFormattingError(formatUserFacingError(error))
+      }
     } finally {
       setIsFormattingNotebook(false)
     }

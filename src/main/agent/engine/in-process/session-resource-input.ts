@@ -334,6 +334,7 @@ export async function bindSessionEnvironment(
 export function resolveSessionExecutionProfile(input: {
   isSshHost: boolean
   workMode?: ExecutionWorkMode
+  egressAuthorized?: boolean
 }): ExecutionProfile {
   let wslEnabled = false
   if (!input.isSshHost && process.platform === 'win32') {
@@ -347,6 +348,7 @@ export function resolveSessionExecutionProfile(input: {
     platform: input.isSshHost ? 'linux' : process.platform,
     ...(input.isSshHost ? { hostKind: 'ssh' as const } : { wslEnabled }),
     role: 'main',
-    workMode: input.workMode ?? 'auto'
+    workMode: input.workMode ?? 'auto',
+    ...(input.egressAuthorized !== undefined ? { egressAuthorized: input.egressAuthorized } : {})
   })
 }

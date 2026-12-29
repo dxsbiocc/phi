@@ -21,7 +21,6 @@ function capturePlanStepsToolSchema(): Record<string, unknown> {
     requestToolApproval: async () => undefined,
     browserApprovalInput: (_id: string, input: unknown) => input,
     markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({ allowed: true, failures: 0 }),
     environmentBinding: () => undefined,
     hostEnvironment: () => ({})
   } satisfies PhiExtensionHost

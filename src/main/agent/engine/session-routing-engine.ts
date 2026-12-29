@@ -207,6 +207,7 @@ export class SessionRoutingEngine implements PhiEngine {
   private readonly eventsById = new Map<string, Set<(event: PhiAgentEvent) => void>>()
   private readonly statesById = new Map<string, Set<(state: unknown) => void>>()
   private readonly approvalsById = new Map<string, Set<(request: unknown) => void>>()
+  private readonly retiredSessionIds = new Set<string>()
   private readonly approvalCoordinator: RoutedApprovalCoordinator
   private readonly hostRegistry: RoutedHostRegistry
   readonly models: PhiEngine['models']
@@ -262,10 +263,19 @@ export class SessionRoutingEngine implements PhiEngine {
     })
   }
   ownsPhi(phiSessionId: string): boolean {
-    return [...this.owners.values()].some((owner) => owner.phiSessionId === phiSessionId)
+    return [...this.owners.values()].some(
+      (owner) => !owner.retired && owner.phiSessionId === phiSessionId
+    )
   }
   owns(sessionId: string): boolean {
-    return this.owners.has(sessionId)
+    return this.owners.has(sessionId) || this.retiredSessionIds.has(sessionId)
+  }
+  private releaseRetiredOwner(sessionId: string, owner: Owner): void {
+    owner.retired = true
+    this.retiredSessionIds.add(sessionId)
+    if (this.owners.get(sessionId) === owner) {
+      this.owners.delete(sessionId)
+    }
   }
   async setSessionToolPolicy(
     sessionId: string,
@@ -499,8 +509,8 @@ export class SessionRoutingEngine implements PhiEngine {
       sink.state(state)
       return { sessionId: params.sessionId, state }
     } catch (error) {
-      owner.retired = true
       owner.pendingPolicyRebuild = undefined
+      this.releaseRetiredOwner(params.sessionId, owner)
       this.retireSessionApprovals(params.sessionId)
       owner.controller.abort(error)
       await owner.driver?.dispose().catch(() => undefined)
@@ -591,7 +601,7 @@ export class SessionRoutingEngine implements PhiEngine {
         return this.auxiliarySession(params.sessionId).sessions.abort(params)
       }
       if (!owner.driver) {
-        owner.retired = true
+        this.releaseRetiredOwner(params.sessionId, owner)
         this.retireSessionApprovals(params.sessionId)
         owner.controller.abort(new Error('Remote initialization stopped'))
         await owner.pending?.catch(() => undefined)
@@ -609,7 +619,7 @@ export class SessionRoutingEngine implements PhiEngine {
           this.auxiliarySessions.delete(params.sessionId)
         }
       }
-      owner.retired = true
+      this.releaseRetiredOwner(params.sessionId, owner)
       owner.lastKnownActiveAgentRuns = undefined
       this.retireSessionApprovals(params.sessionId)
       try {

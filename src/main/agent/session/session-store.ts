@@ -315,6 +315,14 @@ export function persistToolOutput(
     }
   }
 
+  if (!findPhiSessionById(sessionId)) {
+    return {
+      outputPreview: `${input.output.slice(0, inlineLimit)}\n...（会话已删除，完整输出未写入磁盘）`,
+      outputBytes,
+      truncated: true
+    }
+  }
+
   const dir = getToolOutputsDir(sessionId)
   ensureDir(dir)
   const fileName = `${safePathPart(input.runId)}-${safePathPart(input.toolCallId)}.txt`

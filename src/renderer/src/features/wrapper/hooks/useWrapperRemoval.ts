@@ -43,6 +43,7 @@ export function useWrapperRemoval(
   const [pending, setPending] = useState<WrapperRemovalPreview | null>(null)
   const [pendingSuite, setPendingSuite] = useState<PendingWrapperGroupRemoval | null>(null)
   const [previewingId, setPreviewingId] = useState<string | null>(null)
+  const [removingPackageId, setRemovingPackageId] = useState<string | null>(null)
   const [removingSuiteKey, setRemovingSuiteKey] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -107,16 +108,21 @@ export function useWrapperRemoval(
     if (!pending) return false
     const target = pending
     setPending(null)
-    return runResourceUninstallInBackground({
-      targetKind: 'wrapper',
-      targetId: target.id,
-      title: target.name,
-      run: async () => {
-        const removed = await remove(target.id)
-        if (!removed) throw new Error(wrapperCopy.removePackagePreviewFailed)
-        if (onNotify) onNotify(wrapperCopy.removedPackage(target.name), 'success')
-      }
-    })
+    setRemovingPackageId(target.id)
+    try {
+      return await runResourceUninstallInBackground({
+        targetKind: 'wrapper',
+        targetId: target.id,
+        title: target.name,
+        run: async () => {
+          const removed = await remove(target.id)
+          if (!removed) throw new Error(wrapperCopy.removePackagePreviewFailed)
+          if (onNotify) onNotify(wrapperCopy.removedPackage(target.name), 'success')
+        }
+      })
+    } finally {
+      setRemovingPackageId(null)
+    }
   }, [onNotify, pending, remove])
 
   const confirmSuite = useCallback(async (): Promise<boolean> => {
@@ -142,8 +148,11 @@ export function useWrapperRemoval(
     }
   }, [onNotify, pendingSuite, remove])
 
-  const removing = Boolean(removingSuiteKey || (pending && isRemoving(pending.id)))
-  const busyId = previewingId ?? removingSuiteKey ?? (removing && pending ? pending.id : null)
+  const removing = Boolean(
+    removingPackageId || removingSuiteKey || (pending && isRemoving(pending.id))
+  )
+  const busyId =
+    previewingId ?? removingPackageId ?? removingSuiteKey ?? (removing && pending ? pending.id : null)
   const clearError = useCallback(() => setError(null), [])
   return {
     pending,

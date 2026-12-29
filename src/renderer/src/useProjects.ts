@@ -91,8 +91,12 @@ export function useProjects(
     []
   )
 
+  const projectsRequestSeqRef = useRef(0)
+
   const refreshProjects = useCallback(async (): Promise<void> => {
+    const seq = ++projectsRequestSeqRef.current
     const list = await window.api.listProjects()
+    if (seq !== projectsRequestSeqRef.current) return
     projectsRef.current = list
     setProjects(list)
   }, [])
@@ -101,6 +105,8 @@ export function useProjects(
     async (orderedIds: string[]): Promise<void> => {
       const previous = projectsRef.current
       if (previous.length <= 1) return
+      const previousOrder = previous.map((project) => project.id)
+      const seq = ++projectsRequestSeqRef.current
       const byId = new Map(previous.map((project) => [project.id, project]))
       const seen = new Set<string>()
       const optimistic: Project[] = []
@@ -120,11 +126,24 @@ export function useProjects(
 
       try {
         const persisted = await window.api.reorderProjects(orderedIds)
+        if (seq !== projectsRequestSeqRef.current) return
         projectsRef.current = persisted
         setProjects(persisted)
       } catch (error) {
-        projectsRef.current = previous
-        setProjects(previous)
+        if (seq === projectsRequestSeqRef.current) {
+          const currentById = new Map(projectsRef.current.map((project) => [project.id, project]))
+          const restored: Project[] = []
+          for (const id of previousOrder) {
+            const current = currentById.get(id)
+            if (current) restored.push(current)
+          }
+          for (const project of projectsRef.current) {
+            if (!previousOrder.includes(project.id)) restored.push(project)
+          }
+          const rolledBack = restored.map((project, index) => ({ ...project, sortOrder: index }))
+          projectsRef.current = rolledBack
+          setProjects(rolledBack)
+        }
         showSnackbarError(error, appCopy.reorderProjectsFailed)
       }
     },

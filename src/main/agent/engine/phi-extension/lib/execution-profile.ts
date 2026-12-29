@@ -19,6 +19,8 @@ export interface ExecutionProfile {
   readonly role: ExecutionRole
   readonly workMode: ExecutionWorkMode
   readonly activeTools?: ReadonlySet<string>
+  /** True when the user/session authorized desktop-side remote-safe MCP egress on SSH. */
+  readonly egressAuthorized?: boolean
 }
 
 export function normalizeExecutionPlatform(raw: string | undefined): ExecutionPlatform {
@@ -35,6 +37,7 @@ export function resolveExecutionProfile(input: {
   role?: ExecutionRole
   workMode?: ExecutionWorkMode
   activeTools?: ReadonlySet<string>
+  egressAuthorized?: boolean
 }): ExecutionProfile {
   const platform = normalizeExecutionPlatform(input.platform)
   const hostKind: ExecutionHostKind =
@@ -47,7 +50,8 @@ export function resolveExecutionProfile(input: {
     wrapperSupported,
     role: input.role ?? 'main',
     workMode: input.workMode ?? 'auto',
-    ...(input.activeTools ? { activeTools: input.activeTools } : {})
+    ...(input.activeTools ? { activeTools: input.activeTools } : {}),
+    ...(input.egressAuthorized !== undefined ? { egressAuthorized: input.egressAuthorized } : {})
   }
 }
 
@@ -57,16 +61,23 @@ export function isCapabilityCompatibleWithProfile(
     readonly platforms?: readonly string[]
     readonly executionLocality?: string
   },
-  profile: Pick<ExecutionProfile, 'platform' | 'hostKind' | 'wrapperSupported'>
+  profile: Pick<
+    ExecutionProfile,
+    'platform' | 'hostKind' | 'wrapperSupported' | 'egressAuthorized'
+  >
 ): boolean {
   if (capability.type === 'wrapper' && !profile.wrapperSupported) {
     return false
   }
-  if (
-    profile.hostKind === 'ssh' &&
-    capability.executionLocality?.trim().toLowerCase() === 'desktop_host_bound'
-  ) {
-    return false
+  if (profile.hostKind === 'ssh') {
+    const rawLocality = capability.executionLocality?.trim().toLowerCase()
+    const locality = rawLocality || (capability.type === 'mcp' ? 'desktop_host_bound' : undefined)
+    if (locality === 'desktop_host_bound') {
+      return false
+    }
+    if (locality === 'desktop_remote_safe' && profile.egressAuthorized !== true) {
+      return false
+    }
   }
   if (capability.platforms && capability.platforms.length > 0) {
     const effectivePlatform: ExecutionPlatform =

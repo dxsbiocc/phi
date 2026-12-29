@@ -78,24 +78,32 @@ export function projectDesktopBrokerModelsConfig(
   modelsPath: string | undefined
 ): DesktopBrokerModelsConfigProjection {
   if (!modelsPath) return unchanged(modelsPath)
-  // Preserve ModelRegistry's native missing/invalid-file handling and diagnostics.
-  const config = readModelsConfig(modelsPath)
-  if (!config) return unchanged(modelsPath)
 
   const credentialProviders = new Set<string>()
   const authHeaderProviders = new Set<string>()
-  applyBrokerMarkers(config, credentialProviders, authHeaderProviders)
-  if (credentialProviders.size === 0) return unchanged(modelsPath)
-
   const directory = mkdtempSync(join(tmpdir(), 'phi-kernel-model-access-'))
   const projectedPath = join(directory, 'models.yml')
-  const writeProjection = (contents: string, exclusive = false): void =>
-    writeFileSync(projectedPath, contents, {
-      mode: 0o600,
-      ...(exclusive ? { flag: 'wx' as const } : {})
-    })
+  const writeProjection = (contents: string): void =>
+    writeFileSync(projectedPath, contents, { mode: 0o600 })
+  const syncProjection = (): void => {
+    const refreshed = readModelsConfig(modelsPath)
+    if (refreshed) {
+      applyBrokerMarkers(refreshed, credentialProviders, authHeaderProviders)
+      writeProjection(JSON.stringify(refreshed))
+      return
+    }
+    credentialProviders.clear()
+    authHeaderProviders.clear()
+    try {
+      // Preserve ModelRegistry's native invalid-file diagnostics when modelsPath exists.
+      writeProjection(readFileSync(modelsPath, 'utf8'))
+    } catch {
+      // Preserve ModelRegistry's native missing-file handling when modelsPath is absent.
+      rmSync(projectedPath, { force: true })
+    }
+  }
   try {
-    writeProjection(JSON.stringify(config), true)
+    syncProjection()
   } catch (error) {
     rmSync(directory, { recursive: true, force: true })
     throw error
@@ -106,19 +114,8 @@ export function projectDesktopBrokerModelsConfig(
     credentialProviders,
     authHeaderProviders,
     sync() {
-      const refreshed = readModelsConfig(modelsPath)
-      if (refreshed) {
-        applyBrokerMarkers(refreshed, credentialProviders, authHeaderProviders)
-        writeProjection(JSON.stringify(refreshed))
-        return
-      }
-      credentialProviders.clear()
-      authHeaderProviders.clear()
-      try {
-        writeProjection(readFileSync(modelsPath, 'utf8'))
-      } catch {
-        writeProjection('{}')
-      }
+      if (disposed) return
+      syncProjection()
     },
     dispose() {
       if (disposed) return

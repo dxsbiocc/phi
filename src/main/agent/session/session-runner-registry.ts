@@ -509,10 +509,18 @@ export class SessionRunnerRegistry {
         return input.execute({ signal: run.controller.signal })
       })
       .then(() => {
-        terminalEvent = this.settleRunSuccess(input, run)
+        try {
+          terminalEvent = this.settleRunSuccess(input, run)
+        } catch {
+          // A deleted or unwritable session manifest must not turn run settlement into an unhandled rejection.
+        }
       })
       .catch((error) => {
-        terminalEvent = this.settleRunError(input, run, error)
+        try {
+          terminalEvent = this.settleRunError(input, run, error)
+        } catch {
+          // A deleted or unwritable session manifest must not turn run settlement into an unhandled rejection.
+        }
       })
       .finally(() => {
         this.finalizeRun(input, run, terminalEvent)
@@ -950,7 +958,12 @@ export class SessionRunnerRegistry {
     if (!queued.run.signal.aborted) {
       queued.run.controller.abort(createStopReason())
     }
-    const terminalEvent = this.settleRunError(queued.input, queued.run, createStopReason())
+    let terminalEvent: StoredSessionEvent | undefined
+    try {
+      terminalEvent = this.settleRunError(queued.input, queued.run, createStopReason())
+    } catch {
+      // A deleted or unwritable session manifest must not abort stopAll() or hang queued.run.done.
+    }
     this.finalizeRun(queued.input, queued.run, terminalEvent, { drain: false })
     queued.resolveDone()
   }

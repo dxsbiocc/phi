@@ -72,24 +72,32 @@ export function useProviderAuth(
     targetProviderId: string
   } | null>(null)
 
+  const authStatusSeqRef = useRef(0)
+
   const loadAuthStatuses = useCallback(async (): Promise<void> => {
+    const seq = ++authStatusSeqRef.current
     const data = await window.api.getAuthStatus()
+    if (seq !== authStatusSeqRef.current) return
     setProviderStatuses(data)
     window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
   }, [])
 
   const refreshAuthStatuses = useCallback(async (): Promise<void> => {
+    const seq = ++authStatusSeqRef.current
     const data =
       typeof window.api.refreshAuthStatus === 'function'
         ? await window.api.refreshAuthStatus()
         : await window.api.getAuthStatus()
+    if (seq !== authStatusSeqRef.current) return
     setProviderStatuses(data)
     window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
   }, [])
 
   useEffect(() => {
     const timer = window.setTimeout(() => {
-      void loadAuthStatuses()
+      void loadAuthStatuses().catch(() => {
+        // Keep the initial state; subsequent refreshes or credential changes will retry.
+      })
     }, 0)
     return () => window.clearTimeout(timer)
   }, [loadAuthStatuses])
@@ -144,6 +152,7 @@ export function useProviderAuth(
       setIsBusy(true)
       try {
         const next = await window.api.loginApiKey(providerId, key)
+        authStatusSeqRef.current += 1
         setProviderStatuses(next)
         window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
         setProviderHintEvents((prev) => ({ ...prev, [providerId]: null }))
@@ -169,6 +178,7 @@ export function useProviderAuth(
       setIsBusy(true)
       try {
         const next = await window.api.saveCustomProvider(input)
+        authStatusSeqRef.current += 1
         setProviderStatuses(next)
         window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
         setIsProviderDialogOpen(false)
@@ -199,6 +209,7 @@ export function useProviderAuth(
       try {
         const next = await window.api.loginOAuth(providerId, attempt.id)
         if (activeOAuth.current !== attempt) return
+        authStatusSeqRef.current += 1
         setProviderStatuses(next)
         window.dispatchEvent(new Event(MODEL_AVAILABILITY_CHANGED))
         setIsProviderDialogOpen(false)

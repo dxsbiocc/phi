@@ -289,7 +289,7 @@ type AuthStatusItem = {
 }
 
 type AuthPrompt = {
-  type: 'text' | 'secret' | 'select' | 'manual_code'
+  type: 'text' | 'secret' | 'select' | 'manual_code' | 'confirm'
   message: string
   placeholder?: string
   options?: ReadonlyArray<{ id: string; label: string; description?: string }>

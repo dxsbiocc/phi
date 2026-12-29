@@ -34,7 +34,7 @@ import { regularPackageFiles } from './materialize-registry'
 import { runPackageMutation } from './mutation-queue'
 import { planInstall } from './planning'
 
-const SKILL_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
+const SKILL_ID = /^[a-z][a-z0-9-]{1,63}$/
 const silentLogger = { info: (): void => undefined, warn: (): void => undefined }
 
 interface DiscoveredHomeSkill extends HomeSkillCandidate {
@@ -316,9 +316,11 @@ function scanSkillRoot(root: string, source: HomeSkillSource, home: string): Dis
 }
 
 function skillIdFor(dirName: string, frontmatter: Record<string, unknown>): string | undefined {
+  if (typeof frontmatter.name === 'string' && frontmatter.name.trim()) {
+    const trimmed = frontmatter.name.trim()
+    return SKILL_ID.test(trimmed) ? trimmed : undefined
+  }
   if (SKILL_ID.test(dirName)) return dirName
-  if (typeof frontmatter.name === 'string' && SKILL_ID.test(frontmatter.name))
-    return frontmatter.name
   return undefined
 }
 

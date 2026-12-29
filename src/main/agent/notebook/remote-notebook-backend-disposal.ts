@@ -22,9 +22,14 @@ export function createRemoteNotebookBackendDisposal(
   async function disposeRemoteNotebookBackend(projectId: string): Promise<void> {
     const backend = deps.remoteNotebookBackends.get(projectId)
     if (!backend) return
-    await backend.dispose()
-    deps.remoteNotebookBackends.delete(projectId)
-    deps.remoteNotebookSessionIds.delete(projectId)
+    try {
+      await backend.dispose()
+    } finally {
+      if (deps.remoteNotebookBackends.get(projectId) === backend) {
+        deps.remoteNotebookBackends.delete(projectId)
+        deps.remoteNotebookSessionIds.delete(projectId)
+      }
+    }
   }
 
   return { disposeRemoteNotebookBackend }

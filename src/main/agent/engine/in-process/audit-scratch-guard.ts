@@ -464,21 +464,6 @@ function prependAuditScratchEnvToBash(
   return undefined
 }
 
-/**
- * Post-approval bash env injection for ScientificAudit when no managed environment
- * binding is active. Runs after project-boundary and tool-approval so approval
- * prompts show the clean original command and paths with spaces in `os.tmpdir()`
- * cannot trigger spurious outside-project shell boundary checks.
- */
-export function createAuditScratchEnvInjectionExtension(scratchDir: string): ExtensionFactory {
-  return (pi) => {
-    pi.on('tool_call', (event) => {
-      const input = prependAuditScratchEnvToBash(event, scratchDir)
-      return input ? { input } : undefined
-    })
-  }
-}
-
 export function recordAuditBoundaryDiagnostic(params: {
   agentRunId?: string
   writeEditBlockedCount: number

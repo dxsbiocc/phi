@@ -30,9 +30,7 @@ export interface PhiExtensionConfig extends BasePhiExtensionConfig {
 }
 
 export type {
-  PhiExtensionAgentConfig,
   PhiExtensionEnvironmentBinding,
-  PhiExtensionFallbackReadiness,
   PhiExtensionHost,
   PhiWorkMode,
   PhiPlanStepsToolResult,
@@ -59,11 +57,7 @@ export type {
   ShellEnvironment
 } from './lib/check-environment'
 export { parseShellEnvironment } from './lib/check-environment'
-export {
-  buildInspectDatasetTool,
-  createInspectDatasetExtension,
-  INSPECT_DATASET_TOOL_NAME
-} from './extensions/inspect-dataset'
+export { buildInspectDatasetTool, INSPECT_DATASET_TOOL_NAME } from './extensions/inspect-dataset'
 export {
   resolveSafeDatasetPath,
   runInspectDataset,
@@ -195,7 +189,6 @@ export { createPlanReviewToolGuardExtension } from './extensions/plan-review'
 export { createPlanStepRetryExtension, createPlanStepsExtension } from './extensions/plan-steps'
 export { createProjectToolBoundaryExtension } from './extensions/project-boundary'
 export { createRemoteUrlGuardExtension } from './extensions/remote-url-guard'
-export { createSpecialistFallbackExtension } from './extensions/specialist-fallback'
 export { createBridgeToolApprovalExtension } from './extensions/tool-approval'
 export { createAutoWorkModeExtension, ENTER_PLAN_MODE_TOOL_NAME } from './extensions/auto-work-mode'
 export {
@@ -223,8 +216,6 @@ export {
   rewriteBoundBashInput
 } from './lib/environment'
 export type { EnvironmentBinding, ToolCallRewrite } from './lib/environment'
-export { evaluateSpecialistFallback } from './lib/fallback'
-export type { SpecialistFallbackDecision, SpecialistToolCall } from './lib/fallback'
 export {
   resolveEffectiveMainWorkMode,
   resolveMainPromptActiveTools,

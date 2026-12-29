@@ -53,6 +53,9 @@ function toSkillSummary(skill: unknown): CapabilitySkillSummary | undefined {
     filePath?: unknown
     hide?: unknown
     attachTo?: unknown
+    platforms?: unknown
+    hasScripts?: unknown
+    scripts?: unknown
   }
   if (value.hide === true || typeof value.name !== 'string' || !value.name) return undefined
   const attachTo = Array.isArray(value.attachTo)
@@ -60,11 +63,22 @@ function toSkillSummary(skill: unknown): CapabilitySkillSummary | undefined {
         (item): item is string => typeof item === 'string' && item.trim().length > 0
       )
     : undefined
+  const platforms = Array.isArray(value.platforms)
+    ? value.platforms.filter(
+        (item): item is string => typeof item === 'string' && item.trim().length > 0
+      )
+    : undefined
+  const scripts = Array.isArray(value.scripts) ? value.scripts : undefined
+  const hasScripts =
+    value.hasScripts === true || (scripts !== undefined && scripts.length > 0)
   return {
     name: value.name,
     ...(typeof value.description === 'string' ? { description: value.description } : {}),
     ...(typeof value.filePath === 'string' ? { filePath: value.filePath } : {}),
     ...(attachTo && attachTo.length > 0 ? { attachTo } : {}),
+    ...(platforms && platforms.length > 0 ? { platforms } : {}),
+    ...(hasScripts ? { hasScripts: true } : {}),
+    ...(scripts && scripts.length > 0 ? { scripts } : {}),
     hide: false
   }
 }

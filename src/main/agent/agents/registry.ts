@@ -393,41 +393,6 @@ export class AgentRunRegistry {
     return findings.reverse()
   }
 
-  fallbackReadiness(
-    agent: string,
-    afterFailures: number
-  ): { allowed: boolean; failures: number; reason?: string } {
-    const attempts = [...this.runs.values()]
-      .map((record) => record.snapshot)
-      .filter((run) => run.agent === agent)
-    const latest = attempts.at(-1)
-    if (!latest) {
-      return { allowed: false, failures: 0, reason: `${agent} must be delegated first.` }
-    }
-    if (!isFinalAgentRunState(latest.state)) {
-      return { allowed: false, failures: 0, reason: `${agent} is still ${latest.state}.` }
-    }
-
-    let failures = 0
-    for (const run of attempts.toReversed()) {
-      const failed =
-        run.state === 'error' ||
-        (run.state === 'done' &&
-          (run.reportStatus === 'not_found' ||
-            run.reportStatus === 'blocked' ||
-            run.reportStatus === 'failed'))
-      if (!failed) break
-      failures += 1
-    }
-    return failures >= afterFailures
-      ? { allowed: true, failures }
-      : {
-          allowed: false,
-          failures,
-          reason: `${agent} fallback needs ${afterFailures} consecutive not-found, blocked, or failed attempt(s); ${failures} recorded.`
-        }
-  }
-
   subscribe(listener: AgentRunListener): () => void {
     this.listeners.add(listener)
     return () => {

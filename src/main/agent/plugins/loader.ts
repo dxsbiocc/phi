@@ -488,9 +488,9 @@ export function installPlugin(
     removePluginVersion(candidate.manifest.id, candidate.manifest.version, agentDir)
     return failed(copiedValidation.errors, [...validation.warnings, ...copiedValidation.warnings])
   }
-  const records = [...environmentsOf(copiedValidation.plugin, platform).values()]
   const referenced: string[] = []
   try {
+    const records = [...environmentsOf(copiedValidation.plugin, platform).values()]
     for (const record of records) {
       addPluginReference(runtimeRoot, candidate.manifest.id, record)
       referenced.push(record.envId)
@@ -565,18 +565,7 @@ export async function upgradePlugin(
     removePluginVersion(candidate.manifest.id, candidate.manifest.version, agentDir)
     return failed(copiedValidation.errors, [...validation.warnings, ...copiedValidation.warnings])
   }
-  const nextEnvironments = environmentsOf(copiedValidation.plugin, platform)
-  const nextIds = new Set([...nextEnvironments.values()].map((record) => record.envId))
-  // Build before switching only what the user already had built: an environment whose old
-  // version is ready must not disappear under a working plugin. One that was never built is
-  // built on first use, as after a fresh install (no download the user did not ask for).
-  const changed = [...nextEnvironments.entries()]
-    .filter(([name, record]) => {
-      if (oldIds.has(record.envId)) return false
-      const previous = oldEnvironments.get(name)
-      return previous !== undefined && isEnvironmentReady(runtimeRoot, previous.envId)
-    })
-    .map(([, record]) => record)
+  let nextIds = new Set<string>()
   const newlyReferenced: string[] = []
   const entry: PluginRegistryEntry = {
     version: candidate.manifest.version,
@@ -584,6 +573,18 @@ export async function upgradePlugin(
     installedAt: (options.now?.() ?? new Date()).toISOString()
   }
   try {
+    const nextEnvironments = environmentsOf(copiedValidation.plugin, platform)
+    nextIds = new Set([...nextEnvironments.values()].map((record) => record.envId))
+    // Build before switching only what the user already had built: an environment whose old
+    // version is ready must not disappear under a working plugin. One that was never built is
+    // built on first use, as after a fresh install (no download the user did not ask for).
+    const changed = [...nextEnvironments.entries()]
+      .filter(([name, record]) => {
+        if (oldIds.has(record.envId)) return false
+        const previous = oldEnvironments.get(name)
+        return previous !== undefined && isEnvironmentReady(runtimeRoot, previous.envId)
+      })
+      .map(([, record]) => record)
     for (const record of changed) {
       if (!builder) {
         throw new Error(
@@ -600,7 +601,8 @@ export async function upgradePlugin(
       if (!oldIds.has(record.envId)) newlyReferenced.push(record.envId)
     }
 
-    writePluginRegistry(registryWith(registry, candidate.manifest.id, entry), agentDir)
+    const latestRegistry = readPluginRegistry(agentDir)
+    writePluginRegistry(registryWith(latestRegistry, candidate.manifest.id, entry), agentDir)
   } catch (error) {
     const rollbackIds = new Set<string>()
     for (const envId of newlyReferenced) {
@@ -665,11 +667,17 @@ export function uninstallPlugin(
   if (!entry || entry.uninstalledBundled)
     return failed([problem('id', `plugin '${id}' is not installed`)])
   const plugin = installedPlugin(id, entry, options)
-  if (!plugin) return failed([problem('id', `installed plugin '${id}' is missing or invalid`)])
-  const validation = validatePlugin(plugin.dir)
-  if (!validation.ok || !validation.plugin) return failed(validation.errors, validation.warnings)
-
-  const records = environmentsOf(validation.plugin, platform)
+  const validation = plugin ? validatePlugin(plugin.dir) : undefined
+  const records =
+    validation?.ok && validation.plugin
+      ? (() => {
+          try {
+            return environmentsOf(validation.plugin, platform)
+          } catch {
+            return new Map<string, { envId: string }>()
+          }
+        })()
+      : new Map<string, { envId: string }>()
   const nextEntry: PluginRegistryEntry | undefined =
     entry.source === 'bundled'
       ? { ...entry, enabled: undefined, uninstalledBundled: true }
@@ -683,5 +691,10 @@ export function uninstallPlugin(
   removeAllPluginVersions(id, agentDir)
   if (options.garbageCollect) options.garbageCollect(runtimeRoot)
   else collectGarbage(runtimeRoot, { includeAbsentIds: dereferencedIds })
-  return succeeded(plugin, validation.warnings)
+  return {
+    ok: true,
+    errors: [],
+    warnings: validation?.warnings ?? [],
+    ...(plugin ? { plugin } : {})
+  }
 }

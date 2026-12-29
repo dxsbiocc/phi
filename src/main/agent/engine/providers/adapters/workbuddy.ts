@@ -1,0 +1,410 @@
+import {
+  streamSimple as ompStreamSimple,
+  type Api,
+  type AssistantMessageEventStream,
+  type Context,
+  type FetchImpl,
+  type Model,
+  type OAuthCredentials,
+  type OAuthLoginCallbacks,
+  type SimpleStreamOptions,
+  type UsageProvider,
+  type UsageReport
+} from '@oh-my-pi/pi-ai'
+import { writeAppLog } from '../../../app-logger'
+import type { SubscriptionModelSpec, SubscriptionProviderAdapter } from '../subscription-types'
+import type { WorkBuddyCreditPackage } from './workbuddy-catalog'
+import {
+  FALLBACK_WORKBUDDY_MODELS_CN,
+  FALLBACK_WORKBUDDY_MODELS_GLOBAL,
+  WORKBUDDY_CN_CHAT_BASE,
+  WORKBUDDY_GLOBAL_BASE,
+  applyWorkBuddyNeutralHead,
+  buildWorkBuddyChatHeaders,
+  classifyWorkBuddyError,
+  decodeWorkBuddyApiKey,
+  encodeWorkBuddyApiKey,
+  ensureWorkBuddyDeviceSalt,
+  fetchWorkBuddyCredits,
+  fetchWorkBuddyModels,
+  formatWorkBuddyUpstreamError,
+  normalizeWorkBuddyChatPayload,
+  pollWorkBuddyOAuthOnce,
+  refreshWorkBuddyToken,
+  startWorkBuddyOAuth,
+  workbuddyChatBase,
+  type WorkBuddyRegion
+} from './workbuddy-protocol'
+
+export const WORKBUDDY_CN_PROVIDER_ID = 'workbuddy'
+export const WORKBUDDY_GLOBAL_PROVIDER_ID = 'workbuddy-global'
+export const WORKBUDDY_CN_API_ID = 'workbuddy-cn-completions'
+export const WORKBUDDY_GLOBAL_API_ID = 'workbuddy-global-completions'
+
+const DEFAULT_POLL_INTERVAL_MS = 2_000
+const FALLBACK_SYSTEM_PROMPT = 'You are a helpful AI assistant.'
+const WORKBUDDY_RISK_WARNING =
+  'WorkBuddy 接入依赖客户端非官方内部接口，上游风控或协议调整可能导致失效；调用将真实消耗您本人的 WorkBuddy 账号积分/额度。'
+
+export interface WorkBuddyAdapterOptions {
+  readonly agentDir?: string
+  readonly fetchImpl?: FetchImpl
+  readonly pollIntervalMs?: number
+}
+
+function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(signal.reason ?? new Error('Aborted'))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort)
+      resolve()
+    }, ms)
+    const onAbort = (): void => {
+      clearTimeout(timer)
+      reject(signal?.reason ?? new Error('Aborted'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
+}
+
+function formatWorkBuddyCreditAmount(value: number): string {
+  const rounded = Math.round(value * 100) / 100
+  return rounded.toLocaleString('en-US', { maximumFractionDigits: 2 })
+}
+
+function summarizeWorkBuddyCreditPackages(packages: readonly WorkBuddyCreditPackage[]): string[] {
+  const grouped = new Map<string, { name: string; count: number; remain: number; size: number }>()
+  for (const pkg of packages) {
+    const name = pkg.packageName.trim() || '积分包'
+    const existing = grouped.get(name)
+    if (existing) {
+      existing.count += 1
+      existing.remain += pkg.remain
+      existing.size += pkg.size
+    } else {
+      grouped.set(name, { name, count: 1, remain: pkg.remain, size: pkg.size })
+    }
+  }
+  return [...grouped.values()].map((entry) => {
+    const countSuffix = entry.count > 1 ? ` ×${entry.count}` : ''
+    return `${entry.name}${countSuffix}: ${formatWorkBuddyCreditAmount(entry.remain)} / ${formatWorkBuddyCreditAmount(entry.size)}`
+  })
+}
+
+function createWorkBuddyUsageProvider(providerId: string, defaultDomain: string): UsageProvider {
+  return {
+    id: providerId,
+    onDemandOnly: true,
+    minRefreshIntervalMs: 60_000,
+    supports: (params) => Boolean(params.credential.accessToken || params.credential.apiKey),
+    async fetchUsage(params, ctx): Promise<UsageReport | null> {
+      const rawToken = params.credential.accessToken ?? params.credential.apiKey
+      if (!rawToken) return null
+      const decoded = rawToken.startsWith('wbcred:v1:')
+        ? decodeWorkBuddyApiKey(rawToken, defaultDomain)
+        : null
+      const enterpriseId = decoded?.enterpriseId ?? params.credential.orgId
+      const identity = {
+        accessToken: decoded?.accessToken ?? rawToken,
+        uid: decoded?.uid || params.credential.accountId || '',
+        ...(enterpriseId ? { enterpriseId } : {}),
+        domain: decoded?.domain || params.credential.enterpriseUrl || defaultDomain
+      }
+      const credits = await fetchWorkBuddyCredits(identity, ctx.fetch, params.signal)
+      const totalSize = credits.packages.reduce((sum, pkg) => sum + pkg.size, 0)
+      const used = totalSize > 0 ? Math.max(0, totalSize - credits.total) : undefined
+      return {
+        provider: providerId,
+        fetchedAt: Date.now(),
+        limits: [
+          {
+            id: `${providerId}-credits`,
+            label: 'WorkBuddy 积分余额',
+            scope: {
+              provider: providerId,
+              ...(params.credential.accountId ? { accountId: params.credential.accountId } : {}),
+              ...(params.credential.orgId ? { orgId: params.credential.orgId } : {})
+            },
+            ...(credits.nearestExpiryMs
+              ? {
+                  window: {
+                    id: 'credits-expiry',
+                    label: '最近到期',
+                    resetsAt: credits.nearestExpiryMs
+                  }
+                }
+              : {}),
+            amount: {
+              remaining: Number(credits.total.toFixed(2)),
+              ...(totalSize > 0 ? { limit: Number(totalSize.toFixed(2)) } : {}),
+              ...(used !== undefined ? { used: Number(used.toFixed(2)) } : {}),
+              unit: 'credits'
+            },
+            status: credits.total <= 0 ? 'exhausted' : 'ok',
+            notes: summarizeWorkBuddyCreditPackages(credits.packages)
+          }
+        ]
+      }
+    }
+  }
+}
+
+export function createWorkBuddyAdapter(
+  region: WorkBuddyRegion,
+  options: WorkBuddyAdapterOptions = {}
+): SubscriptionProviderAdapter {
+  const id = region === 'global' ? WORKBUDDY_GLOBAL_PROVIDER_ID : WORKBUDDY_CN_PROVIDER_ID
+  const api = region === 'global' ? WORKBUDDY_GLOBAL_API_ID : WORKBUDDY_CN_API_ID
+  const displayName = region === 'global' ? 'WorkBuddy (国际版)' : 'WorkBuddy (国内版)'
+  const defaultDomain = region === 'global' ? 'www.workbuddy.ai' : 'www.codebuddy.cn'
+  const baseUrl =
+    region === 'global' ? `${WORKBUDDY_GLOBAL_BASE}/v2` : `${WORKBUDDY_CN_CHAT_BASE}/v2`
+  const fallbackModels =
+    region === 'global' ? FALLBACK_WORKBUDDY_MODELS_GLOBAL : FALLBACK_WORKBUDDY_MODELS_CN
+  const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
+  const deviceSalt = ensureWorkBuddyDeviceSalt(options.agentDir)
+
+  return {
+    id,
+    displayName,
+    api,
+    baseUrl,
+    loginMode: 'polling',
+    riskWarning: WORKBUDDY_RISK_WARNING,
+    fallbackModels,
+
+    async login(callbacks: OAuthLoginCallbacks): Promise<OAuthCredentials> {
+      const fetchImpl = options.fetchImpl ?? callbacks.fetch ?? fetch
+      callbacks.onProgress?.(`正在发起 ${displayName} 登录会话…`)
+      const session = await startWorkBuddyOAuth(region, fetchImpl, callbacks.signal)
+      callbacks.onAuth({
+        url: session.authUrl,
+        instructions: `请在打开的浏览器中完成 ${displayName} 登录确认，完成后将自动返回。`
+      })
+      callbacks.onProgress?.('等待浏览器完成登录授权…')
+
+      const deadline = Date.now() + session.expiresInSec * 1000
+      while (Date.now() < deadline) {
+        callbacks.signal?.throwIfAborted()
+        const result = await pollWorkBuddyOAuthOnce(session, fetchImpl, callbacks.signal)
+        if (result) {
+          return {
+            access: result.accessToken,
+            refresh: result.refreshToken,
+            expires: result.expiresAtMs,
+            accountId: result.uid,
+            ...(result.enterpriseId ? { orgId: result.enterpriseId } : {}),
+            enterpriseUrl: result.domain,
+            ...(result.nickname || result.uin ? { email: result.nickname ?? result.uin } : {})
+          }
+        }
+        await sleepAbortable(pollIntervalMs, callbacks.signal)
+      }
+      throw new Error(`${displayName} 登录超时，请重新发起登录。`)
+    },
+
+    async refreshToken(
+      credentials: OAuthCredentials,
+      signal?: AbortSignal
+    ): Promise<OAuthCredentials> {
+      const fetchImpl = options.fetchImpl ?? fetch
+      const outcome = await refreshWorkBuddyToken(
+        {
+          accessToken: credentials.access,
+          refreshToken: credentials.refresh,
+          uid: credentials.accountId ?? '',
+          ...(credentials.orgId ? { enterpriseId: credentials.orgId } : {}),
+          domain: credentials.enterpriseUrl ?? defaultDomain
+        },
+        fetchImpl,
+        signal
+      )
+      const now = Date.now()
+      return {
+        ...credentials,
+        access: outcome.accessToken,
+        refresh: outcome.refreshToken ?? credentials.refresh,
+        expires:
+          outcome.expiresInSec !== undefined ? now + outcome.expiresInSec * 1000 : now + 3_600_000,
+        ...(outcome.domain ? { enterpriseUrl: outcome.domain } : {})
+      }
+    },
+
+    getApiKey(credentials: OAuthCredentials): string {
+      return encodeWorkBuddyApiKey(credentials)
+    },
+
+    async fetchDynamicModels(
+      apiKey: string | undefined,
+      signal?: AbortSignal
+    ): Promise<readonly SubscriptionModelSpec[]> {
+      const identity = decodeWorkBuddyApiKey(apiKey, defaultDomain)
+      if (!identity) return fallbackModels
+      const fetchImpl = options.fetchImpl ?? fetch
+      return fetchWorkBuddyModels(identity, fetchImpl, signal)
+    },
+
+    streamSimple(
+      model: Model<Api>,
+      context: Context,
+      streamOptions?: SimpleStreamOptions
+    ): AssistantMessageEventStream {
+      const regionDomain =
+        model.provider === WORKBUDDY_GLOBAL_PROVIDER_ID ? 'www.workbuddy.ai' : defaultDomain
+      const baseFetch = streamOptions?.fetch ?? options.fetchImpl ?? fetch
+      let activeIdentity =
+        typeof streamOptions?.apiKey === 'string'
+          ? decodeWorkBuddyApiKey(streamOptions.apiKey, regionDomain)
+          : undefined
+
+      const wrappedApiKey: SimpleStreamOptions['apiKey'] =
+        typeof streamOptions?.apiKey === 'function'
+          ? async (ctx) => {
+              const resolved = await (
+                streamOptions.apiKey as Exclude<typeof streamOptions.apiKey, string | undefined>
+              )(ctx)
+              if (typeof resolved === 'string') {
+                const decoded = decodeWorkBuddyApiKey(resolved, regionDomain)
+                if (decoded) {
+                  activeIdentity = decoded
+                  return decoded.accessToken
+                }
+                return resolved
+              }
+              if (
+                resolved &&
+                typeof resolved === 'object' &&
+                'apiKey' in resolved &&
+                typeof resolved.apiKey === 'string'
+              ) {
+                const decoded = decodeWorkBuddyApiKey(resolved.apiKey, regionDomain)
+                if (decoded) {
+                  activeIdentity = decoded
+                  return { ...resolved, apiKey: decoded.accessToken }
+                }
+              }
+              return resolved
+            }
+          : (activeIdentity?.accessToken ?? streamOptions?.apiKey)
+
+      const wrappedFetch: FetchImpl = async (input, init) => {
+        const sendOnce = async (bodyOverride?: string): Promise<Response> => {
+          const bodyJson =
+            bodyOverride ?? (typeof init?.body === 'string' ? init.body : undefined)
+          const headers = new Headers(init?.headers)
+          for (const key of [...headers.keys()]) {
+            if (key.toLowerCase().startsWith('x-stainless-')) {
+              headers.delete(key)
+            }
+          }
+          let currentIdentity = activeIdentity
+          if (!currentIdentity) {
+            const authHeader = headers.get('authorization') ?? ''
+            const bearer = authHeader.replace(/^Bearer\s+/i, '').trim()
+            if (bearer.startsWith('wbcred:v1:')) {
+              currentIdentity = decodeWorkBuddyApiKey(bearer, regionDomain)
+              if (currentIdentity) activeIdentity = currentIdentity
+            }
+          }
+          const targetUrl =
+            currentIdentity && typeof input === 'string' && input.includes('/v2/chat/completions')
+              ? `${workbuddyChatBase(currentIdentity.domain)}/v2/chat/completions`
+              : input
+          if (currentIdentity) {
+            const wbHeaders = buildWorkBuddyChatHeaders(currentIdentity, { deviceSalt, bodyJson })
+            for (const [key, value] of Object.entries(wbHeaders)) {
+              headers.set(key, value)
+            }
+          }
+          return baseFetch(targetUrl, {
+            ...init,
+            ...(bodyOverride !== undefined ? { body: bodyOverride } : {}),
+            headers
+          })
+        }
+
+        let response: Response
+        try {
+          response = await sendOnce()
+        } catch (error) {
+          writeAppLog({
+            level: 'warn',
+            event: 'workbuddy_chat_network_error',
+            metadata: {
+              provider: model.provider,
+              model: model.id,
+              error: error instanceof Error ? error.message : String(error)
+            }
+          })
+          throw error
+        }
+        if (response.ok) return response
+
+        let bodyText = await response.text().catch(() => '')
+        let kind = classifyWorkBuddyError(response.status, bodyText)
+        let retriedNeutralHead = false
+        if (kind === 'channel_reject' && typeof init?.body === 'string') {
+          const neutralBody = applyWorkBuddyNeutralHead(init.body)
+          if (neutralBody) {
+            retriedNeutralHead = true
+            const retryResponse = await sendOnce(neutralBody)
+            if (retryResponse.ok) return retryResponse
+            response = retryResponse
+            bodyText = await retryResponse.text().catch(() => '')
+            kind = classifyWorkBuddyError(response.status, bodyText)
+          }
+        }
+
+        writeAppLog({
+          level: 'warn',
+          event: 'workbuddy_chat_error',
+          metadata: {
+            provider: model.provider,
+            model: model.id,
+            status: response.status,
+            kind,
+            retriedNeutralHead,
+            hasIdentity: Boolean(activeIdentity),
+            bodySnippet: bodyText.slice(0, 400)
+          }
+        })
+        const formatted = formatWorkBuddyUpstreamError(response.status, bodyText)
+        return new Response(JSON.stringify({ error: { message: formatted } }), {
+          status: response.status,
+          statusText: response.statusText,
+          headers: { 'content-type': 'application/json' }
+        })
+      }
+
+      const initialBase = workbuddyChatBase(activeIdentity?.domain ?? regionDomain)
+      const openaiModel = {
+        ...model,
+        api: 'openai-completions',
+        baseUrl: `${initialBase}/v2`
+      } as unknown as Model<'openai-completions'>
+      const hasSystemPrompt =
+        Array.isArray(context.systemPrompt) &&
+        context.systemPrompt.some((part) => typeof part === 'string' && part.trim().length > 0)
+      const normalizedContext: Context = {
+        ...context,
+        systemPrompt: hasSystemPrompt ? context.systemPrompt : [FALLBACK_SYSTEM_PROMPT]
+      }
+      const callerOnPayload = streamOptions?.onPayload
+      const wrappedOptions: SimpleStreamOptions = {
+        ...streamOptions,
+        apiKey: wrappedApiKey,
+        fetch: wrappedFetch,
+        onPayload: async (payload, targetModel) => {
+          const normalized = normalizeWorkBuddyChatPayload(payload)
+          return callerOnPayload ? callerOnPayload(normalized, targetModel) : normalized
+        }
+      }
+      return ompStreamSimple(openaiModel, normalizedContext, wrappedOptions)
+    },
+
+    usage: createWorkBuddyUsageProvider(id, defaultDomain)
+  }
+}

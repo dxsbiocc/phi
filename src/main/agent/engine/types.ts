@@ -218,7 +218,11 @@ export interface PhiLoginCallbacks {
   onAuth(info: { url: string; instructions?: string }): void
   onProgress(message: string): void
   onManualCodeInput?(signal?: AbortSignal): Promise<string>
-  onPrompt(prompt: { message: string; placeholder?: string }): Promise<string>
+  onPrompt(prompt: {
+    message: string
+    placeholder?: string
+    riskAcknowledgement?: boolean
+  }): Promise<string>
 }
 
 export interface PhiMcpOAuthCredential {
@@ -274,6 +278,7 @@ export interface RuntimeProvider {
   auth?: {
     apiKey?: boolean
     oauth?: boolean
+    oauthTimeoutSeconds?: number
   }
 }
 
@@ -285,10 +290,23 @@ export interface RuntimeCredential {
   keySha256?: string
 }
 
+export interface RuntimeProviderUsage {
+  fetchedAt: number
+  status: 'ok' | 'warning' | 'exhausted' | 'unknown'
+  remaining?: number
+  limit?: number
+  used?: number
+  unit: string
+  resetsAt?: number
+  accountLabel?: string
+  notes?: string[]
+}
+
 export interface RuntimeProviderAuthStatus {
   configured: boolean
   source?: RuntimeAuthSource
   label?: string
+  usage?: RuntimeProviderUsage
 }
 
 export interface RuntimeModel {

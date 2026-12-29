@@ -34,7 +34,6 @@ import {
 import {
   deleteRemoteHostProfile,
   getRemoteHostProfile,
-  remoteConnectionConfigForProfile,
   saveRemoteHostProfile
 } from '../agent/remote-hosts'
 import { createCheckedRemoteProject } from '../agent/remote-project-create'
@@ -51,14 +50,11 @@ import { validatePermissionMode } from '../agent/session/permission-mode-control
 import { pushProjectToolPolicy } from '../agent/session/session-policy-snapshot'
 import { listPhiSessions, updateSessionManifest } from '../agent/session/session-store'
 import { listSessions, phiOnlySessionPath } from '../agent/session/sessions'
-import { StaleSessionError } from '../agent/session/session-lifecycle'
 import type { TerminalManager } from '../terminal/terminal-manager'
 import { listOpenSshHosts } from '../agent/ssh-config-discovery'
 import { saveOpenSshHost } from '../agent/ssh-config-editor'
 import { ensureRemoteProjectAnchor } from '../agent/remote-project-anchor'
 import { nativeUiCopy } from '../native-ui-copy'
-
-const projectMemoryPolicyUpdates = new Set<string>()
 
 export interface ProjectsIpcOptions {
   ipcMain: Pick<IpcMain, 'handle'>
@@ -123,7 +119,6 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
   const getTerminalManager = options.workspace.getTerminalManager
   const requireProject = options.projects.requireProject
   const resolveRuntimeModelSelection = options.projects.resolveRuntimeModelSelection
-  const projectRemoteRuntimeRoot = options.projects.remoteRuntimeRoot
   const disposeRemoteNotebookBackend = options.notebooks.disposeRemoteBackend
   const { projectMemoryTarget } = createProjectMemoryAccess({
     agentDir: options.workspace.agentDir,
@@ -229,37 +224,9 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
   )
   // Memory settings reach the worker at session creation, so they apply to new conversations.
   ipcMain.handle(IPC.projects.updateMemory, async (_, id: string, settings: unknown) => {
-    if (projectMemoryPolicyUpdates.has(id)) throw new Error('项目记忆设置正在更新，请稍后重试')
-    const project = requireProject(id)
-    const previous = normalizeProjectMemorySettings(project.memory)
+    requireProject(id)
     const next = normalizeProjectMemorySettings(settings)
-    const currentBinding = (): string => {
-      const current = requireProject(id)
-      const profile =
-        current.location.kind === 'ssh'
-          ? getRemoteHostProfile(current.location.hostProfileId)
-          : undefined
-      return JSON.stringify([
-        current.location,
-        current.workingDirectory,
-        current.workingDirectoryRealPath,
-        normalizeProjectMemorySettings(current.memory),
-        profile ? remoteConnectionConfigForProfile(profile) : null,
-        current.location.kind === 'ssh' ? projectRemoteRuntimeRoot(current) : null
-      ])
-    }
-    const binding = currentBinding()
-    projectMemoryPolicyUpdates.add(id)
-    try {
-      if (
-        (previous.enabled !== next.enabled || previous.learn !== next.learn) &&
-        currentBinding() !== binding
-      )
-        throw new StaleSessionError()
-      return updateProjectMemory(id, next)
-    } finally {
-      projectMemoryPolicyUpdates.delete(id)
-    }
+    return updateProjectMemory(id, next)
   })
   ipcMain.handle(
     IPC.projects.updateMemoryBatch,
@@ -285,17 +252,7 @@ export function registerProjectsIpc(options: ProjectsIpcOptions): void {
       if (normalizedPatch.enabled === undefined && normalizedPatch.learn === undefined) {
         return []
       }
-      for (const id of uniqueIds) {
-        if (projectMemoryPolicyUpdates.has(id)) {
-          throw new Error('部分项目记忆设置正在更新，请稍后重试')
-        }
-      }
-      for (const id of uniqueIds) projectMemoryPolicyUpdates.add(id)
-      try {
-        return updateProjectsMemoryBatch(uniqueIds, normalizedPatch)
-      } finally {
-        for (const id of uniqueIds) projectMemoryPolicyUpdates.delete(id)
-      }
+      return updateProjectsMemoryBatch(uniqueIds, normalizedPatch)
     }
   )
 }
@@ -414,9 +371,26 @@ export function registerProjectsSessionsIpc(options: ProjectsIpcOptions): void {
       }
     ) => updateProjectRemoteDefaults(id, defaults)
   )
-  ipcMain.handle(IPC.projects.sessions, async (_, workingDirectory: string) =>
-    listSessions(workingDirectory, { getQueuePosition: options.sessions.getQueuePosition })
-  )
+  ipcMain.handle(IPC.projects.sessions, async (_, workingDirectory: string) => {
+    if (typeof workingDirectory !== 'string' || !workingDirectory.trim()) {
+      throw new Error('无效的项目目录')
+    }
+    const matched = listProjects().find(
+      (project) => project.workingDirectory === workingDirectory
+    )
+    if (!matched) {
+      throw new Error('项目不存在')
+    }
+    if (matched.location.kind === 'ssh') {
+      return listSessions(ensureRemoteProjectAnchor(matched.id), {
+        skipRuntimeSessions: true,
+        getQueuePosition: options.sessions.getQueuePosition
+      })
+    }
+    return listSessions(matched.workingDirectory, {
+      getQueuePosition: options.sessions.getQueuePosition
+    })
+  })
   ipcMain.handle(IPC.projects.sessionsById, async (_, projectId: string) => {
     const project = getProject(projectId)
     if (!project) throw new Error('项目不存在')

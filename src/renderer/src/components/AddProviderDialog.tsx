@@ -2,6 +2,7 @@ import {
   filterProviders,
   providerCapabilityLabel
 } from '../features/settings/lib/providerCapabilities'
+import { providerManagementUi } from '../features/settings/lib/providerManagementUi'
 import { settingsUi } from '../features/settings/lib/settingsUi'
 import { useUiLanguage } from '../lib/i18n'
 import {
@@ -259,7 +260,15 @@ function formatCountdownSeconds(seconds: number): string {
   return `${minutes}:${remainder}`
 }
 
-function OAuthWaitingNotice({ totalSeconds }: { totalSeconds: number }): React.JSX.Element {
+function OAuthWaitingStatusCard({
+  totalSeconds,
+  hasActivePrompts,
+  providerHint
+}: {
+  totalSeconds: number
+  hasActivePrompts: boolean
+  providerHint?: string
+}): React.JSX.Element {
   useUiLanguage()
   const [remaining, setRemaining] = useState(totalSeconds)
   useEffect(() => {
@@ -269,10 +278,40 @@ function OAuthWaitingNotice({ totalSeconds }: { totalSeconds: number }): React.J
     return () => globalThis.clearInterval(timer)
   }, [])
 
+  const primaryText = hasActivePrompts
+    ? settingsUi.authorizationInput
+    : settingsUi.waitingForOAuthWithCountdown(formatCountdownSeconds(remaining))
+
   return (
-    <Alert severity="info" variant="outlined" sx={{ py: 0.25 }}>
-      {settingsUi.waitingForOAuthWithCountdown(formatCountdownSeconds(remaining))}
-    </Alert>
+    <Paper
+      variant="outlined"
+      data-phi-oauth-loading-card="true"
+      sx={{
+        px: 2,
+        py: 1.5,
+        borderRadius: 1.5,
+        borderColor: 'divider',
+        bgcolor: 'action.hover'
+      }}
+    >
+      <Stack direction="row" spacing={1.5} sx={{ alignItems: 'center' }}>
+        <CircularProgress size={18} thickness={4.5} color="primary" sx={{ flexShrink: 0 }} />
+        <Box sx={{ minWidth: 0, flex: 1 }}>
+          <Typography variant="body2" color="text.primary" sx={{ lineHeight: 1.45 }}>
+            {primaryText}
+          </Typography>
+          {providerHint && !hasActivePrompts ? (
+            <Typography
+              variant="caption"
+              color="text.secondary"
+              sx={{ display: 'block', mt: 0.5, wordBreak: 'break-all' }}
+            >
+              {providerHint}
+            </Typography>
+          ) : null}
+        </Box>
+      </Stack>
+    </Paper>
   )
 }
 
@@ -304,12 +343,16 @@ function CodexDeviceCodeButton({
 const ProviderOAuthSection = memo(function ProviderOAuthSection({
   provider,
   isProcessing,
+  hasActivePrompts,
+  providerHint,
   activeAction,
   onTriggerOAuth,
   onCancelOAuth
 }: {
   provider: ProviderAuthStatus
   isProcessing: boolean
+  hasActivePrompts: boolean
+  providerHint?: string
   activeAction: PendingAuthAction
   onTriggerOAuth: (providerId: string, kind: 'oauth' | 'device') => void
   onCancelOAuth?: () => void
@@ -329,7 +372,43 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
   const oauthLoading = isProcessing && (activeAction === 'oauth' || activeAction === null)
   const deviceLoading = isProcessing && activeAction === 'device'
   const waitingOAuth = oauthLoading || deviceLoading
-  const timeoutSec = deviceLoading ? DEVICE_CODE_TIMEOUT_SECONDS : BROWSER_OAUTH_TIMEOUT_SECONDS
+  const timeoutSec = deviceLoading
+    ? DEVICE_CODE_TIMEOUT_SECONDS
+    : (provider.oauthTimeoutSeconds ?? BROWSER_OAUTH_TIMEOUT_SECONDS)
+
+  if (waitingOAuth) {
+    return (
+      <Stack spacing={1.25} sx={{ mt: 1 }}>
+        <OAuthWaitingStatusCard
+          key={deviceLoading ? 'device' : 'oauth'}
+          totalSeconds={timeoutSec}
+          hasActivePrompts={hasActivePrompts}
+          providerHint={providerHint}
+        />
+        {onCancelOAuth ? (
+          <Button
+            fullWidth
+            variant="outlined"
+            color="inherit"
+            aria-label={settingsUi.cancelOAuthLogin}
+            onClick={onCancelOAuth}
+            sx={{
+              ...actionButtonSx,
+              borderColor: 'divider',
+              color: 'text.secondary',
+              '&:hover': {
+                borderColor: 'text.primary',
+                color: 'text.primary'
+              }
+            }}
+          >
+            {settingsUi.cancelOAuthLogin}
+          </Button>
+        ) : null}
+      </Stack>
+    )
+  }
+
   return (
     <Stack spacing={1} sx={{ mt: 1 }}>
       <Stack direction="row" spacing={1}>
@@ -338,41 +417,21 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
           variant="contained"
           color="success"
           aria-label={settingsUi.oAuthLogin}
-          startIcon={oauthLoading ? undefined : <LoginIcon />}
+          startIcon={<LoginIcon />}
           onClick={() => onTriggerOAuth(provider.providerId, 'oauth')}
           sx={actionButtonSx}
           disabled={isProcessing}
         >
-          {oauthLoading ? <CircularProgress size={18} color="inherit" /> : settingsUi.oAuthLogin}
+          {settingsUi.oAuthLogin}
         </Button>
-        {isCodex && !waitingOAuth ? (
+        {isCodex ? (
           <CodexDeviceCodeButton
             disabled={isProcessing}
-            loading={deviceLoading}
+            loading={false}
             onClick={() => onTriggerOAuth('openai-codex-device', 'device')}
           />
         ) : null}
-        {waitingOAuth && onCancelOAuth ? (
-          <Button
-            variant="outlined"
-            color="inherit"
-            aria-label={settingsUi.cancelOAuthLogin}
-            onClick={onCancelOAuth}
-            sx={{
-              ...actionButtonSx,
-              px: 2.5,
-              flexShrink: 0,
-              borderColor: 'divider',
-              color: 'text.primary'
-            }}
-          >
-            {settingsUi.cancelOAuthLogin}
-          </Button>
-        ) : null}
       </Stack>
-      {waitingOAuth ? (
-        <OAuthWaitingNotice key={deviceLoading ? 'device' : 'oauth'} totalSeconds={timeoutSec} />
-      ) : null}
       {isCodex ? (
         <Typography variant="caption" color="text.secondary">
           {settingsUi.codexDeviceCodeHint}
@@ -401,60 +460,86 @@ const ProviderPromptSection = memo(function ProviderPromptSection({
       <Stack spacing={1.5}>
         {activePrompts.map((item) => (
           <Paper key={item.requestId} variant="outlined" sx={{ p: 2 }}>
-            <Typography variant="body2" sx={{ mb: 1 }}>
+            <Typography variant="body2" sx={{ mb: 1.5, whiteSpace: 'pre-line', lineHeight: 1.55 }}>
               {item.prompt.message}
             </Typography>
-            <form
-              onSubmit={(event) => {
-                event.preventDefault()
-                void onSubmitPrompt(item.requestId, item.value)
-              }}
-            >
-              {item.prompt.type === 'select' ? (
-                <Select
-                  size="small"
-                  fullWidth
-                  value={item.value || item.prompt.options?.[0]?.id || ''}
-                  onChange={(event) => {
-                    onUpdatePromptValue(item.requestId, String(event.target.value))
-                  }}
-                  sx={{ height: CONTROL_HEIGHT }}
-                >
-                  {item.prompt.options?.map((option) => (
-                    <MenuItem key={option.id} value={option.id}>
-                      {option.label}
-                      {option.description ? `（${option.description}）` : ''}
-                    </MenuItem>
-                  ))}
-                </Select>
-              ) : (
-                <TextField
-                  size="small"
-                  fullWidth
-                  type={item.prompt.type === 'secret' ? 'password' : 'text'}
-                  value={item.value}
-                  onChange={(event) => {
-                    onUpdatePromptValue(item.requestId, event.target.value)
-                  }}
-                  placeholder={promptInputLabel(item.prompt)}
-                  sx={fieldSx}
-                  slotProps={{
-                    input: {
-                      sx: { fontFamily: 'var(--font-mono)' }
-                    }
-                  }}
-                />
-              )}
+            {item.prompt.type === 'confirm' ? (
               <Button
-                type="submit"
                 variant="contained"
+                color="success"
                 fullWidth
-                sx={{ ...actionButtonSx, mt: 1.25 }}
-                disabled={!item.value.trim()}
+                autoFocus
+                onClick={() => {
+                  void onSubmitPrompt(item.requestId, 'yes')
+                }}
+                sx={actionButtonSx}
               >
-                {formatPromptHint(item.prompt.type)}
+                {providerManagementUi.confirmAndContinue}
               </Button>
-            </form>
+            ) : (
+              <form
+                onSubmit={(event) => {
+                  event.preventDefault()
+                  const effectiveValue =
+                    item.prompt.type === 'select'
+                      ? item.value || item.prompt.options?.[0]?.id || ''
+                      : item.value
+                  void onSubmitPrompt(item.requestId, effectiveValue)
+                }}
+              >
+                {item.prompt.type === 'select' ? (
+                  <Select
+                    size="small"
+                    fullWidth
+                    value={item.value || item.prompt.options?.[0]?.id || ''}
+                    onChange={(event) => {
+                      onUpdatePromptValue(item.requestId, String(event.target.value))
+                    }}
+                    sx={{ height: CONTROL_HEIGHT }}
+                  >
+                    {item.prompt.options?.map((option) => (
+                      <MenuItem key={option.id} value={option.id}>
+                        {option.label}
+                        {option.description ? `（${option.description}）` : ''}
+                      </MenuItem>
+                    ))}
+                  </Select>
+                ) : (
+                  <TextField
+                    size="small"
+                    autoFocus
+                    fullWidth
+                    type={item.prompt.type === 'secret' ? 'password' : 'text'}
+                    value={item.value}
+                    onChange={(event) => {
+                      onUpdatePromptValue(item.requestId, event.target.value)
+                    }}
+                    placeholder={promptInputLabel(item.prompt)}
+                    sx={fieldSx}
+                    slotProps={{
+                      input: {
+                        sx: { fontFamily: 'var(--font-mono)' }
+                      }
+                    }}
+                  />
+                )}
+                <Button
+                  type="submit"
+                  variant="contained"
+                  fullWidth
+                  sx={{ ...actionButtonSx, mt: 1.25 }}
+                  disabled={
+                    !(
+                      item.prompt.type === 'select'
+                        ? item.value || item.prompt.options?.[0]?.id || ''
+                        : item.value
+                    ).trim()
+                  }
+                >
+                  {formatPromptHint(item.prompt.type)}
+                </Button>
+              </form>
+            )}
           </Paper>
         ))}
       </Stack>
@@ -691,7 +776,7 @@ const AddProviderDialog = memo(function AddProviderDialog({
             </Typography>
             <Divider sx={{ mb: 2 }} />
 
-            {providerHint ? (
+            {providerHint && !isProcessing ? (
               <Alert severity="info" sx={{ mb: 2 }}>
                 {providerHint}
               </Alert>
@@ -701,6 +786,8 @@ const AddProviderDialog = memo(function AddProviderDialog({
             <ProviderOAuthSection
               provider={selectedProvider}
               isProcessing={isProcessing}
+              hasActivePrompts={activePrompts.length > 0}
+              providerHint={providerHint}
               activeAction={effectiveAction}
               onTriggerOAuth={handleTriggerOAuth}
               onCancelOAuth={
@@ -713,28 +800,32 @@ const AddProviderDialog = memo(function AddProviderDialog({
               }
             />
 
-            <Typography variant="subtitle2" sx={{ mt: 2 }}>
-              API Key
-            </Typography>
-            {selectedProvider.hasApiKey ? (
-              <ProviderApiKeyForm
-                key={`${openSeq}:${selectedProvider.providerId}`}
-                providerId={selectedProvider.providerId}
-                isProcessing={isProcessing}
-                apiKeyLoading={apiKeyLoading}
-                onSubmitKey={handleSubmitKey}
-              />
-            ) : (
-              <Alert severity="warning" sx={{ mt: 1 }}>
-                {settingsUi.aPIKeysAreNotEnabledForThisProvider}
-              </Alert>
-            )}
-
             <ProviderPromptSection
               activePrompts={activePrompts}
               onSubmitPrompt={onSubmitPrompt}
               onUpdatePromptValue={onUpdatePromptValue}
             />
+
+            {selectedProvider.hasApiKey || !selectedProvider.hasOAuth ? (
+              <>
+                <Typography variant="subtitle2" sx={{ mt: 2 }}>
+                  API Key
+                </Typography>
+                {selectedProvider.hasApiKey ? (
+                  <ProviderApiKeyForm
+                    key={`${openSeq}:${selectedProvider.providerId}`}
+                    providerId={selectedProvider.providerId}
+                    isProcessing={isProcessing}
+                    apiKeyLoading={apiKeyLoading}
+                    onSubmitKey={handleSubmitKey}
+                  />
+                ) : (
+                  <Alert severity="warning" sx={{ mt: 1 }}>
+                    {settingsUi.aPIKeysAreNotEnabledForThisProvider}
+                  </Alert>
+                )}
+              </>
+            ) : null}
           </Box>
         ) : null}
       </DialogContent>

@@ -751,7 +751,9 @@ export const modelAccessStatusSchema = z.enum(['available', 'unreachable', 'unau
 export const sessionSetModelParamsSchema = z.object({ model: modelSelectorSchema }).strict()
 export const sessionSetModelResultSchema = sessionSnapshotResultSchema
 
-export const sessionSetThinkingLevelParamsSchema = z.object({ level: thinkingLevelSchema }).strict()
+export const sessionSetThinkingLevelParamsSchema = z
+  .object({ level: thinkingLevelSchema.optional() })
+  .strict()
 export const sessionSetThinkingLevelResultSchema = sessionSnapshotResultSchema
 
 const contextUsageCategorySchema = z

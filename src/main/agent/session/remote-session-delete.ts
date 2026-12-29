@@ -128,11 +128,15 @@ if [ ! -e "$target" ]; then printf '${ABSENT.trim()}\\n'; exit 0; fi
 [ "$(stat -c %u -- "$target")" = "$(id -u)" ] || { printf 'PHI_STORAGE:PERMISSION_DENIED\\n' >&2; exit 1; }
 if [ ${q(mode)} = verify ]; then printf '${VERIFIED.trim()}\\n'; exit 0; fi
 lock="$target/writer.lock"
+lock_held=0
 if [ -e "$lock" ]; then
   command -v flock >/dev/null 2>&1 || { printf 'PHI_STORAGE:LOCK_UNPROVABLE\\n' >&2; exit 1; }
-  ( exec 9<>"$lock"; flock -n 9 ) || { printf 'PHI_STORAGE:LOCK_HELD\\n' >&2; exit 1; }
+  exec 9<>"$lock" || { printf 'PHI_STORAGE:LOCK_HELD\\n' >&2; exit 1; }
+  flock -x -n 9 || { exec 9>&-; printf 'PHI_STORAGE:LOCK_HELD\\n' >&2; exit 1; }
+  lock_held=1
 fi
-mv -- "$target" ${q(tombstone)}
+mv -- "$target" ${q(tombstone)} || { [ "$lock_held" = 1 ] && exec 9>&-; exit 1; }
+if [ "$lock_held" = 1 ]; then exec 9>&-; fi
 rm -rf -- ${q(tombstone)}
 printf '${DELETED.trim()}\\n'`
 }

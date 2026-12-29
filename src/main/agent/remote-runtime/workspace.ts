@@ -1,4 +1,5 @@
 import { normalizeRemoteRuntimeRoot } from '../remote-runtime-root'
+import { readHostSharedEnvRoots } from '../remote-runtime-root-store'
 import {
   resolveRemoteWorkspaceHostBinding,
   validRemoteAbsolutePath,
@@ -95,6 +96,9 @@ export async function openRemoteRuntimeWorkspace(
       }
     })
     const ownedProjectHost = projectHost
+    const sharedEnvRoots = binding.hostProfileId
+      ? readHostSharedEnvRoots(binding.hostProfileId, helperLocations.agentDir)
+      : []
     return {
       projectHost: ownedProjectHost,
       runtimeHost,
@@ -104,6 +108,7 @@ export async function openRemoteRuntimeWorkspace(
       ...(binding.hostProfileId ? { hostProfileId: binding.hostProfileId } : {}),
       projectRoot: binding.canonicalRoot,
       runtimeRoot,
+      ...(sharedEnvRoots.length > 0 ? { sharedEnvRoots } : {}),
       ...(target.micromambaPath ? { micromambaPath: target.micromambaPath } : {}),
       execWithInput,
       close: async () => {

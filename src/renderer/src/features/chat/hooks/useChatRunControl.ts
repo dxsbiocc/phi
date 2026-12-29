@@ -104,16 +104,19 @@ export function useChatRunControl(deps: ChatRunControlDeps): ChatRunControl {
       sessionGeneration: stoppedSession.activeSessionGeneration
     }
     clearPendingInteractions()
-    await rendererApi.stopGeneration()
-    const current = useSessionStore.getState()
-    if (
-      stoppedRequest === sendRequestRef.current &&
-      (current.activePhiSessionId ?? null) === stoppedTarget.phiSessionId &&
-      current.activeSessionPath === stoppedTarget.sessionPath &&
-      current.activeSessionGeneration === stoppedTarget.sessionGeneration
-    ) {
-      isSendingRef.current = false
-      setIsSendingMessage(false)
+    try {
+      await rendererApi.stopGeneration()
+    } finally {
+      const current = useSessionStore.getState()
+      if (
+        stoppedRequest === sendRequestRef.current &&
+        (current.activePhiSessionId ?? null) === stoppedTarget.phiSessionId &&
+        current.activeSessionPath === stoppedTarget.sessionPath &&
+        current.activeSessionGeneration === stoppedTarget.sessionGeneration
+      ) {
+        isSendingRef.current = false
+        setIsSendingMessage(false)
+      }
     }
   }, [clearPendingInteractions, isSendingRef, rendererApi, sendRequestRef, setIsSendingMessage])
 

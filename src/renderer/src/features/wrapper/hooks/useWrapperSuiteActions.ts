@@ -113,6 +113,7 @@ export function useWrapperSuiteActions({
       if (busy.has(key)) return
       clearError()
       busy.start(key)
+      let mutated = false
       try {
         const plans = planned ?? (await plan(choices))
         if (!planned) {
@@ -125,13 +126,14 @@ export function useWrapperSuiteActions({
         for (const { choice } of plans) {
           if (!choice.registryPath || !choice.registryEntry)
             throw new Error(wrapperCopy.noInstallSource)
+          mutated = true
           await installCatalogPackage(window.api, choice.registryPath, choice.registryEntry)
         }
         for (const { choice } of choices) await enable(choice)
-        await refresh()
       } catch (cause) {
         onError(formatUserFacingError(cause))
       } finally {
+        if (mutated) await refresh().catch(() => undefined)
         busy.finish(key)
       }
     },
@@ -209,11 +211,11 @@ export function useWrapperSuiteActions({
             await window.api.removeWrapperPackage(choice.id, { disableDependents: true })
           }
           if (onNotify) onNotify(wrapperCopy.removedSuite(pending.suite), 'success')
-          await refresh()
         } catch (cause) {
           onError(formatUserFacingError(cause))
           throw cause
         } finally {
+          await refresh().catch(() => undefined)
           busy.finish(key)
         }
       }

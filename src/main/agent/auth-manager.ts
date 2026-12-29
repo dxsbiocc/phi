@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto'
 
 import { focusAuthWindow } from '../focus-auth-window'
 import { listSavedCustomProviderConfigs, saveCustomProviderConfig } from './custom-providers'
+import type { RuntimeProviderUsage } from './engine/types'
 import {
   createModelRuntime,
   type AuthEvent,
@@ -25,8 +26,10 @@ export interface AuthProviderStatusItem {
   source?:
     'stored' | 'runtime' | 'environment' | 'fallback' | 'models_json_key' | 'models_json_command'
   label?: string
+  usage?: RuntimeProviderUsage
   hasApiKey: boolean
   hasOAuth: boolean
+  oauthTimeoutSeconds?: number
   customConfig?: SavedCustomProviderConfig
   hasConfigError: boolean
   statusText: string
@@ -66,6 +69,13 @@ function toRendererPrompt(prompt: AuthPrompt): AuthPrompt {
       type: prompt.type,
       message: prompt.message,
       options: prompt.options
+    }
+  }
+
+  if (prompt.type === 'confirm') {
+    return {
+      type: prompt.type,
+      message: prompt.message
     }
   }
 
@@ -143,12 +153,16 @@ export class AuthManager {
         configured,
         source: baseStatus.source,
         label: baseStatus.label,
+        ...(baseStatus.usage ? { usage: baseStatus.usage } : {}),
         hasApiKey: savedCustomConfig
           ? savedCustomConfig.hasApiKey
           : customConfig
             ? hasStoredCredential
             : Boolean(provider.auth?.apiKey),
         hasOAuth: Boolean(provider.auth?.oauth),
+        ...(typeof provider.auth?.oauthTimeoutSeconds === 'number'
+          ? { oauthTimeoutSeconds: provider.auth.oauthTimeoutSeconds }
+          : {}),
         ...(customConfig ? { customConfig } : {}),
         hasConfigError,
         statusText

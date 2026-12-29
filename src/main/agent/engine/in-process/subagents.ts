@@ -216,8 +216,7 @@ export async function createPhiAgentSession(
     // Environment binding + process ownership + audit scratch env are composed
     // at tool execution time via installProcessOwnershipToolWrapper so
     // beforeToolCall never pollutes OMP assistant history.
-    ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {}),
-    phiAgents: []
+    ...(auditScratchDir ? { extraAllowedWriteRoots: [auditScratchDir] } : {})
   }
   const osSandbox = (() => {
     if (process.env.PHI_OS_SANDBOX === '0') return undefined
@@ -362,8 +361,7 @@ export async function createPhiAgentSession(
             }
           : {}),
         agentsFilesOverride: (base) => filterPersonaContextFile(base, join(agentDir, 'AGENTS.md')),
-        settingsManager: settings,
-        extensionFactories: toolCallFactories
+        settingsManager: settings
       })
     : undefined
   if (loader) await loader.reload()
@@ -793,6 +791,8 @@ export async function createPhiAgentSession(
       restrictToolNames: true,
       // Without this the restriction also drops our Phi tool functions.
       allowRestrictedCustomTools: true,
+      // PlanStep supports dynamic capability hot-loading via capabilityRegistrar.extension.
+      ...(isPlanStep ? { allowRestrictedExtensionTools: true } : {}),
       enableMCP: false,
       enableLsp: false
     })

@@ -1,7 +1,4 @@
-import type { ExtensionFactory, ToolDefinition } from '@oh-my-pi/pi-coding-agent'
-
 import type { PhiTool, PhiToolLoadMode } from '../../types'
-import type { PhiExtensionHost } from '../host'
 import {
   DEFAULT_MAX_ROWS,
   DEFAULT_TOP_K,
@@ -93,7 +90,7 @@ const parameters = {
       }
     }
   }
-} as ToolDefinition['parameters']
+} as Record<string, unknown>
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -261,7 +258,7 @@ export function buildInspectDatasetTool(
     name: INSPECT_DATASET_TOOL_NAME,
     label: 'Inspect dataset',
     description: INSPECT_DATASET_DESCRIPTION,
-    parameters: parameters as unknown as Record<string, unknown>,
+    parameters,
     site: 'runtime',
     loadMode: options.loadMode ?? 'essential',
     approval: 'read',
@@ -271,31 +268,5 @@ export function buildInspectDatasetTool(
       const effectiveCwd = options.cwd ?? ctx?.cwd ?? process.cwd()
       return executeInspectDatasetCall(rawInput, effectiveCwd, options.timeoutMs, signal)
     }
-  }
-}
-
-export function createInspectDatasetExtension(
-  _host: PhiExtensionHost,
-  options: { cwd?: string; timeoutMs?: number } = {}
-): ExtensionFactory {
-  return (pi) => {
-    const definition: ToolDefinition<typeof parameters, InspectDatasetDetails> & {
-      lenientArgValidation: true
-    } = {
-      name: INSPECT_DATASET_TOOL_NAME,
-      label: 'Inspect dataset',
-      description: INSPECT_DATASET_DESCRIPTION,
-      parameters,
-      defaultInactive: true,
-      loadMode: 'essential',
-      approval: 'read',
-      strict: true,
-      lenientArgValidation: true,
-      execute: async (_toolCallId, rawInput, signal, _onUpdate, ctx) => {
-        const effectiveCwd = options.cwd ?? ctx?.sessionManager?.getCwd?.() ?? process.cwd()
-        return executeInspectDatasetCall(rawInput, effectiveCwd, options.timeoutMs, signal)
-      }
-    }
-    pi.registerTool(definition)
   }
 }

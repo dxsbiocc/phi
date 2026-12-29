@@ -358,7 +358,6 @@ function makeApprovalHost(
     requestToolApproval: onRequest,
     browserApprovalInput: (_id, input) => input,
     markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({ allowed: true, failures: 0 }),
     environmentBinding: () => undefined,
     hostEnvironment: () => ({})
   }

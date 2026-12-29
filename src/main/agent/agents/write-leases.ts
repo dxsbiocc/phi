@@ -19,8 +19,6 @@ export interface ActiveWriteLease {
   readonly agentName: string
   readonly displayName?: string
   readonly hardTargets: ReadonlySet<string>
-  readonly softTargets: ReadonlySet<string>
-  readonly toolTerms: ReadonlySet<string>
   readonly explicitWrapperIds: ReadonlySet<string>
   readonly normalizedTask: string
   readonly steerEpoch: number
@@ -47,12 +45,11 @@ export interface DispatchConflict {
 export interface MainOverlapConflictInput {
   toolName: string
   args: unknown
-  acknowledgedSoftEpochs?: ReadonlyMap<string, number>
 }
 
 export interface MainOverlapConflict {
   runId: string
-  tier: 'hard' | 'soft'
+  tier: 'hard'
   target: string
   steerEpoch: number
   reason: string
@@ -62,20 +59,18 @@ export interface SiblingOverlapConflictInput {
   selfRunId: string
   toolName: string
   args: unknown
-  warnedSoftRunIds?: ReadonlySet<string>
 }
 
 export interface SiblingOverlapConflict {
   runId: string
-  tier: 'hard' | 'soft'
+  tier: 'hard'
   target: string
   block: boolean
   message: string
 }
 
-type MutableWriteLease = Omit<ActiveWriteLease, 'hardTargets' | 'softTargets' | 'steerEpoch'> & {
+type MutableWriteLease = Omit<ActiveWriteLease, 'hardTargets' | 'steerEpoch'> & {
   readonly hardTargets: Set<string>
-  readonly softTargets: Set<string>
   steerEpoch: number
 }
 
@@ -183,37 +178,25 @@ function buildDispatchConflict(lease: ActiveWriteLease, detail: string): Dispatc
 function buildMainConflict(
   lease: ActiveWriteLease,
   toolName: string,
-  target: string,
-  tier: 'hard' | 'soft',
-  isToolTerm = false
+  target: string
 ): MainOverlapConflict {
   const label = ownerLabel(lease)
   const reason =
-    tier === 'hard'
-      ? `Phi blocked \`${toolName}\` because active ${label} run \`${lease.runId}\` holds an exclusive write lease on \`${target}\`. ` +
-        `Work on an unrelated directory, wait for \`${lease.runId}\` to finish, or call \`agent_stop(id="${lease.runId}")\` first.`
-      : isToolTerm
-        ? `Phi paused \`${toolName}\` because active Wrapper run \`${lease.runId}\` already owns the \`${target}\` subtask. ` +
-          `Work on an independent subtask, coordinate via \`agent_steer(id="${lease.runId}", ...)\`, wait, or call \`agent_stop(id="${lease.runId}")\` first.`
-        : `Phi paused \`${toolName}\` because active ${label} run \`${lease.runId}\` appears to target \`${target}\`. ` +
-          `Work on an unrelated directory, coordinate via \`agent_steer(id="${lease.runId}", ...)\`, wait, or call \`agent_stop(id="${lease.runId}")\` first.`
-  return { runId: lease.runId, tier, target, steerEpoch: lease.steerEpoch, reason }
+    `Phi blocked \`${toolName}\` because active ${label} run \`${lease.runId}\` holds an exclusive write lease on \`${target}\`. ` +
+    `Work on an unrelated directory, wait for \`${lease.runId}\` to finish, or call \`agent_stop(id="${lease.runId}")\` first.`
+  return { runId: lease.runId, tier: 'hard', target, steerEpoch: lease.steerEpoch, reason }
 }
 
 function buildSiblingConflict(
   lease: ActiveWriteLease,
   toolName: string,
-  target: string,
-  tier: 'hard' | 'soft'
+  target: string
 ): SiblingOverlapConflict {
   const label = ownerLabel(lease)
-  const block = tier === 'hard'
-  const message = block
-    ? `Phi blocked \`${toolName}\` because active sibling ${label} (\`${lease.runId}\`) holds an exclusive write lease on \`${target}\`. ` +
-      'Work only within your own assigned output paths, or stop and return `status: "blocked"` explaining the conflict.'
-    : `Heads up: active sibling ${label} (\`${lease.runId}\`) appears to target \`${target}\`. ` +
-      'Avoid overwriting sibling files; keep outputs isolated to your own assigned paths.'
-  return { runId: lease.runId, tier, target, block, message }
+  const message =
+    `Phi blocked \`${toolName}\` because active sibling ${label} (\`${lease.runId}\`) holds an exclusive write lease on \`${target}\`. ` +
+    'Work only within your own assigned output paths, or stop and return `status: "blocked"` explaining the conflict.'
+  return { runId: lease.runId, tier: 'hard', target, block: true, message }
 }
 
 function matchLeaseForDispatch(
@@ -243,7 +226,7 @@ function isMutatingCall(call: ParsedOverlapCall): boolean {
 }
 
 /**
- * Pure in-memory, per-session two-tier active write lease store.
+ * Pure in-memory, per-session active write lease store.
  * Pre-computes normalized paths and wrapper identifiers once per run registration
  * so hot-path tool_call checks stay O(activeRuns * targets) with zero regex re-scanning.
  */
@@ -260,8 +243,6 @@ export class WriteLeaseStore {
       agentName: input.agentName,
       ...(input.displayName ? { displayName: input.displayName } : {}),
       hardTargets,
-      softTargets: new Set<string>(),
-      toolTerms: new Set<string>(),
       explicitWrapperIds:
         input.agentName === 'Wrapper' ? new Set(extractExplicitWrapperIds(task)) : new Set(),
       normalizedTask: normalizeTaskForDedup(task),
@@ -322,7 +303,7 @@ export class WriteLeaseStore {
     if (!call || !isMutatingCall(call)) return undefined
     for (const lease of this.leases.values()) {
       const hardHit = findOutDirOverlap(call, lease.hardTargets)
-      if (hardHit) return buildMainConflict(lease, call.toolName, hardHit, 'hard')
+      if (hardHit) return buildMainConflict(lease, call.toolName, hardHit)
     }
     return undefined
   }
@@ -336,7 +317,7 @@ export class WriteLeaseStore {
     for (const lease of this.leases.values()) {
       if (lease.runId === input.selfRunId) continue
       const hardHit = findOutDirOverlap(call, lease.hardTargets)
-      if (hardHit) return buildSiblingConflict(lease, call.toolName, hardHit, 'hard')
+      if (hardHit) return buildSiblingConflict(lease, call.toolName, hardHit)
     }
     return undefined
   }

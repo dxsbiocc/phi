@@ -771,11 +771,15 @@ export class RuntimeAgentSessionProxy implements RuntimeAgentSession {
     if (interruption && (!allowExplicitRecovery || isNonRecoverableInterruption(interruption))) {
       throw interruption
     }
-    if (!allowExplicitRecovery && ownsRemoteRuntimeSession(this.sessionId))
-      throw new RuntimeReferenceError(
-        'REMOTE_OPERATION_REQUIRED',
-        '远程运行已中断，需要显式恢复原会话'
+    if (ownsRemoteRuntimeSession(this.sessionId)) {
+      throw (
+        interruption ??
+        new RuntimeReferenceError(
+          'REMOTE_OPERATION_REQUIRED',
+          '远程运行已中断，需要显式恢复原会话'
+        )
       )
+    }
     if (!this.recovery) {
       const controller = new AbortController()
       this.recoveryController = controller

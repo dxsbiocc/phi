@@ -31,6 +31,11 @@ export type AuthPrompt =
       placeholder?: string
       signal?: AbortSignal
     }
+  | {
+      type: 'confirm'
+      message: string
+      signal?: AbortSignal
+    }
 
 export type AuthEvent =
   | {

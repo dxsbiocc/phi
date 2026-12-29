@@ -78,6 +78,8 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
   private lastPolicyRebuild?: () => ToolPolicySnapshot | undefined
   private activePolicyPush?: Promise<void>
   private queuedPolicyPush?: QueuedPolicyPush
+  private readonly promptAttemptsByHostRunId = new Map<string, number>()
+  private readonly activeClientRunKeyByHostRunId = new Map<string, string>()
 
   constructor(
     private readonly factory: KernelSessionFactory,
@@ -252,10 +254,26 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     }
   }
 
+  private nextClientRunKey(hostRunId: string | undefined): string {
+    if (!hostRunId) return randomUUID()
+    const attempt = this.promptAttemptsByHostRunId.get(hostRunId) ?? 0
+    this.promptAttemptsByHostRunId.set(hostRunId, attempt + 1)
+    if (this.promptAttemptsByHostRunId.size > 64) {
+      const oldest = this.promptAttemptsByHostRunId.keys().next().value
+      if (oldest !== undefined) {
+        this.promptAttemptsByHostRunId.delete(oldest)
+        this.activeClientRunKeyByHostRunId.delete(oldest)
+      }
+    }
+    const key = attempt === 0 ? hostRunId : `${hostRunId}:attempt-${attempt}`
+    this.activeClientRunKeyByHostRunId.set(hostRunId, key)
+    return key
+  }
+
   async prompt(text: string, raw?: Record<string, unknown>): Promise<WorkerSessionState> {
     await this.flushPendingPolicySync()
     const hostRunId = stringValue(raw?.hostRunId)
-    const clientRunKey = hostRunId ?? randomUUID()
+    const clientRunKey = this.nextClientRunKey(hostRunId)
     const payload: Record<string, JsonValue> = {
       text,
       options: promptWireOptions(raw),
@@ -286,7 +304,9 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
   }
 
   async followUp(text: string, raw?: Record<string, unknown>): Promise<WorkerSessionState> {
-    const clientRunKey = stringValue(raw?.hostRunId)
+    const hostRunId = stringValue(raw?.hostRunId)
+    const clientRunKey =
+      (hostRunId ? this.activeClientRunKeyByHostRunId.get(hostRunId) : undefined) ?? hostRunId
     if (!clientRunKey) throw new Error('A follow-up requires its active run identifier.')
     await this.flushPendingPolicySync()
     await this.request('session.followUp', {
@@ -376,8 +396,10 @@ export class KernelRoutedSessionDriver implements RoutedSessionDriver {
     control?: RuntimeSelectionControl
   ): Promise<WorkerSessionState> {
     control?.assertCurrent()
-    if (!level) return this.state()
-    const result = await this.request('session.setThinkingLevel', { level })
+    const result = await this.request(
+      'session.setThinkingLevel',
+      level ? { level } : {}
+    )
     control?.assertCurrent()
     return this.applyState(result)
   }

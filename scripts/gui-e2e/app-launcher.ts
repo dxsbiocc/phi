@@ -267,6 +267,9 @@ export async function launchPackagedExecutable(
   options: ExecutableLaunchOptions
 ): Promise<AppHandle> {
   if (!existsSync(executable)) throw new Error(`Packaged executable not found: ${executable}`)
+  if (typeof options.userData !== 'string' || !options.userData.trim()) {
+    throw new Error(`Invalid Electron userData path: ${String(options.userData)}`)
+  }
   try {
     return await launchElectron(executable, options)
   } catch {

@@ -420,14 +420,14 @@ export class AnalysisNotebookSessionRegistry {
   private readonly prepareKernel?: PrepareNotebookKernel
   private readonly runtimeBackend?: Pick<
     JupyterRuntimeBackend,
-    'claimKernel' | 'releaseKernel' | 'touchActivity'
+    'claimKernel' | 'releaseKernel' | 'touchActivity' | 'cellTimeoutMs'
   > & { readonly kind?: JupyterRuntimeKind; readonly rootDir?: string }
 
   constructor(options: {
     getConnection?: (projectCwd: string) => JupyterServerConnection | null
     runtimeBackend?: Pick<
       JupyterRuntimeBackend,
-      'connection' | 'claimKernel' | 'releaseKernel' | 'touchActivity'
+      'connection' | 'claimKernel' | 'releaseKernel' | 'touchActivity' | 'cellTimeoutMs'
     > & { readonly kind?: JupyterRuntimeKind; readonly rootDir?: string }
     client?: JupyterSessionClient
     now?: () => Date
@@ -711,6 +711,10 @@ export class AnalysisNotebookSessionRegistry {
     this.runtimeBackend?.touchActivity?.(projectCwd)
     touchJupyterConnectionActivity(target?.connection ?? this.getConnection(projectCwd))
     return publicStatus(record)
+  }
+
+  cellTimeoutMs(projectCwd: string): number | undefined {
+    return this.runtimeBackend?.cellTimeoutMs?.(projectCwd)
   }
 
   projectSummary(projectCwd: string): AnalysisNotebookProjectSummary {

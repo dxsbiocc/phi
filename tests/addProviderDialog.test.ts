@@ -71,11 +71,13 @@ test('provider dialog renders provider selection when no provider was requested'
   assert.doesNotMatch(markup, /OAuth 登录/)
 })
 
-test('authenticating state replaces the OAuth button text with a spinner instead of placing one after Close', () => {
-  const markup = renderDialog(provider.providerId, true)
-  assert.match(markup, /aria-label="OAuth 登录"[^>]*>[\s\S]*?role="progressbar"[\s\S]*?<\/button>/)
+test('authenticating state renders a dedicated loading card stacked above cancel instead of a disabled button', () => {
+  const markup = renderDialog(provider.providerId, true, () => undefined)
+  assert.match(markup, /data-phi-oauth-loading-card="true"/)
+  assert.match(markup, /role="progressbar"/)
   assert.doesNotMatch(markup, />OAuth 登录<\/button>/)
-  assert.ok(markup.indexOf('role="progressbar"') < markup.indexOf('关闭'))
+  assert.ok(markup.indexOf('role="progressbar"') < markup.indexOf('aria-label="取消授权"'))
+  assert.ok(markup.indexOf('aria-label="取消授权"') < markup.lastIndexOf('>关闭<'))
 })
 
 test('authenticating state renders in-place cancel button and remaining-time countdown in both languages', () => {
@@ -88,4 +90,43 @@ test('authenticating state renders in-place cancel button and remaining-time cou
   const enMarkup = renderDialog(provider.providerId, true, () => undefined)
   assert.match(enMarkup, /aria-label="Cancel sign-in"/)
   assert.match(enMarkup, /Waiting for authorization in your browser \(2:00 remaining\)/)
+})
+
+test('confirm prompt renders a one-click confirm button without a text input', () => {
+  setUiLanguage('zh-CN')
+  const theme = createTheme({
+    components: { MuiDialog: { defaultProps: { disablePortal: true } } }
+  })
+  const markup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(AddProviderDialog, {
+        open: true,
+        providers: [provider],
+        initialProviderId: provider.providerId,
+        activePrompts: [
+          {
+            requestId: 'req-confirm-1',
+            providerId: provider.providerId,
+            prompt: { type: 'confirm', message: '风险提示文案' },
+            value: ''
+          }
+        ],
+        providerHint: '',
+        isProcessing: true,
+        onClose: () => undefined,
+        onSelectProvider: () => undefined,
+        onBackToList: () => undefined,
+        onSubmitApiKey: async () => undefined,
+        onStartOAuth: async () => undefined,
+        onCancelOAuth: () => undefined,
+        onSubmitPrompt: async () => undefined,
+        onUpdatePromptValue: () => undefined
+      })
+    )
+  )
+  assert.match(markup, /风险提示文案/)
+  assert.match(markup, />确认并继续<\/button>/)
+  assert.doesNotMatch(markup, /placeholder="yes"/)
 })

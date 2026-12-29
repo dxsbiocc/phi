@@ -25,6 +25,8 @@ export interface RemoteRuntimeWorkspace {
   projectRoot: string
   /** Canonical absolute POSIX Phi runtime root on the server. */
   runtimeRoot: string
+  /** Optional additional read-only shared environment roots configured for this host. */
+  sharedEnvRoots?: readonly string[]
   /** Optional server-level micromamba executable override. */
   micromambaPath?: string
   /** Optional server-level uv executable override. */

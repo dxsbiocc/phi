@@ -541,6 +541,7 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
       if (previousRuntimeState && !sessionRuntimeStates.has(nextStateKey)) {
         sessionRuntimeStates.set(nextStateKey, previousRuntimeState)
       }
+      sessionRuntimeStates.delete(previousStateKey)
       set((s) => {
         if (
           s.draftInputs[nextStateKey] !== undefined ||
@@ -853,19 +854,53 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   onRespondToolApproval: async (requestId, approved, options) => {
     const matchedReq = findPendingApprovalById(requestId)
     const { activeAgentEventStateKey: activeKey, activeProjectId } = get()
-    const affectedKeys = removePendingApproval(requestId)
+    const affectedKeys: string[] = []
+    const previousRuntimeSnapshots = new Map<string, SessionRuntimeState | undefined>()
+    for (const [key, req] of pendingApprovalsBySession.entries()) {
+      if (req.requestId === requestId) {
+        affectedKeys.push(key)
+        previousRuntimeSnapshots.set(key, sessionRuntimeStates.get(key))
+      }
+    }
     const targetProjectId = resolveAnsweredRequestProjectId(
       matchedReq,
       affectedKeys,
       { stateKey: activeKey, projectId: activeProjectId },
       lookupProjectIdForSession
     )
+    removePendingApproval(requestId)
     reconcileSettledPendingRequestKeys(affectedKeys, 'responded', sessionRuntimeStates, (k, r) => {
       get().storeSessionRuntimeState(k, r)
       if (k === activeKey) get().setActiveSessionRuntimeState(r)
     })
     set({ pendingApproval: (activeKey && pendingApprovalsBySession.get(activeKey)) || null })
-    await getRendererApi().respondToolApproval(requestId, approved, options)
+    try {
+      const handled: unknown = await getRendererApi().respondToolApproval(
+        requestId,
+        approved,
+        options
+      )
+      if (handled === false && matchedReq) {
+        throw new Error('审批请求未能提交到后台，请重试')
+      }
+    } catch (error) {
+      if (matchedReq) {
+        for (const key of affectedKeys) {
+          pendingApprovalsBySession.set(key, matchedReq)
+          const prior = previousRuntimeSnapshots.get(key)
+          if (prior) {
+            get().storeSessionRuntimeState(key, prior)
+            if (key === get().activeAgentEventStateKey) get().setActiveSessionRuntimeState(prior)
+          }
+        }
+        const currentActiveKey = get().activeAgentEventStateKey
+        set({
+          pendingApproval:
+            (currentActiveKey && pendingApprovalsBySession.get(currentActiveKey)) || null
+        })
+      }
+      throw error
+    }
     if (targetProjectId) get().bumpProjectSessionRefresh(targetProjectId)
     else await get().refreshSessions()
   },
@@ -873,13 +908,21 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
   onRespondAgentUserInteraction: async (requestId, response, cancelled = false) => {
     const matchedReq = findPendingUserInteractionById(requestId)
     const { activeAgentEventStateKey: activeKey, activeProjectId } = get()
-    const affectedKeys = removePendingUserInteraction(requestId)
+    const affectedKeys: string[] = []
+    const previousRuntimeSnapshots = new Map<string, SessionRuntimeState | undefined>()
+    for (const [key, req] of pendingUserInteractionsBySession.entries()) {
+      if (req.requestId === requestId) {
+        affectedKeys.push(key)
+        previousRuntimeSnapshots.set(key, sessionRuntimeStates.get(key))
+      }
+    }
     const targetProjectId = resolveAnsweredRequestProjectId(
       matchedReq,
       affectedKeys,
       { stateKey: activeKey, projectId: activeProjectId },
       lookupProjectIdForSession
     )
+    removePendingUserInteraction(requestId)
     reconcileSettledPendingRequestKeys(affectedKeys, 'responded', sessionRuntimeStates, (k, r) => {
       get().storeSessionRuntimeState(k, r)
       if (k === activeKey) get().setActiveSessionRuntimeState(r)
@@ -887,7 +930,26 @@ export const useSessionStore = create<SessionStoreState>()((set, get) => ({
     set({
       pendingUserInteraction: (activeKey && pendingUserInteractionsBySession.get(activeKey)) || null
     })
-    await getRendererApi().respondAgentUserInteraction(requestId, response, cancelled)
+    try {
+      await getRendererApi().respondAgentUserInteraction(requestId, response, cancelled)
+    } catch (error) {
+      if (matchedReq) {
+        for (const key of affectedKeys) {
+          pendingUserInteractionsBySession.set(key, matchedReq)
+          const prior = previousRuntimeSnapshots.get(key)
+          if (prior) {
+            get().storeSessionRuntimeState(key, prior)
+            if (key === get().activeAgentEventStateKey) get().setActiveSessionRuntimeState(prior)
+          }
+        }
+        const currentActiveKey = get().activeAgentEventStateKey
+        set({
+          pendingUserInteraction:
+            (currentActiveKey && pendingUserInteractionsBySession.get(currentActiveKey)) || null
+        })
+      }
+      throw error
+    }
     if (targetProjectId) get().bumpProjectSessionRefresh(targetProjectId)
     else await get().refreshSessions()
   }

@@ -215,7 +215,6 @@ test('planExecute validates, reviews, executes a diamond and wakes the main agen
     requestToolApproval: async () => undefined,
     browserApprovalInput: (_toolCallId, input) => input,
     markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({ allowed: true, failures: 0 }),
     environmentBinding: () => undefined,
     hostEnvironment: () => ({})
   }

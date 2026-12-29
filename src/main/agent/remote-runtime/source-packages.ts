@@ -72,6 +72,27 @@ export function sameSourcePackages(left: unknown, right: unknown): boolean {
   })
 }
 
+function sourcePackageKey(pkg: SourcePackage): string {
+  return [
+    pkg.language,
+    pkg.name.toLowerCase(),
+    pkg.source,
+    pkg.repo ?? '',
+    pkg.ref,
+    pkg.sha256.toLowerCase()
+  ].join('|')
+}
+
+export function containsSourcePackages(candidate: unknown, required: unknown): boolean {
+  const normalizedRequired = parseSourcePackages(required)
+  if (!normalizedRequired) return false
+  if (normalizedRequired.length === 0) return true
+  const normalizedCandidate = parseSourcePackages(candidate)
+  if (!normalizedCandidate || normalizedCandidate.length === 0) return false
+  const installed = new Set(normalizedCandidate.map(sourcePackageKey))
+  return normalizedRequired.every((pkg) => installed.has(sourcePackageKey(pkg)))
+}
+
 export async function installRemoteSourcePackages(
   workspace: RemoteRuntimeWorkspace,
   options: InstallRemoteSourcePackagesOptions

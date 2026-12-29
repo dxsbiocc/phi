@@ -39,6 +39,7 @@ export interface ExecuteNotebookCellInput {
   sessionId: string
   kernelId: string
   cell: NotebookCell
+  timeoutMs?: number
 }
 
 export interface IntrospectNotebookVariablesInput {
@@ -769,7 +770,8 @@ export class AnalysisNotebookExecutor {
           connection: input.connection,
           sessionId: input.sessionId,
           kernelId: input.kernelId,
-          code: input.cell.source
+          code: input.cell.source,
+          ...(input.timeoutMs !== undefined ? { timeoutMs: input.timeoutMs } : {})
         },
         control
       )

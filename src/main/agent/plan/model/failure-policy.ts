@@ -95,9 +95,20 @@ export function resolvePlanStepFailure(input: {
         }
       : undefined
   const failureHistory = appendFailureHistory(input.current.failureHistory, failureEntry)
+  if (decision === 'retry') {
+    return {
+      status: 'pending',
+      attempts: input.current.attempts,
+      ...(report ? { report } : {}),
+      ...(input.error ? { error: input.error } : {}),
+      ...(failureEntry ? { previousAttempt: failureEntry } : {}),
+      ...(failureHistory ? { failureHistory } : {}),
+      ...(input.current.agentRetries ? { agentRetries: input.current.agentRetries } : {})
+    }
+  }
   return {
     ...input.current,
-    status: decision === 'retry' ? 'pending' : 'failed',
+    status: 'failed',
     ...(report ? { report } : {}),
     ...(input.error ? { error: input.error } : {}),
     ...(failureEntry ? { previousAttempt: failureEntry } : {}),

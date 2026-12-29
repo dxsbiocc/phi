@@ -61,8 +61,6 @@ test('Hard Lease persistently blocks Main mutations across repeated attempts unt
   assert.ok(lease.hardTargets.has('data/raw_fastq'))
   assert.equal(lease.steerEpoch, 0)
 
-  const ack = new Map<string, number>()
-
   // 1st, 2nd, 3rd mutations are ALL blocked (never one-shot bypassed)
   for (const [toolName, args] of [
     ['write', { path: 'data/raw_fastq/s1.fq.gz', content: 'x' }],
@@ -71,21 +69,19 @@ test('Hard Lease persistently blocks Main mutations across repeated attempts unt
     ['bash', { command: 'curl -sL https://example.org/a.fq.gz > data/raw_fastq/b.fq.gz' }],
     ['eval', { lang: 'py', code: "open('data/raw_fastq/c.txt', 'w').write('hi')" }]
   ] as const) {
-    const hit = store.findMainOverlapConflict({ toolName, args, acknowledgedSoftEpochs: ack })
+    const hit = store.findMainOverlapConflict({ toolName, args })
     assert.equal(hit?.runId, 'run_1', `expected ${toolName} to hit Hard Lease`)
     assert.equal(hit?.tier, 'hard')
     assert.equal(hit?.target, 'data/raw_fastq')
     assert.match(hit?.reason ?? '', /agent_stop\(id="run_1"\)/)
   }
 
-  // Even bumping steerEpoch and acknowledging it NEVER bypasses a Hard Lease
+  // Even bumping steerEpoch NEVER bypasses a Hard Lease
   const bumped = store.bumpSteerEpoch('run_1')
   assert.equal(bumped, 1)
-  ack.set('run_1', bumped)
   const stillHardBlocked = store.findMainOverlapConflict({
     toolName: 'write',
-    args: { path: 'data/raw_fastq/s2.fq.gz', content: 'y' },
-    acknowledgedSoftEpochs: ack
+    args: { path: 'data/raw_fastq/s2.fq.gz', content: 'y' }
   })
   assert.equal(stillHardBlocked?.tier, 'hard')
   assert.equal(stillHardBlocked?.runId, 'run_1')
@@ -98,12 +94,10 @@ test('Hard Lease persistently blocks Main mutations across repeated attempts unt
     explicitWritePaths: ['results/fastqc_qc']
   })
   assert.ok(wrapperLease.hardTargets.has('results/fastqc_qc'))
-  assert.equal(wrapperLease.softTargets.size, 0)
   assert.equal(
     store.findMainOverlapConflict({
       toolName: 'write',
-      args: { path: 'results/fastqc_qc/summary.tsv', content: 'x' },
-      acknowledgedSoftEpochs: new Map([['run_wrap', 1]])
+      args: { path: 'results/fastqc_qc/summary.tsv', content: 'x' }
     })?.tier,
     'hard'
   )
@@ -118,7 +112,7 @@ test('Hard Lease persistently blocks Main mutations across repeated attempts unt
     ['eval', { lang: 'py', code: "import os\nprint(os.listdir('data/raw_fastq'))" }]
   ] as const) {
     assert.equal(
-      store.findMainOverlapConflict({ toolName, args, acknowledgedSoftEpochs: ack }),
+      store.findMainOverlapConflict({ toolName, args }),
       undefined,
       `read-only ${toolName} must not be blocked`
     )
@@ -173,7 +167,6 @@ test('prose task text never creates heuristic soft targets', () => {
     task: 'Download cohort files into data/cohort_fastq and save logs to results/download_logs/run.log'
   })
   assert.equal(lease.hardTargets.size, 0)
-  assert.equal(lease.softTargets.size, 0)
   assert.equal(
     store.findMainOverlapConflict({
       toolName: 'write',
@@ -419,7 +412,6 @@ test('createSpecialistExtensions defaults agentRunId from PhiExtensionConfig whe
     requestToolApproval: async () => undefined,
     browserApprovalInput: (_id, input) => input,
     markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({ allowed: false, failures: 0 }),
     environmentBinding: () => undefined,
     hostEnvironment: () => ({})
   }
@@ -577,7 +569,6 @@ test('WriteLeaseStore ignores prose paths and never leases the project root from
     task: delegatedTask
   })
   assert.equal(lease.hardTargets.size, 0)
-  assert.equal(lease.softTargets.size, 0)
   assert.equal(
     store.findMainOverlapConflict({
       toolName: 'write',

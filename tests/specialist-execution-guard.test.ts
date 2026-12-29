@@ -41,7 +41,6 @@ function specialistHost(overrides: Partial<PhiExtensionHost> = {}): PhiExtension
     requestToolApproval: async () => undefined,
     browserApprovalInput: (_id, input) => input,
     markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({ allowed: false, failures: 0 }),
     environmentBinding: () => undefined,
     hostEnvironment: () => ({}),
     ...overrides
@@ -449,7 +448,6 @@ const host = {
   requestToolApproval: async () => undefined,
   browserApprovalInput: (_id, input) => input,
   markBrowserTextDenied: () => undefined,
-  fallbackReadiness: () => ({ allowed: false, failures: 0 }),
   environmentBinding: () => undefined,
   hostEnvironment: () => ({})
 }

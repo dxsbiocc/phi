@@ -70,7 +70,6 @@ const PLAN_STEP_CAPABILITY_TOOLS = new Set([
   'capability_install',
   'capability_validate',
   'find_skills',
-  'env_diagnose',
   'env_build'
 ])
 
@@ -78,6 +77,7 @@ export const SCOPED_PHI_AGENT_TOOL_NAMES = [
   ...WRAPPER_TOOLS,
   ...PLAN_STEP_CAPABILITY_TOOLS,
   'inspect_dataset',
+  'env_diagnose',
   'env_request',
   'skill_run'
 ]
@@ -94,10 +94,15 @@ export function allowScopedAgentTool(
 ): boolean {
   const planStepTools =
     options.allowPlanStepTools !== false && supportsScopedCapabilityTools(agentName)
+  const canExecuteEnvTools =
+    !isSystemReadOnlyPlanAgent(agentName) && !isIsolatedAuditComputeAgent(agentName)
   if (toolName === 'inspect_dataset') return supportsScopedInspectionTools(agentName)
   if (WRAPPER_TOOLS.has(toolName)) return supportsScopedWrapperTools(agentName, planStepTools)
   if (PLAN_STEP_CAPABILITY_TOOLS.has(toolName)) return planStepTools
-  if (toolName === 'env_request') return planStepTools || options.environmentBound === true
+  if (toolName === 'env_diagnose') return planStepTools || canExecuteEnvTools
+  if (toolName === 'env_request') {
+    return planStepTools || options.environmentBound === true || canExecuteEnvTools
+  }
   if (toolName === 'skill_run') return options.skillToolsAvailable === true
   return true
 }

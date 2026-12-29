@@ -6,6 +6,7 @@ import {
   type ResolvedApiKey
 } from '../omp/model-access'
 
+import { getSubscriptionProvider } from '../../main/agent/engine/providers/subscription-registry'
 import { ModelAccessReadOnlyError } from './errors'
 import type { MemoryAuthCredentialStore } from './memory-credential-store'
 
@@ -59,12 +60,19 @@ async function oauthResolution(
       (candidate) => candidate.id === access.credentialId && candidate.credential.type === 'oauth'
     )
   if (row?.credential.type !== 'oauth') return undefined
-  const resolved = await getOAuthApiKey(provider as OAuthProviderId, {
-    [provider]: row.credential
-  })
-  if (!resolved) return undefined
+  const subscriptionAdapter = getSubscriptionProvider(provider)
+  let apiKey: string | undefined
+  if (subscriptionAdapter) {
+    apiKey = subscriptionAdapter.getApiKey(row.credential)
+  } else {
+    const resolved = await getOAuthApiKey(provider as OAuthProviderId, {
+      [provider]: row.credential
+    })
+    apiKey = resolved?.apiKey
+  }
+  if (!apiKey) return undefined
   return {
-    apiKey: resolved.apiKey,
+    apiKey,
     credentialId: row.id,
     oauthIdentity: {
       ...(access.accountId ? { accountId: access.accountId } : {}),
@@ -133,6 +141,8 @@ function storedKeyOverrides(
       (row) => row.credential.type === 'oauth' && row.credential.expires > Date.now()
     )
     if (oauth?.credential.type === 'oauth') {
+      const subscriptionAdapter = getSubscriptionProvider(provider)
+      if (subscriptionAdapter) return subscriptionAdapter.getApiKey(oauth.credential)
       return (await getOAuthApiKey(provider as OAuthProviderId, { [provider]: oauth.credential }))
         ?.apiKey
     }
@@ -191,6 +201,13 @@ export function createReadOnlyAuthStorage(
       if (property === 'credentials') return credentials
       if (property === 'oauth') return oauth
       if (property === 'keys') return keys
+      if (property === 'getApiKey') {
+        return (provider: string, sessionId?: string, keyOptions?: AuthApiKeyOptions) =>
+          keys.get(provider, sessionId, keyOptions)
+      }
+      if (property === 'reload') {
+        return () => credentials.reload()
+      }
       return bindValue(target, property)
     }
   })

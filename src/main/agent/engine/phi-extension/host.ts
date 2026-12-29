@@ -1,17 +1,6 @@
 import type { ToolPolicyCall, ToolPolicyDecision } from '../../../../shared/tool-policy'
 
 export type PhiWorkMode = 'auto' | 'direct' | 'plan' | 'plan_execute'
-export interface PhiExtensionFallbackConfig {
-  afterFailures: number
-  tools: string[]
-  match: string[]
-}
-
-export interface PhiExtensionAgentConfig {
-  name: string
-  delegationMode?: 'required-first' | 'preferred' | 'optional'
-  fallback?: PhiExtensionFallbackConfig
-}
 
 export interface PhiExtensionEnvironmentBinding {
   ref: string
@@ -31,7 +20,6 @@ export interface PhiExtensionConfig {
   useBrowserTextVault: boolean
   workMode?: PhiWorkMode
   environmentBinding?: PhiExtensionEnvironmentBinding
-  phiAgents: PhiExtensionAgentConfig[]
 }
 
 export interface PhiExtensionToolApprovalRequest {
@@ -62,12 +50,6 @@ export interface PhiExtensionToolPolicyDeniedReport {
   outsideProject?: string
   policyVersion?: number
   reason: string
-}
-
-export interface PhiExtensionFallbackReadiness {
-  allowed: boolean
-  failures: number
-  reason?: string
 }
 
 export interface PhiPlanStepsToolResult {
@@ -106,7 +88,6 @@ export interface PhiExtensionHost {
   requestToolApproval(request: PhiExtensionToolApprovalRequest): Promise<unknown>
   browserApprovalInput(toolCallId: string, input: unknown): unknown
   markBrowserTextDenied(toolCallId: string): void
-  fallbackReadiness(agent: string, afterFailures: number): PhiExtensionFallbackReadiness
   environmentBinding(): PhiExtensionEnvironmentBinding | undefined
   hostEnvironment(): Readonly<Record<string, string | undefined>>
 }

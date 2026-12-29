@@ -47,7 +47,6 @@ function host(overrides: Partial<PhiExtensionHost> = {}): PhiExtensionHost {
     requestToolApproval: async () => undefined,
     browserApprovalInput: (_toolCallId, input) => input,
     markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({ allowed: true, failures: 0 }),
     environmentBinding: () => undefined,
     hostEnvironment: () => ({}),
     ...overrides

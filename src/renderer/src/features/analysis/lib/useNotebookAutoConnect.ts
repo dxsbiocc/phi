@@ -8,6 +8,7 @@ import type {
 import { hasLiveNotebookSession, shouldAutoStartNotebookSession } from './notebookSession'
 
 const AUTO_CONNECT_RETRY_DELAY_MS = 4000
+const MAX_AUTO_CONNECT_RETRIES = 3
 
 type StartNotebookSession = (
   file: AnalysisNotebookFile,
@@ -44,6 +45,7 @@ export function useNotebookAutoConnect(input: {
     requestedKernelName
   } = input
   const autoConnectKeyRef = useRef<string | null>(null)
+  const retryAttemptsRef = useRef<{ key: string | null; count: number }>({ key: null, count: 0 })
   const sessionStatusForNotebook =
     notebookSessionStatus &&
     notebookFile &&
@@ -85,17 +87,30 @@ export function useNotebookAutoConnect(input: {
   ])
 
   useEffect(() => {
+    if (retryAttemptsRef.current.key !== autoConnectKey) {
+      retryAttemptsRef.current = { key: autoConnectKey, count: 0 }
+    }
+    if (hasLiveNotebookSession(sessionStatusForNotebook)) {
+      retryAttemptsRef.current = { key: autoConnectKey, count: 0 }
+      return
+    }
     if (
       !notebookSessionError ||
       !notebookFile ||
       !draftDocument ||
       !onStartNotebookSession ||
-      isStartingNotebookSession ||
-      hasLiveNotebookSession(sessionStatusForNotebook)
+      isStartingNotebookSession
     ) {
       return
     }
+    if (retryAttemptsRef.current.count >= MAX_AUTO_CONNECT_RETRIES) {
+      return
+    }
     const retryTimer = window.setTimeout(() => {
+      retryAttemptsRef.current = {
+        key: autoConnectKey,
+        count: retryAttemptsRef.current.count + 1
+      }
       autoConnectKeyRef.current = autoConnectKey
       onStartNotebookSession(notebookFile, draftDocument)
     }, AUTO_CONNECT_RETRY_DELAY_MS)

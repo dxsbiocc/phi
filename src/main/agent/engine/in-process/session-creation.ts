@@ -60,7 +60,7 @@ import {
 } from '../phi-extension/lib/plan-mode'
 import { registerSessionClusterReaper } from './cluster-job-reaper'
 import { isRecord, sessionHasPendingAsyncWork, stringValue, toOmpTodoPhases } from './common'
-import { createInProcessExtensionHost, phiExtensionAgents } from './extension-host'
+import { createInProcessExtensionHost } from './extension-host'
 import { requestHost, sendEvent } from './ipc'
 import { assertInProcessLocalProject } from './local-project-boundary'
 import {
@@ -248,7 +248,11 @@ async function createSessionBody(input: {
       : 'direct'
   let effectiveBaseWorkMode: typeof workMode = workMode
   const isSshHost = record.executionHost === 'ssh' || record.remoteProject != null
-  const executionProfile = resolveSessionExecutionProfile({ isSshHost, workMode })
+  const executionProfile = resolveSessionExecutionProfile({
+    isSshHost,
+    workMode,
+    egressAuthorized: record.mcpEgressAuthorized === true
+  })
   const clusterExecutionEnv = resolveSessionClusterExecutionEnv({ record, agentDir, isSshHost })
   const phiAgents = Array.isArray(record.phiAgents)
     ? record.phiAgents.filter(isPhiAgentDefinition)
@@ -322,7 +326,6 @@ async function createSessionBody(input: {
     }
   }
   const sessionResourceLoader: { current?: DefaultResourceLoader } = {}
-  const agentPolicies = phiExtensionAgents(phiAgents)
   const extensionConfig: PhiExtensionConfig = {
     cwd,
     agentDir,
@@ -330,11 +333,10 @@ async function createSessionBody(input: {
     enableToolApproval: Boolean(record.enableToolApproval),
     sessionId,
     useBrowserTextVault: true,
-    workMode,
+    workMode
     // Environment binding + process ownership are injected at tool execution time
     // via installProcessOwnershipToolWrapper so beforeToolCall never writes
     // injected shell headers back into OMP assistant history.
-    phiAgents: agentPolicies
   }
   const readOnlyToolNames = new Set<string>()
   let registeredCustomTools: readonly PlanningCustomToolDescriptor[] = []
@@ -421,12 +423,12 @@ async function createSessionBody(input: {
     },
     enterAutoPlanMode: async (input) => {
       if (effectiveBaseWorkMode !== 'auto') throw new Error('Automatic work mode is not active')
-      effectiveBaseWorkMode = input.execute ? 'plan_execute' : 'plan'
+      const nextMode = input.execute ? 'plan_execute' : 'plan'
       await enterSessionPlanMode({ sessionId, execute: input.execute, autoTriggered: true })
+      effectiveBaseWorkMode = nextMode
       await requestHost('workMode.selected', input, { originSessionId: sessionId })
     },
     browserTextVault,
-    agentRuns,
     environmentBinding: () => liveEnvironmentBinding
   })
   const capabilityRegistrarRef: {
@@ -697,7 +699,6 @@ async function createSessionBody(input: {
       )
     },
     onAgentsChanged: () => {
-      agentPolicies.splice(0, agentPolicies.length, ...phiExtensionAgents(phiAgents))
       syncReadOnlyToolNames(readOnlyToolNames, registeredCustomTools, resourceSnapshot.phiAgents)
       capabilityController.markChanged()
     }

@@ -302,17 +302,28 @@ export const EnvironmentStorageSection = safeMemo(function EnvironmentStorageSec
     onNotifyRef.current = onNotify
   }, [onNotify])
 
+  const loadSeqRef = useRef(0)
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
   const loadConfig = useCallback(async () => {
     if (!hasStorageApi()) {
       setLoading(false)
       return
     }
+    const seq = ++loadSeqRef.current
     setLoading(true)
     try {
       const [storageResult, hostsResult] = await Promise.allSettled([
         window.api.getEnvironmentStorageConfig(),
         hasLocalReferenceApi() ? window.api.sharedResourcesListHosts() : Promise.resolve([])
       ])
+      if (!mountedRef.current || seq !== loadSeqRef.current) return
       if (storageResult.status === 'fulfilled' && storageResult.value) {
         const loaded = storageResult.value
         setConfig(loaded)
@@ -333,7 +344,9 @@ export const EnvironmentStorageSection = safeMemo(function EnvironmentStorageSec
         onNotifyRef.current?.('error', formatUserFacingError(hostsResult.reason))
       }
     } finally {
-      setLoading(false)
+      if (mountedRef.current && seq === loadSeqRef.current) {
+        setLoading(false)
+      }
     }
   }, [])
 

@@ -391,8 +391,9 @@ function commitStagedMcpPackage(
   mkdirSync(dirname(target), { recursive: true })
   writeSourceMetadata(staged.dir, staged.source)
   renameSync(staged.dir, target)
-  const nextEnvironment = describeMcpPackageEnvironment(manifest, target, options)
+  let nextEnvironment: ReturnType<typeof describeMcpPackageEnvironment>
   try {
+    nextEnvironment = describeMcpPackageEnvironment(manifest, target, options)
     if (nextEnvironment) {
       addMcpEnvironmentReference(runtimeRoot, manifest.id, nextEnvironment)
     }
@@ -442,10 +443,18 @@ function removeInstalledMcpPackage(
   const entry = registry.packages[id]
   if (!entry) throw new Error(`MCP 软件包 ${id} 尚未安装`)
   const dir = mcpVersionDir(id, entry.version, options.agentDir)
-  const manifest = readPackageManifest(dir)
-  if (manifest.type !== 'mcp') throw new Error(`MCP 软件包 ${id} 清单类型无效`)
   const runtimeRoot = options.runtimeRoot ?? getRuntimeRoot(options.agentDir)
-  const environment = describeMcpPackageEnvironment(manifest, dir, options)
+  let environment: ReturnType<typeof describeMcpPackageEnvironment>
+  if (existsSync(dir)) {
+    try {
+      const manifest = readPackageManifest(dir)
+      if (manifest.type === 'mcp') {
+        environment = describeMcpPackageEnvironment(manifest, dir, options)
+      }
+    } catch {
+      // Allow uninstalling corrupted or partially deleted MCP packages so users can recover.
+    }
+  }
   const packages = { ...registry.packages }
   delete packages[id]
   removeMcpPackageConfig(id, options.agentDir)

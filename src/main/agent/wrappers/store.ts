@@ -11,7 +11,7 @@ import {
   unlinkSync,
   writeFileSync
 } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 
 import { getPhiAgentDir } from '../runtime-paths'
 import { appendAuditLine } from './audit'
@@ -43,12 +43,38 @@ export function getWrapperRunsDir(agentDir = getPhiAgentDir()): string {
   return join(getWrappersRootDir(agentDir), 'runs')
 }
 
+function assertSafePathSegment(value: string, label: string): string {
+  if (
+    !value ||
+    value === '.' ||
+    value === '..' ||
+    value.includes('/') ||
+    value.includes('\\') ||
+    value.includes('\0')
+  ) {
+    throw new Error(`Invalid ${label}: ${value}`)
+  }
+  return value
+}
+
+function resolveContainedPath(baseDir: string, ...segments: string[]): string {
+  const resolvedBase = resolve(baseDir)
+  const resolvedTarget = resolve(resolvedBase, ...segments)
+  const rel = relative(resolvedBase, resolvedTarget)
+  if (!rel || rel === '..' || rel.startsWith(`..${sep}`) || rel.startsWith('../')) {
+    throw new Error(`Path escapes storage directory: ${segments.join('/')}`)
+  }
+  return resolvedTarget
+}
+
 function getPlanDir(planId: string, agentDir = getPhiAgentDir()): string {
-  return join(getWrapperPlansDir(agentDir), planId)
+  const safePlanId = assertSafePathSegment(planId, 'planId')
+  return resolveContainedPath(getWrapperPlansDir(agentDir), safePlanId)
 }
 
 function getRunDir(runId: string, agentDir = getPhiAgentDir()): string {
-  return join(getWrapperRunsDir(agentDir), runId)
+  const safeRunId = assertSafePathSegment(runId, 'runId')
+  return resolveContainedPath(getWrapperRunsDir(agentDir), safeRunId)
 }
 
 function ensureDir(path: string): void {
@@ -113,9 +139,11 @@ export function writeWrapperPlanArtifact(
   content: string,
   agentDir = getPhiAgentDir()
 ): void {
+  const safeFileName = assertSafePathSegment(fileName, 'fileName')
   const dir = getPlanDir(planId, agentDir)
+  const targetPath = resolveContainedPath(dir, safeFileName)
   ensureDir(dir)
-  writeFileSync(join(dir, fileName), content, 'utf-8')
+  writeFileSync(targetPath, content, 'utf-8')
 }
 
 export function readWrapperPlanArtifact(
@@ -123,7 +151,8 @@ export function readWrapperPlanArtifact(
   fileName: string,
   agentDir = getPhiAgentDir()
 ): string | undefined {
-  const path = join(getPlanDir(planId, agentDir), fileName)
+  const safeFileName = assertSafePathSegment(fileName, 'fileName')
+  const path = resolveContainedPath(getPlanDir(planId, agentDir), safeFileName)
   if (!existsSync(path)) return undefined
   return readFileSync(path, 'utf-8')
 }

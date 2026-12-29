@@ -986,7 +986,7 @@ declare global {
                 requestId: string
                 providerId: string
                 prompt: {
-                  type: 'text' | 'secret' | 'select' | 'manual_code'
+                  type: 'text' | 'secret' | 'select' | 'manual_code' | 'confirm'
                   message: string
                   placeholder?: string
                   options?: ReadonlyArray<{ id: string; label: string; description?: string }>
@@ -1377,6 +1377,7 @@ declare global {
       listAnalysisNotebooks: (cwd?: string) => Promise<PreloadAnalysisNotebookRegistry>
       initializeProjectAnalysis: (cwd: string) => Promise<PreloadAnalysisProjectInitialization>
       openAnalysisNotebook: (cwd: string, path: string) => Promise<PreloadAnalysisNotebookFile>
+      refreshAnalysisNotebook: (cwd: string, path: string) => Promise<PreloadAnalysisNotebookFile>
       saveAnalysisNotebook: (
         cwd: string,
         input: PreloadSaveAnalysisNotebookInput
@@ -1451,6 +1452,7 @@ declare global {
         cb: (progress: PreloadAnalysisNotebookCodeGenerationProgress) => void
       ) => () => void
       stopGeneration: () => Promise<void>
+      showPendingRequests: () => Promise<void>
       steerAgentRun: (
         agentSessionId: string,
         agentRunId: string,

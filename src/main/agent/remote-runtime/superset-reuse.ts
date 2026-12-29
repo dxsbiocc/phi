@@ -1,5 +1,5 @@
 import { sameRemoteRSpecPlan } from './r-yaml-environment'
-import { sameSourcePackages } from './source-packages'
+import { containsSourcePackages } from './source-packages'
 import {
   collectInstalledRPackages,
   parsedRecord,
@@ -59,7 +59,7 @@ export function isCompatibleSupersetRecord(
   if (candidateBackend !== targetBackend || candidate.baseRef !== target.baseRef) return false
   if (
     target.sourcePackages?.length &&
-    !sameSourcePackages(candidate.sourcePackages, target.sourcePackages)
+    !containsSourcePackages(candidate.sourcePackages, target.sourcePackages)
   ) {
     return false
   }

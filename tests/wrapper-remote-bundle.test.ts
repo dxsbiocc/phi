@@ -18,7 +18,6 @@ import {
   ensureRemoteBundle,
   hashBundleFiles
 } from '../src/main/agent/wrappers/composition/remote-bundle'
-import { ensureBundledWrappersInstalled } from '../src/main/agent/wrappers/catalog'
 import { getWrapperTreeDir } from '../src/main/agent/packages/wrapper-tree'
 import { componentBundleScope } from '../src/main/agent/wrappers/composition/includes'
 import { createLocalShellSession } from './helpers/localShellSession'
@@ -72,11 +71,10 @@ test('bundle files are the runnable sources only, sorted, with posix relative pa
 
 test('remote bundling reads the assembled installed wrapper tree', async () => {
   const root = mkdtempSync(join(tmpdir(), 'phi-bundle-assembled-'))
-  const sourceRoot = join(root, 'source')
   const agentDir = join(root, 'agent')
   const remote = join(root, 'remote')
   try {
-    const wrapper = join(sourceRoot, 'modules', 'acme', 'toy', 'wrapper')
+    const wrapper = join(getWrapperTreeDir(agentDir), 'modules', 'acme', 'toy', 'wrapper')
     mkdirSync(wrapper, { recursive: true })
     writeFileSync(join(wrapper, 'main.nf'), 'workflow {}\n')
     writeFileSync(join(wrapper, 'params.json'), '{}\n')
@@ -93,7 +91,6 @@ outputs:
     primary: true
 `
     )
-    await ensureBundledWrappersInstalled(agentDir, { sourceRoot })
 
     const session = createLocalShellSession()
     const bundled = await ensureRemoteBundle(session, {

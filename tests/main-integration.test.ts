@@ -3280,15 +3280,6 @@ async function harness(
         ...agentInteractionResponse
       })
     },
-    './agent/plugins/bundled-install': {
-      installBundledPlugins: async (): Promise<unknown> => ({
-        installed: [],
-        upgraded: [],
-        skipped: [],
-        errors: [],
-        warnings: []
-      })
-    },
     './agent/plugins/loader': {
       listInstalledPlugins: (): unknown[] => installedPhiPlugins,
       loadedPlugins: (): unknown[] => [],

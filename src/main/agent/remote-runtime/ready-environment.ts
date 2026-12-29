@@ -3,14 +3,19 @@
  * before the user is asked: it installs nothing, it only points the project alias at an
  * existing environment, so approval is reserved for requests that build something.
  */
+import { posix } from 'node:path'
 import type { EnvRequestResult } from '../content/env-request'
 import {
   aliasPath,
   json,
+  parsedRecord,
   sameEnvironmentMetadata,
   type EnvironmentRecord
 } from './environment-record'
-import { ensureEnvironmentAliases } from './environment-transport'
+import {
+  ensureEnvironmentAliases,
+  probeEnvironmentMarkerInRoots
+} from './environment-transport'
 import {
   formatSupersetReuseNotice,
   isCompatibleSupersetRecord,
@@ -52,6 +57,20 @@ export async function findReadyRemoteEnvironment(
   const candidates = await listParsedEnvironmentMarkers(workspace, signal)
   if (candidates.some((c) => c.envId === target.envId && sameEnvironmentMetadata(c, target))) {
     return { record: target, superset: false }
+  }
+  if (workspace.sharedEnvRoots?.length) {
+    const sharedHit = await probeEnvironmentMarkerInRoots(
+      workspace,
+      workspace.sharedEnvRoots,
+      target.envId,
+      signal
+    )
+    const parsedShared = sharedHit ? parsedRecord(sharedHit.marker) : undefined
+    if (sharedHit && parsedShared && sameEnvironmentMetadata(parsedShared, target)) {
+      const prefix =
+        parsedShared.prefix || posix.join(sharedHit.root, 'envs', target.envId)
+      return { record: { ...target, prefix }, superset: false }
+    }
   }
   if (request.environment.startsWith('plugin:') || request.packages.length === 0) return undefined
   const superset = selectBestSupersetRecord(candidates, target)

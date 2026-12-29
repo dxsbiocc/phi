@@ -118,7 +118,7 @@ const CONFIGURATION_PATTERN = compilePatternGroup([
   String.raw`resource[_\s-]*not[_\s-]*found`,
   String.raw`not\s+found\s+the\s+model`,
   String.raw`model\s+not\s+found`,
-  String.raw`model[_\s-]*(?:not[_\s-]*found|unavailable|unsupported|deprecated|disabled)`,
+  String.raw`model[_\s-]*(?:is\s+)?(?:not[_\s-]*found|unavailable|unsupported|deprecated|disabled)`,
   String.raw`does\s+not\s+exist`,
   String.raw`permission\s+denied`,
   String.raw`(?:not\s+(?:supported|available)|unavailable)\s+in\s+your\s+(?:region|country|territory)`,

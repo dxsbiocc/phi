@@ -131,7 +131,6 @@ function makeBaseHost(overrides: Partial<PhiExtensionHost> = {}): PhiExtensionHo
     },
     browserApprovalInput: (_toolCallId, input) => input,
     markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({ allowed: true, failures: 0 }),
     environmentBinding: () => undefined,
     hostEnvironment: () => process.env,
     ...overrides

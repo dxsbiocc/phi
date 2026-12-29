@@ -102,6 +102,7 @@ export async function startKernelStdio(): Promise<void> {
   const coreRef: { value?: KernelProtocolCore } = {}
   const modelAccess = await createDesktopBrokerModelAccess({
     hydrate: false,
+    agentDir: agentDir || undefined,
     modelsPath: path.join(agentDir, 'models.yml'),
     cacheDbPath: ':memory:',
     async requestCredentials(params) {

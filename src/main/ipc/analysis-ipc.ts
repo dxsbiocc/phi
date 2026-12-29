@@ -659,11 +659,13 @@ function registerNotebookExecutionIpc(options: AnalysisIpcOptions): void {
         'Notebook kernel 正在执行'
       )
       try {
+        const timeoutMs = sessions.cellTimeoutMs?.(workspace.workingDirectory)
         const execution = await options.jupyter.executor.executeCell({
           connection: target.connection,
           sessionId: target.sessionId,
           kernelId: target.kernelId,
-          cell
+          cell,
+          ...(timeoutMs !== undefined ? { timeoutMs } : {})
         })
         const nextDocument = applyExecutedCellMetadata(
           document,

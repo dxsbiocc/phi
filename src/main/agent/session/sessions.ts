@@ -259,10 +259,13 @@ export async function listSessions(
     readonly getQueuePosition?: (sessionId: string) => number | undefined
   }
 ): Promise<SessionSummary[]> {
-  ensureDirExists(cwd)
+  if (cwd === WORKSPACE_DIR) {
+    ensureDirExists(cwd)
+  }
   const phiManifests = listPhiSessionsForCwd(cwd)
   const needsRuntimeScan =
-    !options?.skipRuntimeSessions || phiManifests.some(requiresRuntimeSessionEntry)
+    existsSync(cwd) &&
+    (!options?.skipRuntimeSessions || phiManifests.some(requiresRuntimeSessionEntry))
   const infos = needsRuntimeScan ? await listRuntimeSessions(cwd) : []
   return mergePhiSessionState(infos, phiManifests, cwd, options?.getQueuePosition)
 }

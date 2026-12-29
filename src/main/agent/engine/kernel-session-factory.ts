@@ -863,13 +863,11 @@ export class KernelSessionFactory implements RoutedSessionFactory {
   async stop(): Promise<void> {
     this.idleHostCloser.clearAll()
     await Promise.allSettled([...this.hosts.values()].map((host) => host.close()))
-    this.hosts.clear()
-    this.earlyEvents.clear()
-    this.hostBindingObservers.clear()
+    this.hosts.clear(); this.earlyEvents.clear(); this.hostBindingObservers.clear(); this.remoteForkHosts.clear()
   }
 
   private notifyBindingRegistered(binding: SessionBinding): void {
-    this.idleHostCloser.cancel(binding.hostKey)
+    this.remoteForkHosts.delete(binding.kernelSessionId); this.idleHostCloser.cancel(binding.hostKey)
     const info = {
       hostKey: binding.hostKey,
       kernelSessionId: binding.kernelSessionId,

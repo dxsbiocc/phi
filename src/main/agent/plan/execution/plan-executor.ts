@@ -418,7 +418,12 @@ class PlanExecutorImplementation implements PlanExecutor {
     const state = requireState(this.runtime, runId)
     const step = state.spec.steps.find((candidate) => candidate.id === stepId)!
     if (!(await this.runPreflight(runId, stepId, step, state))) return
-    if (this.stopRequests.has(runId)) return
+    if (
+      this.stopRequests.has(runId) ||
+      this.suspendedSessions.has(state.sessionId) ||
+      this.interruptingSessions.has(state.sessionId)
+    )
+      return
     const controller = new AbortController()
     const requestId = this.deps.requiresDurableLaunch?.(state.sessionId) ? randomUUID() : undefined
     if (requestId) {
@@ -521,6 +526,7 @@ class PlanExecutorImplementation implements PlanExecutor {
         if (
           current.status !== 'running' ||
           this.stopRequests.has(runId) ||
+          this.suspendedSessions.has(current.sessionId) ||
           this.interruptingSessions.has(current.sessionId)
         )
           break

@@ -696,7 +696,8 @@ const modelAccessOAuthCredentialSchema = z
     region: z.string().optional(),
     inferenceRegion: z.enum(['global', 'eu', 'us']).optional(),
     activeOrganizationId: z.string().optional(),
-    authorizedAt: z.number().optional()
+    authorizedAt: z.number().optional(),
+    refreshExpires: z.number().optional()
   })
   .strict()
 

@@ -1,10 +1,19 @@
 import { randomUUID } from 'node:crypto'
 import {
   PASTE_CODE_LOGIN_PROVIDERS,
+  getOAuthProvider,
   isJudgmentApi,
   setOAuthCallbackRenderer
 } from '@oh-my-pi/pi-ai'
 import { ModelRegistry, discoverAuthStorage } from '@oh-my-pi/pi-coding-agent'
+import {
+  fetchSubscriptionProviderUsage,
+  getSubscriptionProvider,
+  invalidateSubscriptionProviderUsage,
+  isPollingSubscriptionProvider,
+  isSubscriptionProvider,
+  registerSubscriptionProviders
+} from '../providers/subscription-registry'
 import { readAppUiLanguage } from '../../app-settings'
 import { createPhiOAuthCallbackRenderer } from '../../oauth-callback-page'
 import { getPhiAgentDir } from '../../runtime-paths'
@@ -101,7 +110,9 @@ export async function getContext(agentDirParam?: unknown): Promise<RuntimeContex
       agentDir: agentDir || undefined
     }).catch(() => [])
     const modelRegistry = new ModelRegistry(authStorage)
+    registerSubscriptionProviders(modelRegistry, { agentDir: agentDir || undefined })
     await modelRegistry.hydrateCredentialScopedModelCaches().catch(() => undefined)
+    await modelRegistry.refreshRuntimeProviders('online-if-uncached').catch(() => undefined)
     await refreshDiscoverableLocalProviders(
       modelRegistry,
       discoveredLocal.length > 0 ? 'online' : 'online-if-uncached',
@@ -199,9 +210,13 @@ export function runtimeThinkingLevel(value: unknown): RuntimeThinkingLevel {
   return configuredThinkingLevel(value) as RuntimeThinkingLevel
 }
 
-export function hasOAuth(policy: ReturnType<typeof authPolicyFor>): boolean {
+export function hasOAuth(policy: ReturnType<typeof authPolicyFor>, providerId?: string): boolean {
   const kind = policy?.login?.kind
-  return kind === 'oauth-code' || kind === 'device-code' || kind === 'custom'
+  if (kind === 'oauth-code' || kind === 'device-code' || kind === 'custom') return true
+  if (providerId && (isSubscriptionProvider(providerId) || Boolean(getOAuthProvider(providerId)))) {
+    return true
+  }
+  return false
 }
 
 export function hasApiKey(policy: ReturnType<typeof authPolicyFor>, providerId: string): boolean {
@@ -211,6 +226,8 @@ export function hasApiKey(policy: ReturnType<typeof authPolicyFor>, providerId: 
 }
 
 export function providerName(providerId: string): string {
+  const subscription = getSubscriptionProvider(providerId)
+  if (subscription) return subscription.displayName
   const policy = authPolicyFor(providerId)
   const catalog = getCatalogProviderEntry(providerId) as UnknownRecord | undefined
   const catalogDiscovery = catalog?.catalogDiscovery
@@ -230,6 +247,7 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
       includeRemoved: true
     }).catch(() => [])
     await ctx.modelRegistry.refresh('offline').catch(() => undefined)
+    await ctx.modelRegistry.refreshRuntimeProviders('online').catch(() => undefined)
     await refreshDiscoverableLocalProviders(ctx.modelRegistry, 'online', ctx.agentDir || undefined)
   }
   const removedLocal = listRemovedLocalProviders(ctx.agentDir || undefined)
@@ -245,11 +263,28 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
     ])
   ].sort()
   const credentials = ctx.auth.listCredentials()
+  const usageEntries = await Promise.all(
+    providerIds
+      .filter((id) => isSubscriptionProvider(id))
+      .map(async (id) => {
+        const status = ctx.auth.credentialStatus(id)
+        const hasCred =
+          status.available || credentials.some((credential) => credential.providerId === id)
+        if (!hasCred) return [id, undefined] as const
+        const usage = await fetchSubscriptionProviderUsage(id, ctx.authStorage, {
+          agentDir: ctx.agentDir || undefined,
+          force: record.refresh === true
+        })
+        return [id, usage] as const
+      })
+  )
+  const usageByProvider = new Map(usageEntries)
 
   return {
     providers: providerIds.map((id) => {
       const policy = authPolicyFor(id)
       const status = ctx.auth.credentialStatus(id)
+      const usage = usageByProvider.get(id)
       const hasRegistryAuth =
         rawModels.some(
           (model) => model.provider === id && ctx.modelRegistry.hasConfiguredAuth(model)
@@ -271,12 +306,16 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
         ],
         auth: {
           apiKey: hasApiKey(policy, id),
-          oauth: hasOAuth(policy)
+          oauth: hasOAuth(policy, id),
+          ...(isPollingSubscriptionProvider(id)
+            ? { oauthTimeoutSeconds: Math.round(MODEL_DEVICE_CODE_TIMEOUT_MS / 1000) }
+            : {})
         },
         status: {
           configured,
           source: status.origin,
-          label: status.label
+          label: status.label,
+          ...(usage ? { usage } : {})
         }
       }
     }),
@@ -298,6 +337,9 @@ function createManualCodeInputHandler(
   agentDir: string,
   signal: AbortSignal
 ): ((promptSignal?: AbortSignal) => Promise<string>) | undefined {
+  if (isPollingSubscriptionProvider(providerId)) {
+    return undefined
+  }
   const policy = authPolicyFor(providerId)
   const isPasteCodeProvider = PASTE_CODE_LOGIN_PROVIDERS.has(providerId)
   if (!isPasteCodeProvider && policy && policy.login?.kind !== 'oauth-code') {
@@ -340,7 +382,8 @@ function resolveModelLoginTimeoutMs(providerId: string, override: unknown): numb
   if (typeof override === 'number' && Number.isFinite(override) && override > 0) {
     return override
   }
-  return authPolicyFor(providerId)?.login?.kind === 'device-code'
+  return authPolicyFor(providerId)?.login?.kind === 'device-code' ||
+    isPollingSubscriptionProvider(providerId)
     ? MODEL_DEVICE_CODE_TIMEOUT_MS
     : MODEL_OAUTH_TIMEOUT_MS
 }
@@ -399,15 +442,21 @@ export async function loginModelRuntime(params: unknown): Promise<unknown> {
           attemptId,
           providerId,
           {
-            type: 'text',
+            type: prompt.riskAcknowledgement ? 'confirm' : 'text',
             message: prompt.message,
-            ...(prompt.placeholder ? { placeholder: prompt.placeholder } : {})
+            ...(prompt.placeholder && !prompt.riskAcknowledgement
+              ? { placeholder: prompt.placeholder }
+              : {})
           },
           signal
         )
     })
     signal.throwIfAborted()
     await ctx.modelRegistry.refresh('offline').catch(() => undefined)
+    if (isSubscriptionProvider(providerId)) {
+      invalidateSubscriptionProviderUsage(providerId, ctx.agentDir || undefined)
+      await ctx.modelRegistry.refreshRuntimeProviders('online').catch(() => undefined)
+    }
     return await modelRuntimeSnapshot(record)
   } catch (error) {
     const rawMessage = error instanceof Error ? error.message : String(error ?? '')
@@ -431,11 +480,14 @@ export async function logoutModelRuntime(params: unknown): Promise<unknown> {
   const ctx = await getContext(record.agentDir)
   if (!providerId) throw new Error('Missing providerId')
   await ctx.auth.logout(providerId)
+  invalidateSubscriptionProviderUsage(providerId, ctx.agentDir || undefined)
   removeCustomProviderConfig(providerId, ctx.agentDir || undefined)
-  try {
-    ctx.modelRegistry.unregisterProvider(providerId)
-  } catch {
-    /* Provider may not have a registered runtime override. */
+  if (!isSubscriptionProvider(providerId)) {
+    try {
+      ctx.modelRegistry.unregisterProvider(providerId)
+    } catch {
+      /* Provider may not have a registered runtime override. */
+    }
   }
   await ctx.modelRegistry.refresh('offline').catch(() => undefined)
   return modelRuntimeSnapshot(record)

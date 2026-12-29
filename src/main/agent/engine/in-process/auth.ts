@@ -108,7 +108,8 @@ export function createPhiAuth(authStorage: AuthStorage): PhiAuth {
         onPrompt: (prompt) =>
           callbacks.onPrompt({
             message: prompt.message,
-            ...(prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder })
+            ...(prompt.placeholder === undefined ? {} : { placeholder: prompt.placeholder }),
+            ...(prompt.riskAcknowledgement ? { riskAcknowledgement: true } : {})
           })
       })
     },

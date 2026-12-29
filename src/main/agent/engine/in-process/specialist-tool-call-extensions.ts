@@ -5,8 +5,13 @@ import {
 } from '@oh-my-pi/pi-coding-agent/extensibility/extensions/loader'
 import { EventBus } from '@oh-my-pi/pi-coding-agent/utils/event-bus'
 
+type LoadedExtension = Awaited<ReturnType<typeof loadExtensionFromFactory>>
+
 type SpecialistSession = {
-  extensionRunner?: { hasHandlers(eventType: string): boolean }
+  extensionRunner?: {
+    hasHandlers(eventType: string): boolean
+    addExtensions?: (added: readonly LoadedExtension[]) => Promise<void>
+  }
   getEnabledToolNames?: () => string[]
   getActiveToolNames?: () => string[]
   dispose(): Promise<void>
@@ -50,12 +55,18 @@ export async function installSpecialistToolCallExtensions(
       runtime.getActiveTools = () => session.getActiveToolNames!()
     }
     const eventBus = new EventBus()
+    const loaded: LoadedExtension[] = []
     for (let index = 0; index < toInstall.length; index += 1) {
       const factory = toInstall[index]
       if (!factory) continue
-      extensions.push(
+      loaded.push(
         await loadExtensionFromFactory(factory, cwd, eventBus, runtime, `<phi-specialist-${index}>`)
       )
+    }
+    if (typeof runner.addExtensions === 'function') {
+      await runner.addExtensions(loaded)
+    } else {
+      extensions.push(...loaded)
     }
     if (!runner.hasHandlers('tool_call')) throw installationError()
   } catch (error) {

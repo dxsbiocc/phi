@@ -54,7 +54,6 @@ const dummyExtensionHost: PhiExtensionHost = {
   requestToolApproval: async () => undefined,
   browserApprovalInput: (_id, input) => input,
   markBrowserTextDenied: () => undefined,
-  fallbackReadiness: () => ({ allowed: false, failures: 0 }),
   environmentBinding: () => undefined,
   hostEnvironment: () => ({})
 }

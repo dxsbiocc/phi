@@ -16,7 +16,6 @@ import type { PhiTool } from '../src/main/agent/engine/types'
 import { installPlugin } from '../src/main/agent/plugins/loader'
 import { discoverPhiAgents } from '../src/main/agent/agents/discovery'
 import { setEnabled } from '../src/main/agent/enablement'
-import { createSpecialistFallbackExtension } from '../src/main/agent/engine/phi-extension/extensions/specialist-fallback'
 
 const installed = {
   ok: true,
@@ -316,43 +315,4 @@ Run the scientific analysis.
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
-})
-
-test('a running fallback guard observes a newly installed required-first specialist', async () => {
-  type Policy = Parameters<typeof createSpecialistFallbackExtension>[0][number]
-  type ExtensionApi = Parameters<ReturnType<typeof createSpecialistFallbackExtension>>[0]
-  const policies: Policy[] = []
-  let handler: (event: { toolName: string; input: unknown }) => Promise<unknown>
-  const extension = createSpecialistFallbackExtension(policies, {
-    nextActionSuggestionsEnabled: async () => false,
-    planModeActive: () => false,
-    planExecuteModeActive: () => false,
-    proposePlanSteps: async () => ({ content: [] }),
-    requestToolApproval: async () => undefined,
-    browserApprovalInput: (_id, input) => input,
-    markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({
-      allowed: false,
-      failures: 0,
-      reason: 'Research must be delegated first.'
-    }),
-    environmentBinding: () => undefined,
-    hostEnvironment: () => ({})
-  })
-  await extension({
-    on: (_event: string, callback: typeof handler) => {
-      handler = callback
-    }
-  } as unknown as ExtensionApi)
-  const event = { toolName: 'bash', input: { command: 'analysis' } }
-  assert.equal(await handler!(event), undefined)
-  policies.push({
-    name: 'Research',
-    delegationMode: 'required-first',
-    fallback: { afterFailures: 2, tools: ['bash'], match: ['analysis'] }
-  })
-  assert.deepEqual(await handler!(event), {
-    block: true,
-    reason: 'Research must be delegated first.'
-  })
 })

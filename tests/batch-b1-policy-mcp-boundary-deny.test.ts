@@ -1211,7 +1211,6 @@ test('P2 #13a: project-boundary hard denies report via reportToolPolicyDenied on
     },
     browserApprovalInput: (_id, input) => input,
     markBrowserTextDenied: () => undefined,
-    fallbackReadiness: () => ({ allowed: true, failures: 0 }),
     environmentBinding: () => undefined,
     hostEnvironment: () => process.env
   }

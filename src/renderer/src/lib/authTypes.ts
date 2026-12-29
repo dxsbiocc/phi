@@ -1,4 +1,4 @@
-export type AuthPromptType = 'text' | 'secret' | 'select' | 'manual_code'
+export type AuthPromptType = 'text' | 'secret' | 'select' | 'manual_code' | 'confirm'
 
 export interface AuthPrompt {
   type: AuthPromptType

@@ -1,0 +1,663 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import type { FetchImpl, OAuthCredentials } from '@oh-my-pi/pi-ai'
+
+export {
+  FALLBACK_WORKBUDDY_MODELS_CN,
+  FALLBACK_WORKBUDDY_MODELS_GLOBAL,
+  fetchWorkBuddyCredits,
+  fetchWorkBuddyModels,
+  selectWorkBuddyCliModels,
+  type WorkBuddyCreditPackage,
+  type WorkBuddyCredits
+} from './workbuddy-catalog'
+
+export type WorkBuddyRegion = 'cn' | 'global'
+
+export interface WorkBuddySessionIdentity {
+  readonly accessToken: string
+  readonly refreshToken?: string
+  readonly domain: string
+  readonly uid: string
+  readonly enterpriseId?: string
+  readonly nickname?: string
+}
+
+export interface WorkBuddyOAuthStartResult {
+  readonly base: string
+  readonly state: string
+  readonly authUrl: string
+  readonly expiresInSec: number
+}
+
+export interface WorkBuddyOAuthTokenResult {
+  readonly accessToken: string
+  readonly refreshToken: string
+  readonly expiresAtMs: number
+  readonly refreshExpiresAtMs?: number
+  readonly domain: string
+  readonly uid: string
+  readonly nickname?: string
+  readonly uin?: string
+  readonly enterpriseId?: string
+}
+
+export interface WorkBuddyRefreshOutcome {
+  readonly accessToken: string
+  readonly refreshToken?: string
+  readonly expiresInSec?: number
+  readonly refreshExpiresInSec?: number
+  readonly domain?: string
+}
+
+export type WorkBuddyErrorKind =
+  | 'hard_credit'
+  | 'soft_rate'
+  | 'model_busy'
+  | 'model_tier'
+  | 'session_dead'
+  | 'channel_reject'
+  | 'model_queue'
+  | 'account_restricted'
+  | 'policy_reject'
+  | 'model_not_found'
+  | 'gateway_auth'
+  | 'client'
+  | 'server'
+
+export const WORKBUDDY_CN_CHAT_BASE = 'https://copilot.tencent.com'
+export const WORKBUDDY_CN_BILLING_BASE = 'https://www.codebuddy.cn'
+export const WORKBUDDY_GLOBAL_BASE = 'https://www.workbuddy.ai'
+export const WORKBUDDY_API_PREFIX = '/v2/plugin'
+export const WORKBUDDY_CLIENT_UA = 'CLI/2.63.2 CodeBuddy/2.63.2'
+export const WORKBUDDY_CN_PRODUCT_UA = 'WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0'
+export const WORKBUDDY_GLOBAL_DESKTOP_UA = 'WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0'
+export const WORKBUDDY_APP_VERSION = '5.8.3'
+export const WORKBUDDY_OAUTH_TIMEOUT_SEC = 600
+export const WORKBUDDY_CN_BASE_ENV = 'WORKBUDDY_CN_BASE'
+
+const JSON_TIMEOUT_MS = 30_000
+const ALLOWED_CN_SUFFIXES = [
+  'copilot.tencent.com',
+  'tencentbuddy.com',
+  'workbuddy.cn',
+  'codebuddy.cn'
+] as const
+const HARD_CREDIT_MARKERS = [
+  'insufficient credit',
+  'no credit',
+  'credit exhausted',
+  'credits exhausted',
+  'out of credit',
+  'quota exceeded',
+  'payment required',
+  '积分不足',
+  '额度不足',
+  '余额不足',
+  '积分用完',
+  '额度用尽'
+] as const
+const FALLBACK_SYSTEM_PROMPT = 'You are a helpful AI assistant.'
+const STRUCTURED_KEY_PREFIX = 'wbcred:v1:'
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function firstString(source: Record<string, unknown>, keys: readonly string[]): string {
+  for (const key of keys) {
+    const value = source[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+  }
+  return ''
+}
+
+function optionalString(
+  source: Record<string, unknown>,
+  keys: readonly string[]
+): string | undefined {
+  const value = firstString(source, keys)
+  return value === '' ? undefined : value
+}
+
+function envelopeData(doc: Record<string, unknown>): Record<string, unknown> {
+  return isRecord(doc.data) ? doc.data : {}
+}
+
+function parseExpiryMs(
+  source: Record<string, unknown>,
+  absoluteKeys: readonly string[],
+  ttlKeys: readonly string[]
+): number | undefined {
+  for (const key of absoluteKeys) {
+    const value = source[key]
+    const num = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : NaN
+    if (Number.isFinite(num) && num > 0) return num > 1e12 ? num : num * 1000
+  }
+  for (const key of ttlKeys) {
+    const value = source[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+      return Date.now() + value * 1000
+    }
+  }
+  return undefined
+}
+
+async function readJsonObject(response: Response): Promise<Record<string, unknown> | undefined> {
+  try {
+    const parsed: unknown = JSON.parse(await response.text())
+    return isRecord(parsed) ? parsed : undefined
+  } catch {
+    return undefined
+  }
+}
+
+export function workbuddyRegionOf(domain: string | undefined): WorkBuddyRegion {
+  const lowered = (domain ?? '').trim().toLowerCase()
+  if (
+    lowered === 'workbuddy.ai' ||
+    lowered.endsWith('.workbuddy.ai') ||
+    lowered === 'codebuddy.ai' ||
+    lowered.endsWith('.codebuddy.ai')
+  ) {
+    return 'global'
+  }
+  return 'cn'
+}
+
+export function resolveWorkBuddyCnGateway(rawOverride?: string): string {
+  const trimmed = (rawOverride ?? process.env[WORKBUDDY_CN_BASE_ENV] ?? '')
+    .trim()
+    .replace(/\/+$/, '')
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:') return ''
+    const host = parsed.hostname.toLowerCase()
+    const allowed = ALLOWED_CN_SUFFIXES.some(
+      (suffix) => host === suffix || host.endsWith(`.${suffix}`)
+    )
+    return allowed ? parsed.origin : ''
+  } catch {
+    return ''
+  }
+}
+
+export function workbuddyGlobalBase(domain: string | undefined): string {
+  const lowered = (domain ?? '').trim().toLowerCase()
+  if (lowered === 'codebuddy.ai' || lowered.endsWith('.codebuddy.ai')) {
+    return 'https://www.codebuddy.ai'
+  }
+  return WORKBUDDY_GLOBAL_BASE
+}
+
+export function workbuddyChatBase(domain: string | undefined, cnOverride?: string): string {
+  if (workbuddyRegionOf(domain) === 'global') return workbuddyGlobalBase(domain)
+  return resolveWorkBuddyCnGateway(cnOverride) || WORKBUDDY_CN_CHAT_BASE
+}
+
+export function workbuddyBillingBase(domain: string | undefined, cnOverride?: string): string {
+  if (workbuddyRegionOf(domain) === 'global') return workbuddyGlobalBase(domain)
+  return resolveWorkBuddyCnGateway(cnOverride) || WORKBUDDY_CN_BILLING_BASE
+}
+
+export function workbuddyOriginReferer(domain: string | undefined): string {
+  return workbuddyRegionOf(domain) === 'global'
+    ? workbuddyGlobalBase(domain)
+    : WORKBUDDY_CN_BILLING_BASE
+}
+
+export function encodeWorkBuddyApiKey(credentials: OAuthCredentials): string {
+  return (
+    STRUCTURED_KEY_PREFIX +
+    JSON.stringify({
+      t: credentials.access,
+      u: credentials.accountId ?? '',
+      e: credentials.orgId ?? '',
+      d: credentials.enterpriseUrl ?? ''
+    })
+  )
+}
+
+export function decodeWorkBuddyApiKey(
+  rawApiKey: string | undefined,
+  defaultDomain: string
+): WorkBuddySessionIdentity | undefined {
+  if (!rawApiKey || !rawApiKey.trim()) return undefined
+  if (rawApiKey.startsWith(STRUCTURED_KEY_PREFIX)) {
+    try {
+      const parsed: unknown = JSON.parse(rawApiKey.slice(STRUCTURED_KEY_PREFIX.length))
+      if (isRecord(parsed) && typeof parsed.t === 'string' && parsed.t.trim() !== '') {
+        return {
+          accessToken: parsed.t.trim(),
+          uid: typeof parsed.u === 'string' ? parsed.u.trim() : '',
+          ...(typeof parsed.e === 'string' && parsed.e.trim() !== ''
+            ? { enterpriseId: parsed.e.trim() }
+            : {}),
+          domain:
+            typeof parsed.d === 'string' && parsed.d.trim() !== '' ? parsed.d.trim() : defaultDomain
+        }
+      }
+    } catch {
+      return undefined
+    }
+  }
+  return { accessToken: rawApiKey.trim(), uid: '', domain: defaultDomain }
+}
+
+export function decodeJwtIdentity(token: string): {
+  sub: string
+  nickname: string
+  uin: string
+  preferredUsername: string
+} {
+  const empty = { sub: '', nickname: '', uin: '', preferredUsername: '' }
+  const parts = token.split('.')
+  if (parts.length < 2) return empty
+  try {
+    const parsed: unknown = JSON.parse(Buffer.from(parts[1] ?? '', 'base64url').toString('utf8'))
+    if (!isRecord(parsed)) return empty
+    return {
+      sub: firstString(parsed, ['sub', 'Sub']),
+      nickname: firstString(parsed, ['nickname', 'NickName']),
+      uin: firstString(parsed, ['uin', 'Uin']),
+      preferredUsername: firstString(parsed, [
+        'preferred_username',
+        'preferredUsername',
+        'PreferredUsername'
+      ])
+    }
+  } catch {
+    return empty
+  }
+}
+
+export async function startWorkBuddyOAuth(
+  region: WorkBuddyRegion,
+  fetchImpl: FetchImpl = fetch,
+  signal?: AbortSignal
+): Promise<WorkBuddyOAuthStartResult> {
+  const base = region === 'global' ? WORKBUDDY_GLOBAL_BASE : workbuddyBillingBase('codebuddy.cn')
+  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  const response = await fetchImpl(`${base}${WORKBUDDY_API_PREFIX}/auth/state?platform=workbuddy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: '{}',
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+  })
+  const doc = await readJsonObject(response)
+  if (!doc) throw new Error(`WorkBuddy 登录服务返回非 JSON 响应 (HTTP ${response.status})`)
+  const data = envelopeData(doc)
+  const state = firstString(data, ['state', 'State'])
+  if (!state) throw new Error(`WorkBuddy 登录服务未返回有效 state (HTTP ${response.status})`)
+  const authUrl =
+    firstString(data, ['authUrl', 'auth_url', 'url', 'Url']) ||
+    `${base}/login?state=${encodeURIComponent(state)}`
+  return { base, state, authUrl, expiresInSec: WORKBUDDY_OAUTH_TIMEOUT_SEC }
+}
+
+async function fetchWorkBuddyAccountProfile(
+  base: string,
+  accessToken: string,
+  domain: string,
+  fetchImpl: FetchImpl,
+  signal?: AbortSignal
+): Promise<Record<string, unknown>> {
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${accessToken}`,
+    Accept: 'application/json',
+    ...(domain ? { 'X-Domain': domain } : {})
+  }
+  for (const path of [`${WORKBUDDY_API_PREFIX}/account`, `${WORKBUDDY_API_PREFIX}/login/account`]) {
+    try {
+      const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+      const response = await fetchImpl(`${base}${path}`, {
+        method: 'GET',
+        headers,
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      })
+      const doc = await readJsonObject(response)
+      if (!doc) continue
+      const candidate = envelopeData(doc)
+      if (firstString(candidate, ['uid', 'Uid', 'userId', 'UserID']) !== '') return candidate
+    } catch {
+      // Fall back to legacy endpoint or JWT claims.
+    }
+  }
+  return {}
+}
+
+export async function pollWorkBuddyOAuthOnce(
+  session: Pick<WorkBuddyOAuthStartResult, 'base' | 'state'>,
+  fetchImpl: FetchImpl = fetch,
+  signal?: AbortSignal
+): Promise<WorkBuddyOAuthTokenResult | null> {
+  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  let response: Response
+  try {
+    response = await fetchImpl(
+      `${session.base}${WORKBUDDY_API_PREFIX}/auth/token?state=${encodeURIComponent(session.state)}`,
+      {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+      }
+    )
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return null
+  }
+  const doc = await readJsonObject(response)
+  if (!doc) return null
+  const code = typeof doc.code === 'number' ? doc.code : -1
+  if (code !== 0 && code !== 200) return null
+  const data = envelopeData(doc)
+  const accessToken = firstString(data, ['accessToken', 'access_token', 'AccessToken'])
+  if (!accessToken) return null
+
+  const tokenDomain = firstString(data, ['domain', 'Domain'])
+  const profile = await fetchWorkBuddyAccountProfile(
+    session.base,
+    accessToken,
+    tokenDomain,
+    fetchImpl,
+    signal
+  )
+  const jwt = decodeJwtIdentity(accessToken)
+  const uid = firstString(profile, ['uid', 'Uid', 'userId', 'UserID']) || jwt.sub
+  if (!uid) {
+    throw new Error('WorkBuddy 登录成功但无法获取账号标识（uid），请稍后重试。')
+  }
+  const nickname =
+    optionalString(profile, ['nickname', 'NickName', 'ScreenName']) ??
+    (jwt.nickname || undefined) ??
+    (jwt.preferredUsername || undefined)
+  const uin = optionalString(profile, ['uin', 'Uin']) ?? (jwt.uin || undefined)
+  const enterpriseId = optionalString(profile, ['enterpriseId', 'EnterpriseId'])
+  const expiresAtMs =
+    parseExpiryMs(data, ['expiresAt', 'expires_at'], ['expiresIn', 'expires_in']) ??
+    Date.now() + 3_600_000
+  const refreshExpiresAtMs = parseExpiryMs(
+    data,
+    ['refreshExpiresAt', 'refresh_expires_at'],
+    ['refreshExpiresIn', 'refresh_expires_in']
+  )
+  const refreshToken = firstString(data, ['refreshToken', 'refresh_token', 'RefreshToken'])
+  const resolvedDomain =
+    tokenDomain || firstString(profile, ['domain', 'Domain']) || new URL(session.base).hostname
+
+  return {
+    accessToken,
+    refreshToken,
+    expiresAtMs,
+    ...(refreshExpiresAtMs !== undefined ? { refreshExpiresAtMs } : {}),
+    domain: resolvedDomain,
+    uid,
+    ...(nickname ? { nickname } : {}),
+    ...(uin ? { uin } : {}),
+    ...(enterpriseId ? { enterpriseId } : {})
+  }
+}
+
+export async function refreshWorkBuddyToken(
+  identity: WorkBuddySessionIdentity,
+  fetchImpl: FetchImpl = fetch,
+  signal?: AbortSignal
+): Promise<WorkBuddyRefreshOutcome> {
+  if (!identity.refreshToken) {
+    throw new Error('WorkBuddy 凭据缺少 refreshToken，请重新登录。')
+  }
+  const origin = workbuddyOriginReferer(identity.domain)
+  const headers: Record<string, string> = {
+    Accept: 'application/json, text/plain, */*',
+    'X-Requested-With': 'XMLHttpRequest',
+    Origin: origin,
+    Referer: `${origin}/`,
+    'User-Agent': WORKBUDDY_CLIENT_UA,
+    'X-Refresh-Token': identity.refreshToken,
+    'X-Auth-Refresh-Source': 'workbuddy',
+    ...(identity.enterpriseId ? { 'X-Enterprise-Id': identity.enterpriseId } : {})
+  }
+  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  const response = await fetchImpl(
+    `${workbuddyChatBase(identity.domain)}${WORKBUDDY_API_PREFIX}/auth/token/refresh`,
+    {
+      method: 'POST',
+      headers,
+      signal: signal ? AbortSignal.any([signal, timeout]) : timeout
+    }
+  )
+  const doc = await readJsonObject(response)
+  const code = typeof doc?.code === 'number' ? doc.code : -1
+  if (!response.ok || code !== 0) {
+    throw new Error(
+      `WorkBuddy Token 刷新失败 (HTTP ${response.status}, code ${code})，请重新登录。`
+    )
+  }
+  const data = envelopeData(doc ?? {})
+  const accessToken = firstString(data, ['accessToken', 'access_token'])
+  if (!accessToken) {
+    throw new Error('WorkBuddy Token 刷新未返回 accessToken，请重新登录。')
+  }
+  const refreshToken = optionalString(data, ['refreshToken', 'refresh_token'])
+  const domain = optionalString(data, ['domain', 'Domain'])
+  const expiresInSec =
+    typeof data.expiresIn === 'number' && data.expiresIn > 0 ? data.expiresIn : undefined
+  const refreshExpiresInSec =
+    typeof data.refreshExpiresIn === 'number' && data.refreshExpiresIn > 0
+      ? data.refreshExpiresIn
+      : undefined
+  return {
+    accessToken,
+    ...(refreshToken ? { refreshToken } : {}),
+    ...(expiresInSec !== undefined ? { expiresInSec } : {}),
+    ...(refreshExpiresInSec !== undefined ? { refreshExpiresInSec } : {}),
+    ...(domain ? { domain } : {})
+  }
+}
+
+export function ensureWorkBuddyDeviceSalt(agentDir?: string): string {
+  if (!agentDir) return createHash('sha256').update('phi-ephemeral-workbuddy-salt').digest('hex')
+  const saltPath = join(agentDir, '.workbuddy-device-salt')
+  try {
+    if (existsSync(saltPath)) {
+      const existing = readFileSync(saltPath, 'utf8').trim()
+      if (existing.length >= 32) return existing
+    }
+    mkdirSync(agentDir, { recursive: true })
+    const salt = randomBytes(32).toString('hex')
+    writeFileSync(saltPath, `${salt}\n`, { encoding: 'utf8', mode: 0o600 })
+    return salt
+  } catch {
+    return createHash('sha256').update(`phi-fallback-${agentDir}`).digest('hex')
+  }
+}
+
+export function deriveWorkBuddyDeviceId(
+  uid: string,
+  kind: 'machine' | 'session',
+  salt: string
+): string {
+  return createHash('sha256').update(`workbuddy:${kind}:${salt}:${uid}`).digest('hex').slice(0, 32)
+}
+
+export function deriveWorkBuddyStableConversationId(bodyJson: string): string {
+  try {
+    const parsed: unknown = JSON.parse(bodyJson)
+    if (!isRecord(parsed) || !Array.isArray(parsed.messages) || parsed.messages.length === 0) {
+      return randomUUID()
+    }
+    const prefix = parsed.messages.slice(0, 2)
+    const hex = createHash('sha256')
+      .update(`phi-wb-conv/v1:${JSON.stringify(prefix)}`)
+      .digest('hex')
+    const chars = hex.slice(0, 32).split('')
+    chars[12] = '4'
+    chars[16] = ['8', '9', 'a', 'b'][Number.parseInt(chars[16]!, 16) % 4]!
+    return `${chars.slice(0, 8).join('')}-${chars.slice(8, 12).join('')}-${chars.slice(12, 16).join('')}-${chars.slice(16, 20).join('')}-${chars.slice(20, 32).join('')}`
+  } catch {
+    return randomUUID()
+  }
+}
+
+export function buildWorkBuddyChatHeaders(
+  identity: WorkBuddySessionIdentity,
+  options: { deviceSalt?: string; bodyJson?: string } = {}
+): Record<string, string> {
+  const origin = workbuddyOriginReferer(identity.domain)
+  const region = workbuddyRegionOf(identity.domain)
+  const requestId = randomUUID()
+  const messageId = randomUUID()
+  const conversationId = options.bodyJson
+    ? deriveWorkBuddyStableConversationId(options.bodyJson)
+    : randomUUID()
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${identity.accessToken}`,
+    Accept: 'application/json, text/plain, */*',
+    'Content-Type': 'application/json',
+    'X-Requested-With': 'XMLHttpRequest',
+    'X-CodeBuddy-Request': '1',
+    'Accept-Language': region === 'global' ? 'en-US' : 'zh-CN',
+    Origin: origin,
+    Referer: `${origin}/`,
+    'User-Agent': WORKBUDDY_CLIENT_UA,
+    'X-Agent-Purpose': 'conversation',
+    'X-IDE-Name': 'WorkBuddy',
+    'X-IDE-Type': 'WorkBuddy',
+    'X-IDE-Version': WORKBUDDY_APP_VERSION,
+    'X-Product': 'WorkBuddy',
+    'X-Conversation-ID': conversationId,
+    'X-Conversation-Request-ID': requestId,
+    'X-Root-Request-ID': requestId,
+    'X-Conversation-Message-ID': messageId,
+    ...(identity.uid ? { 'X-User-Id': identity.uid } : { 'X-No-User-Id': '1' }),
+    ...(identity.enterpriseId
+      ? { 'X-Enterprise-Id': identity.enterpriseId }
+      : { 'X-No-Enterprise-Id': '1' }),
+    ...(identity.domain ? { 'X-Domain': identity.domain } : { 'X-No-Department-Info': '1' })
+  }
+  if (options.deviceSalt && identity.uid) {
+    headers['X-Machine-ID'] = deriveWorkBuddyDeviceId(identity.uid, 'machine', options.deviceSalt)
+    headers['X-Session-ID'] = deriveWorkBuddyDeviceId(identity.uid, 'session', options.deviceSalt)
+  }
+  return headers
+}
+
+export function normalizeWorkBuddyChatPayload(payload: unknown): unknown {
+  if (!isRecord(payload)) return payload
+  const next: Record<string, unknown> = { ...payload, stream: true }
+  if (typeof next.max_completion_tokens === 'number' && next.max_tokens === undefined) {
+    next.max_tokens = next.max_completion_tokens
+  }
+  delete next.max_completion_tokens
+
+  const rawMessages = Array.isArray(next.messages) ? next.messages : []
+  const messages = rawMessages.map((msg) =>
+    isRecord(msg) && msg.role === 'developer' ? { ...msg, role: 'system' } : msg
+  )
+  if (messages.length > 0) {
+    const first = messages[0]
+    const firstRole = isRecord(first) ? first.role : undefined
+    if (firstRole !== 'system') {
+      messages.unshift({ role: 'system', content: FALLBACK_SYSTEM_PROMPT })
+    }
+    next.messages = messages
+  }
+  if (isRecord(next.tool_choice)) {
+    const fn = isRecord(next.tool_choice.function) ? next.tool_choice.function : undefined
+    const name = typeof fn?.name === 'string' ? fn.name : undefined
+    next.tool_choice = name ? 'required' : 'auto'
+  }
+  return next
+}
+
+export function applyWorkBuddyNeutralHead(bodyJson: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(bodyJson)
+    if (!isRecord(parsed) || !Array.isArray(parsed.messages) || parsed.messages.length === 0) {
+      return undefined
+    }
+    const messages = [...parsed.messages]
+    const first = messages[0]
+    if (!isRecord(first) || first.role !== 'system') return undefined
+    const origContent =
+      typeof first.content === 'string'
+        ? first.content.trim()
+        : Array.isArray(first.content)
+          ? first.content
+              .map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
+              .join('\n')
+              .trim()
+          : ''
+    if (!origContent || origContent === FALLBACK_SYSTEM_PROMPT) return undefined
+    messages[0] = { role: 'system', content: FALLBACK_SYSTEM_PROMPT }
+    messages.splice(1, 0, {
+      role: 'user',
+      content: `[Session Instructions]\n${origContent}`
+    })
+    return JSON.stringify({ ...parsed, messages })
+  } catch {
+    return undefined
+  }
+}
+
+function parseBusinessCode(bodyText: string): number | undefined {
+  try {
+    const parsed: unknown = JSON.parse(bodyText)
+    if (!isRecord(parsed)) return undefined
+    const nestedError = isRecord(parsed.error) ? parsed.error : undefined
+    const nestedData = nestedError && isRecord(nestedError.data) ? nestedError.data : undefined
+    for (const candidate of [parsed.code, nestedError?.code, nestedData?.code]) {
+      if (typeof candidate === 'number') return candidate
+      if (typeof candidate === 'string' && /^\d+$/.test(candidate)) return Number(candidate)
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
+export function classifyWorkBuddyError(status: number, bodyText: string): WorkBuddyErrorKind {
+  const lower = bodyText.toLowerCase()
+  const code = parseBusinessCode(bodyText)
+  if (code === 12153 || lower.includes('offline user session not found')) return 'session_dead'
+  if (code === 14018 || HARD_CREDIT_MARKERS.some((marker) => lower.includes(marker))) {
+    return 'hard_credit'
+  }
+  if (code === 14003) return 'model_busy'
+  if (code === 6004) return 'soft_rate'
+  if (code === 6020 || code === 6021 || code === 6022) return 'model_queue'
+  if (code === 11128) return 'channel_reject'
+  if (code === 11158) return 'model_tier'
+  if (code === 11102) return 'model_not_found'
+  if (code === 11140) {
+    return lower.includes('异常行为') || lower.includes('unusual activity')
+      ? 'account_restricted'
+      : 'policy_reject'
+  }
+  if (status === 429) return 'soft_rate'
+  if (status === 401 || status === 403) return 'gateway_auth'
+  return status >= 500 ? 'server' : 'client'
+}
+
+export function formatWorkBuddyUpstreamError(status: number, bodyText: string): string {
+  const kind = classifyWorkBuddyError(status, bodyText)
+  const prefix: Record<WorkBuddyErrorKind, string> = {
+    hard_credit: 'WorkBuddy 积分已耗尽，请充值或切换其他模型/账号',
+    soft_rate: 'WorkBuddy 账号触发速率限制，请稍后重试',
+    model_busy: 'WorkBuddy 当前模型繁忙 (14003)，请约 1 分钟后重试或切换其他模型',
+    model_tier: '当前 WorkBuddy 套餐不包含此模型 (11158)',
+    session_dead: 'WorkBuddy 登录会话已失效 (12153)，请在设置中重新登录',
+    channel_reject: 'WorkBuddy 网关渠道校验拒绝了该请求 (11128)',
+    model_queue: 'WorkBuddy 当前模型排队中，请稍后重试',
+    account_restricted: 'WorkBuddy 账号存在异常行为被限制使用',
+    policy_reject: 'WorkBuddy 内容安全策略拒绝了该请求',
+    model_not_found: 'WorkBuddy 上游已下线该模型 (11102)，请刷新模型目录',
+    gateway_auth: 'WorkBuddy 网关鉴权失败，请检查登录状态或重新登录',
+    client: `WorkBuddy 请求参数被拒绝 (HTTP ${status})`,
+    server: `WorkBuddy 上游服务异常 (HTTP ${status})`
+  }
+  return `${prefix[kind]}: ${bodyText.slice(0, 300)}`
+}

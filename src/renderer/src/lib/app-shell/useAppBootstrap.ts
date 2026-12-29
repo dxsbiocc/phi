@@ -63,19 +63,25 @@ export function useAppBootstrap(deps: AppBootstrapDeps): void {
   } = deps
 
   useEffect(() => {
+    let disposed = false
     void (async () => {
       const [name, onboarded, markdown] = await Promise.all([
         rendererApi.getAppName(),
         rendererApi.isOnboarded(),
         rendererApi.getPersonaMarkdown()
       ])
+      if (disposed) return
       document.title = name
       setPersonaMarkdownState(markdown)
       setNeedsPersonaSetup(!onboarded)
-    })()
+    })().catch(() => undefined)
+    return () => {
+      disposed = true
+    }
   }, [rendererApi, setPersonaMarkdownState, setNeedsPersonaSetup])
 
   useEffect(() => {
+    let disposed = false
     const selectionAtStart = useSessionStore.getState()
     const runtimeAtReadStart = captureSessionRuntimeSnapshot()
     void (async () => {
@@ -84,6 +90,7 @@ export function useAppBootstrap(deps: AppBootstrapDeps): void {
         rendererApi.getCurrentSession(),
         rendererApi.listProjects()
       ])
+      if (disposed) return
       setSessions(
         orderSessionsForDisplay(
           mergeSessionSummariesRuntimeState(sessionList, current.cwd, runtimeAtReadStart)
@@ -102,11 +109,27 @@ export function useAppBootstrap(deps: AppBootstrapDeps): void {
           replaceMessages(chatItemsFromSessionMessages(current.messages))
         }
       }
-      setProjects(projectList)
-      projectsRef.current = projectList
+      const existingById = new Map(projectsRef.current.map((project) => [project.id, project]))
+      const mergedProjects = projectList.map((project) => {
+        const live = existingById.get(project.id)
+        if (!live) return project
+        return {
+          ...project,
+          ...(live.remoteConnection ? { remoteConnection: live.remoteConnection } : {})
+        }
+      })
+      setProjects(mergedProjects)
+      projectsRef.current = mergedProjects
     })()
-      .catch((error: unknown) => showSnackbarError(error, appCopy.readChatFailed))
-      .finally(() => setIsLoadingHomeSessions(false))
+      .catch((error: unknown) => {
+        if (!disposed) showSnackbarError(error, appCopy.readChatFailed)
+      })
+      .finally(() => {
+        if (!disposed) setIsLoadingHomeSessions(false)
+      })
+    return () => {
+      disposed = true
+    }
   }, [
     applyCurrentSession,
     mergeSessionSummariesRuntimeState,

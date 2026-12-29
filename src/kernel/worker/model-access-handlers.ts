@@ -120,10 +120,10 @@ export function createModelAccessWorkerHandlers(options: {
     },
     async 'session.setThinkingLevel'(params, _context, request) {
       const id = loadedSessionId(options, request.sessionId)
-      const selection = params as { level: string }
+      const selection = params as { level?: string }
       await options.callWorker('session.setThinkingLevel', {
         sessionId: id,
-        level: selection.level
+        ...(selection.level ? { level: selection.level } : {})
       })
       await options.updateSelection?.(id, { thinkingLevel: selection.level })
       return options.snapshot(id)

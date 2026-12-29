@@ -436,6 +436,12 @@ export function createWorkerKernelAdapter(
         await plans.openSession(sessionId)
         return session
       } catch (error) {
+        const wasLoaded = sessionKinds.delete(sessionId)
+        sessionCreateInputs.delete(sessionId)
+        memoryClientRuns.delete(sessionId)
+        if (wasLoaded) {
+          await callWorker('session.dispose', { sessionId }).catch(() => undefined)
+        }
         plans.closeSession(sessionId)
         await agentRuns.closeSession(sessionId).catch(() => undefined)
         await durableSessions.close(sessionId)
@@ -644,6 +650,12 @@ export function createWorkerKernelAdapter(
             await plans.openSession(sessionId)
             return { sessionId } as JsonValue
           } catch (error) {
+            const wasLoaded = sessionKinds.delete(sessionId)
+            sessionCreateInputs.delete(sessionId)
+            memoryClientRuns.delete(sessionId)
+            if (wasLoaded) {
+              await callWorker('session.dispose', { sessionId }).catch(() => undefined)
+            }
             plans.closeSession(sessionId)
             await agentRuns.closeSession(sessionId).catch(() => undefined)
             throw error
@@ -674,6 +686,12 @@ export function createWorkerKernelAdapter(
           await plans.openSession(sessionId)
           return { sessionId, sessionFile: persistent.journalPath } as JsonValue
         } catch (error) {
+          const wasLoaded = sessionKinds.delete(sessionId)
+          sessionCreateInputs.delete(sessionId)
+          memoryClientRuns.delete(sessionId)
+          if (wasLoaded) {
+            await callWorker('session.dispose', { sessionId }).catch(() => undefined)
+          }
           plans.closeSession(sessionId)
           await agentRuns.closeSession(sessionId).catch(() => undefined)
           await durableSessions.abandonNew(sessionId)
@@ -974,9 +992,14 @@ export function createWorkerKernelAdapter(
             })
           })
         )
-        await agentRuns.flush().catch((error: unknown) => failures.push(error))
+        try {
+          await agentRuns.flush().catch((error: unknown) => failures.push(error))
+        } finally {
+          await Promise.resolve()
+            .then(() => options.modelAccess?.close?.())
+            .catch((error: unknown) => failures.push(error))
+        }
         if (failures.length > 0) throw failures[0]
-        await options.modelAccess?.close?.()
       })()
       return closeAllPromise
     },
