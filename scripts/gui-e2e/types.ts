@@ -11,8 +11,8 @@ export const SCENARIO_NAMES = [
   'install-during-turn',
   'install-during-approval',
   'install-during-async-job',
-  'notebook-switch',
-  'cran-fallback'
+  'cran-fallback',
+  'notebook-switch'
 ] as const
 
 export type ScenarioName = (typeof SCENARIO_NAMES)[number]

@@ -665,6 +665,11 @@ export async function createSessionToolRegistry(deps: {
     ...buildCapabilityTools(requestHost, {
       runtimeSessionId: sessionId,
       onInstalled: onParentCapabilitiesInstalledRef.current,
+      isToolActive: (name) => {
+        const session = parentRef.current?.session
+        const enabled = session?.getEnabledToolNames?.() ?? session?.getActiveToolNames?.()
+        return enabled ? enabled.includes(name) : true
+      },
       ...(capabilityController
         ? {
             inspectMcpRuntime: () => ({

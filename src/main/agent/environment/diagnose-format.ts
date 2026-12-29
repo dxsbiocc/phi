@@ -1,5 +1,6 @@
 import { formatBytesGiB } from './host-health'
 import type {
+  EnvironmentDiagnosticManagedEntry,
   EnvironmentDiagnosticRemoteHostProbe,
   EnvironmentDiagnosticReport,
   EnvironmentIssueGuidance,
@@ -209,7 +210,7 @@ function formatRemoteHardwareLine(
 }
 
 function resolveMatchedPackageSpec(
-  env: RemoteHostManagedEnvironmentEntry,
+  env: { readonly packages?: readonly string[]; readonly addedPackages?: readonly string[] },
   packageQuery: string
 ): string | undefined {
   const queryNorm = normalizePackageToken(packageQuery)
@@ -410,6 +411,61 @@ function formatRemoteHostReportSummary(
   return lines.join('\n')
 }
 
+function formatLocalManagedEnvLine(env: EnvironmentDiagnosticManagedEntry, tag = ''): string {
+  const runtime = env.runtime ? ` [${env.runtime}]` : ''
+  const reason = env.unavailableReason ? ` (${env.unavailableReason})` : ''
+  const overrides = env.overrideFrom?.length ? `（替代 ${env.overrideFrom.join(', ')}）` : ''
+  return `- ${env.ref}${runtime}${overrides}${tag}: ${env.state}${reason}`
+}
+
+/**
+ * Rank local managed environments by how many queried packages they already declare,
+ * mirroring the remote report, so the agent can reuse one before requesting a new build.
+ */
+function formatLocalManagedEnvCoverage(
+  environments: readonly EnvironmentDiagnosticManagedEntry[],
+  queries: readonly string[]
+): string[] {
+  const queryLabel = queries.join(', ')
+  const scored = environments
+    .map((env) => {
+      const matched = queries.filter((query) => resolveMatchedPackageSpec(env, query))
+      return { env, matched, missing: queries.filter((query) => !matched.includes(query)) }
+    })
+    .filter((item) => item.matched.length > 0 && item.env.state !== 'unavailable')
+    .sort(
+      (left, right) =>
+        right.matched.length - left.matched.length ||
+        (left.env.packages?.length ?? 0) - (right.env.packages?.length ?? 0)
+    )
+  if (scored.length === 0) {
+    return [
+      `本机受管理环境（匹配包 "${queryLabel}"：0/${environments.length}；可调用 env_request 一次性打包安装，R/Bioconductor 包请使用 r-<小写> 或 bioconductor-<小写> 命名；仅 CRAN 提供的 R 包同样按 r-<小写> 请求，Phi 会自动改为 CRAN 源码安装）`
+    ]
+  }
+  const lines = [
+    `本机受管理环境（匹配包 "${queryLabel}"：${scored.length}/${environments.length}，按命中度排序）：`
+  ]
+  for (const item of scored) {
+    const missingText = item.missing.length > 0 ? `；缺：${item.missing.join(', ')}` : ''
+    lines.push(
+      formatLocalManagedEnvLine(
+        item.env,
+        ` [命中 ${item.matched.length}/${queries.length}：${item.matched.join(', ')}${missingText}]`
+      )
+    )
+  }
+  const full = scored.find((item) => item.missing.length === 0)
+  const best = full ?? scored[0]
+  const packages = queries.map((query) => `"${query}"`).join(', ')
+  lines.push(
+    full
+      ? `复用提示：${full.env.ref} 已包含全部所需包；直接调用 env_request(environment="${full.env.ref}", packages=[${packages}])，Phi 会直接复用该环境并绑定，不会重新求解、下载或编译。`
+      : `覆盖度提示：${best.env.ref} 命中最多（缺：${best.missing.join(', ')}）；可调用 env_request(environment="${best.env.ref}", packages=[${packages}]) 基于它补齐缺失包。`
+  )
+  return lines
+}
+
 export function formatDiagnosticReportSummary(report: EnvironmentDiagnosticReport): string {
   if (report.remoteHost) {
     return formatRemoteHostReportSummary(report, report.remoteHost)
@@ -431,13 +487,12 @@ export function formatDiagnosticReportSummary(report: EnvironmentDiagnosticRepor
     )
   }
 
-  if (report.managedEnvironments.length > 0) {
+  const queries = report.packageQuery ? parsePackageQueries(report.packageQuery) : []
+  if (queries.length > 0) {
+    lines.push(...formatLocalManagedEnvCoverage(report.managedEnvironments, queries))
+  } else if (report.managedEnvironments.length > 0) {
     lines.push('受管理环境：')
-    for (const env of report.managedEnvironments) {
-      const runtime = env.runtime ? ` [${env.runtime}]` : ''
-      const reason = env.unavailableReason ? ` (${env.unavailableReason})` : ''
-      lines.push(`- ${env.ref}${runtime}: ${env.state}${reason}`)
-    }
+    for (const env of report.managedEnvironments) lines.push(formatLocalManagedEnvLine(env))
   }
 
   lines.push(

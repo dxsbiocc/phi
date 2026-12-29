@@ -437,7 +437,9 @@ const environmentDiagnosticReportSchema = z
           source: z.enum(['official', 'plugin', 'skill', 'mcp', 'project', 'orphaned']),
           state: z.enum(['absent', 'building', 'ready', 'failed', 'drifted', 'unavailable']),
           runtime: z.enum(['native', 'wsl2']).optional(),
-          unavailableReason: z.enum(['missing-lock']).optional()
+          unavailableReason: z.enum(['missing-lock']).optional(),
+          packages: z.array(z.string()).optional(),
+          overrideFrom: z.array(nonEmptyStringSchema).optional()
         })
         .strict()
     ),
@@ -1282,7 +1284,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
         inputs: z.array(nonEmptyStringSchema.max(120)).max(10).optional(),
         outputs: z.array(nonEmptyStringSchema.max(120)).max(10).optional(),
         detail: nonEmptyStringSchema.max(200).optional(),
-        cursor: nonEmptyStringSchema.max(200).optional()
+        cursor: nonEmptyStringSchema.max(200).optional(),
+        canInstall: z.boolean().optional()
       })
       .strict()
       .refine(

@@ -487,8 +487,9 @@ if (!bunRuntime) {
       planStepToolNames.includes('read') &&
         planStepToolNames.includes('skill_run') &&
         planStepToolNames.includes('capability_search') &&
-        planStepToolNames.includes('capability_install'),
-      `PlanStep must expose read, skill_run, capability_search, and capability_install to LLM; got: ${planStepToolNames.join(', ')}`
+        planStepToolNames.includes('capability_install') &&
+        planStepToolNames.includes('capability_validate'),
+      `PlanStep must expose read, skill_run, capability_search, capability_install, and capability_validate to LLM; got: ${planStepToolNames.join(', ')}`
     )
     assert.ok(
       planStepPrompt.includes('<skills>') &&

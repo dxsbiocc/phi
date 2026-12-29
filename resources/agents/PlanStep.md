@@ -13,6 +13,7 @@ tools:
   - todo
   - capability_search
   - capability_install
+  - capability_validate
   - env_diagnose
   - env_build
   - env_request

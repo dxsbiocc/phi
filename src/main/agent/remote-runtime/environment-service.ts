@@ -33,12 +33,12 @@ import {
   digest,
   errorText,
   handleFromRecord,
-  json,
   notReady,
   optionalRequestId,
   optionalText,
   parsedRecord,
   recordDigest,
+  requestedRecord,
   requireRecord,
   requireText,
   resolveRemoteEnvPythonPath,
@@ -53,13 +53,17 @@ import {
   type ValidRemoteEnvironmentRequest
 } from './environment-request-validation'
 import {
-  ensureEnvironmentAliases,
   probeEnvironmentAlias,
   probeEnvironmentAliasStatus,
   probeEnvironmentMarker
 } from './environment-transport'
 import type { RemoteWriteProbeFailure } from './write-diagnostics'
 import { findReusableRemoteSuperset, formatSupersetReuseNotice } from './superset-reuse'
+import {
+  bindReadyRemoteEnvironment,
+  findReadyRemoteEnvironment,
+  writeEnvironmentAliases
+} from './ready-environment'
 import {
   buildWithCranFallback,
   cranExtraSourceQuestion,
@@ -103,6 +107,11 @@ interface SharedBuildConfirmation {
   failedBuildError?: string
 }
 
+type BuildRequest = ValidRemoteEnvironmentRequest & {
+  /** Target already checked for a reusable superset just before the user was asked. */
+  supersetListedFor?: string
+}
+
 interface ActiveRemoteBuild {
   promise: Promise<void>
   succeeded?: boolean
@@ -141,11 +150,9 @@ export class RemoteEnvironmentService {
           ? await storedRecordAsBase(target, previous, signal)
           : await this.baseEnvironment(target, input)
       signal.throwIfAborted()
-      if (!(await untilAbort(this.confirm(input), signal))) return { declined: true }
-      return await this.withLock(
-        this.projectLockKey(target, input.environment),
-        signal,
-        async () => {
+      const checked = requestedRecord(target, input, previous, base)
+      const run = (approved: boolean): Promise<EnvRequestResult | undefined> =>
+        this.withLock(this.projectLockKey(target, input.environment), signal, async () => {
           // Approval can outlast another request extending this alias.
           const current = await this.storedEnvironment(input.environment, target, signal)
           if (previous && !current) {
@@ -157,12 +164,24 @@ export class RemoteEnvironmentService {
             current && !input.environment.startsWith('plugin:')
               ? await storedRecordAsBase(target, current, signal)
               : base
-          if (activeBase.backend === 'uv') {
-            return this.createOrReuse(target, input, current, activeBase, signal)
+          // An environment that is already on the host installs nothing, so it is not asked.
+          if (!approved) {
+            const record = requestedRecord(target, input, current, activeBase)
+            return bindReadyRemoteEnvironment(target, record, input, current, signal)
           }
-          return this.createOrReuseWithCranFallback(target, input, current, activeBase, signal)
-        }
-      )
+          // The superset listing for `checked` ran just before the prompt.
+          const build = { ...input, supersetListedFor: checked.envId }
+          if (activeBase.backend === 'uv') {
+            return this.createOrReuse(target, build, current, activeBase, signal)
+          }
+          return this.createOrReuseWithCranFallback(target, build, current, activeBase, signal)
+        })
+      if (await findReadyRemoteEnvironment(target, checked, input, previous, signal)) {
+        const ready = await run(false)
+        if (ready) return ready
+      }
+      if (!(await untilAbort(this.confirm(input), signal))) return { declined: true }
+      return (await run(true)) ?? { error: 'Remote environment request produced no result' }
     } catch (error) {
       return {
         error: controller.signal.aborted
@@ -221,7 +240,7 @@ export class RemoteEnvironmentService {
         ) {
           return toHandle(current)
         }
-        await this.writeAliases(target, ref, expectedRecord, signal)
+        await writeEnvironmentAliases(target, ref, expectedRecord, signal)
         return toHandle({ ...expectedRecord, ref })
       })
     // Content-addressed remote environments are shared across projects on the same host.
@@ -759,22 +778,12 @@ export class RemoteEnvironmentService {
 
   private async createOrReuse(
     workspace: RemoteRuntimeWorkspace,
-    input: ValidRemoteEnvironmentRequest,
+    input: BuildRequest,
     previous: EnvironmentRecord | undefined,
     base: ResolvedRemoteBaseEnvironment,
     signal: AbortSignal
   ): Promise<EnvRequestResult> {
-    const baseUvLockSha =
-      base.backend === 'uv' ? (base.uvLockSha256 ?? digest(base.uvLockText ?? '')) : undefined
-    const previousUvAdded =
-      base.backend === 'uv' &&
-      previous?.backend === 'uv' &&
-      input.packages.length > 0 &&
-      !input.environment.startsWith('plugin:') &&
-      previous.uvLockSha256 === baseUvLockSha
-        ? previous.added
-        : []
-    const record = buildExpectedRecord(workspace, input, base, previousUvAdded)
+    const record = requestedRecord(workspace, input, previous, base)
     let activeRecord = record
     let usedLocalCache = false
     let reusedNotice: string | undefined
@@ -811,7 +820,9 @@ export class RemoteEnvironmentService {
       try {
         if (!(await this.environmentReady(workspace, record, signal))) {
           const reusable =
-            !input.environment.startsWith('plugin:') && input.packages.length > 0
+            !input.environment.startsWith('plugin:') &&
+            input.packages.length > 0 &&
+            record.envId !== input.supersetListedFor
               ? await findReusableRemoteSuperset(workspace, record, signal)
               : undefined
           if (reusable) {
@@ -834,7 +845,7 @@ export class RemoteEnvironmentService {
       }
     }
     signal.throwIfAborted()
-    await this.writeAliases(workspace, input.environment, activeRecord, signal)
+    await writeEnvironmentAliases(workspace, input.environment, activeRecord, signal)
     const notice = reusedNotice ?? (usedLocalCache ? 'Used the local cache' : undefined)
     return {
       ref: activeRecord.ref,
@@ -848,7 +859,7 @@ export class RemoteEnvironmentService {
   /** Conda build that moves `r-*` specs conda lacks to CRAN source installs (see cran-fallback.ts). */
   private async createOrReuseWithCranFallback(
     workspace: RemoteRuntimeWorkspace,
-    input: ValidRemoteEnvironmentRequest,
+    input: BuildRequest,
     previous: EnvironmentRecord | undefined,
     base: ResolvedRemoteBaseEnvironment,
     signal: AbortSignal
@@ -883,7 +894,11 @@ export class RemoteEnvironmentService {
     const { result, fallback } = outcome
     if (!fallback || !('ref' in result)) return result
     const notice = formatCranFallbackNotice(fallback)
-    return { ...result, notice: result.notice ? `${result.notice}. ${notice}` : notice }
+    return {
+      ...result,
+      added: [...input.packages],
+      notice: result.notice ? `${result.notice}. ${notice}` : notice
+    }
   }
 
   private async baseEnvironment(
@@ -940,21 +955,6 @@ export class RemoteEnvironmentService {
         ? { writeProbeFailure: this.options.writeProbeFailure }
         : {})
     })
-  }
-
-  private async writeAliases(
-    workspace: RemoteRuntimeWorkspace,
-    baseRef: string,
-    record: EnvironmentRecord,
-    signal: AbortSignal
-  ): Promise<void> {
-    const aliases: Record<string, string> = {}
-    for (const ref of new Set([baseRef, record.ref])) {
-      signal.throwIfAborted()
-      const value = { ...record, ref }
-      aliases[aliasPath(workspace.projectRoot, ref)] = json(value)
-    }
-    await ensureEnvironmentAliases(workspace, aliases, signal)
   }
 
   private projectLockKey(workspace: RemoteRuntimeWorkspace, ref: string): string {

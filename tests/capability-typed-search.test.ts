@@ -1283,6 +1283,33 @@ test('adversarial fixes: read-only Turn 2 detail strips candidateId, fail-closed
         ),
       /过期/
     )
+
+    // Production profiles carry no tool list; the calling tool reports canInstall: false
+    // when its session cannot install (main session while planning).
+    const planning = createCapabilityService({
+      agentDir: tmp,
+      appVersion: '1.0.0',
+      executionProfile: { platform: 'darwin', hostKind: 'local', wrapperSupported: true },
+      loadRegistries: async () => ({ registries: [], errors: [] }),
+      listInstalled: () => [],
+      confirm: async () => false
+    })
+    const planTurn1 = await planning.search(
+      { runtimeSessionId: 'sess-plan', type: 'wrapper', query: 'fastqc', canInstall: false },
+      { originSessionId: 'sess-plan', toolCallId: 'tc-plan-1' }
+    )
+    assert.equal(Boolean(planTurn1.candidates[0]?.candidateId), false)
+    const planTurn2 = await planning.search(
+      { runtimeSessionId: 'sess-plan', detail: planTurn1.candidates[0]!.detailRef, canInstall: false },
+      { originSessionId: 'sess-plan', toolCallId: 'tc-plan-2' }
+    )
+    assert.equal(planTurn2.detail?.candidateId, undefined)
+    assert.equal(planTurn2.detail?.invoke?.includes('capability_install('), false)
+    const execTurn = await planning.search(
+      { runtimeSessionId: 'sess-exec', type: 'wrapper', query: 'fastqc' },
+      { originSessionId: 'sess-exec', toolCallId: 'tc-exec-1' }
+    )
+    assert.ok(execTurn.candidates[0]?.candidateId, 'sessions that can install still get candidateId')
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

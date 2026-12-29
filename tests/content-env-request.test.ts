@@ -22,6 +22,8 @@ import {
   readyEnvironment
 } from '../src/main/agent/content/environment-refs'
 import { requestProjectEnvironment } from '../src/main/agent/content/env-request'
+import { handleEnvironmentDiagnoseRequest } from '../src/main/agent/content/env-diagnose-tool'
+import { formatDiagnosticReportSummary } from '../src/main/agent/environment/diagnose-format'
 import {
   buildEnvRequestTool,
   type EnvRequestBinding
@@ -38,12 +40,14 @@ import {
   parseEnvironmentSpec,
   removeTree,
   runInEnvironment,
+  updateEnvironmentEntry,
   type EnvironmentSpec,
   type PhiPlatform
 } from '../src/main/agent/envs'
 import { getMicromambaPath } from '../src/main/agent/envs/paths'
 import { findPlatform } from '../src/main/agent/envs/platform'
-import type { SolveExplicitLockInput } from '../src/main/agent/envs/solve'
+import { solverFailureText, type SolveExplicitLockInput } from '../src/main/agent/envs/solve'
+import { MAMBA_JSON_MISSING_OMICWAS } from './helpers/micromambaJsonFailures'
 import { copyMinimal, envIdFor, installReady, shell, skillStub } from './helpers/fakeEnvironment'
 import { createTestRuntimeRoot } from './helpers/testRuntimeRoot'
 
@@ -942,8 +946,9 @@ test('local env_request production entry falls back to a CRAN source package whe
         solve: async (input) => {
           state.solved.push(input)
           if (input.spec.dependencies.includes('r-omicwas')) {
+            // Exactly what solveDryRun throws for a real `create --dry-run --json` failure.
             throw new Error(
-              'error    libmamba Could not solve for environment specs\n    The following package could not be installed\n    └─ r-omicwas =* * does not exist (perhaps a typo or a missing channel).'
+              `${input.platform}:\n${solverFailureText({ code: 1, stdout: MAMBA_JSON_MISSING_OMICWAS, stderr: '' })}`
             )
           }
           return lockText(input.platform === 'win32-x64' ? 'linux-x64' : input.platform)
@@ -955,6 +960,7 @@ test('local env_request production entry falls back to a CRAN source package whe
     assert.equal(state.solved.length, 2)
     assert.equal(state.started.length, 1)
     assert.match(result.notice ?? '', /built from CRAN source: omicwas 0\.8\.0/)
+    assert.deepEqual(result.added, ['r-omicwas'], 'reports what the user asked for, not its deps')
 
     const spec = readProjectSpec(state.project, result.name)
     assert.ok(!spec.dependencies.includes('r-omicwas'))
@@ -973,6 +979,93 @@ test('local env_request production entry falls back to a CRAN source package whe
       'https://cran.r-project.org/src/contrib/PACKAGES',
       'https://cran.r-project.org/src/contrib/omicwas_0.8.0.tar.gz'
     ])
+
+    // env_diagnose (real host handler, default listing) shows the agent this environment
+    // already provides the package, with a reuse call it can make instead of a new build.
+    const diagnosis = formatDiagnosticReportSummary(
+      await handleEnvironmentDiagnoseRequest(
+        { cwd: state.project, topic: 'managed', package: 'r-omicwas, r-glmnet, r-foo' },
+        {
+          root,
+          environmentsDir: state.environmentsDir,
+          platform: state.platform,
+          detectHost: () => [],
+          listRemoteHosts: () => []
+        }
+      )
+    )
+    assert.match(
+      diagnosis,
+      new RegExp(
+        `- ${result.ref}（替代 phi:python@1） \\[命中 2/3：r-omicwas, r-glmnet；缺：r-foo\\]`
+      )
+    )
+    assert.match(diagnosis, new RegExp(`覆盖度提示：${result.ref} 命中最多`))
+
+    // Asking again from the original base reuses the CRAN-built environment: no solve,
+    // no new project environment, no download.
+    const again = await request(
+      state,
+      { packages: ['r-omicwas'], reason: 'run omicwas again' },
+      { root, solve: async () => assert.fail('a satisfied request must not solve') }
+    )
+    assert.ok('ref' in again, JSON.stringify(again))
+    assert.equal(again.ref, result.ref)
+    assert.match(again.notice ?? '', /Reused existing environment/)
+    assert.equal(state.solved.length, 2)
+    assert.equal(fetched.length, 2)
+
+    // Without the override the base is the bundled environment; the earlier sibling
+    // environment is still found and the override is restored to it.
+    writeFileSync(
+      join(state.project, '.phi', 'environments.json'),
+      '{ "version": 1, "overrides": {} }\n'
+    )
+    const sibling = await request(
+      state,
+      { packages: ['r-omicwas'], reason: 'run omicwas from the base' },
+      { root, solve: async () => assert.fail('a satisfied request must not solve') }
+    )
+    assert.ok('ref' in sibling, JSON.stringify(sibling))
+    assert.equal(sibling.ref, result.ref)
+    const overrides = JSON.parse(
+      readFileSync(join(state.project, '.phi', 'environments.json'), 'utf8')
+    ) as { overrides: Record<string, string> }
+    assert.equal(overrides.overrides['phi:python@1'], result.ref)
+    // The fake builder never installs, so each reuse above still had to be approved.
+    assert.equal(state.questions.length, 3)
+
+    // Once the environment is installed, binding it installs nothing and is not asked.
+    const built = describeEnvironment(result.ref, {
+      projectDir: state.project,
+      environmentsDir: state.environmentsDir,
+      platform: state.platform
+    })
+    const envId = installReady(root, built, {})
+    updateEnvironmentEntry(root, envId, {
+      name: built.spec.name,
+      kind: 'project',
+      platform: built.platform,
+      prefix: join(root, 'envs', envId),
+      status: 'ready',
+      lockSha256: createHash('sha256').update(built.lockText).digest('hex')
+    })
+    state.confirm = false
+    const startedBefore = state.started.length
+    const ready = await request(
+      state,
+      { packages: ['r-omicwas'], reason: 'run omicwas once installed' },
+      { root, solve: async () => assert.fail('a satisfied request must not solve') }
+    )
+    assert.ok('ref' in ready, JSON.stringify(ready))
+    assert.equal(ready.ref, result.ref)
+    assert.equal(state.questions.length, 3, 'an installed environment is bound without asking')
+    assert.equal(state.started.length, startedBefore + 1)
+
+    // A request the installed environment cannot satisfy is still asked before anything runs.
+    const missing = await request(state, { packages: ['r-foo'], reason: 'needs r-foo' }, { root })
+    assert.deepEqual(missing, { declined: true })
+    assert.equal(state.questions.length, 4)
   } finally {
     globalThis.fetch = originalFetch
     remove(root)

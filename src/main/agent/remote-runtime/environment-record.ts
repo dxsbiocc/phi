@@ -178,6 +178,26 @@ export function sameEnvironmentMetadata(
   return true
 }
 
+/** Record `input` resolves to on top of `base`, keeping uv packages an earlier request added. */
+export function requestedRecord(
+  workspace: RemoteRuntimeWorkspace,
+  input: ValidRemoteEnvironmentRequest,
+  previous: EnvironmentRecord | undefined,
+  base: ResolvedRemoteBaseEnvironment
+): EnvironmentRecord {
+  const baseUvLockSha =
+    base.backend === 'uv' ? (base.uvLockSha256 ?? digest(base.uvLockText ?? '')) : undefined
+  const previousUvAdded =
+    base.backend === 'uv' &&
+    previous?.backend === 'uv' &&
+    input.packages.length > 0 &&
+    !input.environment.startsWith('plugin:') &&
+    previous.uvLockSha256 === baseUvLockSha
+      ? previous.added
+      : []
+  return buildExpectedRecord(workspace, input, base, previousUvAdded)
+}
+
 export function buildExpectedRecord(
   workspace: RemoteRuntimeWorkspace,
   input: ValidRemoteEnvironmentRequest,

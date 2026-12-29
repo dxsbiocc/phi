@@ -57,6 +57,10 @@ export interface EnvironmentDiagnosticManagedEntry {
   state: ManagedEnvironmentEntry['state']
   runtime?: 'native' | 'wsl2'
   unavailableReason?: ManagedEnvironmentEntry['unavailableReason']
+  /** Declared package names (conda specs, and CRAN/GitHub source packages by R name). */
+  packages?: string[]
+  /** Base references this project environment replaces. */
+  overrideFrom?: string[]
 }
 
 export interface EnvironmentDiagnosticRemoteSession {
@@ -462,7 +466,9 @@ export async function diagnoseLocalEnvironment(
     source: entry.source,
     state: entry.state,
     ...(entry.runtime ? { runtime: entry.runtime } : {}),
-    ...(entry.unavailableReason ? { unavailableReason: entry.unavailableReason } : {})
+    ...(entry.unavailableReason ? { unavailableReason: entry.unavailableReason } : {}),
+    ...(entry.packages?.length ? { packages: entry.packages.map((pkg) => pkg.name) } : {}),
+    ...(entry.overrideFrom?.length ? { overrideFrom: [...entry.overrideFrom] } : {})
   }))
 
   let descriptor: EnvironmentDescriptor | undefined

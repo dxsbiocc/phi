@@ -44,8 +44,19 @@ export function buildCapabilityTools(
       summaries: readonly CapabilityMcpRuntimeSummary[]
       unavailableServers: readonly string[]
     }
+    /** PlanStep can never activate MCP servers or delegate to specialists; hints say so. */
+    caller?: 'main' | 'planStep'
+    /** Live check of the calling session's enabled tools (planning disables install and activate). */
+    isToolActive?: (name: string) => boolean
   }
 ): PhiTool[] {
+  const toolActive = (name: string): boolean => options.isToolActive?.(name) ?? true
+  const mcpActivation = (): McpActivation =>
+    options.caller === 'planStep'
+      ? 'mainAgentOnly'
+      : toolActive('capability_activate')
+        ? 'available'
+        : 'laterStep'
   const pendingRefreshByCandidateId = new Map<string, unknown>()
   const searchProperties = {
     query: { type: 'string', minLength: 1, maxLength: 500 },
@@ -250,6 +261,9 @@ export function buildCapabilityTools(
       forwardedParams: {
         ...rest,
         ...(rest.type === 'connector' ? { type: 'mcp' } : {}),
+        ...(name === 'capability_search' && !toolActive('capability_install')
+          ? { canInstall: false }
+          : {}),
         ...identity
       }
     }
@@ -258,11 +272,14 @@ export function buildCapabilityTools(
   function formatToolResponse(name: string, result: unknown): PhiToolResult {
     const searchEnriched =
       name === 'capability_search'
-        ? applyWrapperInvokeModeToDetail(
-            options.inspectMcpRuntime
-              ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
-              : result,
-            options.wrapperInvokeMode
+        ? applyPluginDelegationToDetail(
+            applyWrapperInvokeModeToDetail(
+              options.inspectMcpRuntime
+                ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime(), mcpActivation())
+                : result,
+              options.wrapperInvokeMode
+            ),
+            options.caller
           )
         : result
     const payload = needsPostInstallRefresh(result)
@@ -433,6 +450,32 @@ function applyWrapperInvokeModeToDetail(
   return { ...result, detail: { ...d, invoke } }
 }
 
+/** PlanStep has no delegation tools, so an installed plugin's specialists are main-agent only. */
+function applyPluginDelegationToDetail(result: unknown, caller?: 'main' | 'planStep'): unknown {
+  if (caller !== 'planStep' || !isRecord(result) || !isRecord(result.detail)) return result
+  const d = result.detail
+  if (d.type !== 'plugin' || d.installed !== true) return result
+  const name = (typeof d.title === 'string' && d.title) || String(d.id ?? 'this plugin')
+  const invoke = `Its specialist agents can only be delegated by the main agent. Use this plugin's skills (\`skill://<name>\`) or tools if they are available in this step; otherwise state in your step result that the main agent should delegate to ${JSON.stringify(name)}.`
+  return { ...result, detail: { ...d, invoke } }
+}
+
+type McpActivation = 'available' | 'mainAgentOnly' | 'laterStep'
+
+function unactivatableMcpHint(
+  serverId: string,
+  activeTools: readonly string[],
+  activation: Exclude<McpActivation, 'available'>
+): string {
+  const later =
+    activation === 'laterStep'
+      ? `\`capability_activate\` is disabled while planning; plan to activate ${JSON.stringify(serverId)} in an execution step.`
+      : `\`capability_activate\` is main-agent only; finish with the tools you have, or state in your step result that the main agent should activate ${JSON.stringify(serverId)}.`
+  return activeTools.length > 0
+    ? `Only these tools of this MCP server are available now; call them directly: ${activeTools.join(', ')}. ${later}`
+    : `This MCP server's tools are not available now. ${later}`
+}
+
 function matchMcpSummariesForServer(
   summaries: readonly CapabilityMcpRuntimeSummary[],
   serverId: string,
@@ -472,7 +515,8 @@ function enrichSingleMcpCandidate(
   runtime: {
     summaries: readonly CapabilityMcpRuntimeSummary[]
     unavailableServers: readonly string[]
-  }
+  },
+  activation: McpActivation
 ): { value: unknown; changed: boolean } {
   if (!isReadyMcpCandidate(candidate)) {
     return { value: candidate, changed: false }
@@ -492,6 +536,20 @@ function enrichSingleMcpCandidate(
         invokeHint: {
           tool: activeTools[0],
           nextStep: `These MCP tools are already active in this session; call them directly: ${activeTools.join(', ')}.`
+        }
+      }
+    }
+  }
+  if (activation !== 'available') {
+    return {
+      changed: true,
+      value: {
+        ...candidate,
+        runtimeStatus: activeTools.length > 0 ? 'partial' : 'unavailable',
+        ...(activeTools.length > 0 ? { activeTools } : {}),
+        invokeHint: {
+          server: serverId,
+          nextStep: unactivatableMcpHint(serverId, activeTools, activation)
         }
       }
     }
@@ -534,13 +592,14 @@ function enrichMcpSearchCandidates(
   runtime: {
     summaries: readonly CapabilityMcpRuntimeSummary[]
     unavailableServers: readonly string[]
-  }
+  },
+  activation: McpActivation
 ): unknown {
   if (!isRecord(result)) return result
   let changed = false
   let nextDetail = result.detail
   if (isRecord(result.detail)) {
-    const enriched = enrichSingleMcpCandidate(result.detail, runtime)
+    const enriched = enrichSingleMcpCandidate(result.detail, runtime, activation)
     if (enriched.changed && isRecord(enriched.value)) {
       changed = true
       const ev = enriched.value
@@ -559,7 +618,7 @@ function enrichMcpSearchCandidates(
   let candidates = result.candidates
   if (Array.isArray(result.candidates)) {
     candidates = result.candidates.map((candidate) => {
-      const next = enrichSingleMcpCandidate(candidate, runtime)
+      const next = enrichSingleMcpCandidate(candidate, runtime, activation)
       if (next.changed) changed = true
       return next.value
     })

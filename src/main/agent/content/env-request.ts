@@ -30,13 +30,12 @@ import { solveExplicitLock, type SolveExplicitLockInput } from '../envs/solve'
 import {
   applyOverrides,
   nextProjectEnvironmentName,
-  readOverrides,
-  writeOverrides,
   writeProjectEnvironment
 } from '../envs/project-environments'
 import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
 import { getPhiAgentDir } from '../runtime-paths'
 import { inferPluginOwner, normalizePluginEnvironmentRef } from './env-build-tool'
+import { baseNameOf, retargetOverrides, reuseCompatibleEnvironment } from './env-request-reuse'
 import type { EnvironmentBuilds } from './environment-builds'
 import { wslShellBindingError } from './environment-gate'
 import {
@@ -286,8 +285,9 @@ function formatRequestExecutionError(
 }
 
 /**
- * Host handler for `environments.request`. The user confirms in the conversation;
- * a solver failure writes nothing. The build does not ask again.
+ * Host handler for `environments.request`. The user confirms in the conversation before
+ * anything is installed; an installed environment that already provides the packages is
+ * bound without asking. A solver failure writes nothing. The build does not ask again.
  */
 export async function requestProjectEnvironment(
   params: unknown,
@@ -337,32 +337,55 @@ export async function requestProjectEnvironment(
   const plan = resolveWindowsExecutionPlan(request, applied.ref, initialBase, deps)
   if (plan.kind === 'blocked') return plan.result
 
-  if (!deps.confirm) return { declined: true }
-  const confirm = deps.confirm
-  const question = environmentRequestQuestion({
-    packages: plan.packages,
-    reason: request.reason,
-    environment: plan.baseRef,
-    runtime: plan.base.runtime,
-    ...(plan.note ? { note: plan.note } : {})
-  })
-  const accepted = await confirm({
-    runtimeSessionId: request.runtimeSessionId,
-    packages: plan.packages,
-    reason: request.reason,
-    environment: plan.baseRef,
-    question
-  })
-  if (!accepted) return { declined: true }
-
   const builds = deps.builds
-  if (!builds) return { error: 'environment builds are unavailable' }
   const effectiveRequest: ValidRequest = {
     ...request,
     environment: plan.requestedRef,
     packages: plan.packages
   }
   try {
+    const reuse = async (
+      readyIn: string | undefined,
+      reuseBuilds: EnvironmentBuilds
+    ): Promise<EnvRequestResult | undefined> => {
+      const reused = await reuseCompatibleEnvironment({
+        projectDir: effectiveRequest.cwd,
+        requestedRef: effectiveRequest.environment,
+        packages: effectiveRequest.packages,
+        base: plan.base,
+        builds: reuseBuilds,
+        ...(readyIn !== undefined ? { readyIn } : {}),
+        ...(deps.platform ? { platform: deps.platform } : {}),
+        ...(deps.signal ? { signal: deps.signal } : {})
+      })
+      if (!reused) return undefined
+      return plan.notice ? { ...reused, notice: `${plan.notice}. ${reused.notice}` } : reused
+    }
+    // Binding an environment that is already installed installs nothing, so it is not asked.
+    const ready = builds ? await reuse(deps.root ?? getRuntimeRoot(), builds) : undefined
+    if (ready) return ready
+
+    if (!deps.confirm) return { declined: true }
+    const confirm = deps.confirm
+    const question = environmentRequestQuestion({
+      packages: plan.packages,
+      reason: request.reason,
+      environment: plan.baseRef,
+      runtime: plan.base.runtime,
+      ...(plan.note ? { note: plan.note } : {})
+    })
+    const accepted = await confirm({
+      runtimeSessionId: request.runtimeSessionId,
+      packages: plan.packages,
+      reason: request.reason,
+      environment: plan.baseRef,
+      question
+    })
+    if (!accepted) return { declined: true }
+    if (!builds) return { error: 'environment builds are unavailable' }
+
+    const reused = await reuse(undefined, builds)
+    if (reused) return reused
     const signal = deps.signal ?? new AbortController().signal
     const outcome = await buildWithCranFallback({
       requestedPackages: effectiveRequest.packages,
@@ -393,9 +416,12 @@ export async function requestProjectEnvironment(
     const notices = [plan.notice, fallback ? formatCranFallbackNotice(fallback) : undefined].filter(
       (item): item is string => Boolean(item)
     )
-    return notices.length > 0 && 'ref' in result
-      ? { ...result, notice: notices.join('. ') }
-      : result
+    if (!('ref' in result)) return result
+    return {
+      ...result,
+      ...(fallback ? { added: [...effectiveRequest.packages] } : {}),
+      ...(notices.length > 0 ? { notice: notices.join('. ') } : {})
+    }
   } catch (error) {
     return formatRequestExecutionError(error, { request, appliedRef: applied.ref, plan, deps })
   }
@@ -501,17 +527,6 @@ function validateReason(value: unknown): string {
   return reason
 }
 
-function baseNameOf(ref: string, specName: string): string {
-  const parsed = parseEnvironmentRef(ref)
-  if (parsed.kind === 'phi' || parsed.kind === 'plugin') return parsed.name
-  if (parsed.kind === 'project') {
-    const stripped = parsed.name.replace(/-x[1-9][0-9]*$/, '')
-    if (stripped !== parsed.name) return stripped
-    return parsed.name
-  }
-  return specName
-}
-
 function extendSpec(
   base: EnvironmentSpec,
   name: string,
@@ -551,21 +566,6 @@ function cloneSourcePackage(item: SourcePackage): SourcePackage {
     sha256: item.sha256,
     ...(item.repo !== undefined ? { repo: item.repo } : {})
   }
-}
-
-function retargetOverrides(
-  projectDir: string,
-  requested: string,
-  previous: string,
-  next: string
-): void {
-  const current = readOverrides(projectDir)
-  const overrides = { ...current.overrides }
-  for (const [key, value] of Object.entries(overrides)) {
-    if (value === previous) overrides[key] = next
-  }
-  overrides[requested] = next
-  writeOverrides(projectDir, overrides)
 }
 
 function shortError(error: unknown): string {

@@ -8,6 +8,7 @@ import {
 import { isCapabilityCompatibleWithProfile } from '../engine/phi-extension/lib/execution-profile'
 import type { PhiHostRequestContext } from '../engine/types'
 import { resetWrapperCompositionCatalogCache } from '../wrappers/composition/discovery'
+import { isRecord } from '../../../shared/guards'
 import {
   findDirectDetailInCapabilityIndexView,
   getCapabilityIndexSearchView,
@@ -143,7 +144,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   ): Promise<readonly LocalInstalledCapability[]> {
     if (!deps.listLocalInstalledCapabilities) return []
     if (deps.cacheLocalByGeneration && generationForCache) {
-      const cacheKey = `${generationForCache}\0${cwd ?? ''}\0${input.runtimeSessionId}`
+      const revision = deps.localCapabilitiesRevision?.(cwd) ?? ''
+      const cacheKey = `${generationForCache}\0${cwd ?? ''}\0${input.runtimeSessionId}\0${revision}`
       const hit = cachedLocalByGen.get(cacheKey)
       if (hit) return input.type ? hit.filter((i) => i.type === input.type) : hit
       try {
@@ -202,6 +204,10 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     context: PhiHostRequestContext
   ): CapabilityServiceDependencies['executionProfile'] {
     return deps.resolveExecutionProfile?.(sessionId, context) ?? deps.executionProfile
+  }
+
+  function profileCanInstall(profile: CapabilityServiceDependencies['executionProfile']): boolean {
+    return !profile?.activeTools || profile.activeTools.has('capability_install')
   }
 
   function shouldUseUnifiedIndex(): boolean {
@@ -277,7 +283,8 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     input: ReturnType<typeof searchInput>,
     context: PhiHostRequestContext,
     wrapperSupported: boolean,
-    executionProfile?: CapabilityServiceDependencies['executionProfile']
+    executionProfile: CapabilityServiceDependencies['executionProfile'],
+    callerCanInstall: boolean
   ): Promise<CapabilitySearchResult> {
     const startedAt = nowHighResMs()
     const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
@@ -342,8 +349,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       context,
       cwd
     })
-    const canInstall =
-      !executionProfile?.activeTools || executionProfile.activeTools.has('capability_install')
+    const canInstall = callerCanInstall && profileCanInstall(executionProfile)
     const errors =
       snapshot.metadata.status === 'incomplete' && snapshot.metadata.warnings?.length
         ? [...snapshot.metadata.warnings]
@@ -390,12 +396,14 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     context: PhiHostRequestContext
   ): Promise<CapabilitySearchResult> {
     const input = searchInput(params)
+    // The calling tool reports when its session cannot install (planning, restricted roles).
+    const callerCanInstall = !(isRecord(params) && params.canInstall === false)
     assertCurrent(context)
     if (input.mode === 'detail') {
       const profile = effectiveProfile(input.runtimeSessionId, context)
       const resolvedProfile = toResolvedExecutionProfile(profile)
       const wrapperSupported = profile?.wrapperSupported !== false
-      const canInstall = !profile?.activeTools || profile.activeTools.has('capability_install')
+      const canInstall = callerCanInstall && profileCanInstall(profile)
       const cap = parseCapDetailRef(input.detailRef!)
       if (cap && shouldUseUnifiedIndex()) {
         const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
@@ -459,7 +467,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     }
 
     if (shouldUseUnifiedIndex()) {
-      return searchUnifiedIndex(input, context, wrapperSupported, profile)
+      return searchUnifiedIndex(input, context, wrapperSupported, profile, callerCanInstall)
     }
 
     const startedAt = nowHighResMs()
@@ -563,7 +571,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         materializeCandidate(input.runtimeSessionId, item, { installed, installedByKey, context })
       )
     )
-    const canInstall = !profile?.activeTools || profile.activeTools.has('capability_install')
+    const canInstall = callerCanInstall && profileCanInstall(profile)
     const errors = [...loaded.errors, ...(loaded.stateError ? [loaded.stateError] : [])]
     const { candidates, nextCursor } = paginateGatedSearchCandidates({
       allCandidates,

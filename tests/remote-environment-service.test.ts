@@ -122,7 +122,8 @@ test('remote env_request creates and then reuses a content-addressed environment
     assert.ok('envId' in chained)
     assert.deepEqual(second, first)
     assert.equal(chained.envId, first.envId)
-    assert.equal(confirmations, 3)
+    // Only the first request builds; binding the existing environment is not asked again.
+    assert.equal(confirmations, 1)
     const prefix = join(fixture.runtimeRoot, 'envs', first.envId)
     assert.equal(existsSync(join(prefix, 'conda-meta', 'history')), true)
     const calls = readFileSync(join(fixture.runtimeRoot, 'micromamba-calls.log'), 'utf8')

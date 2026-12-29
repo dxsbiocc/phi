@@ -26,6 +26,9 @@ import type {
 } from '../src/main/agent/packages/installer-types'
 import { listLocalInstalledCapabilities } from '../src/main/agent/packages/local-installed-capabilities'
 import { resetWrapperCompositionCatalogCache } from '../src/main/agent/wrappers/composition/discovery'
+import { remoteProjectAnchorPath } from '../src/main/agent/remote-project-anchor'
+import { trustRemoteProjectAgent } from '../src/main/agent/agents/remote-agent-trust-store'
+import { officialWebsiteRegistryDirectory } from '../src/main/agent/packages/official-website-cache'
 
 const context = { originSessionId: 'session-u', agentRunId: 'run-u', toolCallId: 'call-u' }
 const session = { runtimeSessionId: 'session-u' }
@@ -650,6 +653,129 @@ test('createAppCapabilityWiring wires local installed capabilities with optional
       resolveCanonicalWrapperId('module-local-reference-genome-fetch', { refreshCache: false }),
       'local/modules/reference-genome-fetch'
     )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('createAppCapabilityWiring finds trusted server-project skills for a remote session', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-unified-remote-skills-'))
+  const agentDir = join(root, 'agent')
+  const registryDir = join(root, 'registry')
+  const anchor = remoteProjectAnchorPath('remote-project', agentDir)
+  mkdirSync(anchor, { recursive: true })
+  mkdirSync(registryDir, { recursive: true })
+  // A synced official catalog on disk selects the unified index, as in production.
+  const catalogRoot = officialWebsiteRegistryDirectory(agentDir)
+  const generation = 'b'.repeat(64)
+  mkdirSync(join(catalogRoot, 'generations', generation), { recursive: true })
+  writeFileSync(join(catalogRoot, 'current.json'), JSON.stringify({ generation }), 'utf8')
+  writeFileSync(
+    join(catalogRoot, 'generations', generation, 'index.json'),
+    JSON.stringify({ packages: [] }),
+    'utf8'
+  )
+  const scanned: string[] = []
+  let failScan = false
+  let trustedLater = false
+
+  try {
+    const { capabilityHost } = createAppCapabilityWiring({
+      agentDir,
+      appVersion: '0.1.8',
+      getRuntimeRoot: () => join(root, 'runtime'),
+      loadPackageRegistries: async () => ({
+        registries: [makeRegistry(registryDir, [])],
+        errors: []
+      }),
+      officialRegistryFetch: (async () => {
+        throw new Error('offline')
+      }) as typeof fetch,
+      officialContentSourceOptions: () => ({ agentDir, appVersion: '0.1.8' }),
+      installedPluginNamespace: async () => undefined,
+      environmentBuilds: {
+        start: async () => {
+          throw new Error('unexpected build')
+        }
+      },
+      confirmAgentModuleInstallation: async () => false,
+      promptForMcpAuth: async () => ({ action: 'cancel' }),
+      featuredAuthStatus: async () => false,
+      onResourcesChanged: () => undefined,
+      resolveRun: () => ({ assertCurrent: () => undefined, cwd: anchor }),
+      listRemoteProjectSkills: async (cwd) => {
+        scanned.push(cwd)
+        if (failScan) throw new Error('ssh down')
+        return [
+          {
+            name: 'server-lipidomics',
+            description: 'Server lipidomics workflow',
+            source: 'server-project',
+            available: true
+          },
+          {
+            name: 'untrusted-lipidomics',
+            description: 'Untrusted lipidomics workflow',
+            source: 'server-project',
+            available: false
+          },
+          {
+            name: 'later-lipidomics',
+            description: 'Lipidomics workflow trusted after the first search',
+            source: 'server-project',
+            available: trustedLater
+          }
+        ]
+      }
+    })
+
+    const search = async (
+      runtimeSessionId: string
+    ): Promise<{ candidates: Array<{ id: string; nextAction?: string }> }> =>
+      (await capabilityHost.handlers['capabilities.search'](
+        {
+          runtimeSessionId,
+          toolCallId: 'tool-1',
+          requestId: `req-${runtimeSessionId}`,
+          query: 'lipidomics',
+          type: 'skill'
+        },
+        { originSessionId: runtimeSessionId, toolCallId: 'tool-1' }
+      )) as { candidates: Array<{ id: string; nextAction?: string }> }
+
+    const res = await search('runtime-remote')
+    assert.deepEqual(scanned, [anchor])
+    assert.deepEqual(
+      res.candidates.map((item) => item.id),
+      ['server-lipidomics'],
+      'only trusted server-project skills are offered'
+    )
+    assert.equal(res.candidates[0]?.nextAction, 'ready')
+
+    await search('runtime-remote')
+    assert.equal(scanned.length, 1, 'repeat searches reuse the scan instead of SSH per search')
+
+    // Trusting a skill writes the trust store, which must invalidate the cached scan.
+    trustedLater = true
+    trustRemoteProjectAgent(
+      {
+        hostAlias: 'lab',
+        projectRoot: '/srv/project',
+        relativePath: '.phi/skills/later-lipidomics/SKILL.md',
+        contentHash: 'a'.repeat(64)
+      },
+      agentDir
+    )
+    const afterTrust = await search('runtime-remote')
+    assert.equal(scanned.length, 2)
+    assert.deepEqual(afterTrust.candidates.map((item) => item.id).sort(), [
+      'later-lipidomics',
+      'server-lipidomics'
+    ])
+
+    failScan = true
+    const offline = await search('runtime-remote-offline')
+    assert.deepEqual(offline.candidates, [], 'a failed server scan never fails search')
   } finally {
     rmSync(root, { recursive: true, force: true })
   }

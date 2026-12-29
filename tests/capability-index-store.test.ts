@@ -570,6 +570,11 @@ test('§3.2 source+id+version dedup key, §6.1 SSH host-bridge capabilities.sear
   )
   assert.equal(schema.safeParse({ ...identity, cursor: 'opaque-cursor-1' }).success, true)
   assert.equal(
+    schema.safeParse({ ...identity, query: 'samtools', canInstall: false }).success,
+    true,
+    'a planning SSH session reports it cannot install'
+  )
+  assert.equal(
     schema.safeParse({ ...identity, type: 'wrapper', familyId: 'samtools' }).success,
     true
   )

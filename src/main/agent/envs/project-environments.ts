@@ -265,6 +265,17 @@ export function applyOverrides(
   return { ref: target, warnings: [] }
 }
 
+/** Names of project environments that have an `environment.yml`, sorted. */
+export function listProjectEnvironmentNames(projectDir: string): string[] {
+  let names: string[]
+  try {
+    names = readdirSync(environmentsDir(projectDir))
+  } catch {
+    return []
+  }
+  return names.filter((name) => projectEnvironmentExists(projectDir, name)).sort()
+}
+
 export function projectEnvironmentExists(projectDir: string, name: string): boolean {
   try {
     return statSync(join(environmentsDir(projectDir), name, 'environment.yml')).isFile()

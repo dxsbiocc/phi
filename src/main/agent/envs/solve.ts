@@ -335,6 +335,7 @@ async function solveDryRun(
     } catch (error) {
       lastError = errorMessage(error)
     }
+    if (DETERMINISTIC_SOLVE_FAILURE_RE.test(lastError)) break
     if (attempt < SOLVE_ATTEMPTS) {
       log?.(`${platform}: solve attempt ${attempt} failed; retrying`)
       await delay(1000)
@@ -343,15 +344,49 @@ async function solveDryRun(
   throw new Error(`${platform}:\n${lastError}`)
 }
 
-function solverFailureText(result: {
+/** A missing package or unsatisfiable spec fails identically on every attempt. */
+const DETERMINISTIC_SOLVE_FAILURE_RE =
+  /does not exist \(perhaps a typo or a missing channel\)|nothing provides requested|packagesnotfounderror/iu
+
+export function solverFailureText(result: {
   code: number | null
   stdout: string
   stderr: string
 }): string {
-  const parts = [result.stderr.trim(), result.stdout.trim()].filter((part) => part.length > 0)
+  const stdout = jsonSolverMessages(result.stdout) ?? result.stdout.trim()
+  const parts = [result.stderr.trim(), stdout].filter((part) => part.length > 0)
   if (parts.length > 0) return parts.join('\n')
   if (result.code === null) return 'micromamba timed out'
   return `micromamba exited with code ${String(result.code)}`
+}
+
+/**
+ * With `--json`, micromamba 2.x writes nothing to stderr and puts the solver
+ * explanation in `log_history[].message`. Return those messages with real newlines
+ * so failure classifiers see the same text a non-JSON run prints.
+ */
+function jsonSolverMessages(stdout: string): string | undefined {
+  let json: unknown
+  try {
+    json = parseSolverJson(stdout)
+  } catch {
+    return undefined
+  }
+  if (!isRecord(json)) return undefined
+  const lines: string[] = []
+  if (Array.isArray(json.log_history)) {
+    for (const entry of json.log_history) {
+      if (!isRecord(entry) || typeof entry.message !== 'string') continue
+      const level = typeof entry.level === 'string' ? entry.level : 'error'
+      lines.push(`${level} libmamba ${entry.message}`)
+    }
+  }
+  if (Array.isArray(json.solver_problems)) {
+    for (const problem of json.solver_problems) {
+      if (typeof problem === 'string' && problem.trim()) lines.push(problem.trim())
+    }
+  }
+  return lines.length > 0 ? lines.join('\n') : undefined
 }
 
 function parseSolverJson(stdout: string): unknown {

@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
+import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import test from 'node:test'
 
@@ -20,6 +29,9 @@ import {
   type CranFallbackTransport
 } from '../src/main/agent/envs/cran-source-fallback'
 import { missingCondaSpecsOf } from '../src/main/agent/remote-runtime/cran-fallback'
+import { localCranFallbackTransport } from '../src/main/agent/envs/cran-local-transport'
+import { solverFailureText } from '../src/main/agent/envs/solve'
+import { MAMBA_JSON_MISSING_OMICWAS } from './helpers/micromambaJsonFailures'
 import { RemoteEnvironmentService } from '../src/main/agent/remote-runtime/environment-service'
 import {
   createRemoteRuntimeFixture,
@@ -316,6 +328,11 @@ fi`
     assert.ok('ref' in result, JSON.stringify(result))
     assert.equal(confirmations.length, 1, 'requested source package reuses the original approval')
     assert.match(result.notice ?? '', /built from CRAN source: omicwas 0\.8\.0/)
+    assert.deepEqual(
+      result.added,
+      ['r-omicwas', 'r-glmnet'],
+      'reports what the user asked for, not its deps'
+    )
     assert.match(result.notice ?? '', /r-data\.table/)
 
     const creates = readFakeMicromambaInvocations(fixture).filter(
@@ -347,5 +364,42 @@ fi`
   } finally {
     process.env.PATH = originalPath
     fixture.cleanup()
+  }
+})
+
+test('local --json solver failure keeps every missing spec for the CRAN fallback', () => {
+  const text = solverFailureText({ code: 1, stdout: MAMBA_JSON_MISSING_OMICWAS, stderr: '' })
+  assert.match(text, /^\s*└─ r-omicwas =\* \* does not exist/mu)
+  assert.deepEqual(missingCondaSpecsOf(new Error(`osx-arm64:\n${text}`)), ['r-omicwas'])
+  assert.equal(
+    solverFailureText({ code: 1, stdout: 'not json', stderr: 'boom' }),
+    'boom\nnot json',
+    'non-JSON output is kept as-is'
+  )
+})
+
+test('local CRAN transport caches the PACKAGES index for a day and serves it stale offline', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'phi-cran-index-'))
+  let clock = 1_000_000
+  let calls = 0
+  let online = true
+  const fetchImpl = (async () => {
+    calls += 1
+    if (!online) throw new TypeError('fetch failed')
+    return new Response(`Package: omicwas\nVersion: 0.8.${calls}\n`)
+  }) as typeof fetch
+  try {
+    const transport = localCranFallbackTransport(root, fetchImpl, () => clock)
+    const signal = new AbortController().signal
+    assert.match(await transport.queryIndex(['omicwas'], signal), /0\.8\.1/)
+    clock = statSync(join(root, 'cache', 'cran', 'PACKAGES')).mtimeMs + 60_000
+    assert.match(await transport.queryIndex(['omicwas'], signal), /0\.8\.1/)
+    assert.equal(calls, 1, 'a fresh cache is not refetched')
+    clock += 2 * 24 * 60 * 60 * 1000
+    online = false
+    assert.match(await transport.queryIndex(['omicwas'], signal), /0\.8\.1/)
+    assert.equal(calls, 2, 'a stale cache is refreshed when possible')
+  } finally {
+    rmSync(root, { recursive: true, force: true })
   }
 })

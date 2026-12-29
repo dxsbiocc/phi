@@ -1,6 +1,7 @@
-import { readFileSync } from 'node:fs'
+import { readFileSync, statSync } from 'node:fs'
 
 import type { EnvironmentBuilds } from '../content/environment-builds'
+import { remoteAgentTrustStorePath } from '../agents/remote-agent-trust-store'
 import { ownsRemoteRuntimeSession } from '../engine/in-process-engine'
 import { resolveSessionExecutionProfile } from '../engine/in-process/session-resource-input'
 import type { PhiHostRequestContext } from '../engine/types'
@@ -28,6 +29,7 @@ import {
   type CapabilityServiceDependencies
 } from './capability-service'
 import { listLocalInstalledCapabilities } from './local-installed-capabilities'
+import type { LocalInstalledCapability } from './capability-service-types'
 import { prepareContentPackageInstall } from './content-source'
 import { createExternalSkillService } from './external-skills'
 import type {
@@ -81,7 +83,56 @@ export interface AppCapabilityWiringOptions {
   prepareContentPackageInstall?: typeof prepareContentPackageInstall
   searchOfficialCatalog?: typeof searchOfficialCatalog
   listLocalInstalledCapabilities?: CapabilityServiceDependencies['listLocalInstalledCapabilities']
+  /**
+   * Skills of a remote session's server project. A remote session's cwd is the desktop
+   * anchor, which never holds server files, so search cannot find them on disk.
+   */
+  listRemoteProjectSkills?: (cwd: string) => Promise<readonly RemoteProjectSkillSummary[]>
   officialSearchTimeoutMs?: number
+}
+
+export interface RemoteProjectSkillSummary {
+  name: string
+  description: string
+  source?: string
+  available?: boolean
+}
+
+/** Add trusted server-project skills, replacing same-named lower-precedence local entries. */
+export function withRemoteProjectSkills(
+  local: readonly LocalInstalledCapability[],
+  remote: readonly RemoteProjectSkillSummary[]
+): LocalInstalledCapability[] {
+  const project = remote.filter((skill) => skill.source === 'server-project' && skill.available)
+  const names = new Set(project.map((skill) => skill.name))
+  return [
+    ...local.filter((item) => item.type !== 'skill' || !names.has(item.id)),
+    ...project.map((skill): LocalInstalledCapability => ({
+      type: 'skill',
+      id: skill.name,
+      title: skill.name,
+      summary: skill.description.trim(),
+      enabled: true,
+      source: 'project',
+      precedence: 30
+    }))
+  ]
+}
+
+const REMOTE_PROJECT_SKILLS_TTL_MS = 60_000
+
+/**
+ * Changes whenever skill trust is granted or revoked, and at least once a minute so edits
+ * on the server (which invalidate trust by content hash) are picked up without SSH per search.
+ */
+export function remoteProjectSkillsRevision(agentDir: string, now = Date.now()): string {
+  const bucket = Math.floor(now / REMOTE_PROJECT_SKILLS_TTL_MS)
+  try {
+    const stat = statSync(remoteAgentTrustStorePath(agentDir))
+    return `${stat.ino}:${stat.mtimeMs}:${stat.size}:${bucket}`
+  } catch {
+    return `none:${bucket}`
+  }
 }
 
 function apiKeyConnectorUrl(id: string): string {
@@ -401,6 +452,10 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     loadRegistries: options.loadPackageRegistries,
     resolveCwd: (runtimeSessionId, context) => resolveRunCwd(options, runtimeSessionId, context),
     cacheLocalByGeneration: options.listLocalInstalledCapabilities === undefined,
+    localCapabilitiesRevision: (cwd) =>
+      options.listRemoteProjectSkills && cwd && isRemoteProjectAnchorPath(cwd, options.agentDir)
+        ? remoteProjectSkillsRevision(options.agentDir)
+        : '',
     resolveExecutionProfile: (runtimeSessionId, context) => {
       const cwd = resolveRunCwd(options, runtimeSessionId, context)
       const isSshHost =
@@ -410,12 +465,23 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     },
     listLocalInstalledCapabilities:
       options.listLocalInstalledCapabilities ??
-      ((params, context) =>
-        listLocalInstalledCapabilities({
+      (async (params, context) => {
+        const cwd = resolveRunCwd(options, params.runtimeSessionId, context)
+        const local = listLocalInstalledCapabilities({
           agentDir: options.agentDir,
-          cwd: resolveRunCwd(options, params.runtimeSessionId, context),
+          cwd,
           ...(params.type !== undefined ? { type: params.type } : {})
-        })),
+        })
+        if (!cwd || (params.type !== undefined && params.type !== 'skill')) return local
+        if (!options.listRemoteProjectSkills || !isRemoteProjectAnchorPath(cwd, options.agentDir)) {
+          return local
+        }
+        try {
+          return withRemoteProjectSkills(local, await options.listRemoteProjectSkills(cwd))
+        } catch {
+          return local
+        }
+      }),
     ...(options.officialSearchTimeoutMs !== undefined
       ? { officialSearchTimeoutMs: options.officialSearchTimeoutMs }
       : {}),

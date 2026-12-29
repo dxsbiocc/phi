@@ -417,6 +417,9 @@ export async function createPhiAgentSession(
           ...(deps.agentRunId ? { agentRunId: deps.agentRunId } : {}),
           wrapperInvokeMode: 'direct',
           ...(deps.inspectMcpRuntime ? { inspectMcpRuntime: deps.inspectMcpRuntime } : {}),
+          caller: 'planStep',
+          isToolActive: (name) =>
+            liveAgentSession ? liveAgentSession.getEnabledToolNames().includes(name) : true,
           onInstalled: async (installResult, installSignal) => {
             await deps.onCapabilitiesInstalled?.(installResult, installSignal)
             if (

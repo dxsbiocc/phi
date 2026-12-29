@@ -541,4 +541,92 @@ test('capability_search enriches ready MCP candidates with live runtimeStatus an
 
   assert.equal(byId.get('biorxiv')?.runtimeStatus, undefined)
   assert.equal(byId.get('biorxiv')?.invokeHint, undefined)
+
+  // A surface without capability_activate (PlanStep) is never told to call it.
+  const [childSearch] = buildCapabilityTools(async () => searchResult, {
+    runtimeSessionId: 'runtime-1',
+    caller: 'planStep',
+    inspectMcpRuntime: () => ({
+      summaries: [
+        { name: 'mcp__pubmed_search', active: true, server: 'pubmed', tool: 'search' },
+        { name: 'mcp__chembl_query', active: false, server: 'chembl', tool: 'query' }
+      ],
+      unavailableServers: ['omics-sniffer']
+    })
+  })
+  const childRes = await childSearch!.execute(
+    'tool-2',
+    { query: 'omics', type: 'mcp' },
+    undefined,
+    toolContext
+  )
+  const childText = childRes.content.map((part) => ('text' in part ? part.text : '')).join('\n')
+  assert.doesNotMatch(childText, /capability_activate\(/)
+  const childById = new Map(
+    (childRes.details as { candidates: Array<Record<string, unknown>> }).candidates.map((c) => [
+      c.id as string,
+      c
+    ])
+  )
+  assert.equal(childById.get('pubmed')?.runtimeStatus, 'active')
+  assert.equal(childById.get('chembl')?.runtimeStatus, 'unavailable')
+  assert.equal((childById.get('chembl')?.invokeHint as { tool?: string })?.tool, undefined)
+  assert.match(
+    (childById.get('omics-sniffer')?.invokeHint as { nextStep?: string })?.nextStep ?? '',
+    /main agent should activate "omics-sniffer"/
+  )
+
+  // The main session while planning: activation and installs are disabled, not role-forbidden.
+  const forwarded: unknown[] = []
+  const [planSearch] = buildCapabilityTools(
+    async (_method, params) => {
+      forwarded.push(params)
+      return searchResult
+    },
+    {
+      runtimeSessionId: 'runtime-1',
+      isToolActive: (name) => name !== 'capability_install' && name !== 'capability_activate',
+      inspectMcpRuntime: () => ({ summaries: [], unavailableServers: ['omics-sniffer'] })
+    }
+  )
+  const planRes = await planSearch!.execute(
+    'tool-3',
+    { query: 'omics', type: 'mcp' },
+    undefined,
+    toolContext
+  )
+  assert.equal((forwarded[0] as { canInstall?: boolean }).canInstall, false)
+  const planText = planRes.content.map((part) => ('text' in part ? part.text : '')).join('\n')
+  assert.doesNotMatch(planText, /capability_activate\(/)
+  assert.match(planText, /disabled while planning; plan to activate \\"omics-sniffer\\"/)
+})
+
+test('capability_search tells PlanStep that plugin specialists are delegated by the main agent', async () => {
+  const detail = {
+    detailRef: 'cap:g:plugin:lipidomics',
+    type: 'plugin',
+    id: 'lipidomics',
+    title: 'Lipidomics',
+    installed: true,
+    enabled: true,
+    invoke: 'Delegate to the installed Lipidomics specialist directly.'
+  }
+  const host = async (): Promise<unknown> => ({ ...empty(), detail })
+  const search = async (caller?: 'planStep'): Promise<string> => {
+    const [tool] = buildCapabilityTools(host, {
+      runtimeSessionId: 'runtime-1',
+      ...(caller ? { caller } : {})
+    })
+    const res = await tool!.execute(
+      'tool-1',
+      { detail: 'cap:g:plugin:lipidomics' },
+      undefined,
+      toolContext
+    )
+    return (res.details as { detail: { invoke: string } }).detail.invoke
+  }
+  assert.equal(await search(), detail.invoke, 'the main agent keeps the delegation hint')
+  const planStepInvoke = await search('planStep')
+  assert.doesNotMatch(planStepInvoke, /^Delegate to/)
+  assert.match(planStepInvoke, /main agent should delegate to "Lipidomics"/)
 })

@@ -3,50 +3,7 @@ import { sameSourcePackages } from './source-packages'
 import { parsedRecord, recordDigest, safeId, type EnvironmentRecord } from './environment-record'
 import { listEnvironmentMarkers } from './environment-transport'
 import type { RemoteRuntimeWorkspace } from './types'
-
-interface ParsedSpec {
-  readonly channel?: string
-  readonly name: string
-  readonly constraint: string
-  readonly normalized: string
-}
-
-function parsePackageSpec(raw: string, normalizePep503: boolean): ParsedSpec | undefined {
-  const trimmed = raw.trim()
-  if (!trimmed) return undefined
-  let channel: string | undefined
-  let body = trimmed
-  const channelSep = body.indexOf('::')
-  if (channelSep > 0) {
-    channel = body.slice(0, channelSep).trim().toLowerCase()
-    body = body.slice(channelSep + 2).trim()
-  }
-  const match = /^([A-Za-z0-9._-]+)(.*)$/.exec(body)
-  if (!match) return undefined
-  const rawName = match[1].toLowerCase()
-  const name = normalizePep503 ? rawName.replace(/[-_.]+/g, '-') : rawName
-  const constraint = match[2].replace(/\s+/g, '')
-  return {
-    ...(channel ? { channel } : {}),
-    name,
-    constraint,
-    normalized: `${channel ? `${channel}::` : ''}${name}${constraint}`
-  }
-}
-
-function specSatisfiedByPool(
-  target: ParsedSpec,
-  poolByName: ReadonlyMap<string, readonly ParsedSpec[]>
-): boolean {
-  const candidates = poolByName.get(target.name)
-  if (!candidates) return false
-  for (const candidate of candidates) {
-    if (target.channel && candidate.channel !== target.channel) continue
-    if (!target.constraint) return true
-    if (candidate.constraint === target.constraint) return true
-  }
-  return false
-}
+import { specsSatisfied } from '../envs/spec-satisfaction'
 
 function collectInstalledRPackageNames(record: EnvironmentRecord): Set<string> {
   const names = new Set<string>()
@@ -65,44 +22,6 @@ function collectInstalledRPackageNames(record: EnvironmentRecord): Set<string> {
     }
   }
   return names
-}
-
-function specSatisfiedByRPackages(target: ParsedSpec, rPackages: ReadonlySet<string>): boolean {
-  if (rPackages.size === 0 || target.channel || target.constraint) return false
-  if (rPackages.has(target.name)) return true
-  const bare = target.name.replace(/^(?:r-|bioconductor-)/, '')
-  if (bare === target.name) return false
-  return rPackages.has(bare)
-}
-
-function allSpecsSatisfied(
-  required: readonly string[],
-  available: readonly string[],
-  normalizePep503: boolean,
-  installedRPackages: ReadonlySet<string> = new Set()
-): boolean {
-  const poolByName = new Map<string, ParsedSpec[]>()
-  for (const spec of available) {
-    const parsed = parsePackageSpec(spec, normalizePep503)
-    if (!parsed) continue
-    let bucket = poolByName.get(parsed.name)
-    if (!bucket) {
-      bucket = []
-      poolByName.set(parsed.name, bucket)
-    }
-    bucket.push(parsed)
-  }
-  for (const spec of required) {
-    const parsed = parsePackageSpec(spec, normalizePep503)
-    if (!parsed) return false
-    if (
-      !specSatisfiedByPool(parsed, poolByName) &&
-      !specSatisfiedByRPackages(parsed, installedRPackages)
-    ) {
-      return false
-    }
-  }
-  return true
 }
 
 function isStringArray(value: unknown): value is string[] {
@@ -155,15 +74,14 @@ export function isCompatibleSupersetRecord(
   if (targetBackend === 'uv') {
     if (!candidate.uvLockSha256 || candidate.uvLockSha256 !== target.uvLockSha256) return false
     if (candidate.pythonVersion !== target.pythonVersion) return false
-    return allSpecsSatisfied(target.added, [...candidate.packages, ...candidate.added], true)
+    return specsSatisfied(target.added, [...candidate.packages, ...candidate.added], {
+      normalizePep503: true
+    })
   }
 
-  return allSpecsSatisfied(
-    target.packages,
-    candidate.packages,
-    false,
-    collectInstalledRPackageNames(candidate)
-  )
+  return specsSatisfied(target.packages, candidate.packages, {
+    installedRPackages: collectInstalledRPackageNames(candidate)
+  })
 }
 
 function totalPackageCount(record: EnvironmentRecord): number {

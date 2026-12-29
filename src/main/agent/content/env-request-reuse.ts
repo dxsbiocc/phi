@@ -1,0 +1,194 @@
+/**
+ * Reuse for `env_request`: bind to an existing environment that already provides every
+ * requested package instead of solving a new `<base>-x<n>`. Candidates are the active
+ * environment itself and sibling project environments derived from the same base (for
+ * example an earlier CRAN source build). Remote requests make the same decision with the
+ * same matching rule in remote-runtime/superset-reuse.ts.
+ */
+import { existsSync } from 'node:fs'
+import {
+  computeEnvId,
+  condaSpecOf,
+  parseEnvironmentRef,
+  readEnvironmentIndex,
+  resolveEnvRequestChannels,
+  type EnvironmentIndexEntry,
+  type PhiPlatform,
+  type SourcePackage
+} from '../envs'
+import {
+  listProjectEnvironmentNames,
+  readOverrides,
+  writeOverrides
+} from '../envs/project-environments'
+import { specsSatisfied } from '../envs/spec-satisfaction'
+import type { EnvironmentBuilds } from './environment-builds'
+import { describeEnvironment, type EnvironmentDescriptor } from './environment-refs'
+
+export interface ReusedEnvironment {
+  ref: string
+  envId: string
+  name: string
+  added: string[]
+  notice: string
+}
+
+export async function reuseCompatibleEnvironment(input: {
+  projectDir: string
+  /** Ref the agent asked to extend; its override is pointed at the reused environment. */
+  requestedRef: string
+  packages: readonly string[]
+  base: EnvironmentDescriptor
+  builds: EnvironmentBuilds
+  platform?: PhiPlatform
+  /**
+   * Runtime root whose index must already list the reused environment as ready. Set before
+   * the user confirms, so binding without asking never downloads or installs anything.
+   */
+  readyIn?: string
+  signal?: AbortSignal
+}): Promise<ReusedEnvironment | undefined> {
+  const reusable = findReusableEnvironment(input.projectDir, input.base, input.packages, {
+    platform: input.platform
+  })
+  if (!reusable) return undefined
+  if (input.readyIn !== undefined && !isMaterialized(input.readyIn, reusable)) return undefined
+  const handle = await input.builds.start(reusable, { ref: reusable.ref })
+  if (input.signal?.aborted) throw new Error('environment request aborted')
+  if (reusable.ref !== input.base.ref) {
+    retargetOverrides(input.projectDir, input.requestedRef, input.base.ref, reusable.ref)
+  }
+  return {
+    ref: reusable.ref,
+    envId: handle.envId,
+    name: reusable.spec.name,
+    added: [...input.packages],
+    notice: `Reused existing environment ${reusable.ref}, which already provides these packages; nothing new was installed`
+  }
+}
+
+export function findReusableEnvironment(
+  projectDir: string,
+  base: EnvironmentDescriptor,
+  packages: readonly string[],
+  options: { platform?: PhiPlatform } = {}
+): EnvironmentDescriptor | undefined {
+  if (environmentProvides(base, packages)) return base
+  const baseName = baseNameOf(base.ref, base.spec.name)
+  const channels = resolveEnvRequestChannels(base.spec.channels, {
+    includeBioconda: base.platform !== 'win32-x64',
+    fallbackDefault: ['conda-forge']
+  })
+  const baseSpecs = condaStringSpecs(base)
+  const candidates: EnvironmentDescriptor[] = []
+  for (const name of listProjectEnvironmentNames(projectDir)) {
+    const ref = `project:${name}`
+    if (ref === base.ref || !isSiblingName(name, baseName)) continue
+    let candidate: EnvironmentDescriptor
+    try {
+      candidate = describeEnvironment(ref, { projectDir, platform: options.platform })
+    } catch {
+      continue
+    }
+    if (candidate.platform !== base.platform || candidate.runtime !== base.runtime) continue
+    const candidateChannels = new Set(candidate.spec.channels)
+    if (!channels.every((channel) => candidateChannels.has(channel))) continue
+    if (!specsSatisfied(baseSpecs, condaStringSpecs(candidate))) continue
+    if (!containsSourcePackages(candidate.spec.sourcePackages, base.spec.sourcePackages)) continue
+    if (environmentProvides(candidate, packages)) candidates.push(candidate)
+  }
+  candidates.sort(
+    (left, right) =>
+      environmentSize(left) - environmentSize(right) || left.ref.localeCompare(right.ref)
+  )
+  return candidates[0]
+}
+
+/** Base name that project extensions of `ref` are numbered from (`<base>-x<n>`). */
+export function baseNameOf(ref: string, specName: string): string {
+  const parsed = parseEnvironmentRef(ref)
+  if (parsed.kind === 'phi' || parsed.kind === 'plugin') return parsed.name
+  if (parsed.kind === 'project') {
+    const stripped = parsed.name.replace(/-x[1-9][0-9]*$/, '')
+    if (stripped !== parsed.name) return stripped
+    return parsed.name
+  }
+  return specName
+}
+
+/** Point `requested` and every override that targeted `previous` at `next`. */
+export function retargetOverrides(
+  projectDir: string,
+  requested: string,
+  previous: string,
+  next: string
+): void {
+  const current = readOverrides(projectDir)
+  const overrides = { ...current.overrides }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === previous) overrides[key] = next
+  }
+  overrides[requested] = next
+  writeOverrides(projectDir, overrides)
+}
+
+function isSiblingName(name: string, baseName: string): boolean {
+  if (!name.startsWith(`${baseName}-x`)) return false
+  return /^[1-9][0-9]*$/.test(name.slice(baseName.length + 2))
+}
+
+function environmentProvides(
+  descriptor: EnvironmentDescriptor,
+  packages: readonly string[]
+): boolean {
+  const installedRPackages = new Set(
+    (descriptor.spec.sourcePackages ?? [])
+      .filter((pkg) => pkg.language === 'r')
+      .map((pkg) => pkg.name.toLowerCase())
+  )
+  return specsSatisfied(packages, condaStringSpecs(descriptor), { installedRPackages })
+}
+
+function condaStringSpecs(descriptor: EnvironmentDescriptor): string[] {
+  return condaSpecOf(descriptor.spec, descriptor.platform).dependencies.filter(
+    (dependency): dependency is string => typeof dependency === 'string'
+  )
+}
+
+function containsSourcePackages(
+  available: readonly SourcePackage[] | undefined,
+  required: readonly SourcePackage[] | undefined
+): boolean {
+  return (required ?? []).every((pkg) =>
+    (available ?? []).some(
+      (item) =>
+        item.language === pkg.language &&
+        item.name === pkg.name &&
+        item.ref === pkg.ref &&
+        item.sha256 === pkg.sha256
+    )
+  )
+}
+
+function isMaterialized(root: string, descriptor: EnvironmentDescriptor): boolean {
+  const envId = computeEnvId({
+    scope: descriptor.scope,
+    owner: descriptor.owner,
+    name: descriptor.spec.name,
+    platform: descriptor.platform,
+    lockText: descriptor.lockText,
+    sourcePackages: descriptor.spec.sourcePackages,
+    installation: descriptor.spec.installation
+  })
+  let entry: EnvironmentIndexEntry | undefined
+  try {
+    entry = readEnvironmentIndex(root).environments[envId]
+  } catch {
+    return false
+  }
+  return entry?.status === 'ready' && existsSync(entry.prefix)
+}
+
+function environmentSize(descriptor: EnvironmentDescriptor): number {
+  return descriptor.spec.dependencies.length + (descriptor.spec.sourcePackages?.length ?? 0)
+}

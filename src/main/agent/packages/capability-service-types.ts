@@ -254,6 +254,11 @@ export interface CapabilityServiceDependencies {
   ) => Promise<{ authRequired?: CapabilityAuthKind; authenticated?: boolean } | undefined>
   /** Cache local capability enumeration by `CapabilityIndexStore` generation when using default disk scanner. */
   cacheLocalByGeneration?: boolean
+  /**
+   * Extra cache key for local capabilities that change without a new index generation
+   * (remote project skill trust lives outside the scanned folders).
+   */
+  localCapabilitiesRevision?: (cwd: string | undefined) => string
   /** Set false to bypass unified on-disk CapabilityIndexStore in isolated synthetic tests. */
   useUnifiedIndex?: boolean
   inspectMcpAuth?: (

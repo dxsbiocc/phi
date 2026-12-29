@@ -1578,7 +1578,8 @@ const { capabilityHost } = createAppCapabilityWiring({
     if (phiSessionId) loadedSkillNamesBySession.delete(phiSessionId)
     sendToAllWindows(IPC.packages.resourcesChanged)
   },
-  resolveRun: detachedHostRuns.resolveCapabilityRun
+  resolveRun: detachedHostRuns.resolveCapabilityRun,
+  listRemoteProjectSkills
 })
 for (const [method, handler] of Object.entries(capabilityHost.handlers))
   getPhiEngine().host.register(method, handler)
