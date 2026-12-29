@@ -1054,16 +1054,20 @@ bunTest(
             push({ type: 'done', reason: 'stop', message: msg })
           })
         }
-        // Turn 5: simulate local MLX server ignoring reasoning='low' and streaming >6,000 chars of pure thinking under clamp
+        // Turn 5: simulate local MLX server ignoring reasoning='low' and streaming >20,000 chars of pure thinking under clamp
         return makeMockStream((push) => {
           const partial = makeMessage([{ type: 'thinking', thinking: '' }], 'stop')
           push({ type: 'thinking_start', contentIndex: 0, partial })
-          const chunk = 'Deliberating with unique tokens '.padEnd(100, 'x')
-          for (let i = 0; i < 80; i += 1) {
+          let seed = 0x9e3779b9
+          const nextHex = (): string => {
+            seed = (Math.imul(seed ^ (seed >>> 15), 0x85ebca6b) + 0xc2b2ae35) >>> 0
+            return seed.toString(36).padStart(7, '0')
+          }
+          for (let i = 0; i < 260; i += 1) {
             push({
               type: 'thinking_delta',
               contentIndex: 0,
-              delta: `${i}:${chunk}`,
+              delta: `T${i}:${nextHex()}-${nextHex()}-${nextHex()}-${nextHex()}-${nextHex()}-${nextHex()}-${nextHex()}-${nextHex()}-${nextHex()}-${nextHex()}\n`,
               partial
             })
           }

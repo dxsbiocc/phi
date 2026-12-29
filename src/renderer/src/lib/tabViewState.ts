@@ -1,13 +1,24 @@
 import { createContext, useCallback, useContext, useState } from 'react'
 
+export const MAX_VIEW_STATE_SCOPES = 64
+export const MAX_EXPANDED_ITEMS_PER_SCOPE = 512
+
 /**
- * Lightweight per-tab/per-session UI view state store.
+ * Lightweight per-tab/per-session UI view state store with bounded LRU eviction.
  *
  * Stores only tiny primitive view state (entries whose expanded state differs from default)
- * so inactive tabs can freely unmount their heavy DOM trees without losing user state.
+ * so inactive tabs and virtualized list rows can freely unmount their heavy DOM trees
+ * without losing user disclosure state or leaking unbounded keys across multi-day sessions.
  */
 export class TabViewStateStore {
   private readonly expandedByScope = new Map<string, Map<string, boolean>>()
+  private readonly maxScopes: number
+  private readonly maxItemsPerScope: number
+
+  constructor(options?: { maxScopes?: number; maxItemsPerScope?: number }) {
+    this.maxScopes = Math.max(1, options?.maxScopes ?? MAX_VIEW_STATE_SCOPES)
+    this.maxItemsPerScope = Math.max(1, options?.maxItemsPerScope ?? MAX_EXPANDED_ITEMS_PER_SCOPE)
+  }
 
   getExpanded(scopeKey: string, itemKey: string): boolean | undefined {
     return this.expandedByScope.get(scopeKey)?.get(itemKey)
@@ -28,9 +39,24 @@ export class TabViewStateStore {
       return
     }
     let map = this.expandedByScope.get(scopeKey)
-    if (!map) {
+    if (map) {
+      // Refresh scope LRU order
+      this.expandedByScope.delete(scopeKey)
+      this.expandedByScope.set(scopeKey, map)
+    } else {
+      if (this.expandedByScope.size >= this.maxScopes) {
+        const oldestScope = this.expandedByScope.keys().next().value
+        if (oldestScope !== undefined) this.expandedByScope.delete(oldestScope)
+      }
       map = new Map<string, boolean>()
       this.expandedByScope.set(scopeKey, map)
+    }
+
+    if (map.has(itemKey)) {
+      map.delete(itemKey)
+    } else if (map.size >= this.maxItemsPerScope) {
+      const oldestItem = map.keys().next().value
+      if (oldestItem !== undefined) map.delete(oldestItem)
     }
     map.set(itemKey, expanded)
   }

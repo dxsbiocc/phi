@@ -82,11 +82,21 @@ export function rpcPlanningToolDecision(
 }
 export interface RpcPromptCapabilityWrapper {
   readonly id: string
+  readonly packageId?: string
+  readonly entry?: string
   readonly title?: string
   readonly summary?: string
   readonly tools?: readonly string[]
+  readonly tags?: readonly string[]
+  readonly aliases?: readonly string[]
   readonly wrapperKind?: 'module' | 'subworkflow' | 'workflow'
+  readonly familyId?: string
+  readonly operation?: string
   readonly stage?: string
+  readonly requiredSteps?: readonly string[]
+  readonly includedTools?: readonly string[]
+  readonly inputs?: readonly string[]
+  readonly outputs?: readonly string[]
   readonly platforms?: readonly string[]
   readonly executionLocality?: string
 }
@@ -192,11 +202,21 @@ function validateRpcWrapperItem(item: unknown): Readonly<RpcPromptCapabilityWrap
     !record(item) ||
     !hasOnlyKeys(item, [
       'id',
+      'packageId',
+      'entry',
       'title',
       'summary',
       'tools',
+      'tags',
+      'aliases',
       'wrapperKind',
+      'familyId',
+      'operation',
       'stage',
+      'requiredSteps',
+      'includedTools',
+      'inputs',
+      'outputs',
       'platforms',
       'executionLocality'
     ]) ||
@@ -208,8 +228,12 @@ function validateRpcWrapperItem(item: unknown): Readonly<RpcPromptCapabilityWrap
   }
   const out: Record<string, unknown> = { id: item.id }
   const textFields: Array<[string, number]> = [
+    ['packageId', 256],
+    ['entry', 256],
     ['title', 256],
-    ['summary', 512],
+    ['summary', 1024],
+    ['familyId', 128],
+    ['operation', 128],
     ['stage', 64],
     ['executionLocality', 64]
   ]
@@ -219,10 +243,19 @@ function validateRpcWrapperItem(item: unknown): Readonly<RpcPromptCapabilityWrap
     out[k] = item[k]
   }
   if (item.wrapperKind !== undefined) out.wrapperKind = item.wrapperKind
-  const tools = validateOptStringList(item.tools, 32, 64)
-  if (tools) out.tools = tools
-  const platforms = validateOptStringList(item.platforms, 8, 32)
-  if (platforms) out.platforms = platforms
+  for (const [key, maxItems, maxLen] of [
+    ['tools', 32, 256],
+    ['tags', 32, 256],
+    ['aliases', 32, 256],
+    ['requiredSteps', 48, 128],
+    ['includedTools', 32, 64],
+    ['inputs', 64, 256],
+    ['outputs', 64, 256],
+    ['platforms', 16, 32]
+  ] as const) {
+    const list = validateOptStringList(item[key], maxItems, maxLen)
+    if (list) out[key] = list
+  }
   return Object.freeze(out as unknown as RpcPromptCapabilityWrapper)
 }
 
@@ -290,9 +323,9 @@ const RPC_CATALOG_ALLOWED_KEYS = [
 
 const RPC_CATALOG_TEXT_LIMITS: ReadonlyArray<readonly [string, number]> = [
   ['title', 256],
-  ['summary', 512],
-  ['entry', 128],
-  ['category', 64],
+  ['summary', 1024],
+  ['entry', 256],
+  ['category', 128],
   ['familyId', 128],
   ['operation', 128],
   ['stage', 64],
@@ -300,14 +333,14 @@ const RPC_CATALOG_TEXT_LIMITS: ReadonlyArray<readonly [string, number]> = [
 ]
 
 const RPC_CATALOG_LIST_LIMITS: ReadonlyArray<readonly [string, number, number]> = [
-  ['tags', 32, 64],
-  ['aliases', 32, 64],
-  ['tools', 32, 64],
-  ['platforms', 8, 32],
+  ['tags', 32, 256],
+  ['aliases', 32, 256],
+  ['tools', 32, 256],
+  ['platforms', 16, 32],
   ['requiredSteps', 48, 128],
   ['includedTools', 32, 64],
-  ['inputs', 16, 64],
-  ['outputs', 16, 64]
+  ['inputs', 64, 256],
+  ['outputs', 64, 256]
 ]
 
 function validateRpcCatalogPackageItem(item: unknown): Readonly<RpcPromptCapabilityCatalogPackage> {

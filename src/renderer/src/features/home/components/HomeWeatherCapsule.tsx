@@ -158,6 +158,41 @@ function formatOnlineWeatherPrimary(weather: HomeWeatherSnapshot, unit: Temperat
   return parts.join(' · ')
 }
 
+function resolveCelestialStatusSegments(
+  celestial: HomeCelestialState,
+  lunarText: string
+): { arcText: string; secondary: string; extraTooltip: string | null } {
+  if (celestial.sun.visible) {
+    const sunArcText = homeCopy.sunProgressLabel(Math.round(celestial.sun.progress * 100))
+    if (celestial.coVisible) {
+      const moonArcText = homeCopy.moonProgressLabel(Math.round(celestial.moon.progress * 100))
+      return {
+        arcText: `${sunArcText} · ${moonArcText}`,
+        secondary: `${homeCopy.sunAndMoonCoVisible} · ${lunarText}`,
+        extraTooltip: null
+      }
+    }
+    return { arcText: sunArcText, secondary: '', extraTooltip: null }
+  }
+
+  if (celestial.moon.renderVisible) {
+    return {
+      arcText: homeCopy.moonProgressLabel(Math.round(celestial.moon.progress * 100)),
+      secondary: lunarText,
+      extraTooltip: null
+    }
+  }
+
+  const nextRiseText = celestial.moon.nextRiseTimeText
+    ? homeCopy.moonriseAt(celestial.moon.nextRiseTimeText)
+    : homeCopy.moonBelowHorizon
+  return {
+    arcText: nextRiseText,
+    secondary: lunarText,
+    extraTooltip: celestial.moon.nextRiseTimeText ? homeCopy.moonBelowHorizon : null
+  }
+}
+
 function buildCapsuleCopy(
   celestial: HomeCelestialState,
   weather: HomeWeatherSnapshot | null,
@@ -169,22 +204,16 @@ function buildCapsuleCopy(
     typeof weather.temperatureC === 'number' &&
     Number.isFinite(weather.temperatureC)
   const lunarText = formatLunarPhaseLabel(celestial.lunarPhase)
-  const percent = Math.round(celestial.progress * 100)
-  const arcText =
-    celestial.body === 'sun'
-      ? homeCopy.sunProgressLabel(percent)
-      : homeCopy.moonProgressLabel(percent)
+  const { arcText, secondary, extraTooltip } = resolveCelestialStatusSegments(celestial, lunarText)
 
   const primary = isOnline
     ? formatOnlineWeatherPrimary(weather, unit)
     : `${homeCopy.celestialTrackOffline} · ${arcText}`
-  const secondary = celestial.body === 'moon' ? lunarText : ''
 
-  const tooltipParts = [
-    primary,
-    arcText,
-    `${lunarText} (${Math.round(celestial.lunarIllumination * 100)}%)`
-  ]
+  const tooltipParts = [primary]
+  if (isOnline) tooltipParts.push(arcText)
+  if (extraTooltip) tooltipParts.push(extraTooltip)
+  tooltipParts.push(`${lunarText} (${Math.round(celestial.lunarIllumination * 100)}%)`)
   if (isOnline && typeof weather.windSpeedKmh === 'number') {
     tooltipParts.push(formatRegionalWindSpeed(weather.windSpeedKmh, unit))
   }

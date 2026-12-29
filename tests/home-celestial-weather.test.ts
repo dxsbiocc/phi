@@ -698,3 +698,103 @@ test('rainy and drizzle weather dim sky, veil sun orb, and shift light-mode clou
   assert.equal(resolveCloudTintTone(rainPalette, false, 'rain'), 'overcast')
   assert.equal(resolveCloudTintTone(rainPalette, true, 'rain'), 'storm')
 })
+
+test('Meeus ephemeris renders simultaneous daytime Sun & Moon (日月同辉), points bright limb toward Sun, and hides sub-horizon Moon before late moonrise', () => {
+  setUiLanguage('zh-CN')
+  const darkTheme = createTheme({ palette: { mode: 'dark' } })
+  const alignedLocFor = (d: Date): { latitude: number; longitude: number } => ({
+    latitude: 34.05,
+    longitude: -d.getTimezoneOffset() / 4
+  })
+
+  // 1. Morning Waning Gibbous (~5 days after Dec 24 Full Moon): both rising Sun (East/left)
+  //    and setting Waning Gibbous Moon (West/right) are simultaneously above the horizon.
+  const morningDate = localDate(2026, 12, 29, 8, 45)
+  const morningCoVisible = computeHomeCelestialState(morningDate, alignedLocFor(morningDate))
+  assert.equal(morningCoVisible.sun.visible, true)
+  assert.equal(morningCoVisible.moon.renderVisible, true)
+  assert.equal(morningCoVisible.coVisible, true)
+  assert.ok(
+    morningCoVisible.sun.arc.orbX < morningCoVisible.moon.arc.orbX,
+    'morning Sun sits in the eastern sky while Waning Gibbous Moon sets in the western sky'
+  )
+  assert.ok(Math.abs(morningCoVisible.moon.screenBrightLimbDeg) > 90)
+
+  const coVisibleBackdrop = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: darkTheme },
+      createElement(HomeCelestialBackdrop, {
+        celestial: morningCoVisible,
+        condition: 'clear',
+        prefersReducedMotion: false
+      })
+    )
+  )
+  assert.match(coVisibleBackdrop, /data-phi-celestial-covisible="true"/)
+  assert.match(coVisibleBackdrop, /data-phi-celestial-orb="sun"/)
+  assert.match(coVisibleBackdrop, /data-phi-celestial-orb="moon"/)
+  assert.match(coVisibleBackdrop, /data-phi-moon-daytime="true"/)
+  assert.match(coVisibleBackdrop, /data-phi-celestial-secondary-arc="moon"/)
+
+  const coVisibleCapsule = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: darkTheme },
+      createElement(HomeWeatherCapsule, {
+        celestial: morningCoVisible,
+        weather: { status: 'offline', fetchedAt: '2026-12-29T08:45:00.000Z' }
+      })
+    )
+  )
+  assert.match(coVisibleCapsule, /日月同辉/)
+  assert.match(coVisibleCapsule, /日行 \d+% · 月行 \d+%/)
+
+  // 2. Afternoon First Quarter (~Dec 17 15:15 local): rising First Quarter Moon in East/mid-sky
+  //    co-visible with setting afternoon Sun in West; Moon's lit limb points rightward toward Sun.
+  const afternoonDate = localDate(2026, 12, 17, 15, 15)
+  const afternoonCoVisible = computeHomeCelestialState(afternoonDate, alignedLocFor(afternoonDate))
+  assert.equal(afternoonCoVisible.coVisible, true)
+  assert.ok(afternoonCoVisible.moon.arc.orbX < afternoonCoVisible.sun.arc.orbX)
+  assert.ok(Math.abs(afternoonCoVisible.moon.screenBrightLimbDeg) < 90)
+
+  // 3. Evening before late Waning Gibbous moonrise (Dec 28 19:58 local): both Sun and Moon are
+  //    below the horizon, so no fake Moon orb is rendered and capsule shows upcoming moonrise time.
+  const eveningPreRiseDate = localDate(2026, 12, 28, 19, 58)
+  const eveningPreRise = computeHomeCelestialState(
+    eveningPreRiseDate,
+    alignedLocFor(eveningPreRiseDate)
+  )
+  assert.equal(eveningPreRise.sun.visible, false)
+  assert.equal(eveningPreRise.moon.visible, false)
+  assert.equal(eveningPreRise.moon.renderVisible, false)
+  assert.ok(eveningPreRise.moon.nextRiseTimeText, 'expected upcoming moonrise local clock')
+
+  const moonlessBackdrop = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: darkTheme },
+      createElement(HomeCelestialBackdrop, {
+        celestial: eveningPreRise,
+        condition: 'clear',
+        prefersReducedMotion: false
+      })
+    )
+  )
+  assert.doesNotMatch(moonlessBackdrop, /data-phi-celestial-orb="moon"/)
+  assert.doesNotMatch(moonlessBackdrop, /data-phi-celestial-orb="sun"/)
+  assert.match(moonlessBackdrop, /data-phi-home-starfield="true"/)
+
+  const moonlessCapsule = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: darkTheme },
+      createElement(HomeWeatherCapsule, {
+        celestial: eveningPreRise,
+        weather: { status: 'offline', fetchedAt: '2026-12-28T19:58:00.000Z' }
+      })
+    )
+  )
+  assert.match(moonlessCapsule, /月出 \d{2}:\d{2}/)
+  assert.doesNotMatch(moonlessCapsule, /月行/)
+})

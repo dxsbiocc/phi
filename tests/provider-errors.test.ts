@@ -323,3 +323,156 @@ test('getProviderErrorDisplay classifies local SQLite database errors separately
   assert.equal(enLocked.action, null)
   assert.equal(enLocked.technicalDetails, lockedRaw)
 })
+
+test('runtime termination errors surface truthful titles/descriptions without misblaming Provider settings, and ChatBubble surfaces distinct rawMessage on unknown errors', async () => {
+  const thinkingLoopRaw = '模型陷入重复或超长思考循环，已中断当前轮次；请继续或调整提示后重试。'
+  const lengthRaw = '模型输出达到长度上限被截断，未完成当前任务；请继续或重试。'
+  const abortRaw = '模型响应意外中断，未完成当前任务；请继续或重试。'
+
+  setUiLanguage('zh-CN')
+  const zhLoop = getProviderErrorDisplay(thinkingLoopRaw, {
+    kind: 'unknown',
+    provider: 'local-mlx',
+    model: 'Qwen4-35B-A3B-MLX'
+  })
+  assert.equal(zhLoop.title, '思考循环已中断')
+  assert.match(zhLoop.description, /并非 Provider 连接异常/)
+  assert.equal(zhLoop.action, null)
+  assert.equal(zhLoop.showRawMessage, false)
+  assert.match(zhLoop.technicalDetails ?? '', /Qwen4-35B-A3B-MLX/)
+
+  const zhLen = getProviderErrorDisplay(lengthRaw)
+  assert.equal(zhLen.title, '输出达到长度上限')
+  assert.equal(zhLen.action, null)
+
+  const zhAbort = getProviderErrorDisplay(abortRaw)
+  assert.equal(zhAbort.title, '响应意外中断')
+  assert.equal(zhAbort.action, null)
+
+  setUiLanguage('en')
+  const enLoop = getProviderErrorDisplay(thinkingLoopRaw)
+  assert.equal(enLoop.title, 'Reasoning loop interrupted')
+  assert.match(enLoop.description, /rolled back to protect context/i)
+  assert.equal(enLoop.action, null)
+
+  const enLen = getProviderErrorDisplay(lengthRaw)
+  assert.equal(enLen.title, 'Output length limit reached')
+  assert.equal(enLen.action, null)
+
+  const enAbort = getProviderErrorDisplay(abortRaw)
+  assert.equal(enAbort.title, 'Response interrupted')
+  assert.equal(enAbort.action, null)
+
+  setUiLanguage('zh-CN')
+  const { createElement } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { ThemeProvider, createTheme } = await import('@mui/material')
+  const { ChatBubble } = await import('../src/renderer/src/components/chat/ChatBubble')
+  const { ExpandedStateContext, TabViewStateStore } =
+    await import('../src/renderer/src/lib/tabViewState')
+
+  const loopBubbleHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(ChatBubble, {
+        message: { id: 'err-loop', role: 'error', content: thinkingLoopRaw },
+        onGoSettings: () => undefined,
+        onOpenBackgroundJobs: () => undefined
+      })
+    )
+  )
+  assert.match(loopBubbleHtml, /思考循环已中断/)
+  assert.doesNotMatch(loopBubbleHtml, /去配置 Provider/)
+
+  const customUnknownRaw = 'Upstream MLX worker crashed while decoding KV cache block #42'
+  const collapsedUnknownHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(ChatBubble, {
+        message: { id: 'err-unk', role: 'error', content: customUnknownRaw },
+        onGoSettings: () => undefined,
+        onOpenBackgroundJobs: () => undefined
+      })
+    )
+  )
+  assert.match(collapsedUnknownHtml, /请求失败/)
+  assert.doesNotMatch(collapsedUnknownHtml, /Upstream MLX worker crashed/)
+
+  const store = new TabViewStateStore()
+  store.setExpanded('s1', 'notice:err-unk', true)
+  const expandedUnknownHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(
+        ExpandedStateContext.Provider,
+        { value: { scopeKey: 's1', store } },
+        createElement(ChatBubble, {
+          message: { id: 'err-unk', role: 'error', content: customUnknownRaw },
+          onGoSettings: () => undefined,
+          onOpenBackgroundJobs: () => undefined
+        })
+      )
+    )
+  )
+  assert.match(expandedUnknownHtml, /Upstream MLX worker crashed while decoding KV cache block #42/)
+  const fallbackDescMatches = expandedUnknownHtml.match(/模型请求未能完成。请稍后重试/g) ?? []
+  assert.equal(
+    fallbackDescMatches.length,
+    1,
+    'expanded error row must not repeat the single-line fallback description twice'
+  )
+
+  store.setExpanded('s1', 'notice:err-loop-open', true)
+  const expandedLoopHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(
+        ExpandedStateContext.Provider,
+        { value: { scopeKey: 's1', store } },
+        createElement(ChatBubble, {
+          message: {
+            id: 'err-loop-open',
+            role: 'error',
+            content: thinkingLoopRaw,
+            providerError: {
+              kind: 'unknown',
+              provider: 'mlx-local',
+              model: 'Qwen4-35B-A3B-MLX'
+            }
+          },
+          onGoSettings: () => undefined,
+          onOpenBackgroundJobs: () => undefined
+        })
+      )
+    )
+  )
+  assert.match(expandedLoopHtml, /data-phi-technical-details="true"/)
+  assert.match(expandedLoopHtml, /Provider: mlx-local · Model: Qwen4-35B-A3B-MLX/)
+
+  store.setExpanded('s1', 'notice:err-notice-kind', true)
+  const expandedNoticeKindHtml = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(
+        ExpandedStateContext.Provider,
+        { value: { scopeKey: 's1', store } },
+        createElement(ChatBubble, {
+          message: {
+            id: 'err-notice-kind',
+            role: 'error',
+            noticeKind: 'runtime_failure',
+            content: 'Remote kernel upload failed\nDigest mismatch on chunk 3'
+          },
+          onGoSettings: () => undefined,
+          onOpenBackgroundJobs: () => undefined
+        })
+      )
+    )
+  )
+  assert.match(expandedNoticeKindHtml, /Digest mismatch on chunk 3/)
+})

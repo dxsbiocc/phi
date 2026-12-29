@@ -114,7 +114,7 @@ function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?
   if (candidate.type === 'wrapper') {
     const target = canonicalWrapperId || candidate.id
     if (candidate.installed) {
-      return `Call Wrapper for "${target}" (wrapper_inspect then wrapper_run).`
+      return `Delegate execution to Wrapper for "${target}" (wrapper_inspect then wrapper_run; Phi provisions Nextflow/containers automatically even if nextflow is absent from interactive bash PATH).`
     }
     const familyHint = candidate.familyId
       ? ` Once ${candidate.familyId} is installed, other ${candidate.familyId} subcommands can be wrapped or run directly in the environment without re-searching.`

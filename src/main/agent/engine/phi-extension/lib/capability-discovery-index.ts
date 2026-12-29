@@ -24,7 +24,7 @@ import {
   getPreparedWrapperStageMeta,
   type PreparedWrapperStageMeta
 } from './capability-stage-disambiguation'
-import { codePointLength } from './capability-text-utils'
+import { codePointLength, joinHyphenatedCompoundToken } from './capability-text-utils'
 
 export interface PreparedAliasEntry {
   readonly lower: string
@@ -110,6 +110,18 @@ function pushPosting(map: Map<string, number[]>, key: string, docIdx: number): v
   }
 }
 
+function isIndexedNonStopToken(
+  candidate: string,
+  bm25Index: CatalogBm25Index,
+  docIdx: number
+): boolean {
+  return (
+    candidate.length >= 2 &&
+    !ASCII_STOPWORDS.has(candidate) &&
+    Boolean(bm25Index.postings.get(candidate)?.has(docIdx))
+  )
+}
+
 function findFirstAsciiSeedToken(
   lowerTerm: string,
   bm25Index: CatalogBm25Index,
@@ -118,19 +130,13 @@ function findFirstAsciiSeedToken(
   for (const match of lowerTerm.matchAll(/[a-z0-9][a-z0-9_./-]{1,}/gu)) {
     const token = match[0].replace(/[./-]+$/u, '')
     if (token.length < 2) continue
-    if (!ASCII_STOPWORDS.has(token) && bm25Index.postings.get(token)?.has(docIdx)) {
-      return token
-    }
-    const segs = token.split(/[/_.-]+/u)
+    if (isIndexedNonStopToken(token, bm25Index, docIdx)) return token
+    const segs = token.split(/[/_.-]+/u).filter((s) => s.length > 0)
+    const joined = joinHyphenatedCompoundToken(token, segs)
+    if (joined && isIndexedNonStopToken(joined, bm25Index, docIdx)) return joined
     for (let i = 0; segs.length > 1 && i < segs.length; i += 1) {
       const seg = segs[i]!
-      if (
-        seg.length >= 2 &&
-        !ASCII_STOPWORDS.has(seg) &&
-        bm25Index.postings.get(seg)?.has(docIdx)
-      ) {
-        return seg
-      }
+      if (isIndexedNonStopToken(seg, bm25Index, docIdx)) return seg
     }
   }
   return undefined
@@ -300,6 +306,44 @@ interface CatalogPostingAccumulators {
   readonly byWrapperOperation: Map<string, number[]>
 }
 
+const KNOWN_PORT_FORMAT_TOKENS = new Set(Object.keys(WORKSPACE_EXTENSION_SIGNALS))
+
+function collectNormalizedInputExtTokens(rawInput: string, out: Set<string>): void {
+  const lower = rawInput.trim().toLowerCase().replace(/^\./, '')
+  if (!lower) return
+  out.add(lower)
+  // Extract canonical format/extension tokens from structured `wrapper.yaml` port labels
+  // like `ms_files (mzml_files)`, `fasta (protein_fasta)`, `reads (.fastq.gz)`, `fastq_gz_files`.
+  for (const match of lower.matchAll(/[a-z0-9]+(?:[._]gz)?/gu)) {
+    const tok = match[0].replace('_gz', '.gz')
+    if (KNOWN_PORT_FORMAT_TOKENS.has(tok)) {
+      out.add(tok)
+      if (tok.endsWith('.gz')) out.add(tok.slice(0, -3))
+    }
+  }
+}
+
+function collectPreparedAliases(
+  aliases: readonly string[] | undefined,
+  bm25Index: CatalogBm25Index,
+  docIdx: number,
+  exactMentionByToken: Map<string, number[]>
+): { preparedAliases: readonly PreparedAliasEntry[]; aliasMissedSeed: boolean } {
+  const preparedAliases: PreparedAliasEntry[] = []
+  let aliasMissedSeed = false
+  for (const rawAlias of aliases ?? []) {
+    const aliasLower = rawAlias.trim().toLowerCase()
+    if (aliasLower.length < 2) continue
+    const pureAscii = isPureAsciiTerm(aliasLower)
+    if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
+    preparedAliases.push({ lower: aliasLower, pureAscii })
+    const seed = findFirstIndexedSeedToken(aliasLower, bm25Index, docIdx)
+    if (seed) pushPosting(exactMentionByToken, seed, docIdx)
+    else aliasMissedSeed = true
+  }
+  return { preparedAliases, aliasMissedSeed }
+}
+
 function indexEntryMentionsAndInputs(
   entry: CatalogCapabilityEntry,
   docIdx: number,
@@ -310,38 +354,29 @@ function indexEntryMentionsAndInputs(
   preparedAliases: readonly PreparedAliasEntry[]
   inputExtSet: ReadonlySet<string>
 } {
-  const preparedAliases: PreparedAliasEntry[] = []
-  let needsFallback = false
+  let idMissedSeed = false
   if (isSpecificExactId && idLower.length >= 2) {
     const seed = findFirstIndexedSeedToken(idLower, acc.bm25Index, docIdx)
     if (seed) pushPosting(acc.exactMentionByToken, seed, docIdx)
-    else needsFallback = true
+    else idMissedSeed = true
   }
-  for (const rawAlias of entry.aliases ?? []) {
-    const aliasLower = rawAlias.trim().toLowerCase()
-    if (aliasLower.length < 2) continue
-    const pureAscii = isPureAsciiTerm(aliasLower)
-    if (pureAscii && (aliasLower.length < 3 || ASCII_STOPWORDS.has(aliasLower))) continue
-    preparedAliases.push({ lower: aliasLower, pureAscii })
-    const seed = findFirstIndexedSeedToken(aliasLower, acc.bm25Index, docIdx)
-    if (seed) pushPosting(acc.exactMentionByToken, seed, docIdx)
-    else needsFallback = true
-  }
-  if (needsFallback) acc.specialMentionDocIdxs.push(docIdx)
+  const { preparedAliases, aliasMissedSeed } = collectPreparedAliases(
+    entry.aliases,
+    acc.bm25Index,
+    docIdx,
+    acc.exactMentionByToken
+  )
+  if (idMissedSeed || aliasMissedSeed) acc.specialMentionDocIdxs.push(docIdx)
 
-  let inputExtSet: ReadonlySet<string> = EMPTY_STRING_SET
-  if (entry.inputs && entry.inputs.length > 0) {
-    const set = new Set<string>()
-    for (let i = 0; i < entry.inputs.length; i += 1) {
-      const ext = entry.inputs[i]!.toLowerCase().replace(/^\./, '')
-      if (ext) {
-        set.add(ext)
-        pushPosting(acc.byInputExt, ext, docIdx)
-      }
-    }
-    if (set.size > 0) inputExtSet = set
+  if (!entry.inputs || entry.inputs.length === 0) {
+    return { preparedAliases, inputExtSet: EMPTY_STRING_SET }
   }
-  return { preparedAliases, inputExtSet }
+  const set = new Set<string>()
+  for (let i = 0; i < entry.inputs.length; i += 1) {
+    collectNormalizedInputExtTokens(entry.inputs[i]!, set)
+  }
+  for (const ext of set) pushPosting(acc.byInputExt, ext, docIdx)
+  return { preparedAliases, inputExtSet: set.size > 0 ? set : EMPTY_STRING_SET }
 }
 
 function pushDerivedWorkspaceBonus(

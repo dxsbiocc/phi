@@ -86,6 +86,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       continue
     }
     const tags = nonEmptyStrings(item.tags)
+    const aliases = nonEmptyStrings(item.aliases)
     const tools = nonEmptyStrings(item.tools)
     const requiredSteps = nonEmptyStrings(item.requiredSteps)
     const includedTools = nonEmptyStrings(item.includedTools)
@@ -106,6 +107,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(typeof item.packageId === 'string' && item.packageId
         ? { packageId: item.packageId }
         : {}),
+      ...(typeof item.entry === 'string' && item.entry ? { entry: item.entry } : {}),
       ...(wrapperKind ? { wrapperKind } : {}),
       ...(typeof item.familyId === 'string' && item.familyId ? { familyId: item.familyId } : {}),
       ...(typeof item.primaryTool === 'string' && item.primaryTool
@@ -118,6 +120,7 @@ export function sessionCapabilityCatalog(value: unknown): CapabilityCatalogSnaps
       ...(requiredSteps ? { requiredSteps } : {}),
       ...(includedTools ? { includedTools } : {}),
       ...(tags ? { tags } : {}),
+      ...(aliases ? { aliases } : {}),
       ...(tools ? { tools } : {}),
       ...(typeof item.version === 'string' && item.version ? { version: item.version } : {}),
       ...(typeof item.source === 'string' && item.source ? { source: item.source } : {}),

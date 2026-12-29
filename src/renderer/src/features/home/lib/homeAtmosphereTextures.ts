@@ -364,11 +364,35 @@ export function buildSunSurfaceStyles(warmth: number, cloudDim: number): Celesti
 
 export function buildMoonSurfaceStyles(
   cloudDim: number,
-  darkTheme: boolean
+  darkTheme: boolean,
+  options?: { illumination?: number; daytimeSky?: boolean }
 ): CelestialBodyVisualStyle {
-  const glowStrength = cloudDim * (0.4 + 0.6 * cloudDim)
+  const illumination = Math.min(1, Math.max(0.05, options?.illumination ?? 1))
+  const daytimeSky = options?.daytimeSky === true
+  const phaseGlow = 0.28 + 0.72 * illumination
+  const glowStrength = cloudDim * (0.4 + 0.6 * cloudDim) * phaseGlow
+
+  if (daytimeSky) {
+    return {
+      coronaSize: Math.round(108 + 34 * cloudDim * phaseGlow),
+      coronaBg: darkTheme
+        ? `radial-gradient(circle, rgba(226, 236, 255, ${(0.18 * glowStrength).toFixed(3)}) 0%, rgba(190, 210, 255, 0) 64%)`
+        : `radial-gradient(circle, rgba(255, 255, 255, ${(0.24 * glowStrength).toFixed(3)}) 0%, rgba(255, 255, 255, 0) 62%)`,
+      surfaceBg: [
+        MOON_REGOLITH_BG,
+        darkTheme
+          ? 'radial-gradient(circle at 42% 38%, #f8fbff 0%, #dce6f7 58%, #b9cae4 100%)'
+          : 'radial-gradient(circle at 42% 38%, #ffffff 0%, #f1f5fb 62%, #dbe4f0 100%)'
+      ].join(', '),
+      shadeBg:
+        'radial-gradient(circle at 50% 50%, transparent 56%, rgba(148, 163, 184, 0.22) 100%)',
+      boxShadow: 'none',
+      opacity: Math.max(0.18, (darkTheme ? 0.64 : 0.76) * cloudDim)
+    }
+  }
+
   return {
-    coronaSize: Math.round(170 + 60 * cloudDim),
+    coronaSize: Math.round(150 + 80 * cloudDim * phaseGlow),
     coronaBg: darkTheme
       ? `radial-gradient(circle, rgba(205, 222, 255, ${(0.36 * glowStrength).toFixed(3)}) 0%, rgba(160, 190, 255, ${(0.14 * glowStrength).toFixed(3)}) 42%, transparent 68%)`
       : `radial-gradient(circle, rgba(148, 163, 210, ${(0.26 * glowStrength).toFixed(3)}) 0%, rgba(148, 163, 210, 0) 68%)`,
@@ -376,12 +400,9 @@ export function buildMoonSurfaceStyles(
       MOON_REGOLITH_BG,
       'radial-gradient(circle at 38% 34%, #ffffff 0%, #e9eef7 52%, #c9d4e6 82%, #9eb0cb 100%)'
     ].join(', '),
-    shadeBg: [
-      'linear-gradient(105deg, transparent 44%, rgba(20, 30, 55, 0.42) 76%, rgba(8, 14, 30, 0.78) 100%)',
-      'radial-gradient(circle at 50% 50%, transparent 58%, rgba(24, 38, 70, 0.42) 100%)'
-    ].join(', '),
+    shadeBg: 'radial-gradient(circle at 50% 50%, transparent 58%, rgba(24, 38, 70, 0.38) 100%)',
     boxShadow: darkTheme
-      ? `0 0 22px 4px rgba(205, 222, 255, ${(0.5 * glowStrength).toFixed(3)})`
+      ? `0 0 ${Math.round(14 + 10 * phaseGlow)}px ${Math.round(2 + 3 * phaseGlow)}px rgba(205, 222, 255, ${(0.48 * glowStrength).toFixed(3)})`
       : `0 0 14px 2px rgba(100, 116, 139, ${(0.28 * glowStrength).toFixed(3)})`,
     opacity: Math.max(0.24, 0.24 + 0.76 * cloudDim)
   }

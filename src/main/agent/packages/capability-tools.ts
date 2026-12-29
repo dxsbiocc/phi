@@ -256,12 +256,14 @@ export function buildCapabilityTools(
   }
 
   function formatToolResponse(name: string, result: unknown): PhiToolResult {
+    const mcpEnriched =
+      name === 'capability_search' && options.inspectMcpRuntime
+        ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
+        : result
     const searchEnriched =
       name === 'capability_search'
-        ? applyWrapperInvokeModeToDetail(
-            options.inspectMcpRuntime
-              ? enrichMcpSearchCandidates(result, options.inspectMcpRuntime())
-              : result,
+        ? enrichReadyWrapperSearchCandidates(
+            applyWrapperInvokeModeToDetail(mcpEnriched, options.wrapperInvokeMode),
             options.wrapperInvokeMode
           )
         : result
@@ -431,6 +433,53 @@ function applyWrapperInvokeModeToDetail(
       ? `Call wrapper_inspect for "${target}" then wrapper_run.`
       : `Install via capability_install({ candidateId: "${String(d.candidateId ?? '')}", reason: "..." }), then call wrapper_inspect for "${target}" and wrapper_run.${familyHint}`
   return { ...result, detail: { ...d, invoke } }
+}
+
+function isReadyWrapperCandidate(
+  candidate: unknown
+): candidate is Record<string, unknown> & { id: string } {
+  return (
+    isRecord(candidate) &&
+    candidate.type === 'wrapper' &&
+    candidate.installed === true &&
+    candidate.enabled === true &&
+    typeof candidate.id === 'string' &&
+    candidate.id.trim().length > 0 &&
+    (candidate.nextAction === undefined || candidate.nextAction === 'ready') &&
+    candidate.invokeHint === undefined
+  )
+}
+
+function enrichReadyWrapperSearchCandidates(
+  result: unknown,
+  invokeMode?: 'delegate' | 'direct'
+): unknown {
+  if (!isRecord(result) || !Array.isArray(result.candidates)) return result
+  let changed = false
+  const direct = invokeMode === 'direct'
+  const candidates = result.candidates.map((candidate) => {
+    if (!isReadyWrapperCandidate(candidate)) return candidate
+    changed = true
+    const rawId = candidate.id.trim()
+    const explicitCanonical =
+      typeof candidate.canonicalWrapperId === 'string' && candidate.canonicalWrapperId.trim()
+        ? candidate.canonicalWrapperId.trim()
+        : undefined
+    const target = explicitCanonical ?? formatCanonicalWrapperId(rawId) ?? rawId
+    const invokeHint: WrapperInvokeHint = direct
+      ? {
+          tool: 'wrapper_inspect',
+          wrapperId: target,
+          nextStep: `Ready — call \`wrapper_inspect\` for \`${target}\` then \`wrapper_run\` (Phi runs Nextflow/containers automatically).`
+        }
+      : {
+          tool: 'Wrapper',
+          wrapperId: target,
+          nextStep: `Ready — delegate execution to \`Wrapper\` for \`${target}\` (Phi provisions Nextflow/containers automatically; do not run nextflow/docker via bash).`
+        }
+    return { ...candidate, invokeHint }
+  })
+  return changed ? { ...result, candidates } : result
 }
 
 function matchMcpSummariesForServer(

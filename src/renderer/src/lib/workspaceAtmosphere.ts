@@ -189,7 +189,7 @@ export function workspaceSidebarRailBgColor(theme: Theme, translucentHome = true
   void translucentHome
   return alpha(
     dark ? theme.palette.background.default : theme.palette.background.paper,
-    dark ? 0.1 : 0.22
+    dark ? 0.76 : 0.82
   )
 }
 

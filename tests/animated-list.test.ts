@@ -165,6 +165,7 @@ test('animated list panels gate observer allocation with enabled and avoid neste
     'src/renderer/src/components/SidebarAccordionGroup.tsx',
     'utf8'
   )
+  const jobGroupSource = readFileSync('src/renderer/src/components/BackgroundJobGroup.tsx', 'utf8')
   const jobsSource = readFileSync('src/renderer/src/features/jobs/BackgroundJobsPanel.tsx', 'utf8')
   const messagesSource = readFileSync(
     'src/renderer/src/features/messages/MessagesPanel.tsx',
@@ -179,7 +180,12 @@ test('animated list panels gate observer allocation with enabled and avoid neste
     accordionSource,
     /enabled:\s*selfScrollAnimated\s*&&\s*expanded\s*&&\s*!animatedListDisabled/
   )
-  assert.match(jobsSource, /enabled:\s*visible\s*&&\s*!selected/)
+  assert.match(
+    jobGroupSource,
+    /enabled:\s*selfScrollAnimated\s*&&\s*expanded\s*&&\s*!animatedListDisabled/
+  )
+  assert.match(jobsSource, /const listViewActive = visible && !selected/)
+  assert.match(jobsSource, /animatedListDisabled=\{!listViewActive\}/)
   assert.doesNotMatch(jobsSource, /AnimatedListItem/)
   assert.match(messagesSource, /enabled:\s*visible\s*&&\s*visibleMessages\.length\s*>\s*0/)
 

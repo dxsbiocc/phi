@@ -39,6 +39,7 @@ export interface PrerouterInstalledWrapper {
   id: string
   title: string
   summary: string
+  entry?: string
   packageId?: string
   wrapperKind?: WrapperKind
   familyId?: string
@@ -47,6 +48,7 @@ export interface PrerouterInstalledWrapper {
   stage?: string
   requiredSteps?: readonly string[]
   includedTools?: readonly string[]
+  aliases?: readonly string[]
   tags?: readonly string[]
   tools?: readonly string[]
   version?: string
@@ -102,9 +104,7 @@ function copySnapshotFields(
   return out
 }
 
-const WRAPPER_SNAPSHOT_KEYS = SNAPSHOT_OPTIONAL_KEYS.filter(
-  (k) => k !== 'entry' && k !== 'category' && k !== 'aliases'
-)
+const WRAPPER_SNAPSHOT_KEYS = SNAPSHOT_OPTIONAL_KEYS.filter((k) => k !== 'category')
 const CATALOG_SNAPSHOT_KEYS = SNAPSHOT_OPTIONAL_KEYS.filter((k) => k !== 'packageId')
 
 /**
@@ -133,17 +133,20 @@ function appendSnapshotCatalogEntry(
 }
 
 function collectActiveWrapperIds(agentDir: string, cwd?: string): Set<string> {
-  const activeWrapperIds = new Set<string>(
-    listWrapperCompositionCatalog({
-      agentDir,
-      ...(cwd ? { projectDir: cwd } : {})
-    }).map((entry) => entry.manifest.id)
-  )
+  const activeWrapperIds = new Set<string>()
+  for (const entry of listWrapperCompositionCatalog({
+    agentDir,
+    ...(cwd ? { projectDir: cwd } : {})
+  })) {
+    activeWrapperIds.add(entry.manifest.id)
+    if (entry.packageId) activeWrapperIds.add(entry.packageId)
+  }
   if (cwd && existsSync(join(cwd, '.phi', 'wrappers'))) {
     for (const entry of listWrapperCompositionCatalog({
       sourceRoot: join(cwd, '.phi', 'wrappers')
     })) {
       activeWrapperIds.add(entry.manifest.id)
+      if (entry.packageId) activeWrapperIds.add(entry.packageId)
     }
   }
   return activeWrapperIds
@@ -171,6 +174,17 @@ function enablementStamp(agentDir: string): string {
   }
 }
 
+function isActiveWrapperIndexEntry(
+  entry: ReturnType<typeof loadOrBuildCapabilityIndex>['entries'][number],
+  activeWrapperIds: ReadonlySet<string>
+): boolean {
+  return (
+    activeWrapperIds.has(entry.id) ||
+    (entry.entry !== undefined && activeWrapperIds.has(entry.entry)) ||
+    (entry.packageId !== undefined && activeWrapperIds.has(entry.packageId))
+  )
+}
+
 function computeCapabilityCatalogSnapshot(
   index: ReturnType<typeof loadOrBuildCapabilityIndex>,
   agentDir: string,
@@ -184,7 +198,10 @@ function computeCapabilityCatalogSnapshot(
 
   for (const entry of index.entries) {
     if (entry.type === 'wrapper' && entry.installed) {
-      if (activeWrapperIds.has(entry.id) && installedWrappers.length < MAX_SNAPSHOT_WRAPPERS) {
+      if (
+        isActiveWrapperIndexEntry(entry, activeWrapperIds) &&
+        installedWrappers.length < MAX_SNAPSHOT_WRAPPERS
+      ) {
         installedWrappers.push({
           id: entry.id,
           title: entry.name,

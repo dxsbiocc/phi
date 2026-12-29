@@ -8,7 +8,10 @@ import MarkdownContent, { type LocalPathKind } from '../MarkdownContent'
 import { TechnicalDetailsDisclosure } from '../TechnicalDetailsDisclosure'
 import { ChatAssistantMessage } from './ChatAssistantMessage'
 import { PhiProtocolBlock } from './PhiProtocolBlock'
-import { getProviderErrorDisplay, redactProviderErrorMessage } from '../../lib/providerErrors'
+import {
+  redactProviderErrorMessage,
+  resolveProviderErrorNoticeView
+} from '../../lib/providerErrors'
 import { PhiIcons } from '../../icons'
 import type { ChatMessage } from '../../types'
 import {
@@ -151,6 +154,7 @@ export const ChatBubble = memo(function ChatBubble({
         if (hasExtraDetail) {
           return (
             <NoticeRow
+              persistKey={`notice:${message.id}`}
               level="error"
               title={chatCopy.contextCompactionFailed}
               detail={summary}
@@ -218,6 +222,7 @@ export const ChatBubble = memo(function ChatBubble({
     if (message.noticeKind) {
       return (
         <NoticeRow
+          persistKey={`notice:${message.id}`}
           level="error"
           title={chatEventCopy.noticeTitle[message.noticeKind] ?? chatEventCopy.noticeTitle.error}
           detail={
@@ -231,26 +236,27 @@ export const ChatBubble = memo(function ChatBubble({
         </NoticeRow>
       )
     }
-    const display = getProviderErrorDisplay(message.content, message.providerError)
-    const detail = firstLine(display.description)
+    const view = resolveProviderErrorNoticeView(message.content, message.providerError)
     return (
       <NoticeRow
+        persistKey={`notice:${message.id}`}
         level="error"
-        title={display.title}
-        detail={detail}
+        title={view.title}
+        detail={view.detail}
         action={
-          display.action === 'providerSettings' ? (
+          view.action === 'providerSettings' ? (
             <Button size="small" onClick={onGoSettings} sx={{ minHeight: 32, py: 0 }}>
-              {display.actionLabel}
+              {view.actionLabel}
             </Button>
           ) : undefined
         }
         onContentResize={onContentResize}
       >
-        <NoticeBody text={display.description} />
-        {display.technicalDetails ? (
+        {view.expandedBodyText !== null ? <NoticeBody text={view.expandedBodyText} /> : null}
+        {view.technicalDetails ? (
           <TechnicalDetailsDisclosure
-            details={display.technicalDetails}
+            details={view.technicalDetails}
+            defaultExpanded={view.defaultExpandTechnicalDetails}
             onToggle={onContentResize}
           />
         ) : null}

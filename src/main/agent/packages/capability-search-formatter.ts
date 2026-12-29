@@ -185,7 +185,7 @@ function deriveScopeDiffNotesForMixedList(
 function readInvokeHintNextStep(value: unknown): string | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const nextStep = (value as Record<string, unknown>).nextStep
-  return typeof nextStep === 'string' ? clampCodePoints(nextStep, 140) : undefined
+  return typeof nextStep === 'string' ? clampCodePoints(nextStep, 165) : undefined
 }
 
 function isLocalCustomWrapperCandidate(type: string, id: string, source: unknown): boolean {
@@ -589,12 +589,16 @@ export function formatCapabilitySearchResultForModel(raw: unknown): string {
 }
 
 const READY_MCP_ENRICHMENT_RESERVE_CHARS = 220
+const READY_WRAPPER_ENRICHMENT_RESERVE_CHARS = 180
 
-function needsReadyMcpEnrichmentReserve(candidate: CapabilityCandidate): boolean {
-  if (candidate.type !== 'mcp' || !candidate.installed || !candidate.enabled) return false
-  if (candidate.nextAction !== undefined && candidate.nextAction !== 'ready') return false
+function computePostBudgetEnrichmentReserve(candidate: CapabilityCandidate): number {
+  if (!candidate.installed || !candidate.enabled) return 0
+  if (candidate.nextAction !== undefined && candidate.nextAction !== 'ready') return 0
   const record = candidate as unknown as Record<string, unknown>
-  return record.invokeHint === undefined
+  if (record.invokeHint !== undefined) return 0
+  if (candidate.type === 'mcp') return READY_MCP_ENRICHMENT_RESERVE_CHARS
+  if (candidate.type === 'wrapper') return READY_WRAPPER_ENRICHMENT_RESERVE_CHARS
+  return 0
 }
 
 export function fitCandidatesToTextBudget(
@@ -611,9 +615,7 @@ export function fitCandidatesToTextBudget(
       candidate as unknown as Record<string, unknown>,
       diffs[i]
     )
-    const enrichmentReserve = needsReadyMcpEnrichmentReserve(candidate)
-      ? READY_MCP_ENRICHMENT_RESERVE_CHARS
-      : 0
+    const enrichmentReserve = computePostBudgetEnrichmentReserve(candidate)
     const itemLen = entry.cpLen + enrichmentReserve + (out.length > 0 ? 1 : 0)
     if (out.length > 0 && usedChars + itemLen > maxChars) break
     out.push(candidate)

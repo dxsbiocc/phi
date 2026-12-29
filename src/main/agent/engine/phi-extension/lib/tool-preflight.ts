@@ -2,6 +2,7 @@ import { isRecord } from './common'
 
 export type ToolPreflightKind =
   | 'ssh_display_uri'
+  | 'cap_detail_ref_uri'
   | 'xdev_edit_disallowed'
   | 'xdev_invalid_json'
   | 'empty_execution_payload'
@@ -29,6 +30,7 @@ const TARGET_PATH_KEYS = ['path', 'file_path', 'filePath'] as const
 const PLAIN_TEXT_XDEV_DEVICES = wordSet('propose resolve reject report_issue')
 
 const SSH_URI_PREFIX_RE = /^ssh:\/\//iu
+const CAP_DETAIL_REF_URI_RE = /^cap:[A-Za-z0-9._-]+:(?:wrapper|plugin|skill|mcp):/iu
 const XD_URI_PREFIX_RE = /^\[?xd:\/\//iu
 const XD_CANONICAL_DEVICE_RE = /^xd:\/\/([a-zA-Z0-9_.-]+)$/iu
 const XD_HELP_CONTENT_RE = /^\s*(?:\?|help)?\s*$/iu
@@ -139,6 +141,11 @@ function checkPathAndUriRules(toolName: string, input: Dict): CheckResult {
     }
   }
   const allPaths = FILE_PATH_TOOLS.has(toolName) ? collectPaths(toolName, input, true) : []
+  const capRefPath = allPaths.map((v) => v.trim()).find((v) => CAP_DETAIL_REF_URI_RE.test(v))
+  if (capRefPath) {
+    const msg = `\`${capRefPath}\` is a \`capability_search\` detail reference, not a filesystem path. Call \`capability_search({ detail: "${capRefPath}" })\` to view its contract, or delegate installed wrappers directly to \`Wrapper\`.`
+    return block('cap_detail_ref_uri', toolName, msg)
+  }
   if (allPaths.some((v) => SSH_URI_PREFIX_RE.test(v.trim()))) {
     const msg =
       '`ssh://` labels are display-only metadata, not tool paths. Pass a project-relative or workspace file path instead.'

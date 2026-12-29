@@ -11,6 +11,8 @@ import { loadRpcPromptPolicy } from '../lib/rpc-prompt-policy-reader'
 import type { RpcRuntimeConfig } from '../lib/rpc-runtime-config'
 import { rpcWorkModePrompt } from '../lib/rpc-plan-prompt'
 import {
+  extractTaskSpecReadGoal,
+  isWorkflowWrapperSummary,
   parseMcpToolName,
   projectCatalogPackagesForGroupedBlock,
   renderCapabilitiesBlock,
@@ -146,12 +148,8 @@ export function createRpcPromptExtension(
                 installedSkills: policy.capabilities?.skills,
                 mcpTools: remoteMcpTools,
                 unavailableMcpServers: policy.capabilities?.unavailableMcpServers,
-                installedWorkflows: remoteWrappers.filter(
-                  (w) =>
-                    w.wrapperKind === 'workflow' ||
-                    w.id.startsWith('workflow-') ||
-                    w.id.includes('/workflows/')
-                ),
+                installedWrappers: remoteWrappers.filter((w) => !isWorkflowWrapperSummary(w)),
+                installedWorkflows: remoteWrappers.filter(isWorkflowWrapperSummary),
                 ...projectCatalogPackagesForGroupedBlock(policy.capabilities?.catalogPackages)
               })
             : renderCapabilitiesBlock({
@@ -232,6 +230,54 @@ export function createRpcPromptExtension(
           ]
         }
       })
+
+      pi.on('tool_result', (event, ctx) => {
+        if (ctx.agent.kind !== 'main') return undefined
+        if (event.toolName !== 'read' || event.isError === true) return undefined
+        if (cachedRemoteCatalogEntries.length === 0) return undefined
+        const taskGoal = extractTaskSpecReadGoal(event.input, event.content)
+        if (!taskGoal) return undefined
+        const effectiveWorkMode = options?.getActiveWorkMode?.() ?? policy.workMode
+        const discoveryMode: DiscoveryContext['mode'] =
+          effectiveWorkMode === 'plan'
+            ? 'plan_review'
+            : effectiveWorkMode === 'plan_execute'
+              ? 'plan_execute'
+              : 'direct'
+        const workspaceFileExtensions = scanWorkspaceFileExtensions(runtime.projectRoot)
+        const discoveryContext: DiscoveryContext = {
+          projectId: policy.projectId,
+          taskGoal,
+          role: 'main',
+          mode: discoveryMode,
+          executionHost: 'ssh',
+          platform: process.platform,
+          catalogGeneration: policy.nonce,
+          permissionVersion: 1,
+          envFingerprint: policy.runtime?.rootLabel ?? 'remote',
+          registeredTools: pi.getActiveTools(),
+          ...(policy.egressAuthorized === true ? { egressAuthorized: true } : {}),
+          ...(workspaceFileExtensions.length > 0 ? { workspaceFileExtensions } : {})
+        }
+        const delivery = discoverTaskCapabilities({
+          catalog: cachedRemoteCatalogEntries,
+          context: discoveryContext,
+          mode: 'inject',
+          alreadyRecommendedKeys: recommendedKeys
+        })
+        if (!delivery.injectedBlock) return undefined
+        delivery.delivered.forEach((item) => {
+          recommendedKeys.add(
+            buildDiscoveryDeliveryDedupKey(
+              item.canonicalKey,
+              discoveryContext,
+              item.contractVerificationPending ? 'pending' : 'verified'
+            )
+          )
+        })
+        return { additionalContext: delivery.injectedBlock }
+      })
+
       installed = true
     }
   }

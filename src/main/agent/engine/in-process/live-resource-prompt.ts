@@ -1,12 +1,19 @@
 import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 
-import { stableCompare } from '../phi-extension/lib/capability-text-utils'
 import type { DefaultResourceLoader } from './session-factory'
 import type { SessionResourceSnapshot } from './session-resource-input'
-import { getCapabilityIndexEpoch } from '../../packages/capability-index-store'
+import {
+  captureFastResourceSnapshot,
+  computeLiveResourceFingerprint,
+  matchesFastResourceSnapshot,
+  type FastResourceSnapshot,
+  type FingerprintEvalInput
+} from './live-resource-fingerprint'
 import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
 import { supportsDelegationTool } from './session-agent-tools'
 import {
+  extractTaskSpecReadGoal,
+  isWorkflowWrapperSummary,
   parseMcpToolName,
   projectCatalogPackagesForGroupedBlock,
   renderCapabilitiesBlock,
@@ -18,7 +25,6 @@ import type { ExecutionProfile } from '../phi-extension/lib/execution-profile'
 import {
   getDefaultCapabilityDiagnostics,
   nowHighResMs,
-  recordCapabilityDiagnostic,
   type CapabilityDiagnosticsCollector
 } from '../phi-extension/lib/capability-diagnostics'
 import {
@@ -35,9 +41,6 @@ import {
 const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
 const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
 const TASK_CANDIDATES_PREFIX = '<phi_task_candidates'
-const TASK_SPEC_BASENAME_RE =
-  /^(?:task|prompt|instructions?|brief|spec|readme)\.(?:json|ya?ml|md|txt)$/i
-const MAX_TASK_SPEC_DISCOVERY_CHARS = 2_000
 const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
 const EMBEDDED_CAPABILITY_HINT_BLOCK = /<phi_capability_hint>[\s\S]*?<\/phi_capability_hint>\s*/g
 const EMBEDDED_TASK_CANDIDATES_BLOCK =
@@ -94,211 +97,6 @@ export interface LiveResourceBlockOptions {
   readonly capabilitiesLayout?: 'grouped' | 'legacy'
 }
 
-const FNV_OFFSET_1 = 0x811c9dc5
-const FNV_PRIME_1 = 0x01000193
-const FNV_OFFSET_2 = 0x9e3779b9
-const FNV_PRIME_2 = 0x85ebca6b
-
-interface FingerprintHasher {
-  feedString(value: string): void
-  feedNumber(value: number): void
-  digest(): string
-}
-
-function createFingerprintHasher(): FingerprintHasher {
-  let h1 = FNV_OFFSET_1
-  let h2 = FNV_OFFSET_2
-  let totalChars = 0
-
-  const feedCode = (code: number): void => {
-    h1 ^= code & 0xffff
-    h1 = Math.imul(h1, FNV_PRIME_1)
-    h2 ^= (code ^ (code >>> 8)) & 0xffff
-    h2 = Math.imul(h2, FNV_PRIME_2)
-  }
-
-  return {
-    feedString(value: string): void {
-      const len = value.length
-      totalChars += len
-      feedCode(len & 0xffff)
-      feedCode((len >>> 16) & 0xffff)
-      for (let i = 0; i < len; i += 1) {
-        feedCode(value.charCodeAt(i))
-      }
-      feedCode(0xfffe)
-    },
-    feedNumber(value: number): void {
-      feedCode(value & 0xffff)
-      feedCode((value >>> 16) & 0xffff)
-      feedCode(0xfffd)
-    },
-    digest(): string {
-      return `${(h1 >>> 0).toString(16)}:${(h2 >>> 0).toString(16)}:${totalChars}`
-    }
-  }
-}
-
-const catalogPackagesHashCache = new WeakMap<readonly unknown[], string>()
-
-function hashCatalogPackagesArray(
-  catalogPackages: readonly NonNullable<
-    NonNullable<SessionResourceSnapshot['capabilityCatalog']>['catalogPackages']
-  >[number][]
-): string {
-  const cached = catalogPackagesHashCache.get(catalogPackages)
-  if (cached !== undefined) return cached
-  const sub = createFingerprintHasher()
-  sub.feedNumber(catalogPackages.length)
-  for (const pkg of catalogPackages) {
-    sub.feedString(pkg.id)
-    sub.feedString(pkg.type)
-    sub.feedString(pkg.entry ?? '')
-    sub.feedString(pkg.wrapperKind ?? '')
-    sub.feedString(pkg.stage ?? '')
-    sub.feedString(pkg.version ?? '')
-    sub.feedString(pkg.summary ?? '')
-    sub.feedString((pkg.tags ?? []).join(','))
-    sub.feedString((pkg.aliases ?? []).join(','))
-    sub.feedString((pkg.tools ?? []).join(','))
-  }
-  const digest = sub.digest()
-  catalogPackagesHashCache.set(catalogPackages, digest)
-  return digest
-}
-
-function feedSkillsFingerprint(
-  hasher: ReturnType<typeof createFingerprintHasher>,
-  skills: readonly unknown[]
-): void {
-  hasher.feedNumber(skills.length)
-  for (const rawSkill of skills) {
-    if (!rawSkill || typeof rawSkill !== 'object') {
-      hasher.feedNumber(0)
-      continue
-    }
-    const skill = rawSkill as {
-      name?: unknown
-      description?: unknown
-      hide?: unknown
-      attachTo?: unknown
-    }
-    hasher.feedNumber(1)
-    hasher.feedString(typeof skill.name === 'string' ? skill.name : '')
-    hasher.feedString(typeof skill.description === 'string' ? skill.description : '')
-    hasher.feedNumber(skill.hide === true ? 1 : 0)
-    const attachTo = Array.isArray(skill.attachTo)
-      ? skill.attachTo.filter((item): item is string => typeof item === 'string').join(',')
-      : ''
-    hasher.feedString(attachTo)
-  }
-}
-
-function feedCatalogFingerprint(
-  hasher: ReturnType<typeof createFingerprintHasher>,
-  catalog: SessionResourceSnapshot['capabilityCatalog']
-): void {
-  hasher.feedString(catalog?.generation ?? '')
-  const installedPluginIds = [...(catalog?.installedPluginIds ?? [])].sort(stableCompare)
-  hasher.feedNumber(installedPluginIds.length)
-  for (const pluginId of installedPluginIds) hasher.feedString(pluginId)
-  const wrappers = catalog?.installedWrappers ?? []
-  hasher.feedNumber(wrappers.length)
-  for (const wrapper of wrappers) {
-    hasher.feedString(wrapper.id)
-    for (const field of [
-      wrapper.title,
-      wrapper.summary,
-      wrapper.wrapperKind,
-      wrapper.stage,
-      wrapper.version,
-      wrapper.executionLocality
-    ]) {
-      hasher.feedString(field ?? '')
-    }
-    hasher.feedString((wrapper.tags ?? []).join(','))
-    hasher.feedString((wrapper.tools ?? []).join(','))
-  }
-  hasher.feedString(hashCatalogPackagesArray(catalog?.catalogPackages ?? []))
-}
-
-function feedMcpFingerprint(
-  hasher: ReturnType<typeof createFingerprintHasher>,
-  unavailableMcpServers: readonly string[] | undefined,
-  mcpTools: readonly CapabilityMcpToolSummary[] | undefined
-): void {
-  const sortedUnavailable = [
-    ...new Set(
-      (unavailableMcpServers ?? [])
-        .map((server) => server.trim())
-        .filter((server) => server.length > 0)
-    )
-  ].sort(stableCompare)
-  hasher.feedNumber(sortedUnavailable.length)
-  for (const server of sortedUnavailable) hasher.feedString(server)
-  if (mcpTools === undefined) return
-  const sortedMcp = [...mcpTools].sort((a, b) => stableCompare(a.name, b.name))
-  hasher.feedNumber(sortedMcp.length)
-  for (const tool of sortedMcp) {
-    hasher.feedString(tool.name)
-    hasher.feedNumber(tool.active ? 1 : 0)
-    hasher.feedString(tool.server ?? '')
-    hasher.feedString(tool.tool ?? '')
-  }
-}
-
-function computeLiveResourceFingerprint(input: {
-  revision: number
-  includeSkills: boolean
-  agentsFiles: readonly { path: string; content: string }[]
-  snapshot: SessionResourceSnapshot
-  unavailableMcpServers?: readonly string[]
-  mcpTools?: readonly CapabilityMcpToolSummary[]
-  executionProfile?: Pick<
-    ExecutionProfile,
-    'platform' | 'hostKind' | 'wrapperSupported' | 'activeTools'
-  >
-  capabilitiesLayout?: 'grouped' | 'legacy'
-}): string {
-  const hasher = createFingerprintHasher()
-  hasher.feedNumber(input.revision)
-  hasher.feedNumber(getCapabilityIndexEpoch())
-  hasher.feedNumber(input.includeSkills ? 1 : 0)
-  hasher.feedString(input.capabilitiesLayout ?? '')
-  hasher.feedString(input.executionProfile?.platform ?? '')
-  hasher.feedString(input.executionProfile?.hostKind ?? '')
-  hasher.feedNumber(input.executionProfile?.wrapperSupported === false ? 0 : 1)
-  hasher.feedNumber(
-    !input.executionProfile?.activeTools ||
-      input.executionProfile.activeTools.has('capability_activate')
-      ? 1
-      : 0
-  )
-  hasher.feedString(input.snapshot.personaMarkdown ?? '')
-
-  hasher.feedNumber(input.agentsFiles.length)
-  for (const file of input.agentsFiles) {
-    hasher.feedString(file.path)
-    hasher.feedString(file.content)
-  }
-
-  feedSkillsFingerprint(hasher, input.includeSkills ? (input.snapshot.skills ?? []) : [])
-
-  const phiAgents = input.snapshot.phiAgents ?? []
-  hasher.feedNumber(phiAgents.length)
-  for (const agent of phiAgents) {
-    hasher.feedString(agent.name)
-    hasher.feedString(agent.description)
-    hasher.feedString(agent.delegation ?? '')
-    hasher.feedString(agent.invocation ?? '')
-  }
-
-  feedCatalogFingerprint(hasher, input.snapshot.capabilityCatalog)
-  feedMcpFingerprint(hasher, input.unavailableMcpServers, input.mcpTools)
-
-  return hasher.digest()
-}
-
 interface LiveResourceBlockStats {
   readonly capabilitiesChars: number
   readonly activeMcpCount: number
@@ -335,11 +133,7 @@ function summarizeMcpTelemetry(
   }
 }
 
-function isWorkflowWrapperEntry(w: { wrapperKind?: string; id: string }): boolean {
-  return (
-    w.wrapperKind === 'workflow' || w.id.startsWith('workflow-') || w.id.includes('/workflows/')
-  )
-}
+const isWorkflowWrapperEntry = isWorkflowWrapperSummary
 
 function shouldUseGroupedCapabilitiesLayout(options: LiveResourceBlockOptions): boolean {
   if (process.env.PHI_GROUPED_CAPABILITIES === '0') return false
@@ -379,6 +173,7 @@ function buildLiveResourceBlockWithStats(
         installedSkills: skills,
         mcpTools: options.mcpTools,
         unavailableMcpServers: options.unavailableMcpServers,
+        installedWrappers: wrappers.filter((w) => !isWorkflowWrapperEntry(w)),
         installedWorkflows: wrappers.filter(isWorkflowWrapperEntry),
         ...projectCatalogPackagesForGroupedBlock(snapshot.capabilityCatalog?.catalogPackages)
       })
@@ -468,10 +263,14 @@ export function toCatalogEntriesFromSnapshot(
 
   for (const wrapper of catalog?.installedWrappers ?? []) {
     installedWrapperIds.add(wrapper.id)
+    if (wrapper.entry) installedWrapperIds.add(wrapper.entry)
     if (wrapper.packageId) installedWrapperIds.add(wrapper.packageId)
     const wrapperAliases = [
+      ...(wrapper.aliases ?? []),
       ...(wrapper.tools ?? []),
-      ...(wrapper.packageId && wrapper.packageId !== wrapper.id ? [wrapper.packageId] : [])
+      ...(wrapper.entry && wrapper.entry !== wrapper.id ? [wrapper.entry] : []),
+      ...(wrapper.packageId && wrapper.packageId !== wrapper.id ? [wrapper.packageId] : []),
+      ...(wrapper.wrapperKind === 'module' ? (wrapper.includedTools ?? []) : [])
     ]
     entries.push({
       ref: {
@@ -674,40 +473,64 @@ export function toCatalogEntriesFromSnapshot(
   return entries
 }
 
-/** Adds one replaceable, byte-stable resource block while preserving OMP's per-turn memory/policy prompt. */
-function extractReadPathFromInput(input: unknown): string {
-  if (!input || typeof input !== 'object') return ''
-  const record = input as Record<string, unknown>
-  const raw =
-    typeof record.path === 'string'
-      ? record.path
-      : typeof record.file_path === 'string'
-        ? record.file_path
-        : ''
-  return raw.trim()
+function cleanBaseSystemPromptBlocks(
+  systemPrompt: readonly string[],
+  includeSkills: boolean
+): string[] {
+  const out: string[] = []
+  for (let i = 0; i < systemPrompt.length; i += 1) {
+    const block = systemPrompt[i]!
+    if (
+      block.startsWith(LIVE_RESOURCE_PREFIX) ||
+      block.startsWith('<phi_agents>') ||
+      block.startsWith(CAPABILITY_HINT_PREFIX) ||
+      block.startsWith(TASK_CANDIDATES_PREFIX)
+    ) {
+      continue
+    }
+    if (!block.includes('<')) {
+      const trimmed = block.trim()
+      if (trimmed) out.push(trimmed)
+      continue
+    }
+    let cleaned = block
+    if (cleaned.includes('<phi_')) {
+      cleaned = cleaned
+        .replace(EMBEDDED_PHI_AGENTS_BLOCK, '')
+        .replace(EMBEDDED_CAPABILITY_HINT_BLOCK, '')
+        .replace(EMBEDDED_TASK_CANDIDATES_BLOCK, '')
+    }
+    if (includeSkills && cleaned.includes('<skills>')) {
+      cleaned = cleaned.replace(EMBEDDED_SKILLS_BLOCK, '')
+    }
+    const trimmed = cleaned.trim()
+    if (trimmed) out.push(trimmed)
+  }
+  return out
 }
 
-function isTaskSpecReadPath(filePath: string): boolean {
-  if (!filePath || filePath.startsWith('skill://')) return false
-  // Strip optional line-range suffix like `task.json:1-40`
-  const withoutRange = filePath.replace(/:\d+(?:-\d+)?$/, '')
-  const base = withoutRange.split(/[\\/]/).pop() ?? ''
-  return TASK_SPEC_BASENAME_RE.test(base)
+interface DiscoveryMemoEntry {
+  readonly catalogRef: readonly CatalogCapabilityEntry[]
+  readonly contextKey: string
+  readonly prompt: string
+  readonly mode: 'shadow' | 'inject'
+  readonly maxCandidates: number | undefined
+  readonly recommendedVersion: number
+  readonly delivery: DiscoveryDeliveryRecord
+  readonly deliveredIds: readonly string[]
+  readonly dedupKeys: readonly string[]
 }
 
-function extractToolResultText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  return content
-    .filter(
-      (part): part is { type: 'text'; text: string } =>
-        Boolean(part) &&
-        typeof part === 'object' &&
-        (part as { type?: unknown }).type === 'text' &&
-        typeof (part as { text?: unknown }).text === 'string'
-    )
-    .map((part) => part.text)
-    .join('\n')
+function recordNewDedupKeys(dedupKeys: readonly string[], recommendedKeys: Set<string>): boolean {
+  let added = false
+  for (let i = 0; i < dedupKeys.length; i += 1) {
+    const key = dedupKeys[i]!
+    if (!recommendedKeys.has(key)) {
+      recommendedKeys.add(key)
+      added = true
+    }
+  }
+  return added
 }
 
 export function createLiveResourcePromptExtension(options: {
@@ -726,6 +549,7 @@ export function createLiveResourcePromptExtension(options: {
   getActiveTools?: () => ReadonlySet<string>
   capabilitiesLayout?: 'grouped' | 'legacy'
 }): ExtensionFactory {
+  let lastFastSnap: FastResourceSnapshot | null = null
   let cachedFingerprint = ''
   let cachedBlock = ''
   let cachedStats: LiveResourceBlockStats = {
@@ -738,24 +562,23 @@ export function createLiveResourcePromptExtension(options: {
   let cachedCatalogEntries: CatalogCapabilityEntry[] = []
   let lastDiscoveryContextKey = ''
   const recommendedKeys = new Set<string>()
+  let recommendedKeysVersion = 0
+  let cachedDiscoveryMemo: DiscoveryMemoEntry | null = null
+  let cachedBasePromptRef: readonly string[] | null = null
+  let cachedCleanedBasePrompt: string[] = []
+  let cachedSteadyPromptBlock = ''
+  let cachedSteadyPromptArray: string[] = []
   const diagnostics = options.diagnostics ?? getDefaultCapabilityDiagnostics()
 
   return (pi) => {
-    // Silent proactive L1 discovery refresh when the agent reads a task specification file
-    // (e.g. `task.json`, `instructions.md`) after a generic user prompt ("Read task.json...").
-    // Delivers high-confidence `<phi_task_candidates>` via `additionalContext` with zero
-    // blocked tool calls and zero extra LLM turns.
     if (options.dynamicDiscovery && options.dynamicDiscovery.mode !== 'shadow') {
       pi.on('tool_result', (event) => {
         if (!options.dynamicDiscovery || options.dynamicDiscovery.mode === 'shadow')
           return undefined
         if (event.toolName !== 'read' || event.isError === true) return undefined
-        const readPath = extractReadPathFromInput(event.input)
-        if (!isTaskSpecReadPath(readPath)) return undefined
         if (cachedCatalogEntries.length === 0) return undefined
-        const rawText = extractToolResultText(event.content).trim()
-        if (!rawText) return undefined
-        const boundedPrompt = rawText.slice(0, MAX_TASK_SPEC_DISCOVERY_CHARS)
+        const boundedPrompt = extractTaskSpecReadGoal(event.input, event.content)
+        if (!boundedPrompt) return undefined
         const discoveryContext = options.dynamicDiscovery.getContext(boundedPrompt)
         if (!discoveryContext) return undefined
         const discStart = nowHighResMs()
@@ -767,20 +590,18 @@ export function createLiveResourcePromptExtension(options: {
           alreadyRecommendedKeys: recommendedKeys
         })
         const discMs = Math.max(0, nowHighResMs() - discStart)
-        recordCapabilityDiagnostic(
-          {
-            kind: 'task_discovery',
-            contextKey: delivery.contextKey,
-            catalogGeneration: delivery.catalogGeneration,
-            mode: 'inject',
-            retrievedCount: delivery.retrieved.length,
-            deliveredCount: delivery.delivered.length,
-            truncatedCount: delivery.truncatedByBudget.length,
-            deliveredIds: delivery.delivered.map((d) => d.capability.id),
-            durationMs: discMs
-          },
-          diagnostics
-        )
+        diagnostics.record({
+          kind: 'task_discovery',
+          timestampMs: 0,
+          contextKey: delivery.contextKey,
+          catalogGeneration: delivery.catalogGeneration,
+          mode: 'inject',
+          retrievedCount: delivery.retrieved.length,
+          deliveredCount: delivery.delivered.length,
+          truncatedCount: delivery.truncatedByBudget.length,
+          deliveredIds: delivery.delivered.map((d) => d.capability.id),
+          durationMs: discMs
+        })
         options.dynamicDiscovery.onDelivery?.(delivery)
         if (!delivery.injectedBlock) return undefined
         delivery.delivered.forEach((item) => {
@@ -792,6 +613,7 @@ export function createLiveResourcePromptExtension(options: {
             )
           )
         })
+        recommendedKeysVersion += 1
         return { additionalContext: delivery.injectedBlock }
       })
     }
@@ -799,29 +621,40 @@ export function createLiveResourcePromptExtension(options: {
     pi.on('before_agent_start', (event) => {
       const loader = options.loader()
       if (!loader) return undefined
-      const startedAt = nowHighResMs()
       const revision = options.getRevision?.() ?? -1
       const agentsFiles = loader.getAgentsFiles().agentsFiles
       const unavailableMcpServers = options.listUnavailableMcpServers?.()
       const unversionedMcpTools = options.getRevision ? undefined : options.listMcpSummaries?.()
       const activeTools = options.getActiveTools?.()
-      const effectiveProfile =
-        options.executionProfile && activeTools
-          ? { ...options.executionProfile, activeTools }
-          : options.executionProfile
-      const fingerprint = computeLiveResourceFingerprint({
+      const fpInput: FingerprintEvalInput = {
         revision,
         includeSkills: options.includeSkills,
         agentsFiles,
         snapshot: options.snapshot,
         unavailableMcpServers,
-        ...(unversionedMcpTools !== undefined ? { mcpTools: unversionedMcpTools } : {}),
-        executionProfile: effectiveProfile,
+        mcpTools: unversionedMcpTools,
+        baseProfile: options.executionProfile,
+        activeTools,
         capabilitiesLayout: options.capabilitiesLayout
-      })
+      }
+      let fingerprint: string
+      let fastHit = false
+      if (lastFastSnap && matchesFastResourceSnapshot(fpInput, lastFastSnap)) {
+        fingerprint = lastFastSnap.digest
+        fastHit = true
+      } else {
+        fingerprint = computeLiveResourceFingerprint(fpInput)
+        lastFastSnap = captureFastResourceSnapshot(fpInput, fingerprint)
+      }
 
       const canReuseCache = cachedBlock.length > 0 && fingerprint === cachedFingerprint
+      let renderMs = 0
       if (!canReuseCache) {
+        const startedAt = nowHighResMs()
+        const effectiveProfile =
+          options.executionProfile && activeTools
+            ? { ...options.executionProfile, activeTools }
+            : options.executionProfile
         const rendered = buildLiveResourceBlockWithStats(
           loader,
           options.snapshot,
@@ -836,34 +669,37 @@ export function createLiveResourcePromptExtension(options: {
         cachedFingerprint = fingerprint
         cachedBlock = rendered.block
         cachedStats = rendered.stats
+        renderMs = Math.max(0, nowHighResMs() - startedAt)
+      } else if (!fastHit) {
+        renderMs = 0
       }
+
       const liveBlock = cachedBlock
-      const renderMs = Math.max(0, nowHighResMs() - startedAt)
-      recordCapabilityDiagnostic(
-        {
-          kind: 'prompt_render',
-          revision,
-          cacheHit: canReuseCache,
-          renderMs,
-          capabilitiesChars: cachedStats.capabilitiesChars,
-          activeMcpCount: cachedStats.activeMcpCount,
-          deferredMcpCount: cachedStats.deferredMcpCount,
-          unavailableMcpCount: cachedStats.unavailableMcpCount
-        },
-        diagnostics
-      )
+      diagnostics.record({
+        kind: 'prompt_render',
+        timestampMs: 0,
+        revision,
+        cacheHit: canReuseCache,
+        renderMs,
+        capabilitiesChars: cachedStats.capabilitiesChars,
+        activeMcpCount: cachedStats.activeMcpCount,
+        deferredMcpCount: cachedStats.deferredMcpCount,
+        unavailableMcpCount: cachedStats.unavailableMcpCount
+      })
 
       let taskCandidatesBlock: string | undefined
-      if (options.dynamicDiscovery && typeof event.prompt === 'string' && event.prompt.trim()) {
-        const discoveryContext = options.dynamicDiscovery.getContext(event.prompt)
-        if (discoveryContext) {
-          const nextContextKey = `${buildDiscoveryContextKey(discoveryContext)}|fp:${fingerprint}`
-          if (nextContextKey !== lastDiscoveryContextKey) {
-            recommendedKeys.clear()
-            lastDiscoveryContextKey = nextContextKey
-          }
-          const discStart = nowHighResMs()
-          const discoveryMode = options.dynamicDiscovery.mode === 'shadow' ? 'shadow' : 'inject'
+      if (options.dynamicDiscovery && typeof event.prompt === 'string' && event.prompt.length > 0) {
+        const hasSnapshotSkills =
+          !options.includeSkills ||
+          Boolean(options.snapshot.skills && options.snapshot.skills.length > 0)
+        const canReuseCatalogDirectly =
+          canReuseCache &&
+          cachedCatalogEntries.length > 0 &&
+          Boolean(options.getRevision) &&
+          hasSnapshotSkills
+
+        const discoveryMode = options.dynamicDiscovery.mode === 'shadow' ? 'shadow' : 'inject'
+        if (!canReuseCatalogDirectly) {
           const loaderSkills = options.includeSkills
             ? (options.snapshot.skills && options.snapshot.skills.length > 0
                 ? options.snapshot.skills
@@ -882,69 +718,123 @@ export function createLiveResourcePromptExtension(options: {
             )
             cachedCatalogKey = catalogKey
           }
-          const catalogEntries = cachedCatalogEntries
-          const delivery = discoverTaskCapabilities({
-            catalog: catalogEntries,
-            context: discoveryContext,
-            mode: discoveryMode,
-            maxCandidates: options.dynamicDiscovery.maxCandidates,
-            alreadyRecommendedKeys: recommendedKeys
-          })
-          const discMs = Math.max(0, nowHighResMs() - discStart)
+        }
+
+        const catalogEntries = cachedCatalogEntries
+        let memoHit: DiscoveryMemoEntry | null = null
+        let discMs = 0
+        if (
+          cachedDiscoveryMemo &&
+          cachedDiscoveryMemo.catalogRef === catalogEntries &&
+          cachedDiscoveryMemo.contextKey === lastDiscoveryContextKey &&
+          cachedDiscoveryMemo.prompt === event.prompt &&
+          cachedDiscoveryMemo.mode === discoveryMode &&
+          cachedDiscoveryMemo.maxCandidates === options.dynamicDiscovery.maxCandidates &&
+          cachedDiscoveryMemo.recommendedVersion === recommendedKeysVersion
+        ) {
+          memoHit = cachedDiscoveryMemo
+        } else if (event.prompt.trim().length > 0) {
+          const discStart = nowHighResMs()
+          const discoveryContext = options.dynamicDiscovery.getContext(event.prompt)
+          if (discoveryContext) {
+            const nextContextKey = `${buildDiscoveryContextKey(discoveryContext)}|fp:${fingerprint}`
+            if (nextContextKey !== lastDiscoveryContextKey) {
+              if (recommendedKeys.size > 0) {
+                recommendedKeys.clear()
+                recommendedKeysVersion += 1
+              }
+              lastDiscoveryContextKey = nextContextKey
+            }
+            if (
+              cachedDiscoveryMemo &&
+              cachedDiscoveryMemo.catalogRef === catalogEntries &&
+              cachedDiscoveryMemo.contextKey === nextContextKey &&
+              cachedDiscoveryMemo.prompt === event.prompt &&
+              cachedDiscoveryMemo.mode === discoveryMode &&
+              cachedDiscoveryMemo.maxCandidates === options.dynamicDiscovery.maxCandidates &&
+              cachedDiscoveryMemo.recommendedVersion === recommendedKeysVersion
+            ) {
+              memoHit = cachedDiscoveryMemo
+            } else {
+              const versionAtCompute = recommendedKeysVersion
+              const delivery = discoverTaskCapabilities({
+                catalog: catalogEntries,
+                context: discoveryContext,
+                mode: discoveryMode,
+                maxCandidates: options.dynamicDiscovery.maxCandidates,
+                alreadyRecommendedKeys: recommendedKeys
+              })
+              memoHit = {
+                catalogRef: catalogEntries,
+                contextKey: nextContextKey,
+                prompt: event.prompt,
+                mode: discoveryMode,
+                maxCandidates: options.dynamicDiscovery.maxCandidates,
+                recommendedVersion: versionAtCompute,
+                delivery,
+                deliveredIds: delivery.delivered.map((d) => d.capability.id),
+                dedupKeys: delivery.delivered.map((item) =>
+                  buildDiscoveryDeliveryDedupKey(
+                    item.canonicalKey,
+                    discoveryContext,
+                    item.contractVerificationPending ? 'pending' : 'verified'
+                  )
+                )
+              }
+              cachedDiscoveryMemo = memoHit
+            }
+          }
+          discMs = Math.max(0, nowHighResMs() - discStart)
+        }
+
+        if (memoHit) {
+          const { delivery, deliveredIds, dedupKeys } = memoHit
           if (discoveryMode === 'inject' && delivery.injectedBlock) {
             taskCandidatesBlock = delivery.injectedBlock
-            delivery.delivered.forEach((item) => {
-              recommendedKeys.add(
-                buildDiscoveryDeliveryDedupKey(
-                  item.canonicalKey,
-                  discoveryContext,
-                  item.contractVerificationPending ? 'pending' : 'verified'
-                )
-              )
-            })
+            if (recordNewDedupKeys(dedupKeys, recommendedKeys)) recommendedKeysVersion += 1
           }
-          recordCapabilityDiagnostic(
-            {
-              kind: 'task_discovery',
-              contextKey: delivery.contextKey,
-              catalogGeneration: delivery.catalogGeneration,
-              mode: discoveryMode,
-              retrievedCount: delivery.retrieved.length,
-              deliveredCount: delivery.delivered.length,
-              truncatedCount: delivery.truncatedByBudget.length,
-              deliveredIds: delivery.delivered.map((d) => d.capability.id),
-              durationMs: discMs
-            },
-            diagnostics
-          )
+          diagnostics.record({
+            kind: 'task_discovery',
+            timestampMs: 0,
+            contextKey: delivery.contextKey,
+            catalogGeneration: delivery.catalogGeneration,
+            mode: discoveryMode,
+            retrievedCount: delivery.retrieved.length,
+            deliveredCount: delivery.delivered.length,
+            truncatedCount: delivery.truncatedByBudget.length,
+            deliveredIds,
+            durationMs: discMs
+          })
           options.dynamicDiscovery.onDelivery?.(delivery)
         }
       }
 
+      if (event.systemPrompt !== cachedBasePromptRef || liveBlock !== cachedSteadyPromptBlock) {
+        if (event.systemPrompt !== cachedBasePromptRef) {
+          cachedCleanedBasePrompt = cleanBaseSystemPromptBlocks(
+            event.systemPrompt,
+            options.includeSkills
+          )
+          cachedBasePromptRef = event.systemPrompt
+        }
+        cachedSteadyPromptBlock = liveBlock
+        cachedSteadyPromptArray = [...cachedCleanedBasePrompt, liveBlock]
+      }
+
+      const steadyLen = cachedSteadyPromptArray.length
+      if (taskCandidatesBlock) {
+        return {
+          systemPrompt:
+            steadyLen === 2
+              ? [cachedSteadyPromptArray[0]!, cachedSteadyPromptArray[1]!, taskCandidatesBlock]
+              : [...cachedSteadyPromptArray, taskCandidatesBlock]
+        }
+      }
       return {
-        systemPrompt: [
-          ...event.systemPrompt
-            .filter(
-              (block) =>
-                !block.startsWith(LIVE_RESOURCE_PREFIX) &&
-                !block.startsWith('<phi_agents>') &&
-                !block.startsWith(CAPABILITY_HINT_PREFIX) &&
-                !block.startsWith(TASK_CANDIDATES_PREFIX)
-            )
-            .map((block) => {
-              let cleaned = block
-                .replace(EMBEDDED_PHI_AGENTS_BLOCK, '')
-                .replace(EMBEDDED_CAPABILITY_HINT_BLOCK, '')
-                .replace(EMBEDDED_TASK_CANDIDATES_BLOCK, '')
-              if (options.includeSkills) {
-                cleaned = cleaned.replace(EMBEDDED_SKILLS_BLOCK, '')
-              }
-              return cleaned.trim()
-            })
-            .filter(Boolean),
-          liveBlock,
-          ...(taskCandidatesBlock ? [taskCandidatesBlock] : [])
-        ]
+        systemPrompt:
+          steadyLen === 2
+            ? [cachedSteadyPromptArray[0]!, cachedSteadyPromptArray[1]!]
+            : cachedSteadyPromptArray.slice()
       }
     })
   }

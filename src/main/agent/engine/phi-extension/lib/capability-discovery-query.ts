@@ -13,6 +13,7 @@ import {
   SYNONYM_GROUPS,
   WORKSPACE_EXTENSION_SIGNALS
 } from './capability-discovery-types'
+import { joinHyphenatedCompoundToken } from './capability-text-utils'
 
 export { escapeRegExp }
 
@@ -327,6 +328,8 @@ export function extractQuerySignals(prompt: string): {
     const segs = rawSegs.filter((seg) => seg.length >= 2 && !ASCII_STOPWORDS.has(seg))
     if (rawSegs.length > 1 && segs.length === 0) continue
     if (!ASCII_STOPWORDS.has(token)) direct.add(token)
+    const joined = joinHyphenatedCompoundToken(token, rawSegs)
+    if (joined && !ASCII_STOPWORDS.has(joined)) direct.add(joined)
     if (segs.length > 1) {
       compoundSegments.set(token, segs)
       for (const seg of segs) direct.add(seg)

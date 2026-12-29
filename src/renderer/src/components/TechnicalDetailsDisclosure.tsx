@@ -5,13 +5,15 @@ import { providerErrorCopy } from '../lib/providerErrorCopy'
 
 export function TechnicalDetailsDisclosure({
   details,
+  defaultExpanded = false,
   onToggle
 }: {
   details: string
+  defaultExpanded?: boolean
   onToggle?: () => void
 }): ReactNode {
   useUiLanguage()
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultExpanded)
   return (
     <Box sx={{ mt: 0.75 }}>
       <Button

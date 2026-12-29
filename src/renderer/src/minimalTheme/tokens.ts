@@ -131,8 +131,8 @@ export function elevatedOverlaySurface(isDark: boolean): ElevatedOverlaySurface 
  * preserving visual hierarchy across lightweight badges, panels, and modals.
  */
 export const GLASS_BACKDROP = {
-  /** Ultra-light low-pass frost for docked navigation sidebars: softens 1px stars & arcs into visible bokeh without erasing sky depth. */
-  sidebar: 'blur(4px) saturate(125%)',
+  /** Frosted glass for docked navigation sidebars: diffuses bright celestial orbs & planet halos behind text while preserving sky tone. */
+  sidebar: 'blur(30px) saturate(120%)',
   /** Subtle badge/pill frost (e.g., flow diagram labels). */
   subtle: 'blur(6px)',
   /** Light chrome overlay (e.g., home hero pill). */

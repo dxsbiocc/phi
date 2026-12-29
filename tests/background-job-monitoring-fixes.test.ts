@@ -37,6 +37,12 @@ import {
 } from '../src/main/agent/engine/phi-extension/lib/execution-harness'
 import { shellJobsListResultSchema } from '../src/shared/kernel-protocol/methods'
 import { BackgroundJobGroup } from '../src/renderer/src/components/BackgroundJobGroup'
+import type { BackgroundJobCategorySection } from '../src/renderer/src/features/jobs/lib/backgroundJobCategories'
+import {
+  computeBackgroundJobGroupMaxHeights,
+  FALLBACK_EXPANDED_GROUP_MAX_HEIGHT_PX,
+  MIN_EXPANDED_GROUP_MAX_HEIGHT_PX
+} from '../src/renderer/src/features/jobs/lib/backgroundJobGroupHeights'
 import { BackgroundJobsStore } from '../src/renderer/src/features/jobs/lib/backgroundJobsStore'
 import type { BackgroundShellJob } from '../src/shared/backgroundJobTypes'
 
@@ -268,6 +274,100 @@ test('BackgroundJobGroup omits 220px max-height when bodyMaxHeight is null', () 
     )
   )
   assert.match(multiGroup, /max-height:320px/)
+
+  const animatedGroup = renderToStaticMarkup(
+    createElement(
+      BackgroundJobGroup,
+      {
+        id: 'shell',
+        title: '后台命令与脚本',
+        count: 31,
+        expanded: true,
+        bodyMaxHeight: 751,
+        animatedList: true,
+        onToggle: () => undefined
+      },
+      createElement('div', { 'data-phi-animated-row': 'true' }, 'item-1')
+    )
+  )
+  assert.match(animatedGroup, /data-phi-overlay-scroll="true"/)
+  assert.match(animatedGroup, /data-phi-animated-list="true"/)
+  assert.match(animatedGroup, /max-height:751px/)
+})
+
+test('computeBackgroundJobGroupMaxHeights keeps bounded per-group internal scroll across single and multi-expanded categories', () => {
+  const makeSection = (
+    id: BackgroundJobCategorySection['id'],
+    count: number,
+    defaultExpanded: boolean
+  ): BackgroundJobCategorySection => ({
+    id,
+    items: Array.from({ length: count }, (_, idx) => ({
+      kind: 'job' as const,
+      key: `${id}:${idx}`,
+      active: false,
+      timestamp: '2026-12-28T00:00:00.000Z',
+      job: {} as never
+    })),
+    includeAppUpdate: false,
+    totalCount: count,
+    runningCount: defaultExpanded ? 1 : 0,
+    errorCount: 0,
+    completedCount: count,
+    cancelledCount: 0,
+    defaultExpanded
+  })
+
+  const subagents = makeSection('subagents', 2, false)
+  const shell = makeSection('shell', 31, true)
+  const system = makeSection('system', 3, false)
+  const sections = [subagents, shell, system]
+
+  // Pre-layout / SSR fallback stays bounded (never null).
+  const preLayout = computeBackgroundJobGroupMaxHeights(
+    sections,
+    { subagents: false, shell: true, system: false },
+    0
+  )
+  assert.equal(preLayout.shell, FALLBACK_EXPANDED_GROUP_MAX_HEIGHT_PX)
+
+  // 1 expanded group (e.g. subagents & system collapsed, shell 31 rows expanded) fills remaining
+  // panel height after all 3 headers (3*44=132) + 2 dividers (2) + vertical padding (16) = 150px.
+  const singleExpanded = computeBackgroundJobGroupMaxHeights(
+    sections,
+    { subagents: false, shell: true, system: false },
+    850
+  )
+  assert.equal(singleExpanded.shell, 700)
+
+  // 2 expanded groups where subagents only has 2 compact rows (8 + 2*32 = 72px):
+  // water-filling locks subagents at its compact natural height and gives shell the remaining 628px.
+  const shortAndTall = computeBackgroundJobGroupMaxHeights(
+    sections,
+    { subagents: true, shell: true, system: false },
+    850
+  )
+  assert.equal(shortAndTall.subagents, MIN_EXPANDED_GROUP_MAX_HEIGHT_PX)
+  assert.equal(shortAndTall.shell, 628)
+
+  // 2 tall expanded groups split available height evenly and floor at MIN_EXPANDED_GROUP_MAX_HEIGHT_PX on tiny viewports.
+  const tallSubagents = makeSection('subagents', 24, true)
+  const twoTall = computeBackgroundJobGroupMaxHeights(
+    [tallSubagents, shell, system],
+    { subagents: true, shell: true, system: false },
+    850
+  )
+  assert.equal(twoTall.subagents, 350)
+  assert.equal(twoTall.shell, 350)
+
+  const tinyViewport = computeBackgroundJobGroupMaxHeights(
+    [tallSubagents, shell, system],
+    { subagents: true, shell: true, system: true },
+    320
+  )
+  assert.equal(tinyViewport.subagents, MIN_EXPANDED_GROUP_MAX_HEIGHT_PX)
+  assert.equal(tinyViewport.shell, MIN_EXPANDED_GROUP_MAX_HEIGHT_PX)
+  assert.equal(tinyViewport.system, MIN_EXPANDED_GROUP_MAX_HEIGHT_PX)
 })
 
 test('execution-harness emits one-shot Wrapper drift reminder after repeated foreground container/wrapper bash calls', async () => {

@@ -8,7 +8,7 @@ import { readGithubSources } from './github-source-store'
 import { officialConnectorRegistryDirectory } from './official-connector-cache'
 import { officialWebsiteRegistryDirectory } from './official-website-cache'
 
-export const CAPABILITY_INDEX_SCHEMA_VERSION = 2
+export const CAPABILITY_INDEX_SCHEMA_VERSION = 3
 
 const GENERATION_HASH_RE = /^[a-f0-9]{64}$/
 

@@ -93,7 +93,7 @@ function buildCapabilityWorkflowSection(
       : 'Use `check_environment` / `env_diagnose`'
 
   const wrapperRoutingClause = wrapperSupported
-    ? ' When an installed Wrapper or Workflow matches the needed tool/pipeline, delegate via `Wrapper` instead of hand-writing shell/container scripts.'
+    ? ' When an installed Wrapper or Workflow matches the needed tool/pipeline, delegate via `Wrapper` instead of hand-writing shell/container scripts (Phi provisions and runs Nextflow/containers inside `Wrapper` automatically even when `nextflow` is not on the interactive `bash` `PATH`).'
     : ''
 
   return renderPromptModule('02-capability-routing', {

@@ -20,6 +20,52 @@ export const MAX_GROUPED_SUMMARY_CHARS = 65
 export const MAX_GROUPED_L0_CHARS = 4500
 
 export const CAPABILITY_ACTIVATE_TOOL_NAME = 'capability_activate'
+export const MAX_TASK_SPEC_DISCOVERY_CHARS = 2_000
+
+const TASK_SPEC_BASENAME_RE =
+  /^(?:task|prompt|instructions?|brief|spec|readme)\.(?:json|ya?ml|md|txt)$/i
+
+export function isWorkflowWrapperSummary(w: {
+  readonly wrapperKind?: string
+  readonly category?: string
+  readonly id: string
+}): boolean {
+  if (w.wrapperKind) return w.wrapperKind === 'workflow'
+  return w.category === 'workflows' || w.id.startsWith('workflow-') || w.id.includes('/workflows/')
+}
+
+function extractReadContentText(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  const parts: string[] = []
+  for (let i = 0; i < content.length; i += 1) {
+    const part = content[i] as { type?: unknown; text?: unknown } | null | undefined
+    if (part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string') {
+      parts.push(part.text)
+    }
+  }
+  return parts.join('\n')
+}
+
+export function extractTaskSpecReadGoal(
+  input: unknown,
+  content: unknown,
+  maxChars = MAX_TASK_SPEC_DISCOVERY_CHARS
+): string | undefined {
+  if (!input || typeof input !== 'object') return undefined
+  const record = input as { path?: unknown; file_path?: unknown }
+  const rawPath = typeof record.path === 'string' ? record.path : record.file_path
+  const trimmedPath = typeof rawPath === 'string' ? rawPath.trim() : ''
+  if (!trimmedPath || trimmedPath.startsWith('skill://')) return undefined
+  const base =
+    trimmedPath
+      .replace(/:\d+(?:-\d+)?$/, '')
+      .split(/[\\/]/)
+      .pop() ?? ''
+  if (!TASK_SPEC_BASENAME_RE.test(base)) return undefined
+  const trimmed = extractReadContentText(content).trim()
+  return trimmed ? trimmed.slice(0, maxChars) : undefined
+}
 
 export interface CapabilityMcpToolSummary {
   /** Full wire tool name (e.g. `mcp__pubmed_search_articles` or `mcp__pubmed__search_articles`). */
@@ -38,6 +84,7 @@ export interface CapabilityMcpToolSummary {
 
 export interface CapabilityWrapperSummary {
   readonly id: string
+  readonly entry?: string
   readonly title?: string
   readonly summary?: string
   readonly wrapperKind?: 'module' | 'subworkflow' | 'workflow'
@@ -94,6 +141,7 @@ export interface GroupedCapabilitiesBlockInput {
   readonly mcpServerSummaries?: Readonly<Record<string, string>>
   readonly unavailableMcpServers?: readonly string[]
   readonly installableMcp?: readonly CapabilityCatalogSummaryItem[]
+  readonly installedWrappers?: readonly CapabilityWrapperSummary[]
   readonly installedWorkflows?: readonly CapabilityWrapperSummary[]
   readonly installableWorkflows?: readonly CapabilityCatalogSummaryItem[]
   readonly maxChars?: number
@@ -148,15 +196,7 @@ export function projectCatalogPackagesForGroupedBlock(
     mcpServerSummaries,
     installableMcp: pkgs.filter((pkg) => pkg.type === 'mcp' && notInstalled(pkg)).map(toItem),
     installableWorkflows: pkgs
-      .filter(
-        (pkg) =>
-          pkg.type === 'wrapper' &&
-          notInstalled(pkg) &&
-          (pkg.wrapperKind === 'workflow' ||
-            pkg.category === 'workflows' ||
-            pkg.id.startsWith('workflow-') ||
-            pkg.id.includes('/workflows/'))
-      )
+      .filter((pkg) => pkg.type === 'wrapper' && notInstalled(pkg) && isWorkflowWrapperSummary(pkg))
       .map(toItem)
   }
 }
@@ -421,6 +461,150 @@ function formatGroupedLine(label: string, summary: string | undefined): string {
   return clamped ? `${safeLabel} — ${clamped}` : safeLabel
 }
 
+function isModuleOrSubworkflowWrapper(wf: CapabilityWrapperSummary, id: string): boolean {
+  if (wf.wrapperKind) return wf.wrapperKind !== 'workflow'
+  return (
+    id.startsWith('module-') ||
+    id.startsWith('subworkflow-') ||
+    id.includes('/modules/') ||
+    id.includes('/subworkflows/')
+  )
+}
+
+function addCompatibleWrapperToBuckets(
+  item: CapabilityWrapperSummary,
+  forceModuleBucket: boolean,
+  workflows: Map<string, CapabilityWrapperSummary>,
+  modules: Map<string, CapabilityWrapperSummary>
+): void {
+  const id = item.id?.trim()
+  if (!id || workflows.has(id) || modules.has(id)) return
+  if (forceModuleBucket || isModuleOrSubworkflowWrapper(item, id)) modules.set(id, item)
+  else workflows.set(id, item)
+}
+
+function partitionCompatibleInstalledWrappers(params: {
+  installedWorkflowsInput: readonly CapabilityWrapperSummary[] | undefined
+  installedWrappersInput: readonly CapabilityWrapperSummary[] | undefined
+  isCompatible: (
+    type: 'wrapper',
+    item: { readonly platforms?: readonly string[]; readonly executionLocality?: string }
+  ) => boolean
+}): {
+  readonly workflows: Map<string, CapabilityWrapperSummary>
+  readonly modulesAndSubworkflows: Map<string, CapabilityWrapperSummary>
+} {
+  const workflows = new Map<string, CapabilityWrapperSummary>()
+  const modulesAndSubworkflows = new Map<string, CapabilityWrapperSummary>()
+  for (const wf of params.installedWorkflowsInput ?? []) {
+    if (params.isCompatible('wrapper', wf)) {
+      addCompatibleWrapperToBuckets(wf, false, workflows, modulesAndSubworkflows)
+    }
+  }
+  for (const mod of params.installedWrappersInput ?? []) {
+    if (params.isCompatible('wrapper', mod)) {
+      addCompatibleWrapperToBuckets(mod, true, workflows, modulesAndSubworkflows)
+    }
+  }
+  return { workflows, modulesAndSubworkflows }
+}
+
+function formatInstalledWorkflowLine(wf: CapabilityWrapperSummary): string {
+  const base = formatGroupedLine(wf.title || wf.id, wf.summary)
+  const tools = (wf.tools ?? []).map((t) => t.trim()).filter((t) => t.length > 0)
+  if (tools.length === 0) return base
+  return `${base} [tools: ${tools.slice(0, 6).join(', ')}${tools.length > 6 ? ', …' : ''}]`
+}
+
+function buildInstalledModulesSection(
+  modulesAndSubworkflows: ReadonlyMap<string, CapabilityWrapperSummary>
+): GroupedSection {
+  const sorted = [...modulesAndSubworkflows.values()].sort((a, b) => stableCompare(a.id, b.id))
+  const visible = sorted.slice(0, 18)
+  const lines = visible.map((w) => {
+    const label = w.entry && w.entry !== w.id ? `${w.entry} (${w.id})` : w.id
+    return formatGroupedLine(label, w.summary || w.title)
+  })
+  if (sorted.length > visible.length) {
+    lines.push(
+      `(+${sorted.length - visible.length} more installed wrappers; use \`capability_search({"type":"wrapper","query":"<tool>"})\`)`
+    )
+  }
+  return {
+    header: '[Wrappers · installed — delegate via Wrapper]',
+    lines,
+    foldable: false,
+    searchType: 'wrapper'
+  }
+}
+
+function collectInstallableWorkflows(
+  installedWorkflows: ReadonlyMap<string, CapabilityWrapperSummary>,
+  installableWorkflowsInput: readonly CapabilityCatalogSummaryItem[] | undefined,
+  isCompatible: (
+    type: 'wrapper',
+    item: { readonly platforms?: readonly string[]; readonly executionLocality?: string }
+  ) => boolean
+): Map<string, CapabilityCatalogSummaryItem> {
+  const seen = new Set<string>()
+  for (const wf of installedWorkflows.values()) {
+    seen.add(wf.id)
+    if (wf.entry) seen.add(wf.entry)
+    const pkgId = (wf as { readonly packageId?: string }).packageId
+    if (pkgId) seen.add(pkgId)
+  }
+  const out = new Map<string, CapabilityCatalogSummaryItem>()
+  for (const wf of installableWorkflowsInput ?? []) {
+    const id = wf.id.trim()
+    const entryId = wf.entry?.trim()
+    if (!id || seen.has(id) || (entryId !== undefined && seen.has(entryId)) || out.has(id)) continue
+    if (isCompatible('wrapper', wf)) out.set(id, wf)
+  }
+  return out
+}
+
+function buildInstalledWrapperAndWorkflowSections(params: {
+  installedWorkflowsInput: readonly CapabilityWrapperSummary[] | undefined
+  installedWrappersInput: readonly CapabilityWrapperSummary[] | undefined
+  installableWorkflowsInput: readonly CapabilityCatalogSummaryItem[] | undefined
+  isCompatible: (
+    type: 'wrapper',
+    item: { readonly platforms?: readonly string[]; readonly executionLocality?: string }
+  ) => boolean
+}): GroupedSection[] {
+  const out: GroupedSection[] = []
+  const { workflows: installedWorkflows, modulesAndSubworkflows } =
+    partitionCompatibleInstalledWrappers(params)
+  if (installedWorkflows.size > 0) {
+    const sorted = [...installedWorkflows.values()].sort((a, b) => stableCompare(a.id, b.id))
+    out.push({
+      header: '[Workflows · installed]',
+      lines: sorted.map(formatInstalledWorkflowLine),
+      foldable: false,
+      searchType: 'wrapper'
+    })
+  }
+  if (modulesAndSubworkflows.size > 0) {
+    out.push(buildInstalledModulesSection(modulesAndSubworkflows))
+  }
+  const installableWorkflows = collectInstallableWorkflows(
+    installedWorkflows,
+    params.installableWorkflowsInput,
+    params.isCompatible
+  )
+  if (installableWorkflows.size > 0) {
+    const sorted = [...installableWorkflows.values()].sort((a, b) => stableCompare(a.id, b.id))
+    out.push({
+      header: '[Workflows · installable]',
+      lines: sorted.map((wf) => formatGroupedLine(wf.name || wf.id, wf.summary)),
+      compactNames: sorted.map((wf) => sanitizeGroupedLabel(wf.name || wf.id)),
+      foldable: true,
+      searchType: 'wrapper'
+    })
+  }
+  return out
+}
+
 /**
  * Renders the grouped, environment-projected L0 `<phi_capabilities>` block:
  * - Groups by capability type × runtime availability (`[Plugins · installed]`,
@@ -651,60 +835,16 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     })
   }
 
-  // 6. Workflows (omitted completely when executionProfile.wrapperSupported === false)
+  // 6. Workflows & installed Wrappers (omitted completely when executionProfile.wrapperSupported === false)
   if (!profile || profile.wrapperSupported) {
-    const installedWorkflows = new Map<string, CapabilityWrapperSummary>()
-    for (const wf of input.installedWorkflows ?? []) {
-      const id = wf.id?.trim()
-      if (!id || installedWorkflows.has(id)) continue
-      if (wf.wrapperKind && wf.wrapperKind !== 'workflow') continue
-      if (
-        !wf.wrapperKind &&
-        (id.startsWith('module-') ||
-          id.startsWith('subworkflow-') ||
-          id.includes('/modules/') ||
-          id.includes('/subworkflows/'))
-      ) {
-        continue
-      }
-      if (!isCompatible('wrapper', wf)) continue
-      installedWorkflows.set(id, wf)
-    }
-    if (installedWorkflows.size > 0) {
-      const sorted = [...installedWorkflows.values()].sort((a, b) => stableCompare(a.id, b.id))
-      sections.push({
-        header: '[Workflows · installed]',
-        lines: sorted.map((wf) => {
-          const base = formatGroupedLine(wf.title || wf.id, wf.summary)
-          const tools = (wf.tools ?? []).map((t) => t.trim()).filter((t) => t.length > 0)
-          const toolsSuffix =
-            tools.length > 0
-              ? ` [tools: ${tools.slice(0, 6).join(', ')}${tools.length > 6 ? ', …' : ''}]`
-              : ''
-          return `${base}${toolsSuffix}`
-        }),
-        foldable: false,
-        searchType: 'wrapper'
+    sections.push(
+      ...buildInstalledWrapperAndWorkflowSections({
+        installedWorkflowsInput: input.installedWorkflows,
+        installedWrappersInput: input.installedWrappers,
+        installableWorkflowsInput: input.installableWorkflows,
+        isCompatible
       })
-    }
-
-    const installableWorkflows = new Map<string, CapabilityCatalogSummaryItem>()
-    for (const wf of input.installableWorkflows ?? []) {
-      const id = wf.id.trim()
-      if (!id || installedWorkflows.has(id) || installableWorkflows.has(id)) continue
-      if (!isCompatible('wrapper', wf)) continue
-      installableWorkflows.set(id, wf)
-    }
-    if (installableWorkflows.size > 0) {
-      const sorted = [...installableWorkflows.values()].sort((a, b) => stableCompare(a.id, b.id))
-      sections.push({
-        header: '[Workflows · installable]',
-        lines: sorted.map((wf) => formatGroupedLine(wf.name || wf.id, wf.summary)),
-        compactNames: sorted.map((wf) => sanitizeGroupedLabel(wf.name || wf.id)),
-        foldable: true,
-        searchType: 'wrapper'
-      })
-    }
+    )
   }
 
   if (sections.length === 0) return ''

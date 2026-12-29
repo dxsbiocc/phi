@@ -48,16 +48,13 @@ export function mergeCapabilityIndexEntry(
 }
 
 export function normalizeEntryForStore(e: CapabilityIndexEntry): CapabilityIndexEntry {
+  const ioLimit = e.wrapperKind === 'module' ? 6 : 8
   return {
     ...e,
     summary: clampText(e.summary, 160),
     ...(e.source === 'official_package' && !e.trust ? { trust: 'official' as const } : {}),
-    ...(e.wrapperKind === 'module'
-      ? { inputs: undefined, outputs: undefined }
-      : {
-          ...(e.inputs ? { inputs: e.inputs.slice(0, 8) } : {}),
-          ...(e.outputs ? { outputs: e.outputs.slice(0, 8) } : {})
-        })
+    ...(e.inputs && e.inputs.length > 0 ? { inputs: e.inputs.slice(0, ioLimit) } : {}),
+    ...(e.outputs && e.outputs.length > 0 ? { outputs: e.outputs.slice(0, ioLimit) } : {})
   }
 }
 
@@ -103,6 +100,18 @@ export function sortIndexEntries(entries: Iterable<CapabilityIndexEntry>): Capab
   )
 }
 
+function isWrapperIdentityMatch(
+  existing: CapabilityIndexEntry,
+  entry: CapabilityIndexEntry
+): boolean {
+  return Boolean(
+    existing.source === entry.source &&
+    ((entry.packageId && existing.id === entry.packageId) ||
+      existing.id === entry.id ||
+      (existing.entry !== undefined && existing.entry === entry.id))
+  )
+}
+
 function isCatalogMatchForInstalledEntry(
   existing: CapabilityIndexEntry,
   entry: CapabilityIndexEntry
@@ -110,18 +119,13 @@ function isCatalogMatchForInstalledEntry(
   if (existing.type !== entry.type) return false
   if (existing.version && entry.version && existing.version !== entry.version) return false
   if (entry.type === 'plugin') {
-    return (
-      existing.id === entry.id &&
-      (existing.source === entry.source ||
-        (entry.source === 'installed_plugin' && existing.source === 'official_package'))
-    )
+    const allowedPluginSource =
+      existing.source === entry.source ||
+      (entry.source === 'installed_plugin' && existing.source === 'official_package')
+    return existing.id === entry.id && allowedPluginSource
   }
   if (entry.type === 'wrapper') {
-    const matchesWrapper =
-      (entry.packageId && existing.id === entry.packageId) ||
-      existing.id === entry.id ||
-      (existing.entry !== undefined && existing.entry === entry.id)
-    return Boolean(matchesWrapper && existing.source === entry.source)
+    return isWrapperIdentityMatch(existing, entry)
   }
   return existing.source === entry.source && existing.id === entry.id
 }
@@ -147,6 +151,19 @@ function buildCatalogCandidateBuckets(
   return buckets
 }
 
+function findFirstCatalogMatchInKeys(
+  merged: ReadonlyMap<string, CapabilityIndexEntry>,
+  keys: readonly string[] | undefined,
+  entry: CapabilityIndexEntry
+): string | undefined {
+  if (!keys) return undefined
+  for (const key of keys) {
+    const existing = merged.get(key)
+    if (existing && isCatalogMatchForInstalledEntry(existing, entry)) return key
+  }
+  return undefined
+}
+
 function findMatchingCatalogKey(
   merged: ReadonlyMap<string, CapabilityIndexEntry>,
   buckets: ReadonlyMap<string, readonly string[]>,
@@ -157,33 +174,18 @@ function findMatchingCatalogKey(
     return undefined
   }
   const primaryKeys = buckets.get(`${entry.type}\0${entry.id}`)
-  if (entry.type === 'wrapper' && entry.packageId && entry.packageId !== entry.id) {
-    const pkgKeys = buckets.get(`wrapper\0${entry.packageId}`)
-    if (!primaryKeys && !pkgKeys) return undefined
-    if (primaryKeys && !pkgKeys) {
-      for (const key of primaryKeys) {
-        const existing = merged.get(key)
-        if (existing && isCatalogMatchForInstalledEntry(existing, entry)) return key
-      }
-      return undefined
-    }
-    if (!primaryKeys && pkgKeys) {
-      for (const key of pkgKeys) {
-        const existing = merged.get(key)
-        if (existing && isCatalogMatchForInstalledEntry(existing, entry)) return key
-      }
-      return undefined
-    }
-    const candidateSet = new Set<string>([...primaryKeys!, ...pkgKeys!])
-    for (const [key, existing] of merged.entries()) {
-      if (candidateSet.has(key) && isCatalogMatchForInstalledEntry(existing, entry)) return key
-    }
-    return undefined
+  const hasDistinctPackageId =
+    entry.type === 'wrapper' && Boolean(entry.packageId && entry.packageId !== entry.id)
+  if (!hasDistinctPackageId) {
+    return findFirstCatalogMatchInKeys(merged, primaryKeys, entry)
   }
-  if (!primaryKeys) return undefined
-  for (const key of primaryKeys) {
-    const existing = merged.get(key)
-    if (existing && isCatalogMatchForInstalledEntry(existing, entry)) return key
+  const pkgKeys = buckets.get(`wrapper\0${entry.packageId}`)
+  if (!primaryKeys || !pkgKeys) {
+    return findFirstCatalogMatchInKeys(merged, primaryKeys ?? pkgKeys, entry)
+  }
+  const candidateSet = new Set<string>([...primaryKeys, ...pkgKeys])
+  for (const [key, existing] of merged.entries()) {
+    if (candidateSet.has(key) && isCatalogMatchForInstalledEntry(existing, entry)) return key
   }
   return undefined
 }

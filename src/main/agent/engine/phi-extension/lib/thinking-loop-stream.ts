@@ -11,11 +11,11 @@ import {
   isStrictNoThinkingRecoveryDowngradeEnv,
   recordThinkingLoopInterruption,
   recordThinkingRecoveryMeta,
-  stripSyntheticRedactedThinkingFromMessages,
   type ThinkingLoopDetection,
   type ThinkingLoopDetectorOptions,
   type ThinkingRecoveryMeta
 } from './thinking-loop-guard'
+import { prepareThinkingLoopWireMessages } from './thinking-loop-distill'
 
 export interface ThinkingLoopStreamOptions extends ThinkingLoopDetectorOptions {
   /**
@@ -62,14 +62,17 @@ function isPureThinkingLengthStopWithoutWindowExhaustion(
   return true
 }
 
-function buildInterruptedAssistantMessage(
-  partial: AssistantMessage | undefined,
-  model: Parameters<StreamFn>[0],
-  compactedThinking: string,
-  detection: ThinkingLoopDetection,
-  recoveryMeta?: ThinkingRecoveryMeta,
+function buildInterruptedAssistantMessage(params: {
+  partial: AssistantMessage | undefined
+  model: Parameters<StreamFn>[0]
+  compactedThinking: string
+  detection: ThinkingLoopDetection
+  recoveryMeta?: ThinkingRecoveryMeta
   elapsedMs?: number
-): AssistantMessage {
+  preLoopPrefix?: string
+}): AssistantMessage {
+  const { partial, model, compactedThinking, detection, recoveryMeta, elapsedMs, preLoopPrefix } =
+    params
   const base: AssistantMessage = partial
     ? { ...partial }
     : {
@@ -122,7 +125,8 @@ function buildInterruptedAssistantMessage(
   }
   recordThinkingLoopInterruption(finalMessage, {
     detection,
-    excerpt: compactedThinking
+    excerpt: compactedThinking,
+    ...(preLoopPrefix ? { preLoopPrefix } : {})
   })
   if (recoveryMeta) {
     recordThinkingRecoveryMeta(finalMessage, recoveryMeta)
@@ -180,6 +184,12 @@ export function createThinkingLoopGuardStreamFn(
       else callerSignal.addEventListener('abort', onCallerAbort, { once: true })
     }
 
+    if (context && typeof context === 'object' && Array.isArray(context.messages)) {
+      // Sanitize wire messages BEFORE checking trailing recovery clamp markers so
+      // an unpruned pure-thinking assistant turn never masks an active Stage-2 clamp.
+      // Mutates `context.messages` in place to preserve OMP's `#promptCacheDispatch` WeakMap key.
+      prepareThinkingLoopWireMessages(context.messages)
+    }
     const isRecoveryClamp = contextHasThinkingRecoveryClampMarker(context)
     const effectiveDetectorOptions = resolveEffectiveDetectorOptions(
       detectorOptions,
@@ -251,14 +261,15 @@ export function createThinkingLoopGuardStreamFn(
         clearDurationTimer()
         controller.abort(new Error('Phi thinking-loop guard interrupted runaway reasoning'))
         const compacted = detector.buildCompactedExcerpt(detection, effectiveDetectorOptions)
-        const finalMessage = buildInterruptedAssistantMessage(
-          latestPartial,
+        const finalMessage = buildInterruptedAssistantMessage({
+          partial: latestPartial,
           model,
-          compacted,
+          compactedThinking: compacted,
           detection,
           recoveryMeta,
-          detector.elapsedMs
-        )
+          elapsedMs: detector.elapsedMs,
+          preLoopPrefix: detector.extractPreLoopPrefix()
+        })
         if (openThinkingIndex !== undefined) {
           out.push({
             type: 'thinking_end',
@@ -302,16 +313,18 @@ export function createThinkingLoopGuardStreamFn(
       }
 
       try {
-        if (context && typeof context === 'object' && Array.isArray(context.messages)) {
-          // Mutate only copied message entries inside `context.messages` without replacing
-          // the `context` object reference itself (which keys OMP's `#promptCacheDispatch` WeakMap).
-          stripSyntheticRedactedThinkingFromMessages(context.messages)
-        }
+        const existingLoopGuard = (
+          upstreamOptions as { loopGuard?: Record<string, unknown> } | undefined
+        )?.loopGuard
         const inner = await Promise.resolve(
           upstream(model, context, {
             ...upstreamOptions,
+            loopGuard: {
+              ...(existingLoopGuard ?? {}),
+              enabled: false
+            },
             signal: controller.signal
-          })
+          } as typeof options)
         )
         out.forwardLocalWorkFrom(inner)
         iterator = inner[Symbol.asyncIterator]()
@@ -381,14 +394,15 @@ export function createThinkingLoopGuardStreamFn(
               detection = fallback.detection
               compacted = fallback.compacted
             }
-            const finalMessage = buildInterruptedAssistantMessage(
-              event.message ?? latestPartial,
+            const finalMessage = buildInterruptedAssistantMessage({
+              partial: event.message ?? latestPartial,
               model,
-              compacted,
+              compactedThinking: compacted,
               detection,
               recoveryMeta,
-              elapsed
-            )
+              elapsedMs: elapsed,
+              preLoopPrefix: detector.extractPreLoopPrefix()
+            })
             interrupted = true
             clearDurationTimer()
             if (openThinkingIndex !== undefined) {
