@@ -187,11 +187,14 @@ export function useProjectFileTreeData({
     })
   }, [cacheRevision, expandedPaths, query, treeStateKey])
 
+  const inFlightRootScopeRef = useRef<string | null>(null)
+
   const loadDirectory = useCallback(
     (path: string): void => {
       const version = (directoryVersions.current.get(path) ?? 0) + 1
       directoryVersions.current.set(path, version)
       const scope = treeScope
+      if (path === rootPath) inFlightRootScopeRef.current = scope
       void onListDirectory(path)
         .then((listing) => {
           rememberDirectoryListing(path, listing)
@@ -207,17 +210,26 @@ export function useProjectFileTreeData({
             [path]: { status: 'error', message: formatFileTreeErrorMessage(error) }
           }))
         })
+        .finally(() => {
+          if (
+            path === rootPath &&
+            inFlightRootScopeRef.current === scope &&
+            directoryVersions.current.get(path) === version
+          ) {
+            inFlightRootScopeRef.current = null
+          }
+        })
     },
-    [onListDirectory, treeScope]
+    [onListDirectory, rootPath, treeScope]
   )
 
   const retryDirectory = useCallback(
     (path: string): void => {
       invalidateDirectoryCacheForSubtree(path)
       setDirectories((prev) => ({ ...prev, [path]: { status: 'loading' } }))
-      if (path !== rootPath) loadDirectory(path)
+      loadDirectory(path)
     },
-    [loadDirectory, rootPath]
+    [loadDirectory]
   )
 
   const ensureDirectoryLoaded = useCallback(
@@ -240,6 +252,7 @@ export function useProjectFileTreeData({
       queueMicrotask(() => {
         if (cancelled) return
         setDirectories((prev) => ({ ...prev, [rootPath]: { status: 'loading' } }))
+        loadDirectory(rootPath)
       })
       return () => {
         cancelled = true
@@ -260,7 +273,9 @@ export function useProjectFileTreeData({
       return
     }
     backgroundRevalidatedScopeRef.current = treeScope
-    loadDirectory(rootPath)
+    if (inFlightRootScopeRef.current !== treeScope) {
+      loadDirectory(rootPath)
+    }
     return undefined
   }, [initialListing, loadDirectory, remoteConnectionUnavailable, rootPath, rootStatus, treeScope])
 
@@ -316,9 +331,9 @@ export function useProjectFileTreeData({
         ),
         [parent]: { status: 'loading' }
       }))
-      if (parent !== rootPath) loadDirectory(parent)
+      loadDirectory(parent)
     },
-    [loadDirectory, rootPath]
+    [loadDirectory]
   )
 
   return {

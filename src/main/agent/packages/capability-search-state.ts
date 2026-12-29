@@ -39,9 +39,9 @@ export function buildDetailRef(
   id: string,
   source?: string
 ): string {
-  const safeGen = generation.replace(/[^a-zA-Z0-9._-]/g, '').slice(0, 24) || 'gen0'
+  const safeGen = sanitizeDetailRefGeneration(generation)
   if (source && source !== 'official_package') {
-    const safeSrc = source.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 24)
+    const safeSrc = sanitizeDetailRefToken(source)
     return `cap:${safeGen}:${type}:${id}@${safeSrc}`
   }
   return `cap:${safeGen}:${type}:${id}`

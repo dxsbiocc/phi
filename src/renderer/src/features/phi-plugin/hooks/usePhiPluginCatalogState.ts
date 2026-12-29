@@ -36,15 +36,18 @@ export function usePhiPluginCatalogState({
 }: UsePhiPluginCatalogStateInput): PhiPluginCatalogState {
   const [entries, setEntries] = useState<PhiPluginCatalogEntry[]>([])
   const [updates, setUpdates] = useState<PackageUpdateView[]>([])
-  const [loading, setLoading] = useState(true)
+  const [settledForOpen, setSettledForOpen] = useState(false)
+  const [manualRefreshing, setManualRefreshing] = useState(false)
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<string | null>(null)
   const [sourceNotice, setSourceNotice] = useState<string | null>(null)
   const inFlightIdsRef = useRef<Set<string>>(new Set())
   const installingIdsRef = useRef(installingIds)
+  const openRef = useRef(open)
   useLayoutEffect(() => {
     installingIdsRef.current = installingIds
-  }, [installingIds])
+    openRef.current = open
+  }, [installingIds, open])
   const catalogRequestRef = useRef(0)
   const mountedRef = useRef(true)
 
@@ -52,8 +55,11 @@ export function usePhiPluginCatalogState({
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      catalogRequestRef.current += 1
     }
   }, [])
+
+  const loading = (open && !settledForOpen) || manualRefreshing
 
   const syncCatalog = useCallback(async (forceRefresh = false): Promise<void> => {
     const request = ++catalogRequestRef.current
@@ -76,28 +82,42 @@ export function usePhiPluginCatalogState({
   }, [])
 
   const refreshCatalog = useCallback(async (): Promise<void> => {
-    setLoading(true)
+    if (loading) return
+    setManualRefreshing(true)
     try {
       await Promise.all([syncCatalog(true), onChanged()])
     } catch (cause) {
-      if (mountedRef.current) setError(formatUserFacingError(cause))
+      if (mountedRef.current && openRef.current) setError(formatUserFacingError(cause))
     } finally {
-      if (mountedRef.current) setLoading(false)
+      if (mountedRef.current) {
+        setManualRefreshing(false)
+        setSettledForOpen(true)
+      }
     }
-  }, [onChanged, syncCatalog])
+  }, [loading, onChanged, syncCatalog])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      catalogRequestRef.current += 1
+      queueMicrotask(() => {
+        if (mountedRef.current && !openRef.current) {
+          setSettledForOpen(false)
+          setManualRefreshing(false)
+        }
+      })
+      return
+    }
     let active = true
-    void Promise.resolve().then(() => {
-      if (active) setLoading(true)
-    })
     void syncCatalog()
       .catch((cause) => {
-        if (active && mountedRef.current) setError(formatUserFacingError(cause))
+        if (active && mountedRef.current && openRef.current) {
+          setError(formatUserFacingError(cause))
+        }
       })
       .finally(() => {
-        if (active && mountedRef.current) setLoading(false)
+        if (active && mountedRef.current && openRef.current) {
+          setSettledForOpen(true)
+        }
       })
     return () => {
       active = false

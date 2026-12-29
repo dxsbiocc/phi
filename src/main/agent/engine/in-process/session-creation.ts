@@ -9,12 +9,12 @@ import {
   ENTER_PLAN_MODE_TOOL_NAME,
   ManagedEnvShimController,
   classifyBindingEcosystem,
+  computeNextSubagentBinding,
   createCheckEnvironmentExtension,
   createEvalEnvIdentityResolver,
   createMainSessionExtensions,
-  deriveManagedEnvExtensionFromBinding,
-  managedResolutionToEnvRef,
-  mergeCrossEcosystemSshBinding,
+  registerBindingOnShimController,
+  resolveSubagentEcosystemRef,
   createOsSandboxRuntime,
   createPendingSandboxOverrideStore,
   createPlanStepRetryExtension,
@@ -310,17 +310,7 @@ async function createSessionBody(input: {
       classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables)
     ] = liveEnvironmentBinding
   }
-  if (managedShimController && liveEnvironmentBinding) {
-    const initialExt = deriveManagedEnvExtensionFromBinding(liveEnvironmentBinding)
-    if (initialExt) {
-      managedShimController.setLocalExtension(initialExt.ecosystem, {
-        envName: initialExt.envName,
-        prefix: initialExt.prefix,
-        source: initialExt.source,
-        ...(initialExt.rLibs ? { rLibs: initialExt.rLibs } : {})
-      })
-    }
-  }
+  registerBindingOnShimController(managedShimController, liveEnvironmentBinding)
   const sessionResourceLoader: { current?: DefaultResourceLoader } = {}
   const agentPolicies = phiExtensionAgents(phiAgents)
   const extensionConfig: PhiExtensionConfig = {
@@ -656,48 +646,19 @@ async function createSessionBody(input: {
       }
     },
     getLocalExtensions: () => managedShimController?.getLocalExtensions(),
-    resolveEcosystemEnvironment: (ecosystem) => {
-      const synced = managedShimController?.sync()
-      const eco = synced?.resolutions.find((item) => item.ecosystem === ecosystem)
-      const localRef = managedResolutionToEnvRef(eco, ecosystem)
-      if (localRef) return localRef
-      if (isSshHost) {
-        const extRef = managedShimController?.getLocalExtensions()[ecosystem]?.envName
-        if (extRef && /^(?:phi:|project:|plugin:)/i.test(extRef)) return extRef
-      }
-      return ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1'
-    },
+    resolveEcosystemEnvironment: (ecosystem) =>
+      resolveSubagentEcosystemRef(managedShimController, ecosystem, isSshHost ? 'ssh' : 'local') ??
+      (ecosystem === 'r' ? 'phi:r@1' : 'phi:python@1'),
     onEnvironmentReady: (next) => {
-      const nextEco = classifyBindingEcosystem(next.ref, next.variables)
-      if (isSshHost) {
-        sshEcosystemBindings[nextEco] = next
-        const other = sshEcosystemBindings[nextEco === 'python' ? 'r' : 'python']
-        if (!liveEnvironmentBinding) {
-          liveEnvironmentBinding = next
-        } else if (
-          classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables) ===
-          nextEco
-        ) {
-          liveEnvironmentBinding = other ? mergeCrossEcosystemSshBinding(next, other) : next
-        } else {
-          liveEnvironmentBinding = mergeCrossEcosystemSshBinding(liveEnvironmentBinding, next)
-        }
-      } else if (
-        !liveEnvironmentBinding ||
-        classifyBindingEcosystem(liveEnvironmentBinding.ref, liveEnvironmentBinding.variables) ===
-          nextEco
-      ) {
-        liveEnvironmentBinding = next
-      }
-      const ext = managedShimController ? deriveManagedEnvExtensionFromBinding(next) : undefined
-      if (ext && managedShimController) {
-        managedShimController.setLocalExtension(ext.ecosystem, {
-          envName: ext.envName,
-          prefix: ext.prefix,
-          source: ext.source,
-          ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
-        })
-      }
+      liveEnvironmentBinding = computeNextSubagentBinding({
+        next,
+        current: liveEnvironmentBinding,
+        initiallyBound: false,
+        owningPluginId: undefined,
+        executionHost: isSshHost ? 'ssh' : 'local',
+        sshBindings: sshEcosystemBindings
+      }).binding
+      registerBindingOnShimController(managedShimController, next)
       applyEvalPythonInterpreterOverride(settings, next, () =>
         managedShimController ? managedShimController.sync() : { resolutions: [] }
       )

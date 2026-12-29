@@ -1,8 +1,11 @@
+import { cjkBigrams, type Bm25InvertedIndex } from '../engine/phi-extension/lib/bm25-core'
 import {
-  bm25TermFrequencyScore,
-  cjkBigrams,
-  type Bm25InvertedIndex
-} from '../engine/phi-extension/lib/bm25-core'
+  accumulateCompactBm25Candidates,
+  acquireSearchIndexScratch,
+  buildCompactPostings,
+  initSearchIndexScratch,
+  type CompactBm25Posting
+} from './capability-bm25-postings'
 import {
   EN_CONCEPT_MAP,
   GENERIC_SUPPORT_WORDS,
@@ -33,6 +36,13 @@ export interface NormalizedCapabilityQuery {
   asciiTokens: string[]
   cjkPhrases: string[]
   expandedConcepts: string[][]
+}
+
+type TermKind = 0 | 1 | 2
+
+export interface PreclassifiedTerm {
+  readonly term: string
+  readonly kind: TermKind
 }
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
@@ -98,6 +108,20 @@ function matchZhEntry(
   }
 }
 
+function collectUnhandledCjkChunks(query: string, state: CjkMatchState): void {
+  for (const match of query.matchAll(/[\u4e00-\u9fff]+/g)) {
+    const run = match[0]
+    const start = match.index ?? 0
+    if (hasAnyCovered(state.covered, start, run.length)) continue
+    for (const chunk of run.split(CJK_FILLER_RE)) {
+      if (chunk.length >= 2 && !state.seenPhrases.has(chunk)) {
+        state.seenPhrases.add(chunk)
+        state.phrases.push(chunk)
+      }
+    }
+  }
+}
+
 function extractCjkMatches(query: string): { phrases: string[]; concepts: DomainConcept[] } {
   let hasCjk = false
   let candidateIndices: number[] | null = null
@@ -107,8 +131,7 @@ function extractCjkMatches(query: string): { phrases: string[]; concepts: Domain
     const code = query.charCodeAt(i)
     if (code >= 0x4e00 && code <= 0x9fff) hasCjk = true
     const bucket = ZH_ENTRIES_BY_FIRST_CODE.get(code)
-    if (!bucket) continue
-    if (seenFirstCodes?.has(code)) continue
+    if (!bucket || seenFirstCodes?.has(code)) continue
     seenFirstCodes ??= new Set<number>()
     seenFirstCodes.add(code)
     candidateIndices ??= []
@@ -130,29 +153,14 @@ function extractCjkMatches(query: string): { phrases: string[]; concepts: Domain
   }
 
   if (candidateIndices) {
-    if (seenFirstCodes!.size > 1) {
-      candidateIndices.sort((a, b) => a - b)
-    }
+    if (seenFirstCodes!.size > 1) candidateIndices.sort((a, b) => a - b)
     for (let i = 0; i < candidateIndices.length; i += 1) {
       const entry = ZH_ENTRIES[candidateIndices[i]!]!
       matchZhEntry(query, entry.phrase, entry.concept, state)
     }
   }
 
-  if (hasCjk) {
-    for (const match of query.matchAll(/[\u4e00-\u9fff]+/g)) {
-      const run = match[0]
-      const start = match.index ?? 0
-      if (hasAnyCovered(state.covered, start, run.length)) continue
-      for (const chunk of run.split(CJK_FILLER_RE)) {
-        if (chunk.length >= 2 && !state.seenPhrases.has(chunk)) {
-          state.seenPhrases.add(chunk)
-          state.phrases.push(chunk)
-        }
-      }
-    }
-  }
-
+  if (hasCjk) collectUnhandledCjkChunks(query, state)
   return { phrases: state.phrases, concepts: state.concepts }
 }
 
@@ -183,6 +191,10 @@ export interface PreparedAsciiTokenPlan {
   readonly alias?: string
   readonly conceptSynonyms?: readonly string[]
   readonly fallbackSynonyms?: readonly string[]
+  readonly singleClassified?: readonly PreclassifiedTerm[]
+  readonly aliasClassified?: readonly PreclassifiedTerm[]
+  readonly conceptClassified?: readonly PreclassifiedTerm[]
+  readonly fallbackClassified?: readonly PreclassifiedTerm[]
 }
 
 export interface PreparedCapabilityQuery {
@@ -191,6 +203,7 @@ export interface PreparedCapabilityQuery {
   readonly asciiPlans?: readonly PreparedAsciiTokenPlan[]
   readonly cjkPhrases: readonly string[]
   readonly cjkPhraseToConcept: ReadonlyMap<string, DomainConcept>
+  readonly cjkPlans?: readonly (readonly PreclassifiedTerm[])[]
   readonly totalDistinctiveQueryUnits?: number
 }
 
@@ -249,7 +262,7 @@ const ALNUM_WORDS_RE = /[a-z0-9]+/g
 const EMPTY_STRING_SET: ReadonlySet<string> = new Set()
 const EMPTY_STRING_ARRAY: readonly string[] = []
 
-function classifyTermKind(term: string): 0 | 1 | 2 {
+function classifyTermKind(term: string): TermKind {
   let allAlnum = true
   for (let i = 0; i < term.length; i += 1) {
     const code = term.charCodeAt(i)
@@ -261,6 +274,15 @@ function classifyTermKind(term: string): 0 | 1 | 2 {
   return allAlnum ? 0 : 2
 }
 
+function preclassifyTerms(terms: readonly string[]): readonly PreclassifiedTerm[] {
+  const out = new Array<PreclassifiedTerm>(terms.length)
+  for (let i = 0; i < terms.length; i += 1) {
+    const term = terms[i]!
+    out[i] = { term, kind: classifyTermKind(term) }
+  }
+  return out
+}
+
 function resolveAccessionConceptTerms(token: string): readonly string[] | undefined {
   if (GEO_ACCESSION_RE.test(token)) return ['geo', 'sra', 'gse']
   if (SRA_STUDY_ACCESSION_RE.test(token)) return ['sra', 'ena', 'srp']
@@ -270,18 +292,30 @@ function resolveAccessionConceptTerms(token: string): readonly string[] | undefi
 }
 
 function buildAsciiTokenPlan(token: string): PreparedAsciiTokenPlan {
-  if (GENERIC_SUPPORT_WORDS.has(token)) return { token, isGeneric: true }
-  const alias = normalizeToolFamilyAlias(token)
+  const singleClassified = preclassifyTerms([token])
+  if (GENERIC_SUPPORT_WORDS.has(token)) {
+    return { token, isGeneric: true, singleClassified }
+  }
+  const rawAlias = normalizeToolFamilyAlias(token)
+  const alias = rawAlias && rawAlias !== token ? rawAlias : undefined
   const concepts = EN_CONCEPT_MAP.get(token)
   const conceptSynonyms =
     concepts && concepts.length > 0 ? [...new Set(concepts.flatMap((c) => c.en))] : undefined
   const fallbackSynonyms = conceptSynonyms ?? resolveAccessionConceptTerms(token)
+  const conceptClassified = conceptSynonyms ? preclassifyTerms(conceptSynonyms) : undefined
+  const fallbackClassified =
+    fallbackSynonyms === conceptSynonyms
+      ? conceptClassified
+      : fallbackSynonyms
+        ? preclassifyTerms(fallbackSynonyms)
+        : undefined
   return {
     token,
     isGeneric: false,
-    ...(alias && alias !== token ? { alias } : {}),
-    ...(conceptSynonyms ? { conceptSynonyms } : {}),
-    ...(fallbackSynonyms ? { fallbackSynonyms } : {})
+    singleClassified,
+    ...(alias ? { alias, aliasClassified: preclassifyTerms([token, alias]) } : {}),
+    ...(conceptSynonyms ? { conceptSynonyms, conceptClassified } : {}),
+    ...(fallbackSynonyms ? { fallbackSynonyms, fallbackClassified } : {})
   }
 }
 
@@ -310,6 +344,7 @@ const EMPTY_PREPARED_QUERY: PreparedCapabilityQuery = {
   asciiPlans: [],
   cjkPhrases: [],
   cjkPhraseToConcept: new Map(),
+  cjkPlans: [],
   totalDistinctiveQueryUnits: 0
 }
 
@@ -324,19 +359,27 @@ export function prepareCapabilityQuery(query: string): PreparedCapabilityQuery {
   if (!trimmed) return EMPTY_PREPARED_QUERY
 
   const cleaned = preprocessCapabilityQuery(query)
+  const cleanedLower = cleaned.trim().toLowerCase()
   const { phrases: cjkPhrases, concepts: cjkConcepts } = extractCjkMatches(cleaned)
   const asciiTokens = extractAsciiTokens(cleaned, cjkPhrases.length > 0)
   const cjkPhraseToConcept = new Map<string, DomainConcept>()
   for (const concept of cjkConcepts) {
     for (const zh of concept.zh) cjkPhraseToConcept.set(zh, concept)
   }
+  const cjkPlans = cjkPhrases.map((phrase) => {
+    const concept = cjkPhraseToConcept.get(phrase)
+    return preclassifyTerms(concept ? [phrase, ...concept.en] : [phrase])
+  })
   const prepared: PreparedCapabilityQuery = {
     trimmed,
     asciiTokens,
     asciiPlans: asciiTokens.map(buildAsciiTokenPlan),
     cjkPhrases,
     cjkPhraseToConcept,
-    totalDistinctiveQueryUnits: cjkPhrases.length + countRootAsciiDistinctiveWords(trimmed)
+    cjkPlans,
+    // Count only non-negated, non-example query words so stripped prohibitions ("do not run X")
+    // or parenthetical examples ("(e.g. A, B, C)") never inflate totalDistinctiveQueryUnits.
+    totalDistinctiveQueryUnits: cjkPhrases.length + countRootAsciiDistinctiveWords(cleanedLower)
   }
   if (preparedQueryCache.size >= MAX_PREPARED_QUERY_CACHE) {
     const oldestKey = preparedQueryCache.keys().next().value
@@ -350,14 +393,14 @@ function isAsciiWordChar(code: number): boolean {
   return (code >= 97 && code <= 122) || (code >= 48 && code <= 57)
 }
 
-function fieldContainsTerm(
+function fieldContainsClassifiedTerm(
   haystack: string,
   words: ReadonlySet<string>,
   hasCjk: boolean,
-  term: string
+  classified: PreclassifiedTerm
 ): boolean {
+  const { term, kind } = classified
   if (!haystack || !term) return false
-  const kind = classifyTermKind(term)
   if (kind === 0) return words.has(term)
   if (kind === 1) return hasCjk && haystack.includes(term)
   let from = 0
@@ -399,7 +442,10 @@ function extractWordSet(text: string): ReadonlySet<string> {
   return matches ? new Set(matches) : EMPTY_STRING_SET
 }
 
-function scoreTerms(fields: EntryMatchFields, terms: readonly string[]): TermFieldScore {
+function scoreClassifiedTerms(
+  fields: EntryMatchFields,
+  terms: readonly PreclassifiedTerm[]
+): TermFieldScore {
   let score = 0
   let matchedIdTerms: string[] | null = null
   let matchedMeta = false
@@ -407,17 +453,26 @@ function scoreTerms(fields: EntryMatchFields, terms: readonly string[]): TermFie
   let matchedSummary = false
   const hasCjk = fields.hasCjk
   for (let i = 0; i < terms.length; i += 1) {
-    const term = terms[i]!
-    if (fieldContainsTerm(fields.id, fields.idWords, hasCjk, term)) {
-      if (!matchedIdTerms) matchedIdTerms = [term]
-      else matchedIdTerms.push(term)
+    const item = terms[i]!
+    if (fieldContainsClassifiedTerm(fields.id, fields.idWords, hasCjk, item)) {
+      if (!matchedIdTerms) matchedIdTerms = [item.term]
+      else matchedIdTerms.push(item.term)
     }
-    if (!matchedMeta && fieldContainsTerm(fields.meta, fields.metaWords, hasCjk, term))
+    if (!matchedMeta && fieldContainsClassifiedTerm(fields.meta, fields.metaWords, hasCjk, item)) {
       matchedMeta = true
-    if (!matchedTitle && fieldContainsTerm(fields.title, fields.titleWords, hasCjk, term))
+    }
+    if (
+      !matchedTitle &&
+      fieldContainsClassifiedTerm(fields.title, fields.titleWords, hasCjk, item)
+    ) {
       matchedTitle = true
-    if (!matchedSummary && fieldContainsTerm(fields.summary, fields.summaryWords, hasCjk, term))
+    }
+    if (
+      !matchedSummary &&
+      fieldContainsClassifiedTerm(fields.summary, fields.summaryWords, hasCjk, item)
+    ) {
       matchedSummary = true
+    }
   }
   const matchedId = matchedIdTerms !== null
   if (matchedId) score += 12
@@ -446,30 +501,35 @@ function scoreDistinctiveAsciiPlan(
   fields: EntryMatchFields,
   plan: PreparedAsciiTokenPlan
 ): TermFieldScore {
-  const { token, alias, conceptSynonyms, fallbackSynonyms } = plan
+  const { token, alias } = plan
+  const baseClassified =
+    plan.aliasClassified ??
+    plan.singleClassified ??
+    preclassifyTerms(alias ? [token, alias] : [token])
   const hasPrefix = isSafeToolPrefixMatch(token, fields.id)
-  const directTerms =
-    alias && hasPrefix
-      ? [token, alias, fields.id]
-      : alias
-        ? [token, alias]
-        : hasPrefix
-          ? [token, fields.id]
-          : [token]
-  const direct = scoreTerms(fields, directTerms)
+  const directTerms = hasPrefix
+    ? [...baseClassified, { term: fields.id, kind: classifyTermKind(fields.id) }]
+    : baseClassified
+  const direct = scoreClassifiedTerms(fields, directTerms)
   if (direct.matchedId) return direct
   if (direct.matchedTitleOrMeta) {
+    const conceptList =
+      plan.conceptClassified ??
+      (plan.conceptSynonyms ? preclassifyTerms(plan.conceptSynonyms) : undefined)
     if (
-      conceptSynonyms?.some((term) =>
-        fieldContainsTerm(fields.id, fields.idWords, fields.hasCjk, term)
+      conceptList?.some((item) =>
+        fieldContainsClassifiedTerm(fields.id, fields.idWords, fields.hasCjk, item)
       )
     ) {
       return { ...direct, score: direct.score + 6 }
     }
     return direct
   }
-  if (!fallbackSynonyms || fallbackSynonyms.length === 0) return direct
-  const syn = scoreTerms(fields, fallbackSynonyms)
+  const fallbackList =
+    plan.fallbackClassified ??
+    (plan.fallbackSynonyms ? preclassifyTerms(plan.fallbackSynonyms) : undefined)
+  if (!fallbackList || fallbackList.length === 0) return direct
+  const syn = scoreClassifiedTerms(fields, fallbackList)
   return syn.score * 0.5 > direct.score ? { ...syn, score: syn.score * 0.5 } : direct
 }
 
@@ -563,19 +623,32 @@ export function analyzePreparedCapabilityMatch(
   const plans = prepared.asciiPlans ?? prepared.asciiTokens.map(buildAsciiTokenPlan)
   const totalDistinctiveQueryUnits =
     prepared.totalDistinctiveQueryUnits ??
-    prepared.cjkPhrases.length + countRootAsciiDistinctiveWords(prepared.trimmed.toLowerCase())
+    prepared.cjkPhrases.length +
+      countRootAsciiDistinctiveWords(
+        preprocessCapabilityQuery(prepared.trimmed).trim().toLowerCase()
+      )
   for (let i = 0; i < plans.length; i += 1) {
     const plan = plans[i]!
     if (plan.isGeneric) {
-      genericRawScore += scoreTerms(fields, [plan.token]).score
+      const single = plan.singleClassified ?? preclassifyTerms([plan.token])
+      genericRawScore += scoreClassifiedTerms(fields, single).score
       continue
     }
     recordDistinctive(scoreDistinctiveAsciiPlan(fields, plan))
   }
 
-  for (const phrase of prepared.cjkPhrases) {
-    const concept = prepared.cjkPhraseToConcept.get(phrase)
-    recordDistinctive(scoreTerms(fields, concept ? [phrase, ...concept.en] : [phrase]))
+  const cjkPlans = prepared.cjkPlans
+  if (cjkPlans) {
+    for (let i = 0; i < cjkPlans.length; i += 1) {
+      recordDistinctive(scoreClassifiedTerms(fields, cjkPlans[i]!))
+    }
+  } else {
+    for (const phrase of prepared.cjkPhrases) {
+      const concept = prepared.cjkPhraseToConcept.get(phrase)
+      recordDistinctive(
+        scoreClassifiedTerms(fields, preclassifyTerms(concept ? [phrase, ...concept.en] : [phrase]))
+      )
+    }
   }
 
   if (exactIdBonus === 0 && distinctiveMatchedUnits === 0) return ZERO_MATCH_DETAIL
@@ -619,12 +692,15 @@ export function scoreCapabilityMatch(query: string, entry: CapabilityMatchEntry)
   return scorePreparedCapabilityMatch(prepareCapabilityQuery(query), entry)
 }
 
+export type { CompactBm25Posting }
+
 export interface CapabilitySearchIndex<
   T extends CapabilityMatchEntry = CapabilityMatchEntry
 > extends Bm25InvertedIndex {
   readonly entries: readonly T[]
   readonly docFields?: Array<EntryMatchFields | undefined>
   readonly queryResultCache?: Map<string, Array<{ entry: T; score: number }>>
+  readonly compactPostings?: ReadonlyMap<string, CompactBm25Posting>
 }
 
 const MAX_INDEX_QUERY_CACHE = 128
@@ -750,7 +826,7 @@ function expandSearchQueryTerms<T extends CapabilityMatchEntry>(
     addTermWithParts(token, directTerms)
     const alias = normalizeToolFamilyAlias(token)
     if (alias) addTermWithParts(alias, directTerms)
-    const directHits = index.postings.get(token)?.size ?? 0
+    const directHits = index.compactPostings?.get(token)?.df ?? index.postings.get(token)?.size ?? 0
     if (directHits < DIRECT_POSTING_SATURATION) {
       appendAsciiTokenSynonyms(token, synonymTerms)
     }
@@ -785,81 +861,21 @@ export function createCapabilitySearchIndex<T extends CapabilityMatchEntry>(
     totalLength += docLength
   }
 
-  return {
+  const docCount = entries.length
+  const avgDocLength = docCount > 0 ? totalLength / docCount : 1
+  const compactPostings = buildCompactPostings(postings, docCount, avgDocLength, docLengths)
+  const index: CapabilitySearchIndex<T> = {
     entries,
-    docCount: entries.length,
-    avgDocLength: entries.length > 0 ? totalLength / entries.length : 1,
+    docCount,
+    avgDocLength,
     docLengths,
     postings,
-    docFields: new Array<EntryMatchFields | undefined>(entries.length),
+    compactPostings,
+    docFields: new Array<EntryMatchFields | undefined>(docCount),
     queryResultCache: new Map<string, Array<{ entry: T; score: number }>>()
   }
-}
-
-function collectCandidateDocIndices<T extends CapabilityMatchEntry>(
-  index: CapabilitySearchIndex<T>,
-  prepared: PreparedCapabilityQuery,
-  directTerms: ReadonlySet<string>,
-  synonymTerms: ReadonlySet<string>,
-  limit: number
-): number[] {
-  const candidateDocs = new Set<number>()
-  const saturationTarget = Math.max(24, limit)
-  const addPostingsByAscendingDf = (terms: ReadonlySet<string>): void => {
-    const postingsWithDf: Array<{ posting: ReadonlyMap<number, number>; df: number }> = []
-    for (const term of terms) {
-      const posting = index.postings.get(term)
-      if (posting && posting.size > 0) postingsWithDf.push({ posting, df: posting.size })
-    }
-    postingsWithDf.sort((a, b) => a.df - b.df)
-    for (let i = 0; i < postingsWithDf.length; i += 1) {
-      const { posting, df } = postingsWithDf[i]!
-      if (df > 160 && candidateDocs.size >= saturationTarget) continue
-      for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
-    }
-  }
-
-  addPostingsByAscendingDf(directTerms)
-  if (candidateDocs.size < saturationTarget) {
-    addPostingsByAscendingDf(synonymTerms)
-  }
-  if (candidateDocs.size > 0) return [...candidateDocs]
-  // Mathematical equivalence to scanning index.postings for `isSafeToolPrefixMatch(token, key)`:
-  // `key` matches iff `key === token.slice(0, len)` for `3 <= len < token.length` where
-  // `token.charCodeAt(len)` is `-`, `_`, `+`, or `'0'..'9'` -> O(|token|) hash lookups instead of O(|vocab|).
-  for (const token of prepared.asciiTokens) {
-    if (token.length < 4) continue
-    for (let len = 3; len < token.length; len += 1) {
-      const nextCode = token.charCodeAt(len)
-      const isDelimOrDigit =
-        nextCode === 45 || nextCode === 95 || nextCode === 43 || (nextCode >= 48 && nextCode <= 57)
-      if (!isDelimOrDigit) continue
-      const posting = index.postings.get(token.slice(0, len))
-      if (!posting) continue
-      for (const docIdx of posting.keys()) candidateDocs.add(docIdx)
-    }
-  }
-  return [...candidateDocs]
-}
-
-function computeBm25Score<T extends CapabilityMatchEntry>(
-  index: CapabilitySearchIndex<T>,
-  docIdx: number,
-  directTerms: ReadonlySet<string>,
-  synonymTerms: ReadonlySet<string>
-): number {
-  let bm25 = 0
-  const addTerms = (terms: ReadonlySet<string>, weight: number): void => {
-    for (const term of terms) {
-      const score = bm25TermFrequencyScore(index, docIdx, term)
-      if (score > 0) bm25 += weight * score
-    }
-  }
-  addTerms(directTerms, 1)
-  // Discount concept-expanded siblings so direct tool queries (e.g. "STAR", "salmon")
-  // are never outranked by unrelated sibling aligners (e.g. "hisat2-align").
-  addTerms(synonymTerms, 0.2)
-  return bm25
+  initSearchIndexScratch(index, docCount)
+  return index
 }
 
 /** Pre-populates `docFields` once per generation for derived views (keeping `createCapabilitySearchIndex` lazy). */
@@ -873,9 +889,21 @@ export function warmCapabilitySearchIndex<T extends CapabilityMatchEntry>(
   }
 }
 
+function cloneSearchResults<T>(
+  items: ReadonlyArray<{ entry: T; score: number }>
+): Array<{ entry: T; score: number }> {
+  const out = new Array<{ entry: T; score: number }>(items.length)
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!
+    out[i] = { entry: item.entry, score: item.score }
+  }
+  return out
+}
+
 /**
  * Ranks entries using manifest-driven BM25 inverted lookup combined with exact/domain
- * capability matching. Runs in O(K) over matching posting lists rather than scanning all terms.
+ * capability matching. Runs in O(K) over precomputed contiguous typed posting arrays
+ * with zero per-query Set/Map/Math.log overhead.
  */
 export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
   index: CapabilitySearchIndex<T>,
@@ -890,21 +918,29 @@ export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
   const cache = index.queryResultCache
   if (cache) {
     const cached = cache.get(cacheKey)
-    if (cached) return cached.slice()
+    if (cached) return cloneSearchResults(cached)
   }
 
+  const compactPostings =
+    index.compactPostings ??
+    buildCompactPostings(index.postings, index.docCount, index.avgDocLength, index.docLengths)
   const { directTerms, synonymTerms } = expandSearchQueryTerms(prepared, index)
-  const scored: Array<{ entry: T; score: number }> = []
-  const indicesToScore = collectCandidateDocIndices(
-    index,
-    prepared,
+  const scratch = acquireSearchIndexScratch(index, index.docCount)
+  const candCount = accumulateCompactBm25Candidates({
+    compactPostings,
     directTerms,
     synonymTerms,
-    effectiveLimit
-  )
-  const docFields = index.docFields
+    asciiTokens: prepared.asciiTokens,
+    saturationTarget: Math.max(24, effectiveLimit),
+    scratch
+  })
 
-  for (const docIdx of indicesToScore) {
+  const scored: Array<{ entry: T; score: number }> = []
+  const docFields = index.docFields
+  const { candidateBuf, bm25Accum } = scratch
+
+  for (let c = 0; c < candCount; c += 1) {
+    const docIdx = candidateBuf[c]!
     const entry = index.entries[docIdx]!
     let fields = docFields?.[docIdx]
     if (!fields) {
@@ -913,8 +949,7 @@ export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
     }
     const detail = analyzePreparedCapabilityMatch(prepared, entry, fields)
     if (detail.score <= 0) continue
-    const combined =
-      detail.score + Math.round(computeBm25Score(index, docIdx, directTerms, synonymTerms) * 4)
+    const combined = detail.score + Math.round(bm25Accum[docIdx]! * 4)
     if (combined > 0) scored.push({ entry, score: combined })
   }
 
@@ -926,7 +961,7 @@ export function searchCapabilityIndex<T extends CapabilityMatchEntry>(
       if (oldestKey !== undefined) cache.delete(oldestKey)
     }
     cache.set(cacheKey, result)
-    return result.slice()
+    return cloneSearchResults(result)
   }
   return result
 }

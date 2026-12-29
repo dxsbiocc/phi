@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 import {
+  createFileTreeMeasuredVirtualWindowIndex,
+  createFileTreeVirtualRowOrder,
   fileTreeVirtualWindow,
   normalizedFileTreeVirtualRowHeight,
   type FileTreeVirtualItem
@@ -22,11 +24,8 @@ test('file tree virtual window renders every row for a typical project', () => {
   )
 })
 
-test('file tree virtual window windows rows once many directories are expanded', () => {
+test('file tree virtual window windows rows at true 32px row height without 48px phantom inflation', () => {
   const items = rows(1000)
-  // estimatedRowHeight (32) is below virtualMinimumMeasuredRowHeight (48), so
-  // the effective row height used is the clamped 48 — matches how notebook
-  // and chat virtualization resolve their own estimates.
   const virtualWindow = fileTreeVirtualWindow(
     items,
     {},
@@ -34,14 +33,25 @@ test('file tree virtual window windows rows once many directories are expanded',
     { estimatedRowHeight: 32, overscanPx: 0, minimumRowCount: 150 }
   )
 
+  // Inclusive boundary rule: row 99 ends at 3200 (visibleStart) and row 112 starts at 3584 <= 3600.
   assert.equal(virtualWindow.enabled, true)
-  assert.equal(virtualWindow.startIndex, 66)
-  assert.equal(virtualWindow.endIndex, 76)
+  assert.equal(virtualWindow.totalHeight, 32_000)
+  assert.equal(virtualWindow.startIndex, 99)
+  assert.equal(virtualWindow.endIndex, 113)
+
+  // Sparse measured index stays active (no full offsets/heights arrays) at 32px default estimate.
+  const order = createFileTreeVirtualRowOrder(items)
+  const sparse = createFileTreeMeasuredVirtualWindowIndex(order, { 'row-5': 64 })
+  assert.equal('offsets' in sparse, false)
+  assert.equal(sparse.totalHeight, 32_032)
+  assert.equal(sparse.heightAt(5), 64)
+  assert.equal(sparse.heightAt(6), 32)
 })
 
-test('file tree virtual row height normalization keeps rows measurable', () => {
+test('file tree virtual row height normalization honors 32px compact row floor', () => {
   assert.equal(normalizedFileTreeVirtualRowHeight(0), 32)
   assert.equal(normalizedFileTreeVirtualRowHeight(Number.NaN), 32)
-  assert.equal(normalizedFileTreeVirtualRowHeight(12), 48)
+  assert.equal(normalizedFileTreeVirtualRowHeight(12), 32)
+  assert.equal(normalizedFileTreeVirtualRowHeight(32), 32)
   assert.equal(normalizedFileTreeVirtualRowHeight(60.2), 61)
 })

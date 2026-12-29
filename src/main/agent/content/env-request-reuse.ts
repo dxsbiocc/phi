@@ -11,6 +11,7 @@ import {
   parseEnvironmentRef,
   readEnvironmentIndex,
   resolveEnvRequestChannels,
+  type EnvironmentIndex,
   type PhiPlatform,
   type SourcePackage
 } from '../envs'
@@ -19,7 +20,7 @@ import {
   readOverrides,
   writeOverrides
 } from '../envs/project-environments'
-import { specsSatisfied } from '../envs/spec-satisfaction'
+import { compileSpecRequirement, type CompiledSpecRequirement } from '../envs/spec-satisfaction'
 import type { EnvironmentBuilds } from './environment-builds'
 import {
   describeEnvironment,
@@ -51,13 +52,27 @@ export async function reuseCompatibleEnvironment(input: {
   readyIn?: string
   signal?: AbortSignal
 }): Promise<ReusedEnvironment | undefined> {
+  let cachedIndex: EnvironmentIndex | null | undefined
+  const getCachedIndex = (): EnvironmentIndex | null => {
+    if (cachedIndex !== undefined) return cachedIndex
+    try {
+      cachedIndex = readEnvironmentIndex(input.readyIn!)
+    } catch {
+      cachedIndex = null
+    }
+    return cachedIndex
+  }
+
   const reusable = findReusableEnvironment(input.projectDir, input.base, input.packages, {
-    platform: input.platform
+    platform: input.platform,
+    ...(input.readyIn !== undefined
+      ? {
+          isEligible: (desc) =>
+            isMaterialized(input.readyIn!, desc, input.agentDir, getCachedIndex())
+        }
+      : {})
   })
   if (!reusable) return undefined
-  if (input.readyIn !== undefined && !isMaterialized(input.readyIn, reusable, input.agentDir)) {
-    return undefined
-  }
   const handle = await input.builds.start(reusable, { ref: reusable.ref })
   if (input.signal?.aborted) throw new Error('environment request aborted')
   if (reusable.ref !== input.base.ref) {
@@ -76,15 +91,26 @@ export function findReusableEnvironment(
   projectDir: string,
   base: EnvironmentDescriptor,
   packages: readonly string[],
-  options: { platform?: PhiPlatform } = {}
+  options: { platform?: PhiPlatform; isEligible?: (desc: EnvironmentDescriptor) => boolean } = {}
 ): EnvironmentDescriptor | undefined {
-  if (environmentProvides(base, packages)) return base
+  const compiledRequested = compileSpecRequirement(packages)
+  if (!compiledRequested.valid) return undefined
+
+  if (
+    environmentProvidesCompiled(base, compiledRequested) &&
+    (!options.isEligible || options.isEligible(base))
+  ) {
+    return base
+  }
+
   const baseName = baseNameOf(base.ref, base.spec.name)
   const channels = resolveEnvRequestChannels(base.spec.channels, {
     includeBioconda: base.platform !== 'win32-x64',
     fallbackDefault: ['conda-forge']
   })
-  const baseSpecs = condaStringSpecs(base)
+  const compiledBaseSpecs = compileSpecRequirement(condaStringSpecs(base))
+  if (!compiledBaseSpecs.valid) return undefined
+
   const candidates: EnvironmentDescriptor[] = []
   for (const name of listProjectEnvironmentNames(projectDir)) {
     const ref = `project:${name}`
@@ -98,9 +124,14 @@ export function findReusableEnvironment(
     if (candidate.platform !== base.platform || candidate.runtime !== base.runtime) continue
     const candidateChannels = new Set(candidate.spec.channels)
     if (!channels.every((channel) => candidateChannels.has(channel))) continue
-    if (!specsSatisfied(baseSpecs, condaStringSpecs(candidate))) continue
     if (!containsSourcePackages(candidate.spec.sourcePackages, base.spec.sourcePackages)) continue
-    if (environmentProvides(candidate, packages)) candidates.push(candidate)
+    const candidateCondaSpecs = condaStringSpecs(candidate)
+    if (!environmentProvidesCompiled(candidate, compiledRequested, candidateCondaSpecs)) continue
+    if (!compiledBaseSpecs.satisfiedBy(candidateCondaSpecs)) continue
+    // Verify disk materialization after cheap in-memory spec checks so non-matching siblings
+    // never hash lockfiles, while still filtering before picking the smallest ready candidate.
+    if (options.isEligible && !options.isEligible(candidate)) continue
+    candidates.push(candidate)
   }
   candidates.sort(
     (left, right) =>
@@ -146,9 +177,10 @@ function isSiblingName(name: string, baseName: string): boolean {
   return /^[1-9][0-9]*$/.test(name.slice(baseName.length + 2))
 }
 
-function environmentProvides(
+function environmentProvidesCompiled(
   descriptor: EnvironmentDescriptor,
-  packages: readonly string[]
+  compiledRequested: CompiledSpecRequirement,
+  precomputedCondaSpecs?: readonly string[]
 ): boolean {
   const installedRPackages = new Set<string>()
   const installedRPackageVersions = new Map<string, string>()
@@ -160,7 +192,7 @@ function environmentProvides(
       installedRPackageVersions.set(lower, pkg.ref)
     }
   }
-  return specsSatisfied(packages, condaStringSpecs(descriptor), {
+  return compiledRequested.satisfiedBy(precomputedCondaSpecs ?? condaStringSpecs(descriptor), {
     installedRPackages,
     installedRPackageVersions
   })
@@ -190,8 +222,10 @@ function containsSourcePackages(
 function isMaterialized(
   root: string,
   descriptor: EnvironmentDescriptor,
-  agentDir?: string
+  agentDir?: string,
+  preloadedIndex?: EnvironmentIndex | null
 ): boolean {
+  if (preloadedIndex === null) return false
   const envId = computeEnvId({
     scope: descriptor.scope,
     owner: descriptor.owner,
@@ -202,7 +236,8 @@ function isMaterialized(
     installation: descriptor.spec.installation
   })
   try {
-    const entry = readEnvironmentIndex(root).environments[envId]
+    const index = preloadedIndex ?? readEnvironmentIndex(root)
+    const entry = index.environments[envId]
     if (entry && entry.status !== 'ready') return false
     readyEnvironment(root, descriptor, { ...(agentDir ? { agentDir } : {}) })
     return true

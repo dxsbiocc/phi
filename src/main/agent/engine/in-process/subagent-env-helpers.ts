@@ -3,15 +3,15 @@ import type { ExtensionFactory } from '@oh-my-pi/pi-coding-agent'
 import type { PlanMethodIntent } from '../../../../shared/planRunTypes'
 import type { ScriptToolDescriptor } from '../../content/skill-tool-types'
 import {
-  ManagedEnvShimController,
-  classifyBindingEcosystem,
-  deriveManagedEnvExtensionFromBinding,
-  managedResolutionToEnvRef,
-  mergeCrossEcosystemSshBinding,
-  type ExecutionEvidenceRecord,
-  type PhiExtensionEnvironmentBinding,
-  type ToolExecutionReceipt
-} from '../phi-extension'
+  computeNextSubagentBinding,
+  registerBindingOnShimController,
+  resolveSubagentEcosystemRef
+} from '../phi-extension/lib/eval-env-guard'
+import type {
+  ExecutionEvidenceRecord,
+  ToolExecutionReceipt
+} from '../phi-extension/lib/execution-evidence'
+import type { PhiExtensionEnvironmentBinding } from '../phi-extension/host'
 import { createPlanStepReceiptExtension } from './plan-step-receipts'
 import { requestHost } from './ipc'
 import { terminateOwnedBackgroundProcesses } from './process-cleanup'
@@ -291,68 +291,4 @@ export function specialistThinkingLevel(
   return definition.thinkingLevel ? runtimeThinkingLevel(definition.thinkingLevel) : parent
 }
 
-export function resolveSubagentEcosystemRef(
-  controller: ManagedEnvShimController | undefined,
-  ecosystem: 'python' | 'r',
-  executionHost?: 'local' | 'ssh'
-): string | undefined {
-  const localRef = managedResolutionToEnvRef(
-    controller?.sync().resolutions.find((r) => r.ecosystem === ecosystem),
-    ecosystem
-  )
-  if (localRef) return localRef
-  if (executionHost === 'ssh') {
-    const extRef = controller?.getLocalExtensions()[ecosystem]?.envName
-    if (extRef && /^(?:phi:|project:|plugin:)/i.test(extRef)) return extRef
-  }
-  return undefined
-}
-
-export function computeNextSubagentBinding(input: {
-  next: PhiExtensionEnvironmentBinding
-  current: PhiExtensionEnvironmentBinding | undefined
-  initiallyBound: boolean
-  owningPluginId: string | undefined
-  executionHost?: 'local' | 'ssh'
-  sshBindings: Partial<Record<'python' | 'r', PhiExtensionEnvironmentBinding>>
-}): {
-  binding: PhiExtensionEnvironmentBinding | undefined
-  adoptedPrimary: boolean
-  updatedSsh: boolean
-} {
-  const { next, current, initiallyBound, owningPluginId, executionHost, sshBindings } = input
-  const nextEco = classifyBindingEcosystem(next.ref, next.variables)
-  const sameAsCurrent =
-    !current || classifyBindingEcosystem(current.ref, current.variables) === nextEco
-  const canAdopt = (initiallyBound || !owningPluginId) && sameAsCurrent
-  if (executionHost === 'ssh' && !owningPluginId) {
-    sshBindings[nextEco] = next
-    const other = sshBindings[nextEco === 'python' ? 'r' : 'python']
-    const binding = canAdopt
-      ? other
-        ? mergeCrossEcosystemSshBinding(next, other)
-        : next
-      : current
-        ? mergeCrossEcosystemSshBinding(current, next)
-        : next
-    return { binding, adoptedPrimary: canAdopt, updatedSsh: true }
-  }
-  return { binding: canAdopt ? next : current, adoptedPrimary: canAdopt, updatedSsh: false }
-}
-
-export function registerBindingOnShimController(
-  controller: ManagedEnvShimController | undefined,
-  binding: PhiExtensionEnvironmentBinding | undefined,
-  skipIfPresentIn?: Partial<Record<'python' | 'r', unknown>>
-): boolean {
-  if (!controller || !binding) return false
-  const ext = deriveManagedEnvExtensionFromBinding(binding)
-  if (!ext || skipIfPresentIn?.[ext.ecosystem]) return false
-  controller.setLocalExtension(ext.ecosystem, {
-    envName: ext.envName,
-    prefix: ext.prefix,
-    source: ext.source,
-    ...(ext.rLibs ? { rLibs: ext.rLibs } : {})
-  })
-  return true
-}
+export { computeNextSubagentBinding, registerBindingOnShimController, resolveSubagentEcosystemRef }

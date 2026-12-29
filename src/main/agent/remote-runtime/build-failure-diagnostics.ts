@@ -32,7 +32,7 @@ const CAPACITY_OR_PERMISSION_RE =
 // "The following package could not be installed", e.g.
 //     └─ r-omicwas =* * does not exist (perhaps a typo or a missing channel).
 const MAMBA_MISSING_SPEC_LINE_RE =
-  /^[ \t│├└─]*(?!package\b)([A-Za-z0-9_][A-Za-z0-9_.+:-]*)\b[^\n]*?\bdoes not exist\b/gmu
+  /^[ \t│├└─]*(?!package\b|error\b|warning\b|info\b|critical\b|debug\b)([A-Za-z0-9_][A-Za-z0-9_.+:-]*)\b[^\n]*?\bdoes not exist\b/gmu
 
 const PACKAGE_NOT_FOUND_RE =
   /nothing provides requested\b|could not find package\b|package .+ does not exist|does not exist \(perhaps a typo or a missing channel\)|no matching distribution found|was not found in the package registry|packagesnotfounderror|cannot find package/iu
@@ -44,10 +44,10 @@ const TRANSIENT_NETWORK_RE =
   /resolve host|network is unreachable|connection reset|connection refused|timed? out|\betimedout\b|\beconnreset\b|ssl (?:error|handshake|certificate|connect|eof)|tlsv1|certificate verify failed|(?:failed|error|unable|could not).{0,40}repodata|repodata.{0,40}(?:failed|error|timeout|404|502|503)|http (?:429|502|503|504)|download failed|failed to download|temporary failure in name resolution/iu
 
 const OFFENDING_SPEC_PATTERNS = [
-  /nothing provides requested\s+([^\s,;:'"]+)/iu,
-  /no matching distribution found for\s+([^\s,;:'"]+)/iu,
-  /package\s+['"`]?([^\s,;:'"`]+)['"`]?\s+was not found in the package registry/iu,
-  /could not find package\s+['"`]?([^\s,;:'"`]+)['"`]?/iu
+  /nothing provides requested\s+([^\s,;:'"]+)/giu,
+  /no matching distribution found for\s+([^\s,;:'"]+)/giu,
+  /package\s+['"`]?([^\s,;:'"`]+)['"`]?\s+was not found in the package registry/giu,
+  /could not find package\s+['"`]?([^\s,;:'"`]+)['"`]?/giu
 ] as const
 
 function extractOffendingSpecs(output: string): string[] {
@@ -57,7 +57,9 @@ function extractOffendingSpecs(output: string): string[] {
     if (spec && !specs.includes(spec)) specs.push(spec)
   }
   for (const match of output.matchAll(MAMBA_MISSING_SPEC_LINE_RE)) add(match[1])
-  for (const pattern of OFFENDING_SPEC_PATTERNS) add(pattern.exec(output)?.[1])
+  for (const pattern of OFFENDING_SPEC_PATTERNS) {
+    for (const match of output.matchAll(pattern)) add(match[1])
+  }
   return specs
 }
 

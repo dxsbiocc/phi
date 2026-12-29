@@ -263,9 +263,15 @@ export const ProjectFileTree = memo(function ProjectFileTree({
       updateVirtualViewport(scrollContainer)
       let attempts = 0
       const correctFromRenderedRow = (): void => {
-        const target = [
-          ...scrollContainer.querySelectorAll<HTMLElement>('[data-phi-file-path]')
-        ].find((element) => element.dataset.phiFilePath === revealTarget)
+        const escapedTarget =
+          typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+            ? CSS.escape(revealTarget)
+            : null
+        const target = escapedTarget
+          ? scrollContainer.querySelector<HTMLElement>(`[data-phi-file-path="${escapedTarget}"]`)
+          : [...scrollContainer.querySelectorAll<HTMLElement>('[data-phi-file-path]')].find(
+              (element) => element.dataset.phiFilePath === revealTarget
+            )
         if (!target && attempts < 2) {
           attempts += 1
           correctionFrame = window.requestAnimationFrame(correctFromRenderedRow)

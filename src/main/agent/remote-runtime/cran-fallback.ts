@@ -84,6 +84,8 @@ const DOWNLOAD_FN = [
   '}'
 ]
 
+import { isValidCranPackageName } from '../envs/r-cran-closure'
+
 /**
  * Cache CRAN `PACKAGES` under `<runtimeRoot>/cache/cran` (refreshed daily) and print only
  * the stanzas whose lower-cased `Package:` is requested, keeping output small.
@@ -94,7 +96,9 @@ export function buildCranIndexQueryScript(
   options: { refresh?: boolean } = {}
 ): string {
   for (const name of lowerNames) {
-    if (!/^[a-z][a-z0-9.]*$/.test(name)) throw new Error(`invalid CRAN package name: ${name}`)
+    if (!isValidCranPackageName(name) || name !== name.toLowerCase()) {
+      throw new Error(`invalid CRAN package name: ${name}`)
+    }
   }
   const cacheDir = posix.join(runtimeRoot, 'cache', 'cran')
   const refreshCond = options.refresh

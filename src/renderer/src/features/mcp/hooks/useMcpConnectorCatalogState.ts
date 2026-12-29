@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type {
   FeaturedMcpConnector,
   McpConnectorSetupProgress
@@ -57,8 +57,26 @@ export function useMcpConnectorCatalogState({
 }: UseMcpConnectorCatalogStateInput): McpConnectorCatalogState {
   const [catalogConnectors, setConnectors] = useState<FeaturedMcpConnector[]>([])
   const [updates, setUpdates] = useState<PackageUpdateView[]>([])
-  const [catalogLoading, setCatalogLoading] = useState(true)
+  const [settledForOpen, setSettledForOpen] = useState(false)
+  const [manualRefreshing, setManualRefreshing] = useState(false)
   const [authStatusById, setAuthStatusById] = useState<Record<string, ConnectorAuthStatus>>({})
+  const mountedRef = useRef(true)
+  const openRef = useRef(open)
+  const catalogRequestRef = useRef(0)
+
+  useLayoutEffect(() => {
+    openRef.current = open
+  }, [open])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      catalogRequestRef.current += 1
+    }
+  }, [])
+
+  const catalogLoading = (open && !settledForOpen) || manualRefreshing
 
   const probeConnectorAuthStatuses = useCallback(
     (entries: readonly FeaturedMcpConnector[], isActive: () => boolean): void => {
@@ -72,38 +90,48 @@ export function useMcpConnectorCatalogState({
   )
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      catalogRequestRef.current += 1
+      queueMicrotask(() => {
+        if (mountedRef.current && !openRef.current) {
+          setSettledForOpen(false)
+          setManualRefreshing(false)
+        }
+      })
+      return
+    }
     let active = true
-    void Promise.resolve().then(() => {
-      if (active) setCatalogLoading(true)
-    })
+    const request = ++catalogRequestRef.current
+    const isCurrent = (): boolean =>
+      active && mountedRef.current && openRef.current && request === catalogRequestRef.current
+
     void window.api
       .listPackageUpdates()
       .catch(() => [])
       .then((availableUpdates) => {
-        if (active) setUpdates(availableUpdates)
+        if (isCurrent()) setUpdates(availableUpdates)
       })
     void loadContentCatalog(window.api)
       .then((catalog) => {
-        if (!active) return
+        if (!isCurrent()) return
         setSourceError(catalog.errors.join('\n') || null)
         setSourceNotice(catalog.notices.join('\n') || null)
       })
       .catch((cause: unknown) => {
-        if (active) setSourceError(ipcErrorMessage(cause))
+        if (isCurrent()) setSourceError(ipcErrorMessage(cause))
       })
     void window.api
       .listMcpConnectorCatalog()
       .then((entries) => {
-        if (!active) return
+        if (!isCurrent()) return
         setConnectors(entries)
-        probeConnectorAuthStatuses(entries, () => active)
+        probeConnectorAuthStatuses(entries, isCurrent)
       })
       .catch((cause: unknown) => {
-        if (active) setError(ipcErrorMessage(cause))
+        if (isCurrent()) setError(ipcErrorMessage(cause))
       })
       .finally(() => {
-        if (active) setCatalogLoading(false)
+        if (isCurrent()) setSettledForOpen(true)
       })
     return () => {
       active = false
@@ -131,39 +159,48 @@ export function useMcpConnectorCatalogState({
   }, [connectors, customEntriesCount, uiLanguage])
 
   const refreshCatalog = useCallback(async (): Promise<void> => {
+    const request = ++catalogRequestRef.current
     const [nextConnectors, nextUpdates] = await Promise.all([
       window.api.listMcpConnectorCatalog(),
-      window.api.listPackageUpdates()
+      window.api.listPackageUpdates().catch(() => [])
     ])
+    if (!mountedRef.current || request !== catalogRequestRef.current) return
     setConnectors(nextConnectors)
     setUpdates(nextUpdates)
   }, [])
 
   const manualRefreshCatalog = useCallback(async (): Promise<void> => {
     if (catalogLoading) return
-    setCatalogLoading(true)
+    const request = ++catalogRequestRef.current
+    const isCurrent = (): boolean =>
+      mountedRef.current && openRef.current && request === catalogRequestRef.current
+    setManualRefreshing(true)
     setError(null)
     try {
       const [, catalog, nextConnectors, nextUpdates] = await Promise.all([
         Promise.resolve(onRefresh()),
         loadContentCatalog(window.api, { forceRefresh: true }).catch((cause: unknown) => {
-          setSourceError(ipcErrorMessage(cause))
+          if (isCurrent()) setSourceError(ipcErrorMessage(cause))
           return null
         }),
         window.api.listMcpConnectorCatalog(),
         window.api.listPackageUpdates().catch(() => [])
       ])
+      if (!isCurrent()) return
       if (catalog) {
         setSourceError(catalog.errors.join('\n') || null)
         setSourceNotice(catalog.notices.join('\n') || null)
       }
       setConnectors(nextConnectors)
       setUpdates(nextUpdates)
-      probeConnectorAuthStatuses(nextConnectors, () => true)
+      probeConnectorAuthStatuses(nextConnectors, isCurrent)
     } catch (cause) {
-      setError(ipcErrorMessage(cause))
+      if (isCurrent()) setError(ipcErrorMessage(cause))
     } finally {
-      setCatalogLoading(false)
+      if (mountedRef.current && request === catalogRequestRef.current) {
+        setManualRefreshing(false)
+        setSettledForOpen(true)
+      }
     }
   }, [
     catalogLoading,
