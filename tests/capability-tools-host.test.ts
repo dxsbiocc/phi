@@ -630,3 +630,131 @@ test('capability_search tells PlanStep that plugin specialists are delegated by 
   assert.doesNotMatch(planStepInvoke, /^Delegate to/)
   assert.match(planStepInvoke, /main agent should delegate to "Lipidomics"/)
 })
+
+test('canInstall=false gates unauthenticated MCPs and disabled wrappers in direct invoke mode', async () => {
+  const { sanitizeDetailForRole } =
+    await import('../src/main/agent/packages/capability-service-helpers')
+
+  const unauthMcp = sanitizeDetailForRole(
+    {
+      detailRef: 'cap:g:mcp:clinical-trials',
+      candidateId: 'cand-unauth-mcp',
+      type: 'mcp',
+      id: 'clinical-trials',
+      shortName: 'clinical-trials',
+      title: 'ClinicalTrials',
+      summary: 'Trials connector',
+      version: '1.0.0',
+      source: 'Phi Packages',
+      installed: true,
+      enabled: true,
+      nextAction: 'authenticate',
+      invoke:
+        'Authenticate via capability_install({ candidateId: "cand-unauth-mcp", reason: "..." }), then call capability_activate({ servers: ["clinical-trials"] }).'
+    },
+    false
+  )
+  assert.equal(unauthMcp.candidateId, undefined)
+  assert.equal(unauthMcp.nextAction, undefined)
+  assert.doesNotMatch(unauthMcp.invoke, /capability_install\s*\(/)
+  assert.match(unauthMcp.invoke, /not yet authenticated/)
+
+  const disabledWrapper = sanitizeDetailForRole(
+    {
+      detailRef: 'cap:g:wrapper:nf-core-fastqc',
+      candidateId: 'cand-disabled-wrap',
+      type: 'wrapper',
+      id: 'nf-core-fastqc',
+      shortName: 'fastqc',
+      title: 'FastQC',
+      summary: 'QC',
+      version: '1.0.0',
+      source: 'Phi Packages',
+      installed: true,
+      enabled: false,
+      nextAction: 'enable',
+      invoke: 'Enable via capability_install({ candidateId: "cand-disabled-wrap", reason: "..." })'
+    },
+    false
+  )
+  const [directPlanSearch] = buildCapabilityTools(
+    async () => ({ ...empty(), detail: disabledWrapper }),
+    {
+      runtimeSessionId: 'runtime-1',
+      wrapperInvokeMode: 'direct',
+      isToolActive: (name) => name !== 'capability_install'
+    }
+  )
+  const directRes = await directPlanSearch!.execute(
+    'tool-direct-1',
+    { detail: 'cap:g:wrapper:nf-core-fastqc' },
+    undefined,
+    toolContext
+  )
+  const directInvoke = (directRes.details as { detail: { invoke: string } }).detail.invoke
+  assert.doesNotMatch(directInvoke, /Call wrapper_inspect/)
+  assert.doesNotMatch(directInvoke, /capability_install\s*\(/)
+  assert.match(directInvoke, /currently disabled/)
+})
+
+test('canInstall=false preserves ungated cursor items across mode transitions and satisfies strict findSkills schema', async () => {
+  const { paginateGatedSearchCandidates } =
+    await import('../src/main/agent/packages/capability-service-helpers')
+  const { createCapabilitySearchSessionState } =
+    await import('../src/main/agent/packages/capability-search-state')
+  const { CAPABILITY_HOST_METHODS } = await import('../src/main/agent/packages/capability-tools')
+  const { KERNEL_HOST_CAPABILITY_REGISTRY } =
+    await import('../src/shared/kernel-protocol/host-capabilities')
+
+  const searchState = createCapabilitySearchSessionState(() => 'g1')
+  const mkItem = (id: string): CapabilitySearchResult['candidates'][number] => ({
+    candidateId: `cand-${id}`,
+    type: 'skill' as const,
+    id,
+    version: '1.0.0',
+    title: id,
+    summary: id,
+    source: 'Phi Packages',
+    trust: 'official' as const,
+    installed: false,
+    enabled: false,
+    size: 10,
+    nextAction: 'install' as const
+  })
+  const page1 = paginateGatedSearchCandidates({
+    allCandidates: [mkItem('s1'), mkItem('s2')],
+    canInstall: false,
+    limit: 1,
+    runtimeSessionId: 'rt-cursor',
+    searchState
+  })
+  assert.equal(page1.candidates[0]?.candidateId, '')
+  assert.ok(page1.nextCursor)
+  const rawPage2 = searchState.consumeCursor('rt-cursor', page1.nextCursor!)
+  assert.equal(rawPage2?.candidates[0]?.candidateId, 'cand-s2')
+
+  let findSkillsMethod = ''
+  let findSkillsParams: unknown
+  const [extPlanSearch] = buildCapabilityTools(
+    async (method, params) => {
+      findSkillsMethod = method
+      findSkillsParams = params
+      return empty()
+    },
+    {
+      runtimeSessionId: 'runtime-1',
+      isToolActive: (name) => name !== 'capability_install'
+    }
+  )
+  await extPlanSearch!.execute(
+    'tool-ext-1',
+    { query: 'spatial', type: 'skill', includeExternal: true },
+    undefined,
+    toolContext
+  )
+  assert.equal(findSkillsMethod, CAPABILITY_HOST_METHODS.findSkills)
+  assert.equal((findSkillsParams as { canInstall?: boolean }).canInstall, false)
+  const parsedFindSkills =
+    KERNEL_HOST_CAPABILITY_REGISTRY['capabilities.findSkills'].params.safeParse(findSkillsParams)
+  assert.equal(parsedFindSkills.success, true, JSON.stringify(parsedFindSkills))
+})

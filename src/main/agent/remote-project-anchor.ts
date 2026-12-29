@@ -22,6 +22,20 @@ export function isRemoteProjectAnchorPath(path: string, agentDir = getPhiAgentDi
   return nested === '' || (nested !== '..' && !nested.startsWith(`..${sep}`) && !isAbsolute(nested))
 }
 
+export function remoteProjectIdFromAnchorPath(
+  path: string,
+  agentDir = getPhiAgentDir()
+): string | undefined {
+  if (!isAbsolute(path)) return undefined
+  const anchors = resolve(agentDir, ANCHORS_DIR)
+  const nested = relative(anchors, resolve(path))
+  if (!nested || nested === '..' || nested.startsWith(`..${sep}`) || isAbsolute(nested)) {
+    return undefined
+  }
+  const [projectId] = nested.split(sep)
+  return projectId && /^[A-Za-z0-9_-]+$/.test(projectId) ? projectId : undefined
+}
+
 export function hasRemoteSessionOrigin(session: PhiSessionManifest): boolean {
   return Boolean(
     session.projectLocation?.kind === 'ssh' ||

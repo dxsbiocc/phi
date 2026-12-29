@@ -83,6 +83,37 @@ export function normalizePluginEnvironmentRef(
   return { ref: `plugin:${envName}`, pluginId: trimmedPluginId ?? embeddedPluginId }
 }
 
+/**
+ * Normalize `plugin:<pluginId>/<envName>` and infer a unique owning `pluginId`
+ * on a raw RPC params object (`ref` for `env_build`, `environment` for `env_request`).
+ */
+export function normalizePluginFieldParams(
+  params: unknown,
+  fieldKey: 'ref' | 'environment',
+  agentDir: string
+): unknown {
+  if (!isRecord(params)) return params
+  const rawRef = typeof params[fieldKey] === 'string' ? (params[fieldKey] as string).trim() : ''
+  if (!rawRef) return params
+  const explicitPluginId =
+    typeof params.pluginId === 'string' && params.pluginId.trim()
+      ? params.pluginId.trim()
+      : undefined
+  let normalized: { ref: string; pluginId?: string }
+  try {
+    normalized = normalizePluginEnvironmentRef(rawRef, explicitPluginId)
+  } catch {
+    return params
+  }
+  const resolvedPluginId = normalized.pluginId ?? inferPluginOwner(normalized.ref, agentDir)
+  if (normalized.ref === rawRef && resolvedPluginId === explicitPluginId) return params
+  return {
+    ...params,
+    [fieldKey]: normalized.ref,
+    ...(resolvedPluginId ? { pluginId: resolvedPluginId } : {})
+  }
+}
+
 export function formatEnvBuildReadyMessage(input: {
   ref: string
   envId?: string

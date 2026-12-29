@@ -46,9 +46,18 @@ export function remoteCranFallbackTransport(
     }
     return result.stdout
   }
+  let lastFetched = false
   return {
-    queryIndex: (lowerNames, signal) =>
-      run(buildCranIndexQueryScript(workspace.runtimeRoot, lowerNames), signal, INDEX_TIMEOUT_MS),
+    queryIndex: async (lowerNames, signal, queryOptions) => {
+      const forceRefresh = queryOptions?.refresh === true && !lastFetched
+      if (forceRefresh) lastFetched = true
+      const out = await run(
+        buildCranIndexQueryScript(workspace.runtimeRoot, lowerNames, { refresh: forceRefresh }),
+        signal,
+        INDEX_TIMEOUT_MS
+      )
+      return out
+    },
     fetchArchiveSha256: async (urls, signal) => {
       const stdout = await run(
         buildCranArchiveFetchScript(workspace.runtimeRoot, urls),
@@ -81,23 +90,29 @@ const DOWNLOAD_FN = [
  */
 export function buildCranIndexQueryScript(
   runtimeRoot: string,
-  lowerNames: readonly string[]
+  lowerNames: readonly string[],
+  options: { refresh?: boolean } = {}
 ): string {
   for (const name of lowerNames) {
     if (!/^[a-z][a-z0-9.]*$/.test(name)) throw new Error(`invalid CRAN package name: ${name}`)
   }
   const cacheDir = posix.join(runtimeRoot, 'cache', 'cran')
+  const refreshCond = options.refresh
+    ? 'true'
+    : '[ ! -s "$phi_index" ] || ! grep -q \'^Package:\' "$phi_index" 2>/dev/null || [ -n "$(find "$phi_index" -mtime +0 2>/dev/null)" ]'
   return [
     'set -eu',
     ...DOWNLOAD_FN,
     `phi_dir=${shellQuote(cacheDir)}`,
     'phi_index="$phi_dir/PACKAGES"',
+    'phi_tmp=""',
+    'trap \'if [ -n "$phi_tmp" ]; then rm -f "$phi_tmp"; fi\' EXIT INT TERM',
     'mkdir -p "$phi_dir"',
-    'if [ ! -s "$phi_index" ] || [ -n "$(find "$phi_index" -mtime +0 2>/dev/null)" ]; then',
+    `if ${refreshCond}; then`,
     '  phi_tmp=$(mktemp "$phi_dir/.PACKAGES.XXXXXX")',
-    `  if phi_download ${shellQuote(`${CRAN_CONTRIB_URL}/PACKAGES`)} "$phi_tmp"; then mv -f "$phi_tmp" "$phi_index"; else rm -f "$phi_tmp"; [ -s "$phi_index" ] || { echo "PHI_SRC_ERR: failed to download the CRAN PACKAGES index" >&2; exit 21; }; fi`,
+    `  if phi_download ${shellQuote(`${CRAN_CONTRIB_URL}/PACKAGES`)} "$phi_tmp" && grep -q '^Package:[[:space:]]*[A-Za-z]' "$phi_tmp" 2>/dev/null; then mv -f "$phi_tmp" "$phi_index"; phi_tmp=""; else rm -f "$phi_tmp"; phi_tmp=""; [ -s "$phi_index" ] && grep -q '^Package:' "$phi_index" 2>/dev/null || { echo "PHI_SRC_ERR: failed to download the CRAN PACKAGES index" >&2; exit 21; }; fi`,
     'fi',
-    `awk -v want=${shellQuote(` ${lowerNames.join(' ')} `)} 'BEGIN { RS=""; FS="\\n" } { for (i = 1; i <= NF; i++) if ($i ~ /^Package:/) { name = $i; sub(/^Package:[ \\t]*/, "", name); if (index(want, " " tolower(name) " ")) { print; print "" } } }' "$phi_index"`
+    `tr -d '\\r' < "$phi_index" | awk -v want=${shellQuote(` ${lowerNames.join(' ')} `)} 'BEGIN { RS=""; FS="\\n" } { for (i = 1; i <= NF; i++) if ($i ~ /^Package:/) { name = $i; sub(/^Package:[ \\t]*/, "", name); if (index(want, " " tolower(name) " ")) { print; print "" } } }'`
   ].join('\n')
 }
 

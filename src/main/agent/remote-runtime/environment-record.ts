@@ -178,6 +178,37 @@ export function sameEnvironmentMetadata(
   return true
 }
 
+import { specsSatisfied } from '../envs/spec-satisfaction'
+
+export function collectInstalledRPackages(record: {
+  readonly rSpec?: RemoteRSpecPlan
+  readonly sourcePackages?: readonly SourcePackage[]
+}): { names: Set<string>; versions: Map<string, string> } {
+  const names = new Set<string>()
+  const versions = new Map<string, string>()
+  const add = (raw: string, version?: string): void => {
+    const cleaned = raw.trim().toLowerCase()
+    if (!cleaned) return
+    names.add(cleaned)
+    if (version && /^\d+(?:[.-]\d+)*$/u.test(version.trim())) {
+      versions.set(cleaned, version.trim())
+    }
+  }
+  if (record.rSpec) {
+    for (const pkg of record.rSpec.packages) add(pkg)
+    for (const pkg of record.rSpec.archived) add(pkg.name, pkg.version)
+    for (const pkg of record.rSpec.github) add(pkg.name)
+  }
+  if (record.sourcePackages) {
+    for (const pkg of record.sourcePackages) {
+      if (pkg.language === 'r') {
+        add(pkg.name, pkg.source === 'cran' ? pkg.ref : undefined)
+      }
+    }
+  }
+  return { names, versions }
+}
+
 /** Record `input` resolves to on top of `base`, keeping uv packages an earlier request added. */
 export function requestedRecord(
   workspace: RemoteRuntimeWorkspace,
@@ -195,7 +226,16 @@ export function requestedRecord(
     previous.uvLockSha256 === baseUvLockSha
       ? previous.added
       : []
-  return buildExpectedRecord(workspace, input, base, previousUvAdded)
+  const effectiveBaseRef =
+    previous && !input.environment.startsWith('plugin:') && previous.baseRef
+      ? previous.baseRef
+      : input.environment
+  return buildExpectedRecord(
+    workspace,
+    { ...input, environment: effectiveBaseRef },
+    base,
+    previousUvAdded
+  )
 }
 
 export function buildExpectedRecord(
@@ -235,21 +275,36 @@ export function buildExpectedRecord(
     includeBioconda: platformOs !== 'win32' && platformOs !== 'windows',
     fallbackDefault: ['conda-forge']
   })
-  const packages = uniquePackages([...base.packages, ...input.packages])
   const sourcePackages = canonicalSourcePackages(base.sourcePackages)
   const rSpec = parseRemoteRSpecPlan(base.rSpec)
-  return environmentRecord(workspace, input, packages, channels, sourcePackages, rSpec)
+  const installedR = collectInstalledRPackages({ sourcePackages, rSpec })
+  const condaAdditions =
+    installedR.names.size === 0
+      ? input.packages
+      : input.packages.filter(
+          (pkg) =>
+            specsSatisfied([pkg], base.packages) ||
+            !specsSatisfied([pkg], base.packages, {
+              installedRPackages: installedR.names,
+              installedRPackageVersions: installedR.versions
+            })
+        )
+  const packages = uniquePackages([...base.packages, ...condaAdditions])
+  return environmentRecord(workspace, input, { packages, channels, sourcePackages, rSpec })
 }
 
 function environmentRecord(
   workspace: RemoteRuntimeWorkspace,
   input: ValidRemoteEnvironmentRequest,
-  packages: string[],
-  channels: string[],
-  sourcePackages: SourcePackage[] = [],
-  rSpec?: RemoteRSpecPlan
+  spec: {
+    packages: string[]
+    channels: string[]
+    sourcePackages?: SourcePackage[]
+    rSpec?: RemoteRSpecPlan
+  }
 ): EnvironmentRecord {
-  const envId = environmentDigest(packages, channels, sourcePackages, rSpec)
+  const sourcePackages = spec.sourcePackages ?? []
+  const envId = environmentDigest(spec.packages, spec.channels, sourcePackages, spec.rSpec)
   const name = `remote-${envId.slice(0, 16)}`
   return {
     baseRef: input.environment,
@@ -257,11 +312,11 @@ function environmentRecord(
     envId,
     name,
     prefix: posix.join(workspace.runtimeRoot, 'envs', envId),
-    packages,
-    channels,
+    packages: spec.packages,
+    channels: spec.channels,
     added: [...input.packages],
     ...(sourcePackages.length > 0 ? { sourcePackages } : {}),
-    ...(rSpec ? { rSpec } : {})
+    ...(spec.rSpec ? { rSpec: spec.rSpec } : {})
   }
 }
 

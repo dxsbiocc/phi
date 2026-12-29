@@ -257,20 +257,6 @@ const environmentRequestIdentitySchema = z
   })
   .strict()
 
-const environmentRequestResultSchema = z.union([
-  z
-    .object({
-      ref: nonEmptyStringSchema,
-      envId: nonEmptyStringSchema,
-      name: nonEmptyStringSchema,
-      added: z.array(z.string()),
-      notice: z.string().optional()
-    })
-    .strict(),
-  z.object({ declined: z.literal(true) }).strict(),
-  z.object({ error: nonEmptyStringSchema }).strict()
-])
-
 const wslProbeStatusSchema = z.enum([
   'unsupported',
   'missing',
@@ -301,6 +287,25 @@ const environmentIssueGuidanceSchema = z
     )
   })
   .strict()
+
+const environmentRequestResultSchema = z.union([
+  z
+    .object({
+      ref: nonEmptyStringSchema,
+      envId: nonEmptyStringSchema,
+      name: nonEmptyStringSchema,
+      added: z.array(z.string()),
+      notice: z.string().optional()
+    })
+    .strict(),
+  z.object({ declined: z.literal(true) }).strict(),
+  z
+    .object({
+      error: nonEmptyStringSchema,
+      guidance: environmentIssueGuidanceSchema.optional()
+    })
+    .strict()
+])
 
 const hostDiskSpaceSchema = z
   .object({
@@ -1316,7 +1321,8 @@ export const KERNEL_HOST_CAPABILITY_REGISTRY = {
     params: capabilityIdentitySchema
       .extend({
         query: nonEmptyStringSchema.max(500),
-        limit: z.number().int().min(1).max(20).optional()
+        limit: z.number().int().min(1).max(20).optional(),
+        canInstall: z.boolean().optional()
       })
       .strict(),
     result: jsonObjectSchema,

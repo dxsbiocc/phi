@@ -29,15 +29,22 @@ export function localCranFallbackTransport(
   }
   const indexPath = join(root, 'cache', 'cran', 'PACKAGES')
   return {
-    queryIndex: async (_lowerNames, signal) => {
+    queryIndex: async (_lowerNames, signal, options) => {
       const cached = readCachedIndex(indexPath)
-      if (cached && now() - cached.mtimeMs <= INDEX_MAX_AGE_MS) return cached.text
+      if (!options?.refresh && cached && now() - cached.mtimeMs <= INDEX_MAX_AGE_MS) {
+        return cached.text
+      }
       try {
         const text = await (await get(`${CRAN_CONTRIB_URL}/PACKAGES`, signal)).text()
+        if (!isValidCranPackagesText(text)) {
+          throw new Error(
+            `CRAN source fallback: ${CRAN_CONTRIB_URL}/PACKAGES did not return a valid Debian control index`
+          )
+        }
         atomicWrite(indexPath, Buffer.from(text, 'utf8'))
         return text
       } catch (error) {
-        if (signal.aborted || !cached) throw error
+        if (signal.aborted || options?.refresh || !cached) throw error
         return cached.text
       }
     },
@@ -62,11 +69,15 @@ export function localCranFallbackTransport(
   }
 }
 
+function isValidCranPackagesText(text: string): boolean {
+  return /^Package:\s*\S+/m.test(text)
+}
+
 function readCachedIndex(path: string): { text: string; mtimeMs: number } | undefined {
   try {
     const mtimeMs = statSync(path).mtimeMs
     const text = readFileSync(path, 'utf8')
-    return text.length > 0 ? { text, mtimeMs } : undefined
+    return isValidCranPackagesText(text) ? { text, mtimeMs } : undefined
   } catch {
     return undefined
   }

@@ -1,8 +1,4 @@
-import {
-  handleEnvironmentBuildRequest,
-  inferPluginOwner,
-  normalizePluginEnvironmentRef
-} from './env-build-tool'
+import { handleEnvironmentBuildRequest, normalizePluginFieldParams } from './env-build-tool'
 import { handleEnvironmentDiagnoseRequest } from './env-diagnose-tool'
 import { requestProjectEnvironment } from './env-request'
 import { handleEnvironmentStorageConfigureRequest } from './env-storage-tool'
@@ -67,34 +63,6 @@ export function dispatchEnvironmentStorageConfigure(
     agentDir: deps.agentDir,
     ...(remoteHostProfileId ? { remoteHostProfileId } : {})
   })
-}
-
-function normalizePluginFieldParams(
-  params: unknown,
-  fieldKey: 'ref' | 'environment',
-  agentDir: string
-): unknown {
-  if (!params || typeof params !== 'object' || Array.isArray(params)) return params
-  const record = params as Record<string, unknown>
-  const rawRef = typeof record[fieldKey] === 'string' ? (record[fieldKey] as string).trim() : ''
-  if (!rawRef) return params
-  const explicitPluginId =
-    typeof record.pluginId === 'string' && record.pluginId.trim()
-      ? record.pluginId.trim()
-      : undefined
-  let normalized: { ref: string; pluginId?: string }
-  try {
-    normalized = normalizePluginEnvironmentRef(rawRef, explicitPluginId)
-  } catch {
-    return params
-  }
-  const resolvedPluginId = normalized.pluginId ?? inferPluginOwner(normalized.ref, agentDir)
-  if (normalized.ref === rawRef && resolvedPluginId === explicitPluginId) return params
-  return {
-    ...record,
-    [fieldKey]: normalized.ref,
-    ...(resolvedPluginId ? { pluginId: resolvedPluginId } : {})
-  }
 }
 
 function normalizeRemoteBuildParams(params: unknown, agentDir: string): unknown {

@@ -8,6 +8,7 @@
 import type { SourcePackage } from './contract'
 import {
   condaNameForCranPackage,
+  condaSpecConstraint,
   condaSpecName,
   findCranEntryForCondaName,
   parseCranPackagesIndex,
@@ -15,6 +16,7 @@ import {
   type CranPackageEntry
 } from './r-cran-closure'
 import { sourceArchiveUrls } from './source-packages'
+import { satisfiesRVersionConstraint } from './spec-satisfaction'
 
 /** Solver rounds after the first failure; each round may promote more `r-*` specs to source. */
 export const MAX_CRAN_FALLBACK_ROUNDS = 3
@@ -22,7 +24,11 @@ export const MAX_CRAN_FALLBACK_ROUNDS = 3
 /** What the fallback needs from the build host. Injected so tests can fake the network. */
 export interface CranFallbackTransport {
   /** Return CRAN `PACKAGES` stanzas covering the given lower-cased package names. */
-  queryIndex(lowerNames: readonly string[], signal: AbortSignal): Promise<string>
+  queryIndex(
+    lowerNames: readonly string[],
+    signal: AbortSignal,
+    options?: { refresh?: boolean }
+  ): Promise<string>
   /** Download the source archive into the host's `sources/<sha256>` cache; return the sha256. */
   fetchArchiveSha256(urls: readonly string[], signal: AbortSignal): Promise<string>
 }
@@ -40,6 +46,8 @@ export interface CranFallbackSummary {
 export interface CranFallbackOptions<T> {
   /** Packages exactly as the user approved them. */
   requestedPackages: readonly string[]
+  /** Conda specs already declared by the base environment. */
+  basePackages?: readonly string[]
   /** Source packages already declared by the base environment. */
   baseSourcePackages?: readonly SourcePackage[]
   transport: CranFallbackTransport
@@ -55,21 +63,174 @@ export interface CranFallbackOptions<T> {
 export type CranFallbackOutcome<T> =
   { kind: 'built'; result: T; fallback?: CranFallbackSummary } | { kind: 'declined' }
 
+interface CranIndexResolutionContext {
+  readonly index: Map<string, CranPackageEntry>
+  readonly approved: ReadonlySet<string>
+  readonly bioconductorLower: Set<string>
+  readonly retriedBioconductorLower: Set<string>
+  readonly transport: CranFallbackTransport
+  readonly signal: AbortSignal
+  refreshedIndex: boolean
+}
+
+async function loadCranIndexForMissing(
+  ctx: CranIndexResolutionContext,
+  missingSpecs: readonly string[],
+  original: unknown
+): Promise<readonly string[]> {
+  const wanted = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
+  if (wanted.length > 0) {
+    const text = await ctx.transport.queryIndex(
+      wanted.map((spec) => condaSpecName(spec).slice(2)),
+      ctx.signal
+    )
+    for (const [name, entry] of parseCranPackagesIndex(text)) ctx.index.set(name, entry)
+  }
+  let unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
+  if (unresolved.length > 0 && !ctx.refreshedIndex) {
+    ctx.refreshedIndex = true
+    const refreshedText = await ctx.transport.queryIndex(
+      unresolved.map((spec) => condaSpecName(spec).slice(2)),
+      ctx.signal,
+      { refresh: true }
+    )
+    for (const [name, entry] of parseCranPackagesIndex(refreshedText)) ctx.index.set(name, entry)
+    unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(ctx.index, spec))
+  }
+  const hardUnresolved: string[] = []
+  for (const spec of unresolved) {
+    const normalized = condaSpecName(spec)
+    const bare = normalized.slice(2)
+    if (
+      !ctx.approved.has(normalized) &&
+      bare.length > 0 &&
+      !ctx.retriedBioconductorLower.has(bare)
+    ) {
+      ctx.retriedBioconductorLower.add(bare)
+      ctx.bioconductorLower.add(bare)
+    } else {
+      hardUnresolved.push(spec)
+    }
+  }
+  if (hardUnresolved.length > 0) {
+    const detail = original instanceof Error ? `${original.message}\n` : ''
+    throw new Error(
+      `${detail}CRAN source fallback: ${hardUnresolved.join(', ')} is not on conda-forge/bioconda and not in the current CRAN index. Bioconductor packages use bioconductor-<lowercase>; GitHub-only or archived CRAN packages are not installed automatically.`
+    )
+  }
+  return missingSpecs.filter((spec) => Boolean(findCranEntryForCondaName(ctx.index, spec)))
+}
+
+async function resolveCranSourceArchive(
+  entry: CranPackageEntry,
+  shaByKey: Map<string, string>,
+  transport: CranFallbackTransport,
+  signal: AbortSignal,
+  onProgress?: (message: string) => void
+): Promise<SourcePackage> {
+  const key = `${entry.name}@${entry.version}`
+  let sha256 = shaByKey.get(key)
+  if (!sha256) {
+    onProgress?.(`Downloading CRAN source ${entry.name} ${entry.version}...`)
+    const urls = sourceArchiveUrls({
+      language: 'r',
+      name: entry.name,
+      source: 'cran',
+      ref: entry.version,
+      sha256: '0'.repeat(64)
+    })
+    sha256 = await transport.fetchArchiveSha256(urls, signal)
+    shaByKey.set(key, sha256)
+  }
+  return { language: 'r', name: entry.name, source: 'cran', ref: entry.version, sha256 }
+}
+
+function mergeBaseSourcePackages(
+  baseSourcePackages: readonly SourcePackage[] | undefined,
+  sourcePackages: readonly SourcePackage[]
+): SourcePackage[] {
+  const own = new Set(sourcePackages.map((pkg) => pkg.name.toLowerCase()))
+  return [
+    ...(baseSourcePackages ?? []).filter((pkg) => !own.has(pkg.name.toLowerCase())),
+    ...sourcePackages
+  ]
+}
+
 export async function buildWithCranFallback<T>(
   options: CranFallbackOptions<T>
 ): Promise<CranFallbackOutcome<T>> {
   const approved = new Set(options.requestedPackages.map(condaSpecName))
-  const index = new Map<string, CranPackageEntry>()
+  const requestedConstraints = collectRequestedRConstraints(options.requestedPackages)
+  const satisfiedSourceLower = new Set(
+    (options.baseSourcePackages ?? [])
+      .filter((pkg) => pkg.language === 'r')
+      .map((pkg) => pkg.name.toLowerCase())
+  )
+  const indexCtx: CranIndexResolutionContext = {
+    index: new Map<string, CranPackageEntry>(),
+    approved,
+    bioconductorLower: collectBioconductorPackageNames([
+      ...(options.basePackages ?? []),
+      ...options.requestedPackages
+    ]),
+    retriedBioconductorLower: new Set<string>(),
+    transport: options.transport,
+    signal: options.signal,
+    refreshedIndex: false
+  }
   const shaByKey = new Map<string, string>()
   const sourceNames: string[] = []
   let packages = [...options.requestedPackages]
   let condaSpecs: string[] = []
   let sourcePackages: SourcePackage[] = []
 
+  const promote = async (missing: readonly string[], error: unknown): Promise<boolean> => {
+    options.onProgress?.(`Resolving ${missing.join(', ')} from CRAN source...`)
+    const resolvedMissing = await loadCranIndexForMissing(indexCtx, missing, error)
+    for (const spec of resolvedMissing) {
+      const entry = findCranEntryForCondaName(indexCtx.index, spec)!
+      validateRequestedConstraints(spec, entry, requestedConstraints)
+      if (!sourceNames.includes(entry.name)) sourceNames.push(entry.name)
+    }
+    const plan = planCranSourceInstall(indexCtx.index, sourceNames, {
+      satisfiedSourceLower,
+      bioconductorLower: indexCtx.bioconductorLower
+    })
+    const extra = plan.sourcePackages.filter(
+      (entry) =>
+        !approved.has(condaNameForCranPackage(entry.name)) &&
+        !satisfiedSourceLower.has(entry.name.toLowerCase()) &&
+        !sourcePackages.some((pkg) => pkg.name === entry.name)
+    )
+    if (extra.length > 0 && !(await options.confirmExtraSource(extra))) return false
+
+    const resolved: SourcePackage[] = []
+    for (const entry of plan.sourcePackages) {
+      resolved.push(
+        await resolveCranSourceArchive(
+          entry,
+          shaByKey,
+          options.transport,
+          options.signal,
+          options.onProgress
+        )
+      )
+    }
+    sourcePackages = resolved
+    condaSpecs = plan.condaSpecs
+    const sourceConda = new Set(sourceNames.map(condaNameForCranPackage))
+    packages = uniqueSpecs([
+      ...options.requestedPackages.filter((spec) => !sourceConda.has(condaSpecName(spec))),
+      ...plan.condaSpecs
+    ])
+    return true
+  }
+
   for (let round = 0; ; round += 1) {
     options.signal.throwIfAborted()
     try {
-      const result = await options.build({ packages, sourcePackages: mergedSource() })
+      const merged = mergeBaseSourcePackages(options.baseSourcePackages, sourcePackages)
+      const result = await options.build({ packages, sourcePackages: merged })
       return {
         kind: 'built',
         result,
@@ -81,77 +242,48 @@ export async function buildWithCranFallback<T>(
       if (!(await promote(missing, error))) return { kind: 'declined' }
     }
   }
+}
 
-  /** Move `missing` to source installs and recompute specs; false if the user declines. */
-  async function promote(missing: readonly string[], error: unknown): Promise<boolean> {
-    options.onProgress?.(`Resolving ${missing.join(', ')} from CRAN source...`)
-    await loadIndex(missing, error)
-    for (const spec of missing) {
-      const entry = findCranEntryForCondaName(index, spec)!
-      if (!sourceNames.includes(entry.name)) sourceNames.push(entry.name)
+function collectBioconductorPackageNames(specs: readonly string[]): Set<string> {
+  const result = new Set<string>()
+  for (const spec of specs) {
+    const name = condaSpecName(spec)
+    if (name.startsWith('bioconductor-') && name.length > 'bioconductor-'.length) {
+      result.add(name.slice('bioconductor-'.length))
     }
-    const plan = planCranSourceInstall(index, sourceNames)
-    const extra = plan.sourcePackages.filter(
-      (entry) =>
-        !approved.has(condaNameForCranPackage(entry.name)) &&
-        !sourcePackages.some((pkg) => pkg.name === entry.name)
-    )
-    if (extra.length > 0 && !(await options.confirmExtraSource(extra))) return false
-
-    const resolved: SourcePackage[] = []
-    for (const entry of plan.sourcePackages) resolved.push(await resolvedSourcePackage(entry))
-    sourcePackages = resolved
-    condaSpecs = plan.condaSpecs
-    const sourceConda = new Set(sourceNames.map(condaNameForCranPackage))
-    packages = uniqueSpecs([
-      ...packages.filter((spec) => !sourceConda.has(condaSpecName(spec))),
-      ...plan.condaSpecs
-    ])
-    return true
   }
+  return result
+}
 
-  function mergedSource(): SourcePackage[] {
-    const own = new Set(sourcePackages.map((pkg) => pkg.name))
-    return [
-      ...(options.baseSourcePackages ?? []).filter((pkg) => !own.has(pkg.name)),
-      ...sourcePackages
-    ]
+function collectRequestedRConstraints(
+  requestedPackages: readonly string[]
+): Map<string, Array<{ rawSpec: string; constraint: string }>> {
+  const map = new Map<string, Array<{ rawSpec: string; constraint: string }>>()
+  for (const rawSpec of requestedPackages) {
+    const name = condaSpecName(rawSpec)
+    if (!name.startsWith('r-')) continue
+    const constraint = condaSpecConstraint(rawSpec)
+    if (!constraint) continue
+    const list = map.get(name) ?? []
+    list.push({ rawSpec, constraint })
+    map.set(name, list)
   }
+  return map
+}
 
-  async function loadIndex(missingSpecs: readonly string[], original: unknown): Promise<void> {
-    const wanted = missingSpecs.filter((spec) => !findCranEntryForCondaName(index, spec))
-    if (wanted.length > 0) {
-      const text = await options.transport.queryIndex(
-        wanted.map((spec) => condaSpecName(spec).slice(2)),
-        options.signal
-      )
-      for (const [name, entry] of parseCranPackagesIndex(text)) index.set(name, entry)
-    }
-    const unresolved = missingSpecs.filter((spec) => !findCranEntryForCondaName(index, spec))
-    if (unresolved.length > 0) {
-      const detail = original instanceof Error ? `${original.message}\n` : ''
+function validateRequestedConstraints(
+  spec: string,
+  entry: CranPackageEntry,
+  requestedConstraints: ReadonlyMap<string, ReadonlyArray<{ rawSpec: string; constraint: string }>>
+): void {
+  const checks = requestedConstraints.get(condaSpecName(spec))
+  if (!checks) return
+  for (const check of checks) {
+    if (!satisfiesRVersionConstraint(entry.version, check.constraint)) {
       throw new Error(
-        `${detail}CRAN source fallback: ${unresolved.join(', ')} is not on conda-forge/bioconda and not in the current CRAN index. Bioconductor packages use bioconductor-<lowercase>; GitHub-only or archived CRAN packages are not installed automatically.`
+        `CRAN source fallback: requested "${check.rawSpec}" is not satisfied by CRAN ${entry.name} ${entry.version} (archived CRAN versions are not installed automatically).`
       )
     }
-  }
-
-  async function resolvedSourcePackage(entry: CranPackageEntry): Promise<SourcePackage> {
-    const key = `${entry.name}@${entry.version}`
-    let sha256 = shaByKey.get(key)
-    if (!sha256) {
-      options.onProgress?.(`Downloading CRAN source ${entry.name} ${entry.version}...`)
-      const urls = sourceArchiveUrls({
-        language: 'r',
-        name: entry.name,
-        source: 'cran',
-        ref: entry.version,
-        sha256: '0'.repeat(64)
-      })
-      sha256 = await options.transport.fetchArchiveSha256(urls, options.signal)
-      shaByKey.set(key, sha256)
-    }
-    return { language: 'r', name: entry.name, source: 'cran', ref: entry.version, sha256 }
   }
 }
 

@@ -1072,3 +1072,124 @@ test('local env_request production entry falls back to a CRAN source package whe
     remove(state.project)
   }
 })
+
+test('local env_request enforces real prefix metadata before skipping confirmation, supports sharedEnvRoots, and prevents self-cycle overrides', async () => {
+  const { retargetOverrides } = await import('../src/main/agent/content/env-request-reuse')
+  const { saveEnvironmentStorageConfig } = await import('../src/main/agent/envs/storage-config')
+
+  const state = harness()
+  const root = mkdtempSync(join(tmpdir(), 'phi-env-reuse-guard-'))
+  const sharedRoot = mkdtempSync(join(tmpdir(), 'phi-env-shared-root-'))
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-env-agent-dir-'))
+  try {
+    const created = await request(
+      state,
+      { packages: ['six'], reason: 'seed project env' },
+      { root, agentDir }
+    )
+    assert.ok('ref' in created)
+    const built = describeEnvironment(created.ref, {
+      projectDir: state.project,
+      environmentsDir: state.environmentsDir,
+      platform: state.platform
+    })
+    const envId = installReady(root, built, {})
+    updateEnvironmentEntry(root, envId, {
+      name: built.spec.name,
+      kind: 'project',
+      platform: built.platform,
+      prefix: join(root, 'envs', envId),
+      status: 'ready',
+      lockSha256: createHash('sha256').update(built.lockText).digest('hex')
+    })
+
+    rmSync(join(root, 'envs', envId, '.phi', 'env.json'), { force: true })
+    state.confirm = false
+    const questionsBefore = state.questions.length
+    const startedBefore = state.started.length
+    const blockedOnCorrupt = await request(
+      state,
+      { packages: ['six'], reason: 'must prompt when metadata missing' },
+      { root, agentDir }
+    )
+    assert.deepEqual(blockedOnCorrupt, { declined: true })
+    assert.equal(state.questions.length, questionsBefore + 1)
+    assert.equal(state.started.length, startedBefore)
+
+    rmSync(join(root, 'envs'), { recursive: true, force: true })
+    rmSync(join(root, 'index.json'), { force: true })
+    installReady(sharedRoot, built, {})
+    saveEnvironmentStorageConfig({ sharedEnvRoots: [sharedRoot] }, agentDir)
+    const fromShared = await request(
+      state,
+      { packages: ['six'], reason: 'reuse from shared root' },
+      { root, agentDir }
+    )
+    assert.ok('ref' in fromShared, JSON.stringify(fromShared))
+    assert.equal(fromShared.ref, created.ref)
+    assert.equal(state.questions.length, questionsBefore + 1)
+
+    retargetOverrides(state.project, created.ref, created.ref, created.ref)
+    const overrides = JSON.parse(
+      readFileSync(join(state.project, '.phi', 'environments.json'), 'utf8')
+    ) as { overrides: Record<string, string> }
+    assert.equal(overrides.overrides[created.ref], undefined)
+  } finally {
+    remove(root)
+    remove(sharedRoot)
+    remove(agentDir)
+    remove(state.project)
+  }
+})
+
+test('environments.request protocol schema accepts guidance and env_diagnose normalizes bare R names while filtering non-extendable refs', async () => {
+  const { KERNEL_HOST_CAPABILITY_REGISTRY } =
+    await import('../src/shared/kernel-protocol/host-capabilities')
+  const winState = harness()
+  try {
+    writeFileSync(
+      join(winState.environmentsDir, 'phi-python', 'locks', 'win32-x64.txt'),
+      lockText('linux-x64')
+    )
+    winState.platform = 'win32-x64'
+    const winBlocked = await request(
+      winState,
+      { packages: ['pysam'], reason: 'bioconda on win32 without WSL2' },
+      { probeWsl: () => ({ status: 'missing' }), listRemoteHosts: () => [] }
+    )
+    assert.ok('error' in winBlocked && winBlocked.guidance)
+    const parsed =
+      KERNEL_HOST_CAPABILITY_REGISTRY['environments.request'].result.safeParse(winBlocked)
+    assert.equal(parsed.success, true, JSON.stringify(parsed))
+  } finally {
+    remove(winState.project)
+  }
+
+  const diagText = formatDiagnosticReportSummary({
+    platform: { os: 'darwin', arch: 'arm64', phiPlatform: 'osx-arm64' },
+    hostDependencies: [],
+    remoteHosts: [],
+    packageQuery: 'omicwas, limma',
+    managedEnvironments: [
+      {
+        ref: 'skill:custom-skill',
+        name: 'custom-skill',
+        source: 'skill',
+        state: 'ready',
+        packages: ['r-base', 'omicwas', 'bioconductor-limma']
+      },
+      {
+        ref: 'project:r-x1',
+        name: 'r-x1',
+        source: 'project',
+        state: 'ready',
+        packages: ['r-base', 'omicwas']
+      }
+    ]
+  })
+  assert.doesNotMatch(diagText, /environment="skill:custom-skill"/)
+  assert.match(
+    diagText,
+    /env_request\(environment="project:r-x1", packages=\["r-omicwas", "bioconductor-limma"\]\)/
+  )
+})

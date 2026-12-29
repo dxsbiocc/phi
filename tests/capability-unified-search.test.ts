@@ -1053,3 +1053,157 @@ test('multi-term ML/statistics queries do not false-match unrelated plugins on g
     ['expression-helper']
   )
 })
+
+test('remoteSkillProjectContext isolates background SSH sessions from foreground SSH project skills', async () => {
+  const { createRemoteProjectContext } =
+    await import('../src/main/agent/remote-runtime/remote-project-context')
+  const { ensureRemoteProjectAnchor } = await import('../src/main/agent/remote-project-anchor')
+  type Project = import('../src/main/agent/projects').Project
+
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-remote-ctx-isolation-'))
+  try {
+    const fgAnchor = ensureRemoteProjectAnchor('proj-fg', agentDir)
+    const bgAnchor = ensureRemoteProjectAnchor('proj-bg', agentDir)
+    const mkProj = (id: string, root: string): Project => ({
+      id,
+      name: id,
+      location: {
+        kind: 'ssh' as const,
+        hostProfileId: 'h1',
+        remoteRoot: root,
+        canonicalRoot: root
+      },
+      workingDirectory: root,
+      workingDirectoryRealPath: root,
+      permissionMode: 'ask' as const,
+      pathAvailable: true,
+      createdAt: '2026-12-28T00:00:00Z'
+    })
+    const projectsById = new Map([
+      ['proj-fg', mkProj('proj-fg', '/srv/fg')],
+      ['proj-bg', mkProj('proj-bg', '/srv/bg')]
+    ])
+    const remoteCtx = createRemoteProjectContext({
+      sessionState: { sessionKey: 'fg-key', sessionPath: null, cwd: fgAnchor },
+      sessionResolution: {
+        findPhiManifestForSession: () =>
+          ({ sessionId: 'phi-fg', projectId: 'proj-fg', cwd: fgAnchor }) as never
+      },
+      agentDir,
+      services: {
+        getProject: (id) => projectsById.get(id),
+        findSshProjectByCwd: (cwd) => (cwd === bgAnchor ? projectsById.get('proj-bg') : undefined),
+        isRemoteProjectAnchorPath: (p) => p === fgAnchor || p === bgAnchor
+      }
+    })
+    const bgResolved = remoteCtx.remoteSkillProjectContext(bgAnchor, {
+      phiSessionId: 'phi-bg',
+      projectId: 'proj-bg'
+    })
+    assert.equal(bgResolved.projectId, 'proj-bg')
+    assert.equal(bgResolved.sessionId, 'phi-bg')
+    assert.equal(remoteCtx.remoteSkillProjectContext(bgAnchor).projectId, 'proj-bg')
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+})
+
+test('createAppCapabilityWiring skips caching failed SSH skill scans and invalidates detail cache on trust revocation', async () => {
+  const { ensureRemoteProjectAnchor } = await import('../src/main/agent/remote-project-anchor')
+  const { createAppCapabilityWiring } =
+    await import('../src/main/agent/packages/app-capability-wiring')
+  const { remoteAgentTrustStorePath } =
+    await import('../src/main/agent/agents/remote-agent-trust-store')
+  const { CAPABILITY_HOST_METHODS } = await import('../src/main/agent/packages/capability-tools')
+
+  const agentDir = mkdtempSync(join(tmpdir(), 'phi-remote-cap-cache-'))
+  try {
+    const bgAnchor = ensureRemoteProjectAnchor('proj-bg', agentDir)
+    mkdirSync(join(agentDir, 'capability-index'), { recursive: true })
+    writeFileSync(
+      join(agentDir, 'capability-index', 'official-catalog.json'),
+      JSON.stringify({
+        schemaVersion: 1,
+        generatedAt: '2026-12-28T00:00:00Z',
+        indexGeneration: 'gen-iso',
+        entries: []
+      })
+    )
+    writeFileSync(remoteAgentTrustStorePath(agentDir), '{"trusted":1}\n')
+
+    let shouldFailSsh = true
+    let trustedRemoteAvailable = true
+    let remoteCalls = 0
+    const seenRunHints: Array<{ phiSessionId?: string; projectId?: string } | undefined> = []
+    const { capabilityHost } = createAppCapabilityWiring({
+      agentDir,
+      appVersion: '0.5.0',
+      getRuntimeRoot: () => join(agentDir, 'runtime'),
+      loadPackageRegistries: async () => ({ registries: [], errors: [] }),
+      officialRegistryFetch: (async () => new Response('{}', { status: 500 })) as typeof fetch,
+      officialContentSourceOptions: () => ({ agentDir, appVersion: '0.5.0' }),
+      installedPluginNamespace: async () => ({
+        skills: new Set(),
+        commands: new Set(),
+        agents: new Set()
+      }),
+      environmentBuilds: { start: async () => ({ envId: 'e' }) as never },
+      confirmAgentModuleInstallation: async () => false,
+      promptForMcpAuth: async () => ({ action: 'cancelled' }),
+      featuredAuthStatus: async () => false,
+      resolveRun: () => ({
+        cwd: bgAnchor,
+        phiSessionId: 'phi-bg',
+        projectId: 'proj-bg',
+        assertCurrent: () => undefined
+      }),
+      onResourcesChanged: () => undefined,
+      listRemoteProjectSkills: async (_cwd, run) => {
+        remoteCalls += 1
+        seenRunHints.push(run)
+        if (shouldFailSsh) throw new Error('temporary SSH disconnect')
+        return trustedRemoteAvailable
+          ? [
+              {
+                name: 'bg-secret-skill',
+                description: 'Trusted skill on background SSH server',
+                source: 'server-project',
+                available: true
+              }
+            ]
+          : []
+      }
+    })
+
+    const invokeSearch = (
+      idx: number,
+      extra: Record<string, unknown>
+    ): Promise<{
+      candidates: Array<{ id: string; detailRef?: string }>
+      detail?: { id: string }
+    }> =>
+      capabilityHost.handlers[CAPABILITY_HOST_METHODS.search]!(
+        { runtimeSessionId: 'rt-bg', toolCallId: `tc-${idx}`, requestId: `req-${idx}`, ...extra },
+        { originSessionId: 'rt-bg', toolCallId: `tc-${idx}` }
+      ) as never
+
+    assert.equal(
+      (await invokeSearch(1, { query: 'bg-secret-skill', type: 'skill' })).candidates.length,
+      0
+    )
+    assert.deepEqual(seenRunHints[0], { phiSessionId: 'phi-bg', projectId: 'proj-bg' })
+
+    shouldFailSsh = false
+    const recoveredRes = await invokeSearch(2, { query: 'bg-secret-skill', type: 'skill' })
+    assert.equal(remoteCalls, 2)
+    const detailRef = recoveredRes.candidates[0]?.detailRef
+    assert.ok(detailRef)
+    assert.equal((await invokeSearch(3, { detail: detailRef })).detail?.id, 'bg-secret-skill')
+
+    trustedRemoteAvailable = false
+    writeFileSync(remoteAgentTrustStorePath(agentDir), '{"trusted":0,"revoked":true}\n')
+    await assert.rejects(() => invokeSearch(4, { detail: detailRef }), /未找到对应的能力详情/)
+  } finally {
+    rmSync(agentDir, { recursive: true, force: true })
+  }
+})

@@ -23,12 +23,37 @@ export interface RemoteProjectContextDeps {
   services?: RemoteProjectContextServices
 }
 
+export interface RemoteProjectSkillRunHint {
+  readonly phiSessionId?: string
+  readonly projectId?: string
+}
+
 export interface RemoteProjectContext {
   currentRemoteAnalysisProject: (
     targetCwd: string
   ) => { project: Project; sessionId: string } | null
   isRemoteResourceScope: (cwd?: string) => boolean
-  remoteSkillProjectContext: (cwd?: string) => RemoteProjectSkillContext
+  remoteSkillProjectContext: (
+    cwd?: string,
+    run?: RemoteProjectSkillRunHint
+  ) => RemoteProjectSkillContext
+}
+
+function resolveExplicitRunProject(
+  services: RemoteProjectContextServices,
+  agentDir: string,
+  target: string,
+  run?: RemoteProjectSkillRunHint
+): RemoteProjectSkillContext | null {
+  if (!run?.projectId) return null
+  const explicitProject = services.getProject(run.projectId)
+  if (explicitProject?.location.kind !== 'ssh') return null
+  return {
+    sessionId: run.phiSessionId ?? `project:${explicitProject.id}`,
+    projectId: explicitProject.id,
+    cwd: target,
+    agentDir
+  }
 }
 
 export function createRemoteProjectContext(deps: RemoteProjectContextDeps): RemoteProjectContext {
@@ -60,25 +85,37 @@ export function createRemoteProjectContext(deps: RemoteProjectContextDeps): Remo
     )
   }
 
-  const remoteSkillProjectContext: RemoteProjectContext['remoteSkillProjectContext'] = (cwd) => {
+  const resolveActiveForegroundRemote = (
+    cwd: string | undefined,
+    target: string
+  ): { project: Project; sessionId: string } | null => {
+    const direct = currentRemoteAnalysisProject(target)
+    if (direct) return direct
+    if (cwd !== undefined && cwd !== deps.sessionState.cwd) return null
+    return currentRemoteAnalysisProject(deps.sessionState.cwd)
+  }
+
+  const remoteSkillProjectContext: RemoteProjectContext['remoteSkillProjectContext'] = (
+    cwd,
+    run
+  ) => {
     const target = cwd ?? deps.sessionState.cwd
-    const remote =
-      currentRemoteAnalysisProject(target) ?? currentRemoteAnalysisProject(deps.sessionState.cwd)
+    const explicit = resolveExplicitRunProject(services, deps.agentDir, target, run)
+    if (explicit) return explicit
+    const remote = resolveActiveForegroundRemote(cwd, target)
     if (remote) {
       return {
-        sessionId: remote.sessionId,
+        sessionId: run?.phiSessionId ?? remote.sessionId,
         projectId: remote.project.id,
         cwd: target,
         agentDir: deps.agentDir
       }
     }
-    // Brand-new SSH projects before their first chat session still need to list/trust skills
-    // on Project Home. Resolve by matching project workingDirectory / remoteRoot directly
-    // without triggering git-status I/O.
-    const matchedProject = (services.findSshProjectByCwd ?? findSshProjectByCwd)(target)
+    const lookupProject = services.findSshProjectByCwd ?? findSshProjectByCwd
+    const matchedProject = lookupProject(target, deps.agentDir)
     if (matchedProject) {
       return {
-        sessionId: `project:${matchedProject.id}`,
+        sessionId: run?.phiSessionId ?? `project:${matchedProject.id}`,
         projectId: matchedProject.id,
         cwd: target,
         agentDir: deps.agentDir

@@ -55,8 +55,12 @@ export function createDetachedHostRunResolver<TRun extends DetachedHostRun>(
   ): CapabilityRunBinding => {
     const active = deps.findActivePromptRunByRuntimeSessionId(runtimeSessionId)
     if (active && !active.cancelled) {
+      const projectId =
+        active.projectId ?? deps.findPhiSessionById(active.phiSessionId)?.projectId ?? undefined
       return {
         cwd: active.cwd,
+        phiSessionId: active.phiSessionId,
+        ...(projectId ? { projectId } : {}),
         assertCurrent: () => {
           if (
             active.cancelled ||
@@ -71,6 +75,8 @@ export function createDetachedHostRunResolver<TRun extends DetachedHostRun>(
     if (!detached) throw new Error('模块操作所属任务已结束')
     return {
       cwd: detached.cwd,
+      phiSessionId: detached.phiSessionId,
+      ...(detached.projectId ? { projectId: detached.projectId } : {}),
       assertCurrent: () => {
         context?.signal?.throwIfAborted()
         const current = findDetached(runtimeSessionId)

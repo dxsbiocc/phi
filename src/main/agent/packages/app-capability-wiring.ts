@@ -29,6 +29,7 @@ import {
   type CapabilityServiceDependencies
 } from './capability-service'
 import { listLocalInstalledCapabilities } from './local-installed-capabilities'
+import { markUncacheableLocalCapabilities } from './capability-service-helpers'
 import type { LocalInstalledCapability } from './capability-service-types'
 import { prepareContentPackageInstall } from './content-source'
 import { createExternalSkillService } from './external-skills'
@@ -87,7 +88,10 @@ export interface AppCapabilityWiringOptions {
    * Skills of a remote session's server project. A remote session's cwd is the desktop
    * anchor, which never holds server files, so search cannot find them on disk.
    */
-  listRemoteProjectSkills?: (cwd: string) => Promise<readonly RemoteProjectSkillSummary[]>
+  listRemoteProjectSkills?: (
+    cwd: string,
+    run?: { readonly phiSessionId?: string; readonly projectId?: string }
+  ) => Promise<readonly RemoteProjectSkillSummary[]>
   officialSearchTimeoutMs?: number
 }
 
@@ -421,16 +425,58 @@ async function resolveOfficialWrapperSuiteIds(
   return ids.size > 0 ? [...ids] : undefined
 }
 
+function resolveRunBinding(
+  options: AppCapabilityWiringOptions,
+  runtimeSessionId: string,
+  context: PhiHostRequestContext
+): CapabilityRunBinding | undefined {
+  try {
+    return options.resolveRun(runtimeSessionId, context)
+  } catch {
+    return undefined
+  }
+}
+
 function resolveRunCwd(
   options: AppCapabilityWiringOptions,
   runtimeSessionId: string,
   context: PhiHostRequestContext
 ): string | undefined {
+  const binding = resolveRunBinding(options, runtimeSessionId, context)
+  return typeof binding?.cwd === 'string' && binding.cwd.trim() ? binding.cwd : undefined
+}
+
+function buildRunHint(
+  binding: CapabilityRunBinding | undefined
+): { phiSessionId?: string; projectId?: string } | undefined {
+  if (!binding?.phiSessionId && !binding?.projectId) return undefined
+  return {
+    ...(binding.phiSessionId ? { phiSessionId: binding.phiSessionId } : {}),
+    ...(binding.projectId ? { projectId: binding.projectId } : {})
+  }
+}
+
+async function listDefaultLocalCapabilities(
+  options: AppCapabilityWiringOptions,
+  params: { runtimeSessionId: string; type?: 'skill' | 'plugin' | 'wrapper' | 'mcp' },
+  context: PhiHostRequestContext
+): Promise<readonly LocalInstalledCapability[]> {
+  const binding = resolveRunBinding(options, params.runtimeSessionId, context)
+  const cwd = typeof binding?.cwd === 'string' && binding.cwd.trim() ? binding.cwd : undefined
+  const local = listLocalInstalledCapabilities({
+    agentDir: options.agentDir,
+    cwd,
+    ...(params.type !== undefined ? { type: params.type } : {})
+  })
+  if (!cwd || (params.type !== undefined && params.type !== 'skill')) return local
+  if (!options.listRemoteProjectSkills || !isRemoteProjectAnchorPath(cwd, options.agentDir)) {
+    return local
+  }
   try {
-    const binding = options.resolveRun(runtimeSessionId, context)
-    return typeof binding?.cwd === 'string' && binding.cwd.trim() ? binding.cwd : undefined
+    const remote = await options.listRemoteProjectSkills(cwd, buildRunHint(binding))
+    return withRemoteProjectSkills(local, remote)
   } catch {
-    return undefined
+    return markUncacheableLocalCapabilities([...local])
   }
 }
 
@@ -465,23 +511,7 @@ export function createAppCapabilityWiring(options: AppCapabilityWiringOptions): 
     },
     listLocalInstalledCapabilities:
       options.listLocalInstalledCapabilities ??
-      (async (params, context) => {
-        const cwd = resolveRunCwd(options, params.runtimeSessionId, context)
-        const local = listLocalInstalledCapabilities({
-          agentDir: options.agentDir,
-          cwd,
-          ...(params.type !== undefined ? { type: params.type } : {})
-        })
-        if (!cwd || (params.type !== undefined && params.type !== 'skill')) return local
-        if (!options.listRemoteProjectSkills || !isRemoteProjectAnchorPath(cwd, options.agentDir)) {
-          return local
-        }
-        try {
-          return withRemoteProjectSkills(local, await options.listRemoteProjectSkills(cwd))
-        } catch {
-          return local
-        }
-      }),
+      ((params, context) => listDefaultLocalCapabilities(options, params, context)),
     ...(options.officialSearchTimeoutMs !== undefined
       ? { officialSearchTimeoutMs: options.officialSearchTimeoutMs }
       : {}),

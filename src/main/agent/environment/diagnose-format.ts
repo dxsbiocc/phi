@@ -230,6 +230,87 @@ function resolveMatchedPackageSpec(
   return undefined
 }
 
+const NON_R_BUILD_PACKAGES = new Set([
+  'compilers',
+  'make',
+  'cmake',
+  'pkg-config',
+  'git',
+  'curl',
+  'wget',
+  'nextflow',
+  'openjdk'
+])
+
+function isROnlyEnvironment(env: {
+  readonly ref?: string
+  readonly baseRef?: string
+  readonly packages?: readonly string[]
+  readonly addedPackages?: readonly string[]
+  readonly interpreters?: readonly string[]
+}): boolean {
+  const interpreters = env.interpreters ?? []
+  if (interpreters.includes('python')) return false
+  const allPkgs = [...(env.packages ?? []), ...(env.addedPackages ?? [])].map(normalizePackageToken)
+  if (allPkgs.includes('python')) return false
+  if (interpreters.includes('R') || allPkgs.includes('r-base')) return true
+  const ref = env.baseRef ?? env.ref ?? ''
+  return /^(?:phi:r@|project:(?:phi-)?r(?:-|$))/i.test(ref)
+}
+
+function formatHintRequestSpec(
+  env: {
+    readonly ref?: string
+    readonly baseRef?: string
+    readonly packages?: readonly string[]
+    readonly addedPackages?: readonly string[]
+    readonly interpreters?: readonly string[]
+  },
+  packageQuery: string
+): string | undefined {
+  const matched = resolveMatchedPackageSpec(env, packageQuery)
+  if (matched && (matched.startsWith('r-') || matched.startsWith('bioconductor-'))) {
+    return matched
+  }
+  const queryNorm = normalizePackageToken(packageQuery)
+  if (queryNorm.startsWith('r-') || queryNorm.startsWith('bioconductor-')) {
+    return matched ? queryNorm : undefined
+  }
+  if (!matched) return undefined
+  if (isROnlyEnvironment(env) && !NON_R_BUILD_PACKAGES.has(matched)) {
+    return `r-${matched}`
+  }
+  return matched
+}
+
+function formatLocalQueryRequestSpec(
+  env: EnvironmentDiagnosticManagedEntry,
+  allEnvironments: readonly EnvironmentDiagnosticManagedEntry[],
+  packageQuery: string
+): string {
+  const direct = formatHintRequestSpec(env, packageQuery)
+  if (direct) return direct
+  for (const peer of allEnvironments) {
+    const peerMatch = resolveMatchedPackageSpec(peer, packageQuery)
+    if (peerMatch && (peerMatch.startsWith('r-') || peerMatch.startsWith('bioconductor-'))) {
+      return peerMatch
+    }
+  }
+  const trimmed = packageQuery.trim()
+  const queryNorm = normalizePackageToken(trimmed)
+  if (
+    queryNorm &&
+    !queryNorm.startsWith('r-') &&
+    !queryNorm.startsWith('bioconductor-') &&
+    isROnlyEnvironment(env) &&
+    !NON_R_BUILD_PACKAGES.has(queryNorm)
+  ) {
+    const suffix = trimmed.replace(/^[^:\s]+::/, '').slice(queryNorm.length)
+    return `r-${queryNorm}${suffix}`
+  }
+  return trimmed
+}
+
 function formatRemoteReuseBindingHint(
   entries: readonly RemoteHostManagedEnvironmentEntry[],
   queries: readonly string[]
@@ -362,6 +443,24 @@ function formatRemoteManagedEnvLines(
   return lines
 }
 
+function formatRemoteProbeErrorReport(
+  headerLine: string,
+  report: EnvironmentDiagnosticReport,
+  remote: EnvironmentDiagnosticRemoteHostProbe,
+  runtimeRoot: string | undefined
+): string {
+  const lines = [
+    headerLine,
+    `远程主机探测失败：${remote.probeError}（请检查 SSH 连接状态或稍后重试）`
+  ]
+  if (remote.workspacePath) lines.push(`远程工作区：${remote.workspacePath}`)
+  if (runtimeRoot) lines.push(`远程运行时目录：${runtimeRoot}`)
+  lines.push(
+    `桌面控制端：${report.platform.os}/${report.platform.arch}（仅本地控制平面，已省略桌面本机指标与受管理环境）`
+  )
+  return lines.join('\n')
+}
+
 function formatRemoteHostReportSummary(
   report: EnvironmentDiagnosticReport,
   remote: EnvironmentDiagnosticRemoteHostProbe
@@ -371,17 +470,13 @@ function formatRemoteHostReportSummary(
       ? `${remote.hostLabel} (${remote.hostAlias})`
       : remote.hostAlias
   const runtimeRoot = remote.resolvedRuntimeRoot ?? remote.configuredRuntimeRoot
-  const lines: string[] = [`当前执行目标：远程 SSH 主机 ${targetLabel}`]
+  const headerLine = `当前执行目标：远程 SSH 主机 ${targetLabel}`
 
   if (remote.probeError) {
-    lines.push(`远程主机探测失败：${remote.probeError}（请检查 SSH 连接状态或稍后重试）`)
-    if (remote.workspacePath) lines.push(`远程工作区：${remote.workspacePath}`)
-    if (runtimeRoot) lines.push(`远程运行时目录：${runtimeRoot}`)
-    lines.push(
-      `桌面控制端：${report.platform.os}/${report.platform.arch}（仅本地控制平面，已省略桌面本机指标与受管理环境）`
-    )
-    return lines.join('\n')
+    return formatRemoteProbeErrorReport(headerLine, report, remote, runtimeRoot)
   }
+
+  const lines: string[] = [headerLine]
 
   if (remote.os || remote.arch) {
     lines.push(`远程平台：${[remote.os, remote.arch].filter(Boolean).join('/')}`)
@@ -416,6 +511,10 @@ function formatLocalManagedEnvLine(env: EnvironmentDiagnosticManagedEntry, tag =
   const reason = env.unavailableReason ? ` (${env.unavailableReason})` : ''
   const overrides = env.overrideFrom?.length ? `（替代 ${env.overrideFrom.join(', ')}）` : ''
   return `- ${env.ref}${runtime}${overrides}${tag}: ${env.state}${reason}`
+}
+
+function isExtendableLocalEnvironmentRef(ref: string): boolean {
+  return /^(?:phi|project|plugin):/.test(ref)
 }
 
 /**
@@ -455,14 +554,19 @@ function formatLocalManagedEnvCoverage(
       )
     )
   }
-  const full = scored.find((item) => item.missing.length === 0)
-  const best = full ?? scored[0]
-  const packages = queries.map((query) => `"${query}"`).join(', ')
-  lines.push(
-    full
-      ? `复用提示：${full.env.ref} 已包含全部所需包；直接调用 env_request(environment="${full.env.ref}", packages=[${packages}])，Phi 会直接复用该环境并绑定，不会重新求解、下载或编译。`
-      : `覆盖度提示：${best.env.ref} 命中最多（缺：${best.missing.join(', ')}）；可调用 env_request(environment="${best.env.ref}", packages=[${packages}]) 基于它补齐缺失包。`
-  )
+  const extendable = scored.filter((item) => isExtendableLocalEnvironmentRef(item.env.ref))
+  const full = extendable.find((item) => item.missing.length === 0)
+  const best = full ?? extendable[0]
+  if (best) {
+    const packages = queries
+      .map((query) => `"${formatLocalQueryRequestSpec(best.env, environments, query)}"`)
+      .join(', ')
+    lines.push(
+      full
+        ? `复用提示：${full.env.ref} 已包含全部所需包；直接调用 env_request(environment="${full.env.ref}", packages=[${packages}])，Phi 会直接复用该环境并绑定，不会重新求解、下载或编译。`
+        : `覆盖度提示：${best.env.ref} 命中最多（缺：${best.missing.join(', ')}）；可调用 env_request(environment="${best.env.ref}", packages=[${packages}]) 基于它补齐缺失包。`
+    )
+  }
   return lines
 }
 

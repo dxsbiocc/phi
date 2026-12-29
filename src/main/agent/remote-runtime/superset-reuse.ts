@@ -1,28 +1,15 @@
 import { sameRemoteRSpecPlan } from './r-yaml-environment'
 import { sameSourcePackages } from './source-packages'
-import { parsedRecord, recordDigest, safeId, type EnvironmentRecord } from './environment-record'
+import {
+  collectInstalledRPackages,
+  parsedRecord,
+  recordDigest,
+  safeId,
+  type EnvironmentRecord
+} from './environment-record'
 import { listEnvironmentMarkers } from './environment-transport'
 import type { RemoteRuntimeWorkspace } from './types'
 import { specsSatisfied } from '../envs/spec-satisfaction'
-
-function collectInstalledRPackageNames(record: EnvironmentRecord): Set<string> {
-  const names = new Set<string>()
-  const addName = (raw: string): void => {
-    const cleaned = raw.trim().toLowerCase()
-    if (cleaned) names.add(cleaned)
-  }
-  if (record.rSpec) {
-    for (const pkg of record.rSpec.packages) addName(pkg)
-    for (const pkg of record.rSpec.archived) addName(pkg.name)
-    for (const pkg of record.rSpec.github) addName(pkg.name)
-  }
-  if (record.sourcePackages) {
-    for (const pkg of record.sourcePackages) {
-      if (pkg.language === 'r') addName(pkg.name)
-    }
-  }
-  return names
-}
 
 function isStringArray(value: unknown): value is string[] {
   return Array.isArray(value) && value.every((item) => typeof item === 'string')
@@ -49,6 +36,14 @@ function channelsCover(
   return targetChannels.every((ch) => available.has(ch.trim().toLowerCase()))
 }
 
+function uvRecordSatisfies(candidate: EnvironmentRecord, target: EnvironmentRecord): boolean {
+  if (!candidate.uvLockSha256 || candidate.uvLockSha256 !== target.uvLockSha256) return false
+  if (candidate.pythonVersion !== target.pythonVersion) return false
+  return specsSatisfied(target.added, [...candidate.packages, ...candidate.added], {
+    normalizePep503: true
+  })
+}
+
 /**
  * Returns true when `candidate` is an already-materialized remote environment on the
  * same host that safely satisfies every package, channel, and base-stack requirement
@@ -71,16 +66,12 @@ export function isCompatibleSupersetRecord(
   if (target.rSpec && !sameRemoteRSpecPlan(candidate.rSpec, target.rSpec)) return false
   if (!channelsCover(candidate.channels, target.channels)) return false
 
-  if (targetBackend === 'uv') {
-    if (!candidate.uvLockSha256 || candidate.uvLockSha256 !== target.uvLockSha256) return false
-    if (candidate.pythonVersion !== target.pythonVersion) return false
-    return specsSatisfied(target.added, [...candidate.packages, ...candidate.added], {
-      normalizePep503: true
-    })
-  }
+  if (targetBackend === 'uv') return uvRecordSatisfies(candidate, target)
 
+  const installedR = collectInstalledRPackages(candidate)
   return specsSatisfied(target.packages, candidate.packages, {
-    installedRPackages: collectInstalledRPackageNames(candidate)
+    installedRPackages: installedR.names,
+    installedRPackageVersions: installedR.versions
   })
 }
 
@@ -116,17 +107,25 @@ export function formatSupersetReuseNotice(envId: string): string {
   return `Reused existing compatible remote environment (${envId.slice(0, 12)})`
 }
 
-export async function findReusableRemoteSuperset(
+export async function listParsedEnvironmentMarkers(
   workspace: RemoteRuntimeWorkspace,
-  target: EnvironmentRecord,
   signal: AbortSignal
-): Promise<EnvironmentRecord | undefined> {
+): Promise<EnvironmentRecord[]> {
   const rawMarkers = await listEnvironmentMarkers(workspace, signal)
-  if (rawMarkers.length === 0) return undefined
   const candidates: EnvironmentRecord[] = []
   for (const raw of rawMarkers) {
     const record = parsedRecord(raw)
     if (record) candidates.push(record)
   }
+  return candidates
+}
+
+export async function findReusableRemoteSuperset(
+  workspace: RemoteRuntimeWorkspace,
+  target: EnvironmentRecord,
+  signal: AbortSignal
+): Promise<EnvironmentRecord | undefined> {
+  const candidates = await listParsedEnvironmentMarkers(workspace, signal)
+  if (candidates.length === 0) return undefined
   return selectBestSupersetRecord(candidates, target)
 }

@@ -67,21 +67,30 @@ const defaultServices: RemoteProjectSkillServices = {
 }
 
 export interface RemoteProjectSkillsDeps {
-  remoteSkillProjectContext: (cwd?: string) => RemoteProjectSkillContext
+  remoteSkillProjectContext: (
+    cwd?: string,
+    run?: { readonly phiSessionId?: string; readonly projectId?: string }
+  ) => RemoteProjectSkillContext
   services?: RemoteProjectSkillServices
 }
 
 export interface RemoteProjectSkills {
-  listRemoteProjectSkills: (cwd?: string) => Promise<SkillSummary[]>
+  listRemoteProjectSkills: (
+    cwd?: string,
+    run?: { readonly phiSessionId?: string; readonly projectId?: string }
+  ) => Promise<SkillSummary[]>
 }
 
 export function createRemoteProjectSkills(deps: RemoteProjectSkillsDeps): RemoteProjectSkills {
   const services = deps.services ?? defaultServices
 
-  const listRemoteProjectSkills: RemoteProjectSkills['listRemoteProjectSkills'] = async (cwd) => {
+  const listRemoteProjectSkills: RemoteProjectSkills['listRemoteProjectSkills'] = async (
+    cwd,
+    run
+  ) => {
     const [globalSkills, projectCatalog] = await Promise.all([
       services.listGlobalSkills(),
-      services.loadRemoteProjectSkillCatalog(deps.remoteSkillProjectContext(cwd))
+      services.loadRemoteProjectSkillCatalog(deps.remoteSkillProjectContext(cwd, run))
     ])
     const trustedNames = new Set(projectCatalog.sources.map((skill) => skill.name))
     return [

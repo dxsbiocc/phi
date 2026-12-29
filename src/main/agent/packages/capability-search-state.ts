@@ -110,31 +110,54 @@ export function scoreDirectDetailTarget(
   return q === shortName || qHyphen === shortName ? 2 : 0
 }
 
+function isGuidanceReady(candidate: CapabilityCandidate): boolean {
+  return (
+    candidate.installed &&
+    candidate.enabled &&
+    candidate.nextAction !== 'install' &&
+    candidate.nextAction !== 'enable' &&
+    candidate.nextAction !== 'authenticate'
+  )
+}
+
+function buildWrapperInvokeGuidance(
+  candidate: CapabilityCandidate,
+  ready: boolean,
+  canonicalWrapperId?: string
+): string {
+  const target = canonicalWrapperId || candidate.id
+  if (ready) return `Call Wrapper for "${target}" (wrapper_inspect then wrapper_run).`
+  if (candidate.installed) {
+    return `Enable via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then run via Wrapper ("${target}").`
+  }
+  const familyHint = candidate.familyId
+    ? ` Once ${candidate.familyId} is installed, other ${candidate.familyId} subcommands can be wrapped or run directly in the environment without re-searching.`
+    : ''
+  return `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then run via Wrapper ("${target}").${familyHint}`
+}
+
 function buildInvokeGuidance(candidate: CapabilityCandidate, canonicalWrapperId?: string): string {
+  const ready = isGuidanceReady(candidate)
   if (candidate.type === 'wrapper') {
-    const target = canonicalWrapperId || candidate.id
-    if (candidate.installed) {
-      return `Call Wrapper for "${target}" (wrapper_inspect then wrapper_run).`
-    }
-    const familyHint = candidate.familyId
-      ? ` Once ${candidate.familyId} is installed, other ${candidate.familyId} subcommands can be wrapped or run directly in the environment without re-searching.`
-      : ''
-    return `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then run via Wrapper ("${target}").${familyHint}`
+    return buildWrapperInvokeGuidance(candidate, ready, canonicalWrapperId)
   }
   if (candidate.type === 'skill') {
-    return candidate.installed
-      ? `Read skill://${candidate.id} and follow its instructions.`
-      : `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then read skill://${candidate.id}.`
+    if (ready) return `Read skill://${candidate.id} and follow its instructions.`
+    const verb = candidate.installed ? 'Enable' : 'Install'
+    return `${verb} via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then read skill://${candidate.id}.`
   }
   if (candidate.type === 'mcp') {
-    if (candidate.installed && candidate.enabled) {
+    if (ready) {
       return `Activate via capability_activate({ servers: ["${candidate.id}"] }) to expose its tools, then call them directly.`
     }
-    return `Install/enable via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then call capability_activate({ servers: ["${candidate.id}"] }).`
+    const action = candidate.nextAction === 'authenticate' ? 'Authenticate' : 'Install/enable'
+    return `${action} via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }), then call capability_activate({ servers: ["${candidate.id}"] }).`
   }
-  return candidate.installed
-    ? `Delegate to the installed ${candidate.title || candidate.id} specialist directly.`
-    : `Install via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }) to enable this plugin.`
+  if (ready) {
+    return `Delegate to the installed ${candidate.title || candidate.id} specialist directly.`
+  }
+  const verb = candidate.installed ? 'Enable' : 'Install'
+  return `${verb} via capability_install({ candidateId: "${candidate.candidateId}", reason: "..." }) to enable this plugin.`
 }
 
 export interface ParsedCapabilitySearchInput {

@@ -5,14 +5,12 @@
  * example an earlier CRAN source build). Remote requests make the same decision with the
  * same matching rule in remote-runtime/superset-reuse.ts.
  */
-import { existsSync } from 'node:fs'
 import {
   computeEnvId,
   condaSpecOf,
   parseEnvironmentRef,
   readEnvironmentIndex,
   resolveEnvRequestChannels,
-  type EnvironmentIndexEntry,
   type PhiPlatform,
   type SourcePackage
 } from '../envs'
@@ -23,7 +21,11 @@ import {
 } from '../envs/project-environments'
 import { specsSatisfied } from '../envs/spec-satisfaction'
 import type { EnvironmentBuilds } from './environment-builds'
-import { describeEnvironment, type EnvironmentDescriptor } from './environment-refs'
+import {
+  describeEnvironment,
+  readyEnvironment,
+  type EnvironmentDescriptor
+} from './environment-refs'
 
 export interface ReusedEnvironment {
   ref: string
@@ -41,6 +43,7 @@ export async function reuseCompatibleEnvironment(input: {
   base: EnvironmentDescriptor
   builds: EnvironmentBuilds
   platform?: PhiPlatform
+  agentDir?: string
   /**
    * Runtime root whose index must already list the reused environment as ready. Set before
    * the user confirms, so binding without asking never downloads or installs anything.
@@ -52,7 +55,9 @@ export async function reuseCompatibleEnvironment(input: {
     platform: input.platform
   })
   if (!reusable) return undefined
-  if (input.readyIn !== undefined && !isMaterialized(input.readyIn, reusable)) return undefined
+  if (input.readyIn !== undefined && !isMaterialized(input.readyIn, reusable, input.agentDir)) {
+    return undefined
+  }
   const handle = await input.builds.start(reusable, { ref: reusable.ref })
   if (input.signal?.aborted) throw new Error('environment request aborted')
   if (reusable.ref !== input.base.ref) {
@@ -116,7 +121,7 @@ export function baseNameOf(ref: string, specName: string): string {
   return specName
 }
 
-/** Point `requested` and every override that targeted `previous` at `next`. */
+/** Point `requested` and every override that targeted `previous` at `next` without self-cycles. */
 export function retargetOverrides(
   projectDir: string,
   requested: string,
@@ -126,9 +131,13 @@ export function retargetOverrides(
   const current = readOverrides(projectDir)
   const overrides = { ...current.overrides }
   for (const [key, value] of Object.entries(overrides)) {
-    if (value === previous) overrides[key] = next
+    if (value === previous) {
+      if (key === next) delete overrides[key]
+      else overrides[key] = next
+    }
   }
-  overrides[requested] = next
+  if (requested === next) delete overrides[requested]
+  else overrides[requested] = next
   writeOverrides(projectDir, overrides)
 }
 
@@ -141,12 +150,20 @@ function environmentProvides(
   descriptor: EnvironmentDescriptor,
   packages: readonly string[]
 ): boolean {
-  const installedRPackages = new Set(
-    (descriptor.spec.sourcePackages ?? [])
-      .filter((pkg) => pkg.language === 'r')
-      .map((pkg) => pkg.name.toLowerCase())
-  )
-  return specsSatisfied(packages, condaStringSpecs(descriptor), { installedRPackages })
+  const installedRPackages = new Set<string>()
+  const installedRPackageVersions = new Map<string, string>()
+  for (const pkg of descriptor.spec.sourcePackages ?? []) {
+    if (pkg.language !== 'r') continue
+    const lower = pkg.name.toLowerCase()
+    installedRPackages.add(lower)
+    if (pkg.source === 'cran' || /^\d+(?:[.-]\d+)*$/u.test(pkg.ref)) {
+      installedRPackageVersions.set(lower, pkg.ref)
+    }
+  }
+  return specsSatisfied(packages, condaStringSpecs(descriptor), {
+    installedRPackages,
+    installedRPackageVersions
+  })
 }
 
 function condaStringSpecs(descriptor: EnvironmentDescriptor): string[] {
@@ -170,7 +187,11 @@ function containsSourcePackages(
   )
 }
 
-function isMaterialized(root: string, descriptor: EnvironmentDescriptor): boolean {
+function isMaterialized(
+  root: string,
+  descriptor: EnvironmentDescriptor,
+  agentDir?: string
+): boolean {
   const envId = computeEnvId({
     scope: descriptor.scope,
     owner: descriptor.owner,
@@ -180,13 +201,14 @@ function isMaterialized(root: string, descriptor: EnvironmentDescriptor): boolea
     sourcePackages: descriptor.spec.sourcePackages,
     installation: descriptor.spec.installation
   })
-  let entry: EnvironmentIndexEntry | undefined
   try {
-    entry = readEnvironmentIndex(root).environments[envId]
+    const entry = readEnvironmentIndex(root).environments[envId]
+    if (entry && entry.status !== 'ready') return false
+    readyEnvironment(root, descriptor, { ...(agentDir ? { agentDir } : {}) })
+    return true
   } catch {
     return false
   }
-  return entry?.status === 'ready' && existsSync(entry.prefix)
 }
 
 function environmentSize(descriptor: EnvironmentDescriptor): number {

@@ -16,6 +16,8 @@ interface ExternalSkills {
 export interface CapabilityRunBinding {
   assertCurrent(): void
   readonly cwd?: string
+  readonly phiSessionId?: string
+  readonly projectId?: string
 }
 
 export interface CapabilityHost {

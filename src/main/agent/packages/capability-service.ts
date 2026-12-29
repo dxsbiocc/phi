@@ -50,8 +50,10 @@ import {
   enablePackage,
   executeOfficialSearchWithTimeout,
   findDirectDetailInRegistries,
+  gateCandidatesForRole,
   installInput,
   isAuthOnlyMcpInstall,
+  isUncacheableLocalCapabilities,
   packageEnabled,
   paginateGatedSearchCandidates,
   parseOfficialCandidateId,
@@ -126,6 +128,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
   const registryIndexCache = new Map<string, CachedSearchIndex<IndexedRegistryEntry>>()
   const localIndexCache = new Map<string, CachedSearchIndex<LocalInstalledCapability>>()
   const cachedLocalByGen = new Map<string, readonly LocalInstalledCapability[]>()
+  const lastRevisionByCwd = new Map<string, string>()
 
   const listInstalled =
     deps.listInstalled ?? (() => listInstalledPackages({ agentDir: deps.agentDir }))
@@ -136,6 +139,64 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     deps.officialSearchTimeoutMs ?? DEFAULT_OFFICIAL_SEARCH_TIMEOUT_MS
   )
 
+  function trackRevisionChange(cwd: string | undefined, revision: string): void {
+    if (!revision) return
+    const cwdKey = cwd ?? ''
+    const lastSep = revision.lastIndexOf(':')
+    const signature = lastSep > 0 && /^\d+$/.test(revision.slice(lastSep + 1)) ? revision : revision
+    const prev = lastRevisionByCwd.get(cwdKey)
+    if (prev !== undefined && prev !== signature) {
+      // Remote trust-store file or TTL bucket changed: evict stale detail/cursor references
+      // so revoked remote skills or edited server skills cannot linger in session state.
+      searchState.invalidate()
+      for (const key of [...cachedLocalByGen.keys()]) {
+        if (key.includes(`\0${cwdKey}\0`)) cachedLocalByGen.delete(key)
+      }
+    }
+    if (lastRevisionByCwd.size > 32) lastRevisionByCwd.clear()
+    lastRevisionByCwd.set(cwdKey, signature)
+  }
+
+  function storeLocalCapabilitiesCache(
+    cacheKey: string,
+    rawResult: readonly LocalInstalledCapability[],
+    normalizedList: readonly LocalInstalledCapability[]
+  ): void {
+    if (isUncacheableLocalCapabilities(rawResult)) return
+    if (cachedLocalByGen.size > 16) cachedLocalByGen.clear()
+    cachedLocalByGen.set(cacheKey, normalizedList)
+  }
+
+  function filterLocalByType(
+    list: readonly LocalInstalledCapability[],
+    type?: 'skill' | 'plugin' | 'wrapper' | 'mcp'
+  ): readonly LocalInstalledCapability[] {
+    return type ? list.filter((i) => i.type === type) : list
+  }
+
+  async function fetchUncachedLocalCapabilities(
+    input: Pick<ReturnType<typeof searchInput>, 'runtimeSessionId' | 'type'>,
+    context: PhiHostRequestContext,
+    allTypes: boolean
+  ): Promise<{
+    raw: readonly LocalInstalledCapability[]
+    list: readonly LocalInstalledCapability[]
+  }> {
+    try {
+      const raw = await deps.listLocalInstalledCapabilities!(
+        {
+          ...(!allTypes && input.type !== undefined ? { type: input.type } : {}),
+          runtimeSessionId: input.runtimeSessionId
+        },
+        context
+      )
+      const list = Array.isArray(raw) ? raw : []
+      return { raw: Array.isArray(raw) ? raw : list, list }
+    } catch {
+      return { raw: [], list: [] }
+    }
+  }
+
   async function runLocalCapabilities(
     input: Pick<ReturnType<typeof searchInput>, 'runtimeSessionId' | 'type'>,
     context: PhiHostRequestContext,
@@ -143,36 +204,19 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     cwd?: string
   ): Promise<readonly LocalInstalledCapability[]> {
     if (!deps.listLocalInstalledCapabilities) return []
+    const revision = deps.localCapabilitiesRevision?.(cwd) ?? ''
+    trackRevisionChange(cwd, revision)
     if (deps.cacheLocalByGeneration && generationForCache) {
-      const revision = deps.localCapabilitiesRevision?.(cwd) ?? ''
       const cacheKey = `${generationForCache}\0${cwd ?? ''}\0${input.runtimeSessionId}\0${revision}`
       const hit = cachedLocalByGen.get(cacheKey)
-      if (hit) return input.type ? hit.filter((i) => i.type === input.type) : hit
-      try {
-        const all = await deps.listLocalInstalledCapabilities(
-          { runtimeSessionId: input.runtimeSessionId },
-          context
-        )
-        const list = Array.isArray(all) ? all : []
-        if (cachedLocalByGen.size > 16) cachedLocalByGen.clear()
-        cachedLocalByGen.set(cacheKey, list)
-        return input.type ? list.filter((i) => i.type === input.type) : list
-      } catch {
-        return []
+      if (hit) return filterLocalByType(hit, input.type)
+      const fetched = await fetchUncachedLocalCapabilities(input, context, true)
+      if (fetched.list.length > 0 || !isUncacheableLocalCapabilities(fetched.raw)) {
+        storeLocalCapabilitiesCache(cacheKey, fetched.raw, fetched.list)
       }
+      return filterLocalByType(fetched.list, input.type)
     }
-    try {
-      const items = await deps.listLocalInstalledCapabilities(
-        {
-          ...(input.type !== undefined ? { type: input.type } : {}),
-          runtimeSessionId: input.runtimeSessionId
-        },
-        context
-      )
-      return Array.isArray(items) ? items : []
-    } catch {
-      return []
-    }
+    return (await fetchUncachedLocalCapabilities(input, context, false)).list
   }
 
   function getInstalledLive(): {
@@ -195,6 +239,10 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     const cached = cache.get(cacheKey)
     if (cached && cached.fingerprint === fingerprint) return cached.index
     const index = createCapabilitySearchIndex(buildEntries())
+    if (cache.size >= 32) {
+      const oldest = cache.keys().next().value
+      if (oldest !== undefined) cache.delete(oldest)
+    }
     cache.set(cacheKey, { fingerprint, index })
     return index
   }
@@ -319,12 +367,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
               )
           )
         : []
-    const cacheKey = `${snapshot.metadata.indexGeneration}:${input.type ?? '*'}`
+    const localCacheKey = `${snapshot.metadata.indexGeneration}:${cwd ?? ''}:${input.type ?? '*'}`
     const localIndex =
       extraLocalList.length > 0
         ? getCachedIndex(
             localIndexCache,
-            cacheKey,
+            localCacheKey,
             localCapabilitiesFingerprint(extraLocalList),
             () => extraLocalList
           )
@@ -384,7 +432,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       candidates,
       errors,
       officialAvailable: view.hasOfficialCatalog,
-      canFindExternal: candidates.length === 0 && view.hasOfficialCatalog,
+      canFindExternal: canInstall && candidates.length === 0 && view.hasOfficialCatalog,
       ...(outcome.familyOverview ? { familyOverview: outcome.familyOverview } : {}),
       ...(outcome.didYouMeanFamily ? { didYouMeanFamily: outcome.didYouMeanFamily } : {}),
       ...(nextCursor ? { nextCursor } : {})
@@ -404,9 +452,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       const resolvedProfile = toResolvedExecutionProfile(profile)
       const wrapperSupported = profile?.wrapperSupported !== false
       const canInstall = callerCanInstall && profileCanInstall(profile)
+      const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
+      if (cwd && deps.localCapabilitiesRevision) {
+        trackRevisionChange(cwd, deps.localCapabilitiesRevision(cwd))
+      }
       const cap = parseCapDetailRef(input.detailRef!)
       if (cap && shouldUseUnifiedIndex()) {
-        const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
         const snapshot = loadOrBuildCapabilityIndex(deps.agentDir, cwd ? { cwd } : {})
         currentIndexGeneration = snapshot.metadata.indexGeneration
         const expectedGen = sanitizeDetailRefGeneration(snapshot.metadata.indexGeneration)
@@ -443,10 +494,16 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       return { candidates: [], errors: [], officialAvailable: true, canFindExternal: false, detail }
     }
     if (input.mode === 'cursor') {
+      const profile = effectiveProfile(input.runtimeSessionId, context)
+      const canInstall = callerCanInstall && profileCanInstall(profile)
+      const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
+      if (cwd && deps.localCapabilitiesRevision) {
+        trackRevisionChange(cwd, deps.localCapabilitiesRevision(cwd))
+      }
       const page = searchState.consumeCursor(input.runtimeSessionId, input.cursor!)
       if (!page) throw new Error('分页游标已失效或不存在，请重新发起 capability_search')
       return {
-        candidates: page.candidates,
+        candidates: gateCandidatesForRole(page.candidates, canInstall),
         errors: [],
         officialAvailable: true,
         canFindExternal: false,
@@ -471,6 +528,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     }
 
     const startedAt = nowHighResMs()
+    const cwd = deps.resolveCwd?.(input.runtimeSessionId, context)
     const [officialOutcome, loaded, localCapabilities] = await Promise.all([
       executeOfficialSearchWithTimeout(
         deps.searchOfficial,
@@ -480,7 +538,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
         context
       ),
       deps.loadRegistries(input.type),
-      runLocalCapabilities(input, context)
+      runLocalCapabilities(input, context, undefined, cwd)
     ])
     const official = officialOutcome.result
     assertCurrent(context)
@@ -534,11 +592,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       [...preferred.values()].map(({ registry, entry }) => ({ ...entry, registry, entry }))
     )
     const localList = [...localByKey.values()]
+    const localCacheKey = `${cwd ?? ''}:${cacheKey}`
     const localIndex =
       localList.length > 0
         ? getCachedIndex(
             localIndexCache,
-            cacheKey,
+            localCacheKey,
             localCapabilitiesFingerprint(localList),
             () => localList
           )
@@ -568,7 +627,12 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
     ).slice(0, Math.max(input.limit * 3, typedOutcome?.familyOverview ? 120 : 24))
     const allCandidates = await Promise.all(
       selected.map((item) =>
-        materializeCandidate(input.runtimeSessionId, item, { installed, installedByKey, context })
+        materializeCandidate(input.runtimeSessionId, item, {
+          installed,
+          installedByKey,
+          context,
+          cwd
+        })
       )
     )
     const canInstall = callerCanInstall && profileCanInstall(profile)
@@ -605,6 +669,7 @@ export function createCapabilityService(deps: CapabilityServiceDependencies): Ca
       errors,
       officialAvailable: official.available,
       canFindExternal:
+        canInstall &&
         candidates.length === 0 &&
         loaded.registries.some(isOfficialSource) &&
         !errors.some((error) => /Phi Packages|Phi 官网|official|官方/i.test(error)),

@@ -239,6 +239,7 @@ export function buildCapabilityTools(
     params: Record<string, unknown>,
     identity: { runtimeSessionId: string; toolCallId: string; requestId: string }
   ): { resolvedMethod: string; forwardedParams: Record<string, unknown> } {
+    const canInstall = toolActive('capability_install')
     const isExternalSkillSearch =
       name === 'capability_search' &&
       params.includeExternal === true &&
@@ -249,6 +250,7 @@ export function buildCapabilityTools(
         forwardedParams: {
           query: params.query,
           ...(params.limit !== undefined ? { limit: params.limit } : {}),
+          ...(!canInstall ? { canInstall: false } : {}),
           ...identity
         }
       }
@@ -261,9 +263,7 @@ export function buildCapabilityTools(
       forwardedParams: {
         ...rest,
         ...(rest.type === 'connector' ? { type: 'mcp' } : {}),
-        ...(name === 'capability_search' && !toolActive('capability_install')
-          ? { canInstall: false }
-          : {}),
+        ...(name === 'capability_search' && !canInstall ? { canInstall: false } : {}),
         ...identity
       }
     }
@@ -428,6 +428,20 @@ function enrichInstalledWrapperReceipt(
   return { ...result, invokeHint }
 }
 
+function resolveDirectWrapperTarget(d: Record<string, unknown> & { id: string }): string {
+  if (typeof d.canonicalWrapperId === 'string' && d.canonicalWrapperId) return d.canonicalWrapperId
+  return resolveCanonicalWrapperId(d.id, { refreshCache: false }) || d.id
+}
+
+function isDirectWrapperDetailReady(d: Record<string, unknown>): boolean {
+  return (
+    d.installed === true &&
+    d.enabled === true &&
+    d.nextAction !== 'install' &&
+    d.nextAction !== 'enable'
+  )
+}
+
 function applyWrapperInvokeModeToDetail(
   result: unknown,
   invokeMode?: 'delegate' | 'direct'
@@ -435,18 +449,21 @@ function applyWrapperInvokeModeToDetail(
   if (invokeMode !== 'direct' || !isRecord(result) || !isRecord(result.detail)) return result
   const d = result.detail
   if (d.type !== 'wrapper' || typeof d.id !== 'string') return result
-  const target =
-    (typeof d.canonicalWrapperId === 'string' && d.canonicalWrapperId) ||
-    resolveCanonicalWrapperId(d.id, { refreshCache: false }) ||
-    d.id
+  const target = resolveDirectWrapperTarget(d as Record<string, unknown> & { id: string })
+  if (isDirectWrapperDetailReady(d)) {
+    return {
+      ...result,
+      detail: { ...d, invoke: `Call wrapper_inspect for "${target}" then wrapper_run.` }
+    }
+  }
+  const candidateId = typeof d.candidateId === 'string' ? d.candidateId.trim() : ''
+  if (!candidateId) return result
+  const verb = d.installed === true ? 'Enable' : 'Install'
   const familyHint =
     d.installed !== true && typeof d.familyId === 'string' && d.familyId
       ? ` Once ${d.familyId} is installed, other ${d.familyId} subcommands can be wrapped or run directly in the environment without re-searching.`
       : ''
-  const invoke =
-    d.installed === true
-      ? `Call wrapper_inspect for "${target}" then wrapper_run.`
-      : `Install via capability_install({ candidateId: "${String(d.candidateId ?? '')}", reason: "..." }), then call wrapper_inspect for "${target}" and wrapper_run.${familyHint}`
+  const invoke = `${verb} via capability_install({ candidateId: "${candidateId}", reason: "..." }), then call wrapper_inspect for "${target}" and wrapper_run.${familyHint}`
   return { ...result, detail: { ...d, invoke } }
 }
 
@@ -454,9 +471,16 @@ function applyWrapperInvokeModeToDetail(
 function applyPluginDelegationToDetail(result: unknown, caller?: 'main' | 'planStep'): unknown {
   if (caller !== 'planStep' || !isRecord(result) || !isRecord(result.detail)) return result
   const d = result.detail
-  if (d.type !== 'plugin' || d.installed !== true) return result
+  if (d.type !== 'plugin') return result
   const name = (typeof d.title === 'string' && d.title) || String(d.id ?? 'this plugin')
-  const invoke = `Its specialist agents can only be delegated by the main agent. Use this plugin's skills (\`skill://<name>\`) or tools if they are available in this step; otherwise state in your step result that the main agent should delegate to ${JSON.stringify(name)}.`
+  if (d.installed === true && d.enabled === true) {
+    const invoke = `Its specialist agents can only be delegated by the main agent. Use this plugin's skills (\`skill://<name>\`) or tools if they are available in this step; otherwise state in your step result that the main agent should delegate to ${JSON.stringify(name)}.`
+    return { ...result, detail: { ...d, invoke } }
+  }
+  const candidateId =
+    typeof d.candidateId === 'string' && d.candidateId.trim() ? d.candidateId.trim() : undefined
+  if (!candidateId || typeof d.invoke !== 'string') return result
+  const invoke = `${d.invoke} Note: in a plan step, installing/enabling exposes this plugin's skills and tools here, while specialist delegation remains main-agent only.`
   return { ...result, detail: { ...d, invoke } }
 }
 

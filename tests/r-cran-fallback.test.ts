@@ -403,3 +403,122 @@ test('local CRAN transport caches the PACKAGES index for a day and serves it sta
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('CRAN fallback rewrites unapproved Bioconductor transitive deps, skips baseSourcePackages, and enforces requested version constraints', async () => {
+  const multiIndex = parseCranPackagesIndex(
+    [
+      'Package: subrouted\nVersion: 9.9.9\nPath: 4.5.0/Recommended\nNeedsCompilation: no',
+      'Package: omicwas\nVersion: 0.7.9\nImports: limma, baseonly\nNeedsCompilation: no',
+      'Package: omicwas\nVersion: 0.8.0\nImports: limma, baseonly, Biobase\nNeedsCompilation: no'
+    ].join('\n\n')
+  )
+  assert.equal(multiIndex.has('subrouted'), false, 'Path:-routed stanzas must be skipped')
+  assert.equal(multiIndex.get('omicwas')?.version, '0.8.0', 'highest CRAN version wins')
+
+  let queryCalls = 0
+  let refreshSeen = false
+  const transport: CranFallbackTransport = {
+    queryIndex: async (_names, _signal, opts) => {
+      queryCalls += 1
+      if (opts?.refresh) refreshSeen = true
+      return 'Package: omicwas\nVersion: 0.8.0\nImports: limma, baseonly, Biobase\nNeedsCompilation: no\n'
+    },
+    fetchArchiveSha256: async () => 'a'.repeat(64)
+  }
+  const attempts: string[][] = []
+  let extraPrompts = 0
+  const built = await buildWithCranFallback({
+    requestedPackages: ['r-omicwas>=0.8.0,<1.0', 'bioconductor-biobase>=2.60'],
+    basePackages: ['r-base=4.4'],
+    baseSourcePackages: [
+      { language: 'r', name: 'baseonly', source: 'cran', ref: '1.0.0', sha256: 'b'.repeat(64) }
+    ],
+    transport,
+    signal: new AbortController().signal,
+    missingSpecsOf: missingCondaSpecsOf,
+    confirmExtraSource: async () => {
+      extraPrompts += 1
+      return true
+    },
+    build: async (attempt) => {
+      attempts.push(attempt.packages)
+      if (attempt.packages.some((p) => p.startsWith('r-omicwas'))) throw missingError(['r-omicwas'])
+      if (attempt.packages.includes('r-limma')) throw missingError(['r-limma'])
+      return attempt
+    }
+  })
+  assert.equal(built.kind, 'built')
+  assert.equal(extraPrompts, 0, 'Bioconductor conda rewrite and baseSourcePackages must not prompt')
+  assert.equal(refreshSeen, true)
+  assert.equal(queryCalls, 3)
+  assert.deepEqual(attempts[1], ['bioconductor-biobase>=2.60', 'r-limma'])
+  assert.deepEqual(attempts[2], ['bioconductor-biobase>=2.60', 'bioconductor-limma'])
+  assert.deepEqual(
+    built.result.sourcePackages.map((p) => p.name),
+    ['baseonly', 'omicwas']
+  )
+
+  for (const [pkgs, expected] of [
+    [['r-limma'], /Bioconductor packages use bioconductor-<lowercase>/],
+    [
+      ['r-omicwas>=0.9.0'],
+      /requested "r-omicwas>=0\.9\.0" is not satisfied by CRAN omicwas 0\.8\.0/
+    ]
+  ] as const) {
+    await assert.rejects(
+      () =>
+        buildWithCranFallback({
+          requestedPackages: pkgs,
+          transport,
+          signal: new AbortController().signal,
+          missingSpecsOf: missingCondaSpecsOf,
+          confirmExtraSource: async () => true,
+          build: async () => {
+            throw missingError([condaSpecName(pkgs[0])])
+          }
+        }),
+      expected
+    )
+  }
+})
+
+test('CRAN transports reject captive-portal non-DCF payloads, support forced refresh, and parse CRLF remote indices', async () => {
+  const { remoteCranFallbackTransport } =
+    await import('../src/main/agent/remote-runtime/cran-fallback')
+  const root = mkdtempSync(join(tmpdir(), 'phi-cran-captive-'))
+  try {
+    const portalTransport = localCranFallbackTransport(
+      root,
+      (async () => new Response('<html><body>Captive Portal</body></html>')) as typeof fetch
+    )
+    await assert.rejects(
+      () => portalTransport.queryIndex(['omicwas'], new AbortController().signal),
+      /valid Debian control index/
+    )
+    let ver = 1
+    const refreshTransport = localCranFallbackTransport(
+      root,
+      (async () => new Response(`Package: omicwas\nVersion: 0.8.${ver++}\n`)) as typeof fetch
+    )
+    const sig = new AbortController().signal
+    assert.match(await refreshTransport.queryIndex(['omicwas'], sig), /0\.8\.1/)
+    assert.match(await refreshTransport.queryIndex(['omicwas'], sig, { refresh: true }), /0\.8\.2/)
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
+
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    const cranCacheDir = join(fixture.runtimeRoot, 'cache', 'cran')
+    mkdirSync(cranCacheDir, { recursive: true })
+    writeFileSync(
+      join(cranCacheDir, 'PACKAGES'),
+      'Package: alpha\r\nVersion: 1.0\r\n\r\nPackage: omicwas\r\nVersion: 0.8.0\r\nImports: glmnet\r\n'
+    )
+    const remoteTransport = remoteCranFallbackTransport(fixture.workspace)
+    const stanza = await remoteTransport.queryIndex(['omicwas'], new AbortController().signal)
+    assert.equal(parseCranPackagesIndex(stanza).get('omicwas')?.version, '0.8.0')
+  } finally {
+    fixture.cleanup()
+  }
+})

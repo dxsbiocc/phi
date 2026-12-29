@@ -24,6 +24,7 @@ import {
 } from '../../shared/projectMemoryTypes'
 import { readAppSettings } from './app-settings'
 import { getRemoteHostProfile, remoteConnectionConfigForProfile } from './remote-hosts'
+import { remoteProjectIdFromAnchorPath } from './remote-project-anchor'
 import { normalizeRemoteRuntimeRoot } from './remote-runtime-root'
 import { getPhiAgentDir } from './runtime-paths'
 import type { ConnectImpl } from './wrappers/executor-remote'
@@ -429,10 +430,15 @@ export function getProject(id: string): Project | undefined {
 }
 
 /** Lightweight in-memory lookup for an SSH project by anchor/working/remote path without git I/O. */
-export function findSshProjectByCwd(cwd: string): Project | undefined {
-  const projects = readProjectsEntry()?.projects
-  if (!projects) return undefined
-  const found = projects.find(
+export function findSshProjectByCwd(cwd: string, agentDir = getPhiAgentDir()): Project | undefined {
+  const entry = readProjectsEntry()
+  if (!entry) return undefined
+  const anchorProjectId = remoteProjectIdFromAnchorPath(cwd, agentDir)
+  if (anchorProjectId) {
+    const byAnchor = entry.byId.get(anchorProjectId)
+    if (byAnchor?.location.kind === 'ssh') return { ...byAnchor }
+  }
+  const found = entry.projects.find(
     (project) =>
       project.location.kind === 'ssh' &&
       (project.workingDirectory === cwd ||

@@ -7,12 +7,16 @@ import type { EnvRequestResult } from '../content/env-request'
 import {
   aliasPath,
   json,
-  parsedRecord,
   sameEnvironmentMetadata,
   type EnvironmentRecord
 } from './environment-record'
-import { ensureEnvironmentAliases, listEnvironmentMarkers } from './environment-transport'
-import { formatSupersetReuseNotice, selectBestSupersetRecord } from './superset-reuse'
+import { ensureEnvironmentAliases } from './environment-transport'
+import {
+  formatSupersetReuseNotice,
+  isCompatibleSupersetRecord,
+  listParsedEnvironmentMarkers,
+  selectBestSupersetRecord
+} from './superset-reuse'
 import type { RemoteRuntimeWorkspace } from './types'
 
 interface ReadyRequest {
@@ -31,12 +35,21 @@ export async function findReadyRemoteEnvironment(
   previous: EnvironmentRecord | undefined,
   signal: AbortSignal
 ): Promise<{ record: EnvironmentRecord; superset: boolean } | undefined> {
-  if (previous?.envId === target.envId) return { record: target, superset: false }
-  const candidates: EnvironmentRecord[] = []
-  for (const raw of await listEnvironmentMarkers(workspace, signal)) {
-    const record = parsedRecord(raw)
-    if (record) candidates.push(record)
+  if (previous?.envId === target.envId) {
+    return { record: { ...target, added: previous.added }, superset: false }
   }
+  if (
+    previous &&
+    !request.environment.startsWith('plugin:') &&
+    request.packages.length > 0 &&
+    isCompatibleSupersetRecord(previous, target)
+  ) {
+    return {
+      record: { ...previous, ref: `project:${previous.name}` },
+      superset: false
+    }
+  }
+  const candidates = await listParsedEnvironmentMarkers(workspace, signal)
   if (candidates.some((c) => c.envId === target.envId && sameEnvironmentMetadata(c, target))) {
     return { record: target, superset: false }
   }
@@ -60,7 +73,7 @@ export async function bindReadyRemoteEnvironment(
     ref: ready.record.ref,
     envId: ready.record.envId,
     name: ready.record.name,
-    added: ready.superset ? [...request.packages] : ready.record.added,
+    added: request.packages.length > 0 ? [...request.packages] : ready.record.added,
     ...(ready.superset ? { notice: formatSupersetReuseNotice(ready.record.envId) } : {})
   }
 }
@@ -71,8 +84,16 @@ export async function writeEnvironmentAliases(
   record: EnvironmentRecord,
   signal: AbortSignal
 ): Promise<void> {
+  const refs = new Set([baseRef, record.ref])
+  if (
+    record.baseRef &&
+    !baseRef.startsWith('plugin:') &&
+    (record.baseRef.startsWith('phi:') || record.baseRef.startsWith('project:'))
+  ) {
+    refs.add(record.baseRef)
+  }
   const aliases: Record<string, string> = {}
-  for (const ref of new Set([baseRef, record.ref])) {
+  for (const ref of refs) {
     signal.throwIfAborted()
     aliases[aliasPath(workspace.projectRoot, ref)] = json({ ...record, ref })
   }

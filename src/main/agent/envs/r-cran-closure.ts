@@ -49,6 +49,8 @@ export interface CranSourcePlan {
   condaSpecs: string[]
 }
 
+import { compareRVersion } from './spec-satisfaction'
+
 /** Parse a Debian-control-format CRAN `PACKAGES` index (or a subset of its stanzas). */
 export function parseCranPackagesIndex(text: string): Map<string, CranPackageEntry> {
   const entries = new Map<string, CranPackageEntry>()
@@ -57,6 +59,12 @@ export function parseCranPackagesIndex(text: string): Map<string, CranPackageEnt
     const name = fields.get('package')
     const version = fields.get('version')
     if (!name || !version) continue
+    // Skip subdirectory-routed stanzas (`Path: ...`) because sourceArchiveUrls resolves
+    // standard root/Archive tarballs (`src/contrib/<Name>_<Version>.tar.gz`).
+    const routedPath = fields.get('path')?.trim()
+    if (routedPath) continue
+    const existing = entries.get(name)
+    if (existing && compareRVersion(version, existing.version) < 0) continue
     entries.set(name, {
       name,
       version,
@@ -74,10 +82,24 @@ export function condaNameForCranPackage(name: string): string {
   return `r-${name.toLowerCase()}`
 }
 
+/** Bioconda name for a Bioconductor package (`Biobase` -> `bioconductor-biobase`). */
+export function bioconductorNameForPackage(name: string): string {
+  return `bioconductor-${name.toLowerCase()}`
+}
+
 /** Bare package name of a conda match spec (`conda-forge::r-foo>=1` -> `r-foo`). */
 export function condaSpecName(spec: string): string {
   const withoutChannel = spec.includes('::') ? spec.slice(spec.lastIndexOf('::') + 2) : spec
-  return (withoutChannel.split(/[\s=<>!~,[]/u)[0] ?? '').toLowerCase()
+  return (withoutChannel.trim().split(/[\s=<>!~,[]/u)[0] ?? '').toLowerCase()
+}
+
+/** Version constraint portion of a conda match spec (`conda-forge::r-foo>=1.2` -> `>=1.2`). */
+export function condaSpecConstraint(spec: string): string {
+  const withoutChannel = (
+    spec.includes('::') ? spec.slice(spec.lastIndexOf('::') + 2) : spec
+  ).trim()
+  const name = withoutChannel.split(/[\s=<>!~,[]/u)[0] ?? ''
+  return withoutChannel.slice(name.length).trim()
 }
 
 /** Find a CRAN entry for a conda `r-*` name, case-insensitively. */
@@ -94,14 +116,36 @@ export function findCranEntryForCondaName(
   return undefined
 }
 
+export interface PlanCranSourceInstallOptions {
+  /** Lower-cased R package names already installed as source packages in the base environment. */
+  satisfiedSourceLower?: ReadonlySet<string>
+  /** Lower-cased R package names known to live on bioconda (`bioconductor-<lower>`). */
+  bioconductorLower?: ReadonlySet<string>
+}
+
 /**
  * Build the source plan for `sourceNames` (exact CRAN names, all present in `index`).
  * Dependencies that are not themselves source packages and not built into R become
- * conda specs; a later solver failure on one of those promotes it to a source package.
+ * conda specs; a later solver failure on one of those promotes it to a source package
+ * (or rewrites it to `bioconductor-<lower>` if absent from CRAN).
  */
+function resolveDependencyCondaSpec(
+  dep: string,
+  excludedLower: ReadonlySet<string>,
+  bioconductorLower: ReadonlySet<string>
+): string | undefined {
+  if (R_BUILTIN_PACKAGES.has(dep)) return undefined
+  const depLower = dep.toLowerCase()
+  if (excludedLower.has(depLower)) return undefined
+  return bioconductorLower.has(depLower)
+    ? bioconductorNameForPackage(dep)
+    : condaNameForCranPackage(dep)
+}
+
 export function planCranSourceInstall(
   index: ReadonlyMap<string, CranPackageEntry>,
-  sourceNames: readonly string[]
+  sourceNames: readonly string[],
+  options: PlanCranSourceInstallOptions = {}
 ): CranSourcePlan {
   const sourceSet = new Set(sourceNames)
   if (sourceSet.size > MAX_CRAN_SOURCE_PACKAGES) {
@@ -115,14 +159,18 @@ export function planCranSourceInstall(
     return entry
   })
 
+  const excludedLower = new Set([
+    ...[...sourceSet].map((name) => name.toLowerCase()),
+    ...(options.satisfiedSourceLower ?? [])
+  ])
+  const bioconductorLower = options.bioconductorLower ?? new Set<string>()
   const condaSpecs: string[] = []
   let needsCompilation = false
   for (const entry of entries) {
     needsCompilation ||= entry.needsCompilation
     for (const dep of entry.dependencies) {
-      if (R_BUILTIN_PACKAGES.has(dep) || sourceSet.has(dep)) continue
-      const spec = condaNameForCranPackage(dep)
-      if (!condaSpecs.includes(spec)) condaSpecs.push(spec)
+      const spec = resolveDependencyCondaSpec(dep, excludedLower, bioconductorLower)
+      if (spec && !condaSpecs.includes(spec)) condaSpecs.push(spec)
     }
   }
   if (needsCompilation) {

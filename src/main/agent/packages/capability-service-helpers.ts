@@ -18,6 +18,7 @@ import {
 } from '../mcp-connectors'
 import { readMcpConfig, setMcpPackageConfigEnabled } from '../mcp/package-config'
 import { setPluginEnabled } from '../plugins/loader'
+import { isRemoteProjectAnchorPath } from '../remote-project-anchor'
 import type { TypedUnifiedSelectionItem } from './capability-index-search'
 import type { CapabilityIndexEntry } from './capability-index-store'
 import { collectPreferredRegistryEntries, isOfficialSource } from './capability-search-selection'
@@ -647,6 +648,43 @@ export function approvalPackages(
   return [...result.values()]
 }
 
+const uncacheableLocalCapabilityLists = new WeakSet<readonly LocalInstalledCapability[]>()
+
+export function markUncacheableLocalCapabilities<T extends readonly LocalInstalledCapability[]>(
+  list: T
+): T {
+  uncacheableLocalCapabilityLists.add(list)
+  return list
+}
+
+export function isUncacheableLocalCapabilities(list: readonly LocalInstalledCapability[]): boolean {
+  return uncacheableLocalCapabilityLists.has(list)
+}
+
+function isRemoteProjectSkill(
+  local: LocalInstalledCapability,
+  agentDir: string,
+  cwd?: string
+): boolean {
+  return Boolean(local.source === 'project' && cwd && isRemoteProjectAnchorPath(cwd, agentDir))
+}
+
+function refreshLocalMcpEnabled(
+  local: LocalInstalledCapability,
+  agentDir: string
+): LocalInstalledCapability {
+  try {
+    const config = readMcpConfig(agentDir)
+    const raw = isRecord(config.mcpServers) ? config.mcpServers[local.id] : undefined
+    if (!isRecord(raw)) return local
+    const disabled = new Set(readDisabledMcpServerNames(agentDir))
+    const enabled = isInjectedMcpServer(local.id, raw, disabled.has(local.id))
+    return enabled === local.enabled ? local : { ...local, enabled }
+  } catch {
+    return local
+  }
+}
+
 export function refreshLocalLiveEnabled(
   local: LocalInstalledCapability,
   deps: Pick<CapabilityServiceDependencies, 'agentDir' | 'cacheLocalByGeneration'>,
@@ -654,6 +692,7 @@ export function refreshLocalLiveEnabled(
 ): LocalInstalledCapability {
   if (!deps.cacheLocalByGeneration) return local
   if (local.type === 'skill' && (local.source === 'project' || local.source === 'user')) {
+    if (isRemoteProjectSkill(local, deps.agentDir, cwd)) return local
     try {
       const enabled = isEnabled(
         { key: `skill:${local.id}`, source: local.source },
@@ -665,16 +704,7 @@ export function refreshLocalLiveEnabled(
     }
   }
   if (local.type === 'mcp' && local.source === 'local') {
-    try {
-      const config = readMcpConfig(deps.agentDir)
-      const raw = isRecord(config.mcpServers) ? config.mcpServers[local.id] : undefined
-      if (!isRecord(raw)) return local
-      const disabled = new Set(readDisabledMcpServerNames(deps.agentDir))
-      const enabled = isInjectedMcpServer(local.id, raw, disabled.has(local.id))
-      return enabled === local.enabled ? local : { ...local, enabled }
-    } catch {
-      return local
-    }
+    return refreshLocalMcpEnabled(local, deps.agentDir)
   }
   return local
 }
@@ -874,19 +904,45 @@ export function toResolvedExecutionProfile(
   })
 }
 
+export function isCandidateActionablyReady(
+  candidate: Pick<CapabilityCandidate, 'installed' | 'enabled' | 'nextAction'>
+): boolean {
+  return (
+    candidate.installed === true &&
+    candidate.enabled === true &&
+    candidate.nextAction !== 'install' &&
+    candidate.nextAction !== 'enable' &&
+    candidate.nextAction !== 'authenticate'
+  )
+}
+
+export function gateCandidatesForRole(
+  candidates: readonly CapabilityCandidate[],
+  canInstall: boolean
+): CapabilityCandidate[] {
+  return canInstall
+    ? [...candidates]
+    : candidates.map((c) => (isCandidateActionablyReady(c) ? c : { ...c, candidateId: '' }))
+}
+
 export function sanitizeDetailForRole(
   detail: NonNullable<CapabilitySearchResult['detail']>,
   canInstall: boolean
 ): NonNullable<CapabilitySearchResult['detail']> {
-  if (canInstall || (detail.installed && detail.enabled)) return detail
+  if (canInstall || isCandidateActionablyReady(detail)) return detail
   const rest = { ...detail }
-  delete rest.candidateId
   const nextAction = rest.nextAction
-  if (nextAction === 'install') delete rest.nextAction
-  const invoke =
+  delete rest.candidateId
+  if (nextAction && nextAction !== 'ready') delete rest.nextAction
+  const mentionsInstall =
     typeof detail.invoke === 'string' && detail.invoke.includes('capability_install')
-      ? 'Not installed; installation requires an execution role with capability_install enabled.'
-      : detail.invoke
+  const invoke = !detail.installed
+    ? 'Not installed; installation requires an execution role with capability_install enabled.'
+    : !detail.enabled
+      ? 'Installed but currently disabled; enabling requires an execution role with capability_install enabled.'
+      : nextAction === 'authenticate' || mentionsInstall
+        ? 'Installed but not yet authenticated; authentication requires an execution role with capability_install enabled.'
+        : detail.invoke
   return { ...rest, invoke }
 }
 
@@ -901,9 +957,10 @@ export function paginateGatedSearchCandidates(params: {
   notice?: string
   didYouMeanFamily?: string
 }): { candidates: CapabilityCandidate[]; nextCursor?: string } {
-  const gatedCandidates = params.canInstall
-    ? [...params.allCandidates]
-    : params.allCandidates.map((c) => (c.installed && c.enabled ? c : { ...c, candidateId: '' }))
+  const gatedSlice = gateCandidatesForRole(
+    params.allCandidates.slice(0, params.limit),
+    params.canInstall
+  )
   const extraEnvelopeLen =
     (params.errors && params.errors.length > 0 ? JSON.stringify(params.errors).length + 12 : 0) +
     (params.notice ? JSON.stringify(params.notice).length + 12 : 0) +
@@ -916,11 +973,13 @@ export function paginateGatedSearchCandidates(params: {
       }).length + 192
     : 256
   const candidates = fitCandidatesToTextBudget(
-    gatedCandidates.slice(0, params.limit),
+    gatedSlice,
     undefined,
     baseReserve + extraEnvelopeLen
   )
-  const remaining = gatedCandidates.slice(candidates.length)
+  // Store ungated remaining candidates in the cursor so role/mode toggles between pages
+  // (e.g. exiting Plan Mode) always enforce live `canInstall` gating on consumption.
+  const remaining = params.allCandidates.slice(candidates.length)
   const nextCursor =
     remaining.length > 0
       ? params.searchState.createCursor(params.runtimeSessionId, remaining, params.limit)

@@ -1935,3 +1935,77 @@ test('buildRemoteSourcePackageInstallScript normalizes hyphenated CRAN ref (0.3-
   assert.match(script, /phi_norm_ref=.*tr "-" "\."/)
   assert.match(script, /"\$phi_norm_installed" != "\$phi_norm_ref"/)
 })
+
+test('chained bound-session remote env_request preserves root baseRef, syncs base alias, and reuses CRAN-fallback and superset environments without prompting', async () => {
+  const fixture = createRemoteRuntimeFixture()
+  try {
+    installFakeMicromamba(fixture)
+    const projectBRoot = `${fixture.workspace.projectRoot}-b`
+    mkdirSync(projectBRoot, { recursive: true })
+    let confirmations = 0
+    const service = new RemoteEnvironmentService({
+      micromambaVersion: 'test',
+      openWorkspace: async (runtimeSessionId) => ({
+        ...fixture.workspace,
+        projectRoot: runtimeSessionId === 'runtime-b' ? projectBRoot : fixture.workspace.projectRoot
+      }),
+      confirm: async () => {
+        confirmations += 1
+        return true
+      },
+      resolveBaseEnvironment: async () => ({
+        packages: ['r-base=4.4'],
+        channels: ['conda-forge', 'bioconda']
+      })
+    })
+
+    // Turn 1: extend phi:r@1 -> project:remote-h1
+    const turn1 = await service.request({
+      requestId: 'chain-1',
+      runtimeSessionId: 'runtime-a',
+      packages: ['r-jsonlite'],
+      reason: 'step 1',
+      environment: 'phi:r@1'
+    })
+    assert.ok('ref' in turn1)
+    assert.equal(confirmations, 1)
+
+    // Turn 2 (bound session passes turn1.ref): extend project:remote-h1 -> project:remote-h2
+    const turn2 = await service.request({
+      requestId: 'chain-2',
+      runtimeSessionId: 'runtime-a',
+      packages: ['r-dplyr'],
+      reason: 'step 2',
+      environment: turn1.ref
+    })
+    assert.ok('ref' in turn2)
+    assert.notEqual(turn2.envId, turn1.envId)
+    assert.equal(confirmations, 2)
+
+    // Root project alias `phi:r@1` in Project A must stay synced to turn2 (not stranded at turn1),
+    // and Project B requesting `['r-jsonlite', 'r-dplyr']` on `phi:r@1` must reuse turn2 without prompting!
+    const reboundRoot = await service.bindSession({
+      runtimeSessionId: 'runtime-a',
+      ref: 'phi:r@1',
+      cwd: fixture.localAnchor
+    })
+    assert.equal(reboundRoot.envId, turn2.envId)
+
+    const projectBReuse = await service.request({
+      requestId: 'chain-proj-b',
+      runtimeSessionId: 'runtime-b',
+      packages: ['r-dplyr'],
+      reason: 'subset of turn2',
+      environment: 'phi:r@1'
+    })
+    assert.ok('ref' in projectBReuse)
+    assert.equal(projectBReuse.envId, turn2.envId)
+    assert.equal(
+      confirmations,
+      2,
+      'superset from chained bound-session extension reuses with 0 prompts'
+    )
+  } finally {
+    fixture.cleanup()
+  }
+})

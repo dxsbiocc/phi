@@ -1300,7 +1300,11 @@ test('adversarial fixes: read-only Turn 2 detail strips candidateId, fail-closed
     )
     assert.equal(Boolean(planTurn1.candidates[0]?.candidateId), false)
     const planTurn2 = await planning.search(
-      { runtimeSessionId: 'sess-plan', detail: planTurn1.candidates[0]!.detailRef, canInstall: false },
+      {
+        runtimeSessionId: 'sess-plan',
+        detail: planTurn1.candidates[0]!.detailRef,
+        canInstall: false
+      },
       { originSessionId: 'sess-plan', toolCallId: 'tc-plan-2' }
     )
     assert.equal(planTurn2.detail?.candidateId, undefined)
@@ -1309,7 +1313,10 @@ test('adversarial fixes: read-only Turn 2 detail strips candidateId, fail-closed
       { runtimeSessionId: 'sess-exec', type: 'wrapper', query: 'fastqc' },
       { originSessionId: 'sess-exec', toolCallId: 'tc-exec-1' }
     )
-    assert.ok(execTurn.candidates[0]?.candidateId, 'sessions that can install still get candidateId')
+    assert.ok(
+      execTurn.candidates[0]?.candidateId,
+      'sessions that can install still get candidateId'
+    )
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
   }

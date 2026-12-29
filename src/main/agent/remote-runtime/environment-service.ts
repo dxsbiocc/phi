@@ -776,6 +776,33 @@ export class RemoteEnvironmentService {
     if (requestId && this.runs.get(requestId) === controller) this.runs.delete(requestId)
   }
 
+  private async materializeOrReuseFlight(
+    workspace: RemoteRuntimeWorkspace,
+    input: BuildRequest,
+    record: EnvironmentRecord,
+    base: ResolvedRemoteBaseEnvironment,
+    signal: AbortSignal
+  ): Promise<{ activeRecord: EnvironmentRecord; reusedNotice?: string; usedLocalCache: boolean }> {
+    if (await this.environmentReady(workspace, record, signal)) {
+      return { activeRecord: record, usedLocalCache: false }
+    }
+    const reusable =
+      !input.environment.startsWith('plugin:') &&
+      input.packages.length > 0 &&
+      record.envId !== input.supersetListedFor
+        ? await findReusableRemoteSuperset(workspace, record, signal)
+        : undefined
+    if (reusable) {
+      return {
+        activeRecord: reusable,
+        reusedNotice: formatSupersetReuseNotice(reusable.envId),
+        usedLocalCache: false
+      }
+    }
+    const usedLocalCache = await this.createEnvironment(workspace, record, base, signal)
+    return { activeRecord: record, usedLocalCache }
+  }
+
   private async createOrReuse(
     workspace: RemoteRuntimeWorkspace,
     input: BuildRequest,
@@ -795,18 +822,14 @@ export class RemoteEnvironmentService {
       if (inFlight) {
         await untilAbort(inFlight.promise, signal)
         if (inFlight.succeeded) {
-          if (inFlight.reusedRecord) {
-            activeRecord = inFlight.reusedRecord
-            reusedNotice = formatSupersetReuseNotice(activeRecord.envId)
-          }
-          buildDone = true
+          activeRecord = inFlight.reusedRecord ?? activeRecord
+          reusedNotice = inFlight.reusedRecord
+            ? formatSupersetReuseNotice(inFlight.reusedRecord.envId)
+            : reusedNotice
           break
         }
         if (!inFlight.aborted && inFlight.error) throw new Error(inFlight.error)
-        if (await this.environmentReady(workspace, record, signal)) {
-          buildDone = true
-          break
-        }
+        if (await this.environmentReady(workspace, record, signal)) break
         continue
       }
       // Register synchronously before any await so same-tick concurrent callers join this flight.
@@ -818,21 +841,11 @@ export class RemoteEnvironmentService {
       }
       this.activeBuilds.set(buildKey, activeBuild)
       try {
-        if (!(await this.environmentReady(workspace, record, signal))) {
-          const reusable =
-            !input.environment.startsWith('plugin:') &&
-            input.packages.length > 0 &&
-            record.envId !== input.supersetListedFor
-              ? await findReusableRemoteSuperset(workspace, record, signal)
-              : undefined
-          if (reusable) {
-            activeRecord = reusable
-            activeBuild.reusedRecord = reusable
-            reusedNotice = formatSupersetReuseNotice(reusable.envId)
-          } else {
-            usedLocalCache = await this.createEnvironment(workspace, record, base, signal)
-          }
-        }
+        const outcome = await this.materializeOrReuseFlight(workspace, input, record, base, signal)
+        activeRecord = outcome.activeRecord
+        reusedNotice = outcome.reusedNotice
+        usedLocalCache = outcome.usedLocalCache
+        if (outcome.reusedNotice) activeBuild.reusedRecord = outcome.activeRecord
         activeBuild.succeeded = true
         buildDone = true
       } catch (error) {
@@ -866,6 +879,7 @@ export class RemoteEnvironmentService {
   ): Promise<EnvRequestResult> {
     const outcome = await buildWithCranFallback({
       requestedPackages: input.packages,
+      basePackages: base.packages,
       ...(base.sourcePackages ? { baseSourcePackages: base.sourcePackages } : {}),
       transport: remoteCranFallbackTransport(workspace),
       signal,

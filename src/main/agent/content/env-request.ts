@@ -34,7 +34,7 @@ import {
 } from '../envs/project-environments'
 import { listAvailableRemoteHostProfiles, type RemoteHostProfile } from '../remote-hosts'
 import { getPhiAgentDir } from '../runtime-paths'
-import { inferPluginOwner, normalizePluginEnvironmentRef } from './env-build-tool'
+import { normalizePluginFieldParams } from './env-build-tool'
 import { baseNameOf, retargetOverrides, reuseCompatibleEnvironment } from './env-request-reuse'
 import type { EnvironmentBuilds } from './environment-builds'
 import { wslShellBindingError } from './environment-gate'
@@ -293,28 +293,11 @@ export async function requestProjectEnvironment(
   params: unknown,
   deps: RequestProjectEnvironmentDeps = {}
 ): Promise<EnvRequestResult> {
-  const normalizedParams = (() => {
-    if (!isRecord(params) || typeof params.environment !== 'string') return params
-    const explicitPluginId =
-      typeof params.pluginId === 'string' && params.pluginId.trim()
-        ? params.pluginId.trim()
-        : undefined
-    try {
-      const normalized = normalizePluginEnvironmentRef(params.environment, explicitPluginId)
-      const resolvedPluginId =
-        normalized.pluginId ?? inferPluginOwner(normalized.ref, deps.agentDir ?? getPhiAgentDir())
-      if (normalized.ref === params.environment && resolvedPluginId === explicitPluginId) {
-        return params
-      }
-      return {
-        ...params,
-        environment: normalized.ref,
-        ...(resolvedPluginId ? { pluginId: resolvedPluginId } : {})
-      }
-    } catch {
-      return params
-    }
-  })()
+  const normalizedParams = normalizePluginFieldParams(
+    params,
+    'environment',
+    deps.agentDir ?? getPhiAgentDir()
+  )
   let request: ValidRequest
   try {
     request = validateRequest(normalizedParams)
@@ -355,6 +338,7 @@ export async function requestProjectEnvironment(
         base: plan.base,
         builds: reuseBuilds,
         ...(readyIn !== undefined ? { readyIn } : {}),
+        ...(deps.agentDir ? { agentDir: deps.agentDir } : {}),
         ...(deps.platform ? { platform: deps.platform } : {}),
         ...(deps.signal ? { signal: deps.signal } : {})
       })
@@ -387,8 +371,12 @@ export async function requestProjectEnvironment(
     const reused = await reuse(undefined, builds)
     if (reused) return reused
     const signal = deps.signal ?? new AbortController().signal
+    const basePackages = plan.base.spec.dependencies.filter(
+      (dep): dep is string => typeof dep === 'string'
+    )
     const outcome = await buildWithCranFallback({
       requestedPackages: effectiveRequest.packages,
+      basePackages,
       ...(plan.base.spec.sourcePackages
         ? { baseSourcePackages: plan.base.spec.sourcePackages }
         : {}),
