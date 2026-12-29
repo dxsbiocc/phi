@@ -238,16 +238,43 @@ function ProviderHeader({
           )}
         </Stack>
       </Box>
-      {isSessionExpired && onReloginProvider ? (
-        <Button
-          size="small"
-          variant="contained"
-          color="primary"
-          onClick={() => onReloginProvider(provider.providerId)}
-          sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+      {isSessionExpired ? (
+        <Stack
+          direction="row"
+          spacing={0.75}
+          sx={{
+            alignItems: 'center',
+            justifyContent: { xs: 'flex-end', sm: 'flex-start' },
+            flexShrink: 0
+          }}
         >
-          {copy.signInAgain}
-        </Button>
+          <Tooltip title={customConfig ? settingsUi.removeProvider : settingsUi.logOut}>
+            <IconButton
+              size="small"
+              color="error"
+              aria-label={customConfig ? settingsUi.removeProvider : settingsUi.logOut}
+              onClick={() => onLogout(provider.providerId)}
+              sx={{ width: 34, height: 34 }}
+            >
+              {customConfig ? (
+                <PhiIcons.action.delete size={16} aria-hidden />
+              ) : (
+                <PhiIcons.action.logout size={16} aria-hidden />
+              )}
+            </IconButton>
+          </Tooltip>
+          {onReloginProvider ? (
+            <Button
+              size="small"
+              variant="contained"
+              color="primary"
+              onClick={() => onReloginProvider(provider.providerId)}
+              sx={{ flexShrink: 0, whiteSpace: 'nowrap' }}
+            >
+              {copy.signInAgain}
+            </Button>
+          ) : null}
+        </Stack>
       ) : (
         <ProviderActionButtons
           provider={provider}
@@ -315,23 +342,27 @@ export function ProviderCard(props: ProviderCardProps): React.JSX.Element {
           {copy.disabledHelp}
         </Typography>
       )}
-      <Button
-        size="small"
-        onClick={() => setExpanded((value) => !value)}
-        aria-expanded={expanded}
-        endIcon={expanded ? <GoChevronUp /> : <GoChevronDown />}
-        sx={{ mt: 0.75 }}
-      >
-        {copy.models(models.length)}
-      </Button>
-      <Collapse in={expanded} unmountOnExit sx={{ minWidth: 0, width: '100%' }}>
-        <ProviderModelList
-          models={models}
-          state={state}
-          providerEnabled={enabled}
-          onChange={onChange}
-        />
-      </Collapse>
+      {(!isSessionExpired || models.length > 0) && (
+        <>
+          <Button
+            size="small"
+            onClick={() => setExpanded((value) => !value)}
+            aria-expanded={expanded}
+            endIcon={expanded ? <GoChevronUp /> : <GoChevronDown />}
+            sx={{ mt: 0.75 }}
+          >
+            {copy.models(models.length)}
+          </Button>
+          <Collapse in={expanded} unmountOnExit sx={{ minWidth: 0, width: '100%' }}>
+            <ProviderModelList
+              models={models}
+              state={state}
+              providerEnabled={enabled}
+              onChange={onChange}
+            />
+          </Collapse>
+        </>
+      )}
     </Paper>
   )
 }

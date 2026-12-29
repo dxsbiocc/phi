@@ -282,7 +282,10 @@ export function sanitizedRunFailureDetail(value: unknown): string {
 function disabledCauseMessage(detail: JsonValue | undefined): string | undefined {
   if (detail === null || typeof detail !== 'object' || Array.isArray(detail)) return undefined
   if (Object.keys(detail).length !== 1 || typeof detail.disabledCause !== 'string') return undefined
-  const cleaned = sanitizedRunFailureDetail(detail.disabledCause).slice(0, 256)
+  const cleaned = detail.disabledCause
+    .replace(/(^|[\s"'([{=])(?:[A-Za-z]:[\\/]|\/)(?:[^\s:"')\]}]+[\\/])*[^\s:"')\]}]+/g, '$1<path>')
+    .trim()
+    .slice(0, 256)
   return cleaned || undefined
 }
 

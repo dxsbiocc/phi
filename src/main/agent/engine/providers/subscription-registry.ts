@@ -170,22 +170,22 @@ export async function fetchSubscriptionProviderUsage(
 
   const key = usageCacheKey(providerId, options.agentDir)
   const cached = usageCache.get(key)
-  if (!options.force && cached && cached.expiresAt > Date.now()) {
+  const listOAuthEntry = () =>
+    authStorage.credentials.list(providerId).find((entry) => entry.credential.type === 'oauth')
+  const hasStoredCredential = authStorage.credentials.list(providerId).length > 0
+
+  if (!options.force && cached && cached.expiresAt > Date.now() && hasStoredCredential) {
     return cached.value
   }
 
   try {
-    let oauthEntry = authStorage.credentials
-      .list(providerId)
-      .find((entry) => entry.credential.type === 'oauth')
+    let oauthEntry = listOAuthEntry()
     if (
       oauthEntry?.credential.type === 'oauth' &&
       oauthEntry.credential.expires <= Date.now() + 60_000
     ) {
       await authStorage.getApiKey(providerId).catch(() => undefined)
-      oauthEntry = authStorage.credentials
-        .list(providerId)
-        .find((entry) => entry.credential.type === 'oauth')
+      oauthEntry = listOAuthEntry()
     }
 
     let credential: UsageFetchParams['credential'] | undefined
@@ -209,7 +209,10 @@ export async function fetchSubscriptionProviderUsage(
         credential = { type: 'api_key', apiKey }
       }
     }
-    if (!credential) return undefined
+    if (!credential) {
+      usageCache.delete(key)
+      return undefined
+    }
 
     const params: UsageFetchParams = {
       provider: providerId,
@@ -222,12 +225,12 @@ export async function fetchSubscriptionProviderUsage(
       fetch: options.fetchImpl ?? fetch
     })
     const mapped = mapUsageReport(report, accountLabel)
-    if (!mapped) return cached?.value
+    if (!mapped) return options.force ? undefined : cached?.value
 
     const ttlMs = usageProvider.minRefreshIntervalMs ?? DEFAULT_USAGE_TTL_MS
     usageCache.set(key, { value: mapped, expiresAt: Date.now() + ttlMs })
     return mapped
   } catch {
-    return cached?.value
+    return options.force ? undefined : cached?.value
   }
 }

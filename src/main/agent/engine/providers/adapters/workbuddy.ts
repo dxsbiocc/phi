@@ -19,7 +19,9 @@ import {
   FALLBACK_WORKBUDDY_MODELS_CN,
   FALLBACK_WORKBUDDY_MODELS_GLOBAL,
   WORKBUDDY_CN_CHAT_BASE,
+  WORKBUDDY_FALLBACK_SYSTEM_PROMPT,
   WORKBUDDY_GLOBAL_BASE,
+  WORKBUDDY_STRUCTURED_KEY_PREFIX,
   WorkBuddyRefreshError,
   applyWorkBuddyNeutralHead,
   buildWorkBuddyChatHeaders,
@@ -44,7 +46,6 @@ export const WORKBUDDY_CN_API_ID = 'workbuddy-cn-completions'
 export const WORKBUDDY_GLOBAL_API_ID = 'workbuddy-global-completions'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
-const FALLBACK_SYSTEM_PROMPT = 'You are a helpful AI assistant.'
 const WORKBUDDY_RISK_WARNING =
   'WorkBuddy 接入依赖客户端非官方内部接口，上游风控或协议调整可能导致失效；调用将真实消耗您本人的 WorkBuddy 账号积分/额度。'
 
@@ -109,7 +110,7 @@ function createWorkBuddyUsageProvider(
     async fetchUsage(params, ctx): Promise<UsageReport | null> {
       const rawToken = params.credential.accessToken ?? params.credential.apiKey
       if (!rawToken) return null
-      const decoded = rawToken.startsWith('wbcred:v1:')
+      const decoded = rawToken.startsWith(WORKBUDDY_STRUCTURED_KEY_PREFIX)
         ? decodeWorkBuddyApiKey(rawToken, defaultDomain)
         : null
       const enterpriseId = decoded?.enterpriseId ?? params.credential.orgId
@@ -269,7 +270,7 @@ export function createWorkBuddyAdapter(
         throw new Error('WorkBuddy account is not signed in')
       }
       const fetchImpl = options.fetchImpl ?? fetch
-      return fetchWorkBuddyModels(identity, fetchImpl, signal)
+      return fetchWorkBuddyModels(identity, fetchImpl, signal, { deviceSalt })
     },
 
     streamSimple(
@@ -325,13 +326,14 @@ export function createWorkBuddyAdapter(
               headers.delete(key)
             }
           }
+          const authHeader = headers.get('authorization') ?? ''
+          const bearer = authHeader.replace(/^Bearer\s+/i, '').trim()
           let currentIdentity = activeIdentity
-          if (!currentIdentity) {
-            const authHeader = headers.get('authorization') ?? ''
-            const bearer = authHeader.replace(/^Bearer\s+/i, '').trim()
-            if (bearer.startsWith('wbcred:v1:')) {
-              currentIdentity = decodeWorkBuddyApiKey(bearer, regionDomain)
-              if (currentIdentity) activeIdentity = currentIdentity
+          if (bearer.startsWith(WORKBUDDY_STRUCTURED_KEY_PREFIX)) {
+            const decoded = decodeWorkBuddyApiKey(bearer, regionDomain)
+            if (decoded) {
+              currentIdentity = decoded
+              activeIdentity = decoded
             }
           }
           const targetUrl =
@@ -415,7 +417,7 @@ export function createWorkBuddyAdapter(
         context.systemPrompt.some((part) => typeof part === 'string' && part.trim().length > 0)
       const normalizedContext: Context = {
         ...context,
-        systemPrompt: hasSystemPrompt ? context.systemPrompt : [FALLBACK_SYSTEM_PROMPT]
+        systemPrompt: hasSystemPrompt ? context.systemPrompt : [WORKBUDDY_FALLBACK_SYSTEM_PROMPT]
       }
       const callerOnPayload = streamOptions?.onPayload
       const wrappedOptions: SimpleStreamOptions = {

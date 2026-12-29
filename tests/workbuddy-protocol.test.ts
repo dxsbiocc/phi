@@ -394,9 +394,14 @@ test('billing credits headers match chat attribution/device identity and Global 
         }),
         { status: 200, headers: { 'content-type': 'application/json' } }
       )
-    }) as typeof fetch
+    }) as typeof fetch,
+    undefined,
+    { deviceSalt: 'b'.repeat(64) }
   )
-  assert.equal(capturedCatalogHeaders['X-Product'], undefined)
+  assert.equal(capturedCatalogHeaders['X-Product'], 'WorkBuddy')
+  assert.notEqual(capturedCatalogHeaders['X-Product'], 'SaaS')
+  assert.equal(capturedCatalogHeaders['X-Machine-ID'], capturedBillingHeaders['X-Machine-ID'])
+  assert.equal(capturedCatalogHeaders['X-Session-ID'], capturedBillingHeaders['X-Session-ID'])
 })
 
 test('refreshWorkBuddyToken distinguishes definitive 12153 revocation from transient APISIX HTML 401', async () => {
@@ -445,5 +450,33 @@ test('refreshWorkBuddyToken distinguishes definitive 12153 revocation from trans
       assert.match(error.message, /12153/)
       return true
     }
+  )
+})
+
+test('conversation id fallback uses dashed UUID format and disabledCause preserves inline slashes while redacting paths', async () => {
+  const { deriveWorkBuddyStableConversationId } = await import(
+    '../src/main/agent/engine/providers/adapters/workbuddy-protocol'
+  )
+  const { normalizeHandlerError } = await import('../src/kernel/protocol/errors')
+
+  const dashedUuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
+  assert.match(deriveWorkBuddyStableConversationId('not-json'), dashedUuidRe)
+  assert.match(deriveWorkBuddyStableConversationId(JSON.stringify({ messages: [] })), dashedUuidRe)
+  assert.match(
+    deriveWorkBuddyStableConversationId(JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] })),
+    dashedUuidRe
+  )
+
+  const normalized = normalizeHandlerError({
+    code: 'MODEL_UNAUTHENTICATED',
+    message: 'ignored',
+    detail: {
+      disabledCause:
+        'WorkBuddy 账号积分/额度异常 (HTTP 401/403)，详情见 /Users/alice/.phi/agent.db'
+    }
+  })
+  assert.equal(
+    normalized?.message,
+    'WorkBuddy 账号积分/额度异常 (HTTP 401/403)，详情见 <path>'
   )
 })

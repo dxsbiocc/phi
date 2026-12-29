@@ -4,10 +4,15 @@ import {
   WORKBUDDY_APP_VERSION,
   WORKBUDDY_CN_PRODUCT_UA,
   WORKBUDDY_GLOBAL_DESKTOP_UA,
+  WORKBUDDY_JSON_TIMEOUT_MS,
   buildWorkBuddyAttributionHeaders,
   buildWorkBuddyDeviceHeaders,
+  firstWorkBuddyString,
+  isWorkBuddyRecord,
+  readWorkBuddyJsonObject,
   workbuddyBillingBase,
   workbuddyChatBase,
+  workbuddyEnvelopeData,
   workbuddyGlobalBase,
   workbuddyOriginReferer,
   workbuddyRegionOf,
@@ -29,7 +34,6 @@ export interface WorkBuddyCredits {
   readonly nearestExpiryMs?: number
 }
 
-const JSON_TIMEOUT_MS = 30_000
 const MODELS_CATALOG_PATH = '/v2/enterprises/personal/models'
 const CONFIG_PATH = '/v3/config'
 const ROUTER_MODEL_IDS = new Set(['auto', 'default-model', 'auto-model'])
@@ -72,32 +76,6 @@ export const FALLBACK_WORKBUDDY_MODELS_GLOBAL: readonly SubscriptionModelSpec[] 
   fallbackModel('minimax-m4', 'MiniMax-M4', 1_000_000, 128_000, false)
 ]
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function firstString(source: Record<string, unknown>, keys: readonly string[]): string {
-  for (const key of keys) {
-    const value = source[key]
-    if (typeof value === 'string' && value.trim() !== '') return value.trim()
-    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
-  }
-  return ''
-}
-
-function envelopeData(doc: Record<string, unknown>): Record<string, unknown> {
-  return isRecord(doc.data) ? doc.data : {}
-}
-
-async function readJsonObject(response: Response): Promise<Record<string, unknown> | undefined> {
-  try {
-    const parsed: unknown = JSON.parse(await response.text())
-    return isRecord(parsed) ? parsed : undefined
-  } catch {
-    return undefined
-  }
-}
-
 interface ParsedWorkBuddyModel {
   readonly id: string
   readonly baseName: string
@@ -122,10 +100,10 @@ function parseCreditMultiplier(raw: unknown): number | undefined {
 }
 
 function parseUpstreamModel(raw: unknown): ParsedWorkBuddyModel | undefined {
-  if (!isRecord(raw)) return undefined
-  const id = firstString(raw, ['id', 'modelId'])
+  if (!isWorkBuddyRecord(raw)) return undefined
+  const id = firstWorkBuddyString(raw, ['id', 'modelId'])
   if (!id || ROUTER_MODEL_IDS.has(id.toLowerCase())) return undefined
-  const baseName = firstString(raw, ['name', 'displayName']) || id
+  const baseName = firstWorkBuddyString(raw, ['name', 'displayName']) || id
   const maxInput =
     typeof raw.maxInputTokens === 'number' && raw.maxInputTokens > 0 ? raw.maxInputTokens : 200_000
   const maxOutput =
@@ -134,7 +112,7 @@ function parseUpstreamModel(raw: unknown): ParsedWorkBuddyModel | undefined {
       : 32_768
   const supportsImages = raw.supportsImages === true && raw.disabledMultimodal !== true
   const hasReasoning =
-    isRecord(raw.reasoning) || raw.supportsReasoning === true || raw.reasoning === true
+    isWorkBuddyRecord(raw.reasoning) || raw.supportsReasoning === true || raw.reasoning === true
   const creditMultiplier = parseCreditMultiplier(raw.credits)
   return {
     id,
@@ -152,10 +130,12 @@ function extractPromoLabels(data: Record<string, unknown>): Map<string, string> 
   for (const source of [data.modelPromotions, data.modelTiers]) {
     if (!Array.isArray(source)) continue
     for (const item of source) {
-      if (!isRecord(item)) continue
+      if (!isWorkBuddyRecord(item)) continue
       const label =
-        firstString(item, ['badgeText', 'labelZh', 'label', 'title', 'name']) ||
-        (isRecord(item.label) ? firstString(item.label, ['zh', 'zh-CN', 'en']) : '')
+        firstWorkBuddyString(item, ['badgeText', 'labelZh', 'label', 'title', 'name']) ||
+        (isWorkBuddyRecord(item.label)
+          ? firstWorkBuddyString(item.label, ['zh', 'zh-CN', 'en'])
+          : '')
       if (!label || !Array.isArray(item.modelIds)) continue
       for (const id of item.modelIds) {
         if (typeof id === 'string' && id && !labels.has(id)) labels.set(id, label)
@@ -183,7 +163,7 @@ export function selectWorkBuddyCliModels(data: Record<string, unknown>): Subscri
   const agents = Array.isArray(data.agents) ? data.agents : []
   const cliAgent = agents.find(
     (agent): agent is Record<string, unknown> =>
-      isRecord(agent) && agent.name === 'cli' && Array.isArray(agent.models)
+      isWorkBuddyRecord(agent) && agent.name === 'cli' && Array.isArray(agent.models)
   )
   const cliIds = cliAgent
     ? (cliAgent.models as unknown[]).filter((id): id is string => typeof id === 'string')
@@ -243,12 +223,13 @@ function catalogIdentityHeaders(identity: WorkBuddySessionIdentity): Record<stri
 export async function fetchWorkBuddyModels(
   identity: WorkBuddySessionIdentity,
   fetchImpl: FetchImpl = fetch,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  options: { deviceSalt?: string } = {}
 ): Promise<readonly SubscriptionModelSpec[]> {
   const region = workbuddyRegionOf(identity.domain)
   const origin = workbuddyOriginReferer(identity.domain)
   const readDoc = async (url: string, userAgent: string): Promise<Record<string, unknown>> => {
-    const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+    const timeout = AbortSignal.timeout(WORKBUDDY_JSON_TIMEOUT_MS)
     const response = await fetchImpl(url, {
       method: 'GET',
       headers: {
@@ -257,16 +238,19 @@ export async function fetchWorkBuddyModels(
         Origin: origin,
         Referer: `${origin}/`,
         'User-Agent': userAgent,
+        'X-CodeBuddy-Request': '1',
         ...(region === 'global' ? { 'X-Requested-With': 'XMLHttpRequest' } : {}),
-        ...catalogIdentityHeaders(identity)
+        ...catalogIdentityHeaders(identity),
+        ...buildWorkBuddyAttributionHeaders(),
+        ...buildWorkBuddyDeviceHeaders(identity, options.deviceSalt)
       },
       signal: signal ? AbortSignal.any([signal, timeout]) : timeout
     })
-    const doc = await readJsonObject(response)
+    const doc = await readWorkBuddyJsonObject(response)
     if (!response.ok || doc?.code !== 0) {
       throw new Error(`WorkBuddy 模型目录读取失败 (HTTP ${response.status})`)
     }
-    return envelopeData(doc)
+    return workbuddyEnvelopeData(doc)
   }
 
   if (region === 'global') {
@@ -376,7 +360,7 @@ export async function fetchWorkBuddyCredits(
     ...buildWorkBuddyAttributionHeaders(),
     ...buildWorkBuddyDeviceHeaders(identity, options.deviceSalt)
   }
-  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  const timeout = AbortSignal.timeout(WORKBUDDY_JSON_TIMEOUT_MS)
   const combinedSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
 
   if (identity.enterpriseId) {
@@ -386,12 +370,12 @@ export async function fetchWorkBuddyCredits(
       body: '{}',
       signal: combinedSignal
     })
-    const doc = await readJsonObject(response)
+    const doc = await readWorkBuddyJsonObject(response)
     if (!response.ok || doc?.code !== 0) {
       throw new Error(`WorkBuddy 企业积分查询失败 (HTTP ${response.status})`)
     }
-    const wrapper = envelopeData(doc)
-    const inner = isRecord(wrapper.Data) ? wrapper.Data : wrapper
+    const wrapper = workbuddyEnvelopeData(doc)
+    const inner = isWorkBuddyRecord(wrapper.Data) ? wrapper.Data : wrapper
     const limit = typeof inner.limitNum === 'number' ? inner.limitNum : undefined
     const used = typeof inner.credit === 'number' ? inner.credit : undefined
     if (limit === undefined || used === undefined) {
@@ -418,13 +402,13 @@ export async function fetchWorkBuddyCredits(
     }),
     signal: combinedSignal
   })
-  const doc = await readJsonObject(response)
+  const doc = await readWorkBuddyJsonObject(response)
   if (!response.ok || doc?.code !== 0) {
     throw new Error(`WorkBuddy 积分查询失败 (HTTP ${response.status})`)
   }
-  const wrapper = envelopeData(doc)
-  const respObj = isRecord(wrapper.Response) ? wrapper.Response : {}
-  const inner = isRecord(respObj.Data) ? respObj.Data : {}
+  const wrapper = workbuddyEnvelopeData(doc)
+  const respObj = isWorkBuddyRecord(wrapper.Response) ? wrapper.Response : {}
+  const inner = isWorkBuddyRecord(respObj.Data) ? respObj.Data : {}
   const rawAccounts = Array.isArray(inner.Accounts) ? inner.Accounts : []
   const nowMs = Date.now()
   let total = 0
@@ -432,7 +416,7 @@ export async function fetchWorkBuddyCredits(
   const packages: WorkBuddyCreditPackage[] = []
 
   for (const raw of rawAccounts) {
-    if (!isRecord(raw)) continue
+    if (!isWorkBuddyRecord(raw)) continue
     const pkg = parseCreditPackage(raw, nowMs)
     if (!pkg) continue
     total += pkg.remain

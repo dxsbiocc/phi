@@ -38,7 +38,6 @@ export interface WorkBuddySessionIdentity {
   readonly domain: string
   readonly uid: string
   readonly enterpriseId?: string
-  readonly nickname?: string
 }
 
 export interface WorkBuddyOAuthStartResult {
@@ -52,7 +51,6 @@ export interface WorkBuddyOAuthTokenResult {
   readonly accessToken: string
   readonly refreshToken: string
   readonly expiresAtMs: number
-  readonly refreshExpiresAtMs?: number
   readonly domain: string
   readonly uid: string
   readonly nickname?: string
@@ -64,7 +62,6 @@ export interface WorkBuddyRefreshOutcome {
   readonly accessToken: string
   readonly refreshToken?: string
   readonly expiresInSec?: number
-  readonly refreshExpiresInSec?: number
   readonly domain?: string
 }
 
@@ -91,10 +88,12 @@ export const WORKBUDDY_CLIENT_UA = 'CLI/2.63.2 CodeBuddy/2.63.2'
 export const WORKBUDDY_CN_PRODUCT_UA = 'WorkBuddy/5.8.3 WorkBuddy/5.8.3 CLI/2.161.0'
 export const WORKBUDDY_GLOBAL_DESKTOP_UA = 'WorkBuddy/5.13.4 workbuddy-ai/5.13.4 CLI/2.185.0'
 export const WORKBUDDY_APP_VERSION = '5.8.3'
-export const WORKBUDDY_OAUTH_TIMEOUT_SEC = 600
+export const WORKBUDDY_OAUTH_TIMEOUT_SEC = 300
 export const WORKBUDDY_CN_BASE_ENV = 'WORKBUDDY_CN_BASE'
+export const WORKBUDDY_JSON_TIMEOUT_MS = 30_000
+export const WORKBUDDY_FALLBACK_SYSTEM_PROMPT = 'You are a helpful AI assistant.'
+export const WORKBUDDY_STRUCTURED_KEY_PREFIX = 'wbcred:v1:'
 
-const JSON_TIMEOUT_MS = 30_000
 const ALLOWED_CN_SUFFIXES = [
   'copilot.tencent.com',
   'tencentbuddy.com',
@@ -115,14 +114,15 @@ const HARD_CREDIT_MARKERS = [
   '积分用完',
   '额度用尽'
 ] as const
-const FALLBACK_SYSTEM_PROMPT = 'You are a helpful AI assistant.'
-const STRUCTURED_KEY_PREFIX = 'wbcred:v1:'
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isWorkBuddyRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function firstString(source: Record<string, unknown>, keys: readonly string[]): string {
+export function firstWorkBuddyString(
+  source: Record<string, unknown>,
+  keys: readonly string[]
+): string {
   for (const key of keys) {
     const value = source[key]
     if (typeof value === 'string' && value.trim() !== '') return value.trim()
@@ -135,12 +135,12 @@ function optionalString(
   source: Record<string, unknown>,
   keys: readonly string[]
 ): string | undefined {
-  const value = firstString(source, keys)
+  const value = firstWorkBuddyString(source, keys)
   return value === '' ? undefined : value
 }
 
-function envelopeData(doc: Record<string, unknown>): Record<string, unknown> {
-  return isRecord(doc.data) ? doc.data : {}
+export function workbuddyEnvelopeData(doc: Record<string, unknown>): Record<string, unknown> {
+  return isWorkBuddyRecord(doc.data) ? doc.data : {}
 }
 
 function parseExpiryMs(
@@ -162,10 +162,12 @@ function parseExpiryMs(
   return undefined
 }
 
-async function readJsonObject(response: Response): Promise<Record<string, unknown> | undefined> {
+export async function readWorkBuddyJsonObject(
+  response: Response
+): Promise<Record<string, unknown> | undefined> {
   try {
     const parsed: unknown = JSON.parse(await response.text())
-    return isRecord(parsed) ? parsed : undefined
+    return isWorkBuddyRecord(parsed) ? parsed : undefined
   } catch {
     return undefined
   }
@@ -228,7 +230,7 @@ export function workbuddyOriginReferer(domain: string | undefined): string {
 
 export function encodeWorkBuddyApiKey(credentials: OAuthCredentials): string {
   return (
-    STRUCTURED_KEY_PREFIX +
+    WORKBUDDY_STRUCTURED_KEY_PREFIX +
     JSON.stringify({
       t: credentials.access,
       u: credentials.accountId ?? '',
@@ -243,10 +245,10 @@ export function decodeWorkBuddyApiKey(
   defaultDomain: string
 ): WorkBuddySessionIdentity | undefined {
   if (!rawApiKey || !rawApiKey.trim()) return undefined
-  if (rawApiKey.startsWith(STRUCTURED_KEY_PREFIX)) {
+  if (rawApiKey.startsWith(WORKBUDDY_STRUCTURED_KEY_PREFIX)) {
     try {
-      const parsed: unknown = JSON.parse(rawApiKey.slice(STRUCTURED_KEY_PREFIX.length))
-      if (isRecord(parsed) && typeof parsed.t === 'string' && parsed.t.trim() !== '') {
+      const parsed: unknown = JSON.parse(rawApiKey.slice(WORKBUDDY_STRUCTURED_KEY_PREFIX.length))
+      if (isWorkBuddyRecord(parsed) && typeof parsed.t === 'string' && parsed.t.trim() !== '') {
         return {
           accessToken: parsed.t.trim(),
           uid: typeof parsed.u === 'string' ? parsed.u.trim() : '',
@@ -275,12 +277,12 @@ export function decodeJwtIdentity(token: string): {
   if (parts.length < 2) return empty
   try {
     const parsed: unknown = JSON.parse(Buffer.from(parts[1] ?? '', 'base64url').toString('utf8'))
-    if (!isRecord(parsed)) return empty
+    if (!isWorkBuddyRecord(parsed)) return empty
     return {
-      sub: firstString(parsed, ['sub', 'Sub']),
-      nickname: firstString(parsed, ['nickname', 'NickName']),
-      uin: firstString(parsed, ['uin', 'Uin']),
-      preferredUsername: firstString(parsed, [
+      sub: firstWorkBuddyString(parsed, ['sub', 'Sub']),
+      nickname: firstWorkBuddyString(parsed, ['nickname', 'NickName']),
+      uin: firstWorkBuddyString(parsed, ['uin', 'Uin']),
+      preferredUsername: firstWorkBuddyString(parsed, [
         'preferred_username',
         'preferredUsername',
         'PreferredUsername'
@@ -297,20 +299,20 @@ export async function startWorkBuddyOAuth(
   signal?: AbortSignal
 ): Promise<WorkBuddyOAuthStartResult> {
   const base = region === 'global' ? WORKBUDDY_GLOBAL_BASE : workbuddyBillingBase('codebuddy.cn')
-  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  const timeout = AbortSignal.timeout(WORKBUDDY_JSON_TIMEOUT_MS)
   const response = await fetchImpl(`${base}${WORKBUDDY_API_PREFIX}/auth/state?platform=workbuddy`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: '{}',
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout
   })
-  const doc = await readJsonObject(response)
+  const doc = await readWorkBuddyJsonObject(response)
   if (!doc) throw new Error(`WorkBuddy 登录服务返回非 JSON 响应 (HTTP ${response.status})`)
-  const data = envelopeData(doc)
-  const state = firstString(data, ['state', 'State'])
+  const data = workbuddyEnvelopeData(doc)
+  const state = firstWorkBuddyString(data, ['state', 'State'])
   if (!state) throw new Error(`WorkBuddy 登录服务未返回有效 state (HTTP ${response.status})`)
   const authUrl =
-    firstString(data, ['authUrl', 'auth_url', 'url', 'Url']) ||
+    firstWorkBuddyString(data, ['authUrl', 'auth_url', 'url', 'Url']) ||
     `${base}/login?state=${encodeURIComponent(state)}`
   return { base, state, authUrl, expiresInSec: WORKBUDDY_OAUTH_TIMEOUT_SEC }
 }
@@ -329,16 +331,18 @@ async function fetchWorkBuddyAccountProfile(
   }
   for (const path of [`${WORKBUDDY_API_PREFIX}/account`, `${WORKBUDDY_API_PREFIX}/login/account`]) {
     try {
-      const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+      const timeout = AbortSignal.timeout(WORKBUDDY_JSON_TIMEOUT_MS)
       const response = await fetchImpl(`${base}${path}`, {
         method: 'GET',
         headers,
         signal: signal ? AbortSignal.any([signal, timeout]) : timeout
       })
-      const doc = await readJsonObject(response)
+      const doc = await readWorkBuddyJsonObject(response)
       if (!doc) continue
-      const candidate = envelopeData(doc)
-      if (firstString(candidate, ['uid', 'Uid', 'userId', 'UserID']) !== '') return candidate
+      const candidate = workbuddyEnvelopeData(doc)
+      if (firstWorkBuddyString(candidate, ['uid', 'Uid', 'userId', 'UserID']) !== '') {
+        return candidate
+      }
     } catch {
       // Fall back to legacy endpoint or JWT claims.
     }
@@ -351,7 +355,7 @@ export async function pollWorkBuddyOAuthOnce(
   fetchImpl: FetchImpl = fetch,
   signal?: AbortSignal
 ): Promise<WorkBuddyOAuthTokenResult | null> {
-  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  const timeout = AbortSignal.timeout(WORKBUDDY_JSON_TIMEOUT_MS)
   let response: Response
   try {
     response = await fetchImpl(
@@ -366,15 +370,15 @@ export async function pollWorkBuddyOAuthOnce(
     if (signal?.aborted) throw error
     return null
   }
-  const doc = await readJsonObject(response)
+  const doc = await readWorkBuddyJsonObject(response)
   if (!doc) return null
   const code = typeof doc.code === 'number' ? doc.code : -1
   if (code !== 0 && code !== 200) return null
-  const data = envelopeData(doc)
-  const accessToken = firstString(data, ['accessToken', 'access_token', 'AccessToken'])
+  const data = workbuddyEnvelopeData(doc)
+  const accessToken = firstWorkBuddyString(data, ['accessToken', 'access_token', 'AccessToken'])
   if (!accessToken) return null
 
-  const tokenDomain = firstString(data, ['domain', 'Domain'])
+  const tokenDomain = firstWorkBuddyString(data, ['domain', 'Domain'])
   const profile = await fetchWorkBuddyAccountProfile(
     session.base,
     accessToken,
@@ -383,7 +387,7 @@ export async function pollWorkBuddyOAuthOnce(
     signal
   )
   const jwt = decodeJwtIdentity(accessToken)
-  const uid = firstString(profile, ['uid', 'Uid', 'userId', 'UserID']) || jwt.sub
+  const uid = firstWorkBuddyString(profile, ['uid', 'Uid', 'userId', 'UserID']) || jwt.sub
   if (!uid) {
     throw new Error('WorkBuddy 登录成功但无法获取账号标识（uid），请稍后重试。')
   }
@@ -396,20 +400,16 @@ export async function pollWorkBuddyOAuthOnce(
   const expiresAtMs =
     parseExpiryMs(data, ['expiresAt', 'expires_at'], ['expiresIn', 'expires_in']) ??
     Date.now() + 3_600_000
-  const refreshExpiresAtMs = parseExpiryMs(
-    data,
-    ['refreshExpiresAt', 'refresh_expires_at'],
-    ['refreshExpiresIn', 'refresh_expires_in']
-  )
-  const refreshToken = firstString(data, ['refreshToken', 'refresh_token', 'RefreshToken'])
+  const refreshToken = firstWorkBuddyString(data, ['refreshToken', 'refresh_token', 'RefreshToken'])
   const resolvedDomain =
-    tokenDomain || firstString(profile, ['domain', 'Domain']) || new URL(session.base).hostname
+    tokenDomain ||
+    firstWorkBuddyString(profile, ['domain', 'Domain']) ||
+    new URL(session.base).hostname
 
   return {
     accessToken,
     refreshToken,
     expiresAtMs,
-    ...(refreshExpiresAtMs !== undefined ? { refreshExpiresAtMs } : {}),
     domain: resolvedDomain,
     uid,
     ...(nickname ? { nickname } : {}),
@@ -440,7 +440,7 @@ export async function refreshWorkBuddyToken(
     'X-Auth-Refresh-Source': 'workbuddy',
     ...(identity.enterpriseId ? { 'X-Enterprise-Id': identity.enterpriseId } : {})
   }
-  const timeout = AbortSignal.timeout(JSON_TIMEOUT_MS)
+  const timeout = AbortSignal.timeout(WORKBUDDY_JSON_TIMEOUT_MS)
   let response: Response
   try {
     response = await fetchImpl(
@@ -464,7 +464,7 @@ export async function refreshWorkBuddyToken(
   let doc: Record<string, unknown> | undefined
   try {
     const parsed: unknown = JSON.parse(rawText)
-    if (isRecord(parsed)) doc = parsed
+    if (isWorkBuddyRecord(parsed)) doc = parsed
   } catch {
     doc = undefined
   }
@@ -493,8 +493,8 @@ export async function refreshWorkBuddyToken(
       definitive: isDefinitive
     })
   }
-  const data = envelopeData(doc)
-  const accessToken = firstString(data, ['accessToken', 'access_token'])
+  const data = workbuddyEnvelopeData(doc)
+  const accessToken = firstWorkBuddyString(data, ['accessToken', 'access_token'])
   if (!accessToken) {
     throw new WorkBuddyRefreshError('WorkBuddy Token 刷新未返回 accessToken，请稍后重试。', {
       status: response.status,
@@ -509,16 +509,10 @@ export async function refreshWorkBuddyToken(
     expiresAtMs !== undefined && expiresAtMs > now
       ? Math.max(1, Math.round((expiresAtMs - now) / 1000))
       : undefined
-  const refreshExpiresInRaw = data.refreshExpiresIn ?? data.refresh_expires_in
-  const refreshExpiresInSec =
-    typeof refreshExpiresInRaw === 'number' && refreshExpiresInRaw > 0
-      ? refreshExpiresInRaw
-      : undefined
   return {
     accessToken,
     ...(refreshToken ? { refreshToken } : {}),
     ...(expiresInSec !== undefined ? { expiresInSec } : {}),
-    ...(refreshExpiresInSec !== undefined ? { refreshExpiresInSec } : {}),
     ...(domain ? { domain } : {})
   }
 }
@@ -583,11 +577,19 @@ export function buildWorkBuddyDeviceHeaders(
   }
 }
 
+function formatDashedUuid(hex32: string): string {
+  return `${hex32.slice(0, 8)}-${hex32.slice(8, 12)}-${hex32.slice(12, 16)}-${hex32.slice(16, 20)}-${hex32.slice(20, 32)}`
+}
+
 export function deriveWorkBuddyStableConversationId(bodyJson: string): string {
   try {
     const parsed: unknown = JSON.parse(bodyJson)
-    if (!isRecord(parsed) || !Array.isArray(parsed.messages) || parsed.messages.length === 0) {
-      return workbuddyUuidv7()
+    if (
+      !isWorkBuddyRecord(parsed) ||
+      !Array.isArray(parsed.messages) ||
+      parsed.messages.length === 0
+    ) {
+      return formatDashedUuid(workbuddyUuidv7())
     }
     const prefix = parsed.messages.slice(0, 2)
     const hex = createHash('sha256')
@@ -596,9 +598,9 @@ export function deriveWorkBuddyStableConversationId(bodyJson: string): string {
     const chars = hex.slice(0, 32).split('')
     chars[12] = '4'
     chars[16] = ['8', '9', 'a', 'b'][Number.parseInt(chars[16]!, 16) % 4]!
-    return `${chars.slice(0, 8).join('')}-${chars.slice(8, 12).join('')}-${chars.slice(12, 16).join('')}-${chars.slice(16, 20).join('')}-${chars.slice(20, 32).join('')}`
+    return formatDashedUuid(chars.join(''))
   } catch {
-    return workbuddyUuidv7()
+    return formatDashedUuid(workbuddyUuidv7())
   }
 }
 
@@ -612,7 +614,7 @@ export function buildWorkBuddyChatHeaders(
   const messageId = workbuddyUuidv7()
   const conversationId = options.bodyJson
     ? deriveWorkBuddyStableConversationId(options.bodyJson)
-    : workbuddyUuidv7()
+    : formatDashedUuid(workbuddyUuidv7())
   return {
     Authorization: `Bearer ${identity.accessToken}`,
     Accept: 'application/json, text/plain, */*',
@@ -640,7 +642,7 @@ export function buildWorkBuddyChatHeaders(
 }
 
 export function normalizeWorkBuddyChatPayload(payload: unknown): unknown {
-  if (!isRecord(payload)) return payload
+  if (!isWorkBuddyRecord(payload)) return payload
   const next: Record<string, unknown> = { ...payload, stream: true }
   if (typeof next.max_completion_tokens === 'number' && next.max_tokens === undefined) {
     next.max_tokens = next.max_completion_tokens
@@ -649,18 +651,18 @@ export function normalizeWorkBuddyChatPayload(payload: unknown): unknown {
 
   const rawMessages = Array.isArray(next.messages) ? next.messages : []
   const messages = rawMessages.map((msg) =>
-    isRecord(msg) && msg.role === 'developer' ? { ...msg, role: 'system' } : msg
+    isWorkBuddyRecord(msg) && msg.role === 'developer' ? { ...msg, role: 'system' } : msg
   )
   if (messages.length > 0) {
     const first = messages[0]
-    const firstRole = isRecord(first) ? first.role : undefined
+    const firstRole = isWorkBuddyRecord(first) ? first.role : undefined
     if (firstRole !== 'system') {
-      messages.unshift({ role: 'system', content: FALLBACK_SYSTEM_PROMPT })
+      messages.unshift({ role: 'system', content: WORKBUDDY_FALLBACK_SYSTEM_PROMPT })
     }
     next.messages = messages
   }
-  if (isRecord(next.tool_choice)) {
-    const fn = isRecord(next.tool_choice.function) ? next.tool_choice.function : undefined
+  if (isWorkBuddyRecord(next.tool_choice)) {
+    const fn = isWorkBuddyRecord(next.tool_choice.function) ? next.tool_choice.function : undefined
     const name = typeof fn?.name === 'string' ? fn.name : undefined
     next.tool_choice = name ? 'required' : 'auto'
   }
@@ -670,23 +672,29 @@ export function normalizeWorkBuddyChatPayload(payload: unknown): unknown {
 export function applyWorkBuddyNeutralHead(bodyJson: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(bodyJson)
-    if (!isRecord(parsed) || !Array.isArray(parsed.messages) || parsed.messages.length === 0) {
+    if (
+      !isWorkBuddyRecord(parsed) ||
+      !Array.isArray(parsed.messages) ||
+      parsed.messages.length === 0
+    ) {
       return undefined
     }
     const messages = [...parsed.messages]
     const first = messages[0]
-    if (!isRecord(first) || first.role !== 'system') return undefined
+    if (!isWorkBuddyRecord(first) || first.role !== 'system') return undefined
     const origContent =
       typeof first.content === 'string'
         ? first.content.trim()
         : Array.isArray(first.content)
           ? first.content
-              .map((part) => (isRecord(part) && typeof part.text === 'string' ? part.text : ''))
+              .map((part) =>
+                isWorkBuddyRecord(part) && typeof part.text === 'string' ? part.text : ''
+              )
               .join('\n')
               .trim()
           : ''
-    if (!origContent || origContent === FALLBACK_SYSTEM_PROMPT) return undefined
-    messages[0] = { role: 'system', content: FALLBACK_SYSTEM_PROMPT }
+    if (!origContent || origContent === WORKBUDDY_FALLBACK_SYSTEM_PROMPT) return undefined
+    messages[0] = { role: 'system', content: WORKBUDDY_FALLBACK_SYSTEM_PROMPT }
     messages.splice(1, 0, {
       role: 'user',
       content: `[Session Instructions]\n${origContent}`
@@ -700,9 +708,10 @@ export function applyWorkBuddyNeutralHead(bodyJson: string): string | undefined 
 function parseBusinessCode(bodyText: string): number | undefined {
   try {
     const parsed: unknown = JSON.parse(bodyText)
-    if (!isRecord(parsed)) return undefined
-    const nestedError = isRecord(parsed.error) ? parsed.error : undefined
-    const nestedData = nestedError && isRecord(nestedError.data) ? nestedError.data : undefined
+    if (!isWorkBuddyRecord(parsed)) return undefined
+    const nestedError = isWorkBuddyRecord(parsed.error) ? parsed.error : undefined
+    const nestedData =
+      nestedError && isWorkBuddyRecord(nestedError.data) ? nestedError.data : undefined
     for (const candidate of [parsed.code, nestedError?.code, nestedData?.code]) {
       if (typeof candidate === 'number') return candidate
       if (typeof candidate === 'string' && /^\d+$/.test(candidate)) return Number(candidate)

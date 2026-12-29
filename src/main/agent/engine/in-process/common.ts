@@ -206,3 +206,28 @@ export function toOmpTodoPhases(
     }))
   }))
 }
+
+export function formatDisabledCredentialCause(cause: string): string {
+  return cause
+    .replace(/^oauth refresh failed:\s*(?:(?:OAuth)?Error:\s*)?/i, '')
+    .trim()
+    .slice(0, 512)
+}
+
+export function collectLatestDisabledCauses(
+  rows: readonly { provider: string; cause: string; disabledAtMs?: number }[],
+  providerFilter?: string
+): Map<string, string> {
+  const latest = new Map<string, { cause: string; disabledAtMs: number }>()
+  for (const row of rows) {
+    if (providerFilter && row.provider !== providerFilter) continue
+    const formatted = formatDisabledCredentialCause(row.cause)
+    if (!formatted) continue
+    const ts = typeof row.disabledAtMs === 'number' ? row.disabledAtMs : 0
+    const existing = latest.get(row.provider)
+    if (!existing || ts >= existing.disabledAtMs) {
+      latest.set(row.provider, { cause: formatted, disabledAtMs: ts })
+    }
+  }
+  return new Map([...latest.entries()].map(([id, entry]) => [id, entry.cause]))
+}
