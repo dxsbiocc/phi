@@ -275,9 +275,11 @@ test('AppUpdateDialog renders release notes, download progress, and localized in
     renderToStaticMarkup(
       createElement(
         ThemeProvider,
-        { theme: createTheme() },
-        // Render inner content directly via Dialog disablePortal in SSR or inspect AppUpdateDialog with disablePortal?
-        // Note: MUI Dialog portals by default in DOM, so test both language copy and formatUpdateBytes directly or pass disablePortal!
+        {
+          theme: createTheme({
+            components: { MuiDialog: { defaultProps: { disablePortal: true } } }
+          })
+        },
         createElement(AppUpdateDialog, {
           open: true,
           update: sampleUpdate,
@@ -288,8 +290,12 @@ test('AppUpdateDialog renders release notes, download progress, and localized in
     )
 
   assert.equal(getUiLanguage(), 'zh-CN')
-  // Verify SSR never throws across states and languages.
-  renderDialog({
+  const idleZh = renderDialog()
+  assert.match(idleZh, /data-phi-app-update-footer="true"/)
+  assert.match(idleZh, /data-phi-app-update-stage="idle"/)
+  assert.match(idleZh, /下载更新/)
+
+  const downloadingZh = renderDialog({
     stage: 'downloading',
     version: '0.2.1',
     assetName: 'phi-0.2.1-setup.exe',
@@ -298,8 +304,11 @@ test('AppUpdateDialog renders release notes, download progress, and localized in
     totalBytes: 104_857_600,
     percent: 50
   })
-  setUiLanguage('en')
-  renderDialog({
+  assert.match(downloadingZh, /data-phi-app-update-footer="true"/)
+  assert.match(downloadingZh, /data-phi-app-update-stage="downloading"/)
+  assert.match(downloadingZh, /取消/)
+
+  const downloadedZh = renderDialog({
     stage: 'downloaded',
     version: '0.2.1',
     assetName: 'phi-0.2.1-setup.exe',
@@ -308,6 +317,36 @@ test('AppUpdateDialog renders release notes, download progress, and localized in
     totalBytes: 104_857_600,
     percent: 100
   })
+  assert.match(downloadedZh, /data-phi-app-update-stage="downloaded"/)
+  assert.match(downloadedZh, /SHA-256 校验通过/)
+  assert.match(downloadedZh, /重启并更新/)
+
+  const installingZh = renderDialog({
+    stage: 'installing',
+    version: '0.2.1',
+    assetName: 'phi-0.2.1-setup.exe',
+    installMode: 'auto-replace',
+    downloadedBytes: 104_857_600,
+    totalBytes: 104_857_600,
+    percent: 100
+  })
+  assert.match(installingZh, /data-phi-app-update-stage="installing"/)
+  // Keeps the verified badge & install hint intact while transitioning to installing so footer height stays constant.
+  assert.match(installingZh, /SHA-256 校验通过/)
+  assert.match(installingZh, /正在启动安装程序…/)
+
+  setUiLanguage('en')
+  const downloadedEn = renderDialog({
+    stage: 'downloaded',
+    version: '0.2.1',
+    assetName: 'phi-0.2.1-setup.exe',
+    installMode: 'auto-replace',
+    downloadedBytes: 104_857_600,
+    totalBytes: 104_857_600,
+    percent: 100
+  })
+  assert.match(downloadedEn, /SHA-256 verified/)
+  assert.match(downloadedEn, /Restart to update/)
 })
 
 const SAMPLE_SUMS_026 = [

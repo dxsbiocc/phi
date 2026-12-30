@@ -5,13 +5,13 @@ import { formatUserFacingError } from '../../lib/userFacingError'
 import { useEffect, useState } from 'react'
 import {
   Alert,
+  Box,
   Button,
   CircularProgress,
   Dialog,
   DialogActions,
   DialogContent,
   DialogTitle,
-  FormControlLabel,
   Stack,
   Switch,
   TextField,
@@ -21,7 +21,7 @@ import {
 } from '@mui/material'
 import type { RemoteProjectCreateInput } from '../../../../shared/projectLocation'
 import { PERMISSION_MODE_ICON_META } from '../../icons'
-import { permissionModeColors, permissionToggleButtonSx } from '../../lib/permissionModeStyle'
+import { permissionToggleButtonSx } from '../../lib/permissionModeStyle'
 import type { PermissionMode, RemoteHostProfile } from '../../types'
 import {
   projectDialogActionButtonSx,
@@ -231,41 +231,57 @@ function NewProjectDialog({
                 </Stack>
               </ToggleButton>
             </ToggleButtonGroup>
-            <Typography
-              variant="caption"
-              sx={(theme) => ({
-                color:
-                  permissionMode === 'full'
-                    ? permissionModeColors(theme, 'full').color
-                    : 'text.secondary'
-              })}
-            >
-              {permissionMode === 'ask'
-                ? projectCopy.askBeforeRunningCommandsWritingOrEditingFiles
-                : permissionMode === 'auto'
-                  ? projectCopy.runAllowedToolsAutomaticallyWithoutAskingEachTime
-                  : locationMode === 'ssh'
-                    ? projectCopy.accessFilesAndExecuteCommandsOnTheSelectedServerWith
-                    : projectCopy.unrestrictedAccessToTheInternetAndAnyFileOnYour}
-            </Typography>
           </Stack>
 
-          <Stack spacing={0.25}>
-            <FormControlLabel
-              control={
-                <Switch
-                  size="small"
-                  checked={memoryEnabled}
-                  onChange={(_, checked) => setMemoryEnabledOverride(checked)}
-                />
+          <Box
+            component="label"
+            sx={(theme) => ({
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 2,
+              px: 1.5,
+              py: 1.125,
+              borderRadius: '12px',
+              border: '1px solid',
+              borderColor:
+                theme.palette.mode === 'dark'
+                  ? 'rgba(255, 255, 255, 0.09)'
+                  : 'rgba(15, 23, 42, 0.08)',
+              bgcolor:
+                theme.palette.mode === 'dark'
+                  ? 'rgba(255, 255, 255, 0.035)'
+                  : 'rgba(255, 255, 255, 0.36)',
+              cursor: 'pointer',
+              userSelect: 'none',
+              transition: 'border-color 180ms ease, background-color 180ms ease',
+              '&:hover': {
+                borderColor:
+                  theme.palette.mode === 'dark'
+                    ? 'rgba(255, 255, 255, 0.16)'
+                    : 'rgba(15, 23, 42, 0.14)',
+                bgcolor:
+                  theme.palette.mode === 'dark'
+                    ? 'rgba(255, 255, 255, 0.055)'
+                    : 'rgba(255, 255, 255, 0.52)'
               }
-              label={<Typography variant="body2">{projectCopy.projectMemory}</Typography>}
-              sx={{ m: 0, gap: 1 }}
+            })}
+          >
+            <Stack spacing={0.25} sx={{ minWidth: 0 }}>
+              <Typography variant="body2" sx={{ fontWeight: 500, lineHeight: 1.35 }}>
+                {projectCopy.projectMemory}
+              </Typography>
+              <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.35 }}>
+                {projectCopy.projectMemoryDescription}
+              </Typography>
+            </Stack>
+            <Switch
+              size="small"
+              checked={memoryEnabled}
+              onChange={(_, checked) => setMemoryEnabledOverride(checked)}
+              sx={{ flexShrink: 0 }}
             />
-            <Typography variant="caption" color="text.secondary">
-              {projectCopy.projectMemoryDescription}
-            </Typography>
-          </Stack>
+          </Box>
           {createError && <Alert severity="error">{createError}</Alert>}
         </Stack>
       </DialogContent>

@@ -64,6 +64,28 @@ interface HomeViewProps {
 const EMPTY_PROJECT_WORK: HomeRecentWorkItem[] = []
 let cachedHomeProjectWorkResult: { key: string; work: HomeRecentWorkItem[] } | null = null
 
+function recentWorkItemSignature(item: HomeRecentWorkItem): string {
+  const { session, project } = item
+  return [
+    session.path,
+    session.name ?? '',
+    session.firstMessage ?? '',
+    session.status ?? '',
+    session.unreadKind ?? '',
+    session.backgroundRunning ? '1' : '0',
+    project?.id ?? '',
+    project?.name ?? ''
+  ].join('\0')
+}
+
+function areRecentWorkListsEqual(prev: HomeRecentWorkItem[], next: HomeRecentWorkItem[]): boolean {
+  if (prev === next) return true
+  if (prev.length !== next.length) return false
+  return prev.every(
+    (item, index) => recentWorkItemSignature(item) === recentWorkItemSignature(next[index])
+  )
+}
+
 function useHomeRecentWork(
   sessions: SessionSummary[],
   projects: Project[],
@@ -82,16 +104,21 @@ function useHomeRecentWork(
   const [projectResult, setProjectResult] = useState<{
     key: string
     work: HomeRecentWorkItem[]
-  } | null>(() =>
-    cachedHomeProjectWorkResult?.key === projectScopeKey ? cachedHomeProjectWorkResult : null
-  )
-  const resolvedResult =
-    projectResult?.key === projectScopeKey
-      ? projectResult
-      : cachedHomeProjectWorkResult?.key === projectScopeKey
-        ? cachedHomeProjectWorkResult
-        : null
-  const projectWork = resolvedResult ? resolvedResult.work : EMPTY_PROJECT_WORK
+  } | null>(() => cachedHomeProjectWorkResult)
+  // Stale-while-revalidate: keep showing the last fetched project sessions while
+  // background refresh fetches the new snapshot so Home reminder pills never unmount/flicker.
+  const activeProjectIds = useMemo(() => new Set(projects.map((project) => project.id)), [projects])
+  const projectWork = useMemo(() => {
+    if (projects.length === 0) return EMPTY_PROJECT_WORK
+    const source =
+      projectResult?.key === projectScopeKey
+        ? projectResult.work
+        : cachedHomeProjectWorkResult?.key === projectScopeKey
+          ? cachedHomeProjectWorkResult.work
+          : (projectResult?.work ?? cachedHomeProjectWorkResult?.work ?? EMPTY_PROJECT_WORK)
+    if (source.length === 0) return EMPTY_PROJECT_WORK
+    return source.filter((item) => !item.project || activeProjectIds.has(item.project.id))
+  }, [activeProjectIds, projectResult, projectScopeKey, projects.length])
 
   useEffect(() => {
     if (cachedHomeProjectWorkResult?.key === projectScopeKey) return
@@ -105,12 +132,16 @@ function useHomeRecentWork(
       })
     ).then((results) => {
       if (!active) return
-      const next = {
-        key: projectScopeKey,
-        work: results.flatMap((result) => (result.status === 'fulfilled' ? result.value : []))
-      }
-      cachedHomeProjectWorkResult = next
-      setProjectResult(next)
+      const nextWork = results.flatMap((result) =>
+        result.status === 'fulfilled' ? result.value : []
+      )
+      setProjectResult((prev) => {
+        const stableWork =
+          prev && areRecentWorkListsEqual(prev.work, nextWork) ? prev.work : nextWork
+        const next = { key: projectScopeKey, work: stableWork }
+        cachedHomeProjectWorkResult = next
+        return next
+      })
     })
     return () => {
       active = false

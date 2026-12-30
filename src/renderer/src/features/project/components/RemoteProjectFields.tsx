@@ -1,10 +1,13 @@
 import { projectCopy } from '../lib/projectCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import { Alert, Button, MenuItem, Stack, TextField } from '@mui/material'
+import { Alert, Button, MenuItem, Stack, TextField, Tooltip } from '@mui/material'
 
+import { PhiIcons } from '../../../icons'
 import type { RemoteHostProfile } from '../../../types'
-import { projectFieldSx } from '../lib/projectControlStyles'
+import { projectFieldSx, projectIconButtonSx } from '../lib/projectControlStyles'
 import { RemoteDirectoryTree } from './RemoteDirectoryTree'
+
+const ManageServersIcon = PhiIcons.nav.settings
 
 function remoteHostLabel(host: RemoteHostProfile): string {
   const label = host.label.trim()
@@ -33,34 +36,37 @@ export function RemoteProjectFields({
 }): React.JSX.Element {
   useUiLanguage()
   return (
-    <Stack spacing={1.25}>
-      <TextField
-        select
-        size="small"
-        fullWidth
-        label={projectCopy.sSHServer}
-        value={hostProfileId}
-        onChange={(event) => onHostChange(event.target.value)}
-        helperText={
-          hostsLoading ? projectCopy.loadingServers : projectCopy.chooseAHostFromSshConfig
-        }
-        sx={projectFieldSx}
-      >
-        <MenuItem value="">{projectCopy.chooseAServer}</MenuItem>
-        {hosts.map((host) => (
-          <MenuItem key={host.id} value={host.id}>
-            {remoteHostLabel(host)}
-          </MenuItem>
-        ))}
-      </TextField>
-      <Button
-        variant="text"
-        size="small"
-        onClick={onOpenRemoteSettings}
-        sx={{ alignSelf: 'flex-start', minHeight: 28, py: 0.25, px: 0.75, mt: -0.5 }}
-      >
-        {projectCopy.manageServers}
-      </Button>
+    <Stack spacing={1.5}>
+      <Stack direction="row" spacing={1} sx={{ alignItems: 'flex-start' }}>
+        <TextField
+          select
+          size="small"
+          fullWidth
+          label={projectCopy.sSHServer}
+          value={hostProfileId}
+          onChange={(event) => onHostChange(event.target.value)}
+          helperText={hostsLoading ? projectCopy.loadingServers : undefined}
+          sx={projectFieldSx}
+        >
+          <MenuItem value="">{projectCopy.chooseAServer}</MenuItem>
+          {hosts.map((host) => (
+            <MenuItem key={host.id} value={host.id}>
+              {remoteHostLabel(host)}
+            </MenuItem>
+          ))}
+        </TextField>
+        <Tooltip title={projectCopy.manageServers}>
+          <Button
+            variant="outlined"
+            color="inherit"
+            aria-label={projectCopy.manageServers}
+            onClick={onOpenRemoteSettings}
+            sx={projectIconButtonSx}
+          >
+            <ManageServersIcon size={18} />
+          </Button>
+        </Tooltip>
+      </Stack>
       {hostsError && <Alert severity="error">{hostsError}</Alert>}
       {!hostsLoading && !hostsError && hosts.length === 0 && (
         <Alert severity="info">{projectCopy.noSSHHostsFoundAddOneManuallyInRemoteSettings}</Alert>

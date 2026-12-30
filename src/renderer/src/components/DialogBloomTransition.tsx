@@ -135,7 +135,6 @@ export const DialogBloomTransition = forwardRef(function DialogBloomTransition(
         const clearWillChange = (): void => {
           if (animationsRef.current[0] !== fadeOutAnim) return
           paper.style.willChange = ''
-          animationsRef.current = []
           if (budgetReleaseRef.current === releaseBudget) {
             budgetReleaseRef.current = null
           }
@@ -172,6 +171,10 @@ export const DialogBloomTransition = forwardRef(function DialogBloomTransition(
         if (nodeRef.current) onExiting?.(nodeRef.current)
       }}
       onExited={() => {
+        // Release the `fill: 'forwards'` exit hold once Transition hides the
+        // container (`visibility: hidden`), so keepMounted dialogs never reopen
+        // stuck at `opacity: 0`.
+        cancelAnimations()
         if (nodeRef.current) onExited?.(nodeRef.current)
       }}
     >

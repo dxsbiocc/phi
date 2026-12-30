@@ -264,7 +264,8 @@ const GLASS_HEADER_SX = {
   display: 'flex',
   alignItems: 'flex-start',
   justifyContent: 'space-between',
-  gap: 2
+  gap: 2,
+  flexShrink: 0
 } as const
 
 const GLASS_CLOSE_BUTTON_SX = (theme: Theme): Record<string, unknown> => {
@@ -300,6 +301,8 @@ const GLASS_CLOSE_BUTTON_SX = (theme: Theme): Record<string, unknown> => {
 const GLASS_BODY_SX = {
   position: 'relative',
   mt: 2,
+  minHeight: 0,
+  flex: '1 1 auto',
   fontSize: '0.875rem',
   lineHeight: 1.6,
   color: 'text.primary'
@@ -307,7 +310,8 @@ const GLASS_BODY_SX = {
 
 const GLASS_FOOTER_SX = {
   position: 'relative',
-  mt: 2.5,
+  mt: 2,
+  flexShrink: 0,
   display: 'flex',
   alignItems: 'center',
   justifyContent: 'flex-end',

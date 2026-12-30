@@ -32,7 +32,7 @@ import { OverlayScroll } from './OverlayScroll'
 
 const ExpandIcon = PhiIcons.action.expand
 /** Each open version scrolls its own notes; its row and the dialog stay put. */
-const VERSION_NOTES_MAX_HEIGHT = 'min(48vh, 480px)'
+const VERSION_NOTES_MAX_HEIGHT = 'min(34vh, 280px)'
 const COLLAPSED_NOTE_LINES = 8
 const COLLAPSED_NOTE_MAX_LENGTH = 640
 
@@ -290,7 +290,7 @@ export function PackageUpdateDialog({
       variant="contained"
       disabled={busy}
       onClick={() => onApply(update)}
-      sx={[glassPrimaryButtonSx, { minWidth: 88, flexShrink: 0 }]}
+      sx={[glassPrimaryButtonSx, { minWidth: 88, minHeight: 36, flexShrink: 0 }]}
     >
       {busy ? <CircularProgress size={14} color="inherit" /> : settingsUi.update}
     </Button>

@@ -181,16 +181,13 @@ export function workspaceGlassBackdropSx(theme: Theme): Readonly<Record<string, 
 
 /**
  * Shared surface tint for the open left workspace sidebar and its docked
- * activity rail so both stay unified across Home (`translucentHome`) and
- * non-Home workspace views (chat, detail pages, notebooks, file previews).
+ * activity rail so both match the right-side WorkspaceSidePanel glass surface
+ * across Home (`translucentHome`) and non-Home workspace views.
  */
 export function workspaceSidebarRailBgColor(theme: Theme, translucentHome = true): string {
   const dark = theme.palette.mode === 'dark'
   void translucentHome
-  return alpha(
-    dark ? theme.palette.background.default : theme.palette.background.paper,
-    dark ? 0.42 : 0.48
-  )
+  return alpha(theme.palette.background.paper, dark ? 0.32 : 0.36)
 }
 
 const TRANSPARENT_PANEL_CARD_SURFACE: WorkspaceSurfaceStyle = Object.freeze({

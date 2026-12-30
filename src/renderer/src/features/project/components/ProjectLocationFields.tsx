@@ -1,13 +1,6 @@
 import { projectCopy } from '../lib/projectCopy'
 import { useUiLanguage } from '../../../lib/i18n'
-import {
-  Button,
-  Stack,
-  TextField,
-  ToggleButton,
-  ToggleButtonGroup,
-  Typography
-} from '@mui/material'
+import { Button, Stack, TextField, ToggleButton, ToggleButtonGroup } from '@mui/material'
 
 import { PhiIcons } from '../../../icons'
 import type { RemoteHostProfile } from '../../../types'
@@ -50,11 +43,6 @@ export function ProjectLocationFields({
   useUiLanguage()
   return (
     <Stack spacing={2}>
-      <Typography variant="body2" color="text.secondary">
-        {mode === 'local'
-          ? projectCopy.projectsRememberALocalWorkingDirectoryTemporaryConversationsDoNot
-          : projectCopy.remoteProjectsRememberADirectoryOnTheSelectedServerProject}
-      </Typography>
       <ToggleButtonGroup
         exclusive
         fullWidth

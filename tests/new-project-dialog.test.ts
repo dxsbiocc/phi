@@ -193,7 +193,9 @@ test('remote fields select a discovered OpenSSH host directly and accept a serve
     fields,
     (props) => props.hostProfileId === 'ssh-config:lab-hpc' && props.selectedPath === '/cluster/lab'
   )
-  const settings = findProps(fields, (props) => props.children === '管理服务器')
+  const settings = findProps(fields, (props) => props['aria-label'] === '管理服务器')
+  assert.equal((settings.sx as Record<string, unknown>)?.height, PROJECT_CONTROL_HEIGHT)
+  assert.equal((settings.sx as Record<string, unknown>)?.width, PROJECT_CONTROL_HEIGHT)
   ;(hostField.onChange as (event: { target: { value: string } }) => void)({
     target: { value: 'ssh-config:other' }
   })
@@ -203,11 +205,12 @@ test('remote fields select a discovered OpenSSH host directly and accept a serve
   const markup = render(fields)
   assert.match(markup, /lab-hpc/)
   assert.doesNotMatch(markup, /lab-hpc · lab-hpc/)
-  assert.match(markup, /可直接选择/)
+  assert.doesNotMatch(markup, /可直接选择/)
   assert.match(markup, /\/cluster\/lab/)
   assert.match(markup, /服务器上的项目目录/)
-  assert.match(markup, /可直接输入绝对路径，或在下方目录树中选择/)
+  assert.doesNotMatch(markup, /可直接输入绝对路径，或在下方目录树中选择/)
   assert.match(markup, /筛选文件夹/)
+  assert.doesNotMatch(markup, /远程项目会记住所选服务器上的目录/)
   assert.doesNotMatch(markup, /填写服务器上的绝对路径/)
   assert.doesNotMatch(markup, /创建后可在服务器目录中对话/)
   assert.doesNotMatch(markup, /选择文件夹/)
@@ -253,6 +256,7 @@ test('permission approval toggle buttons use concise single-line labels in both 
     assert.match(chinese, />帮我批准<\/span>/)
     assert.match(chinese, />完全访问<\/span>/)
     assert.doesNotMatch(chinese, /重要操作前询问/)
+    assert.doesNotMatch(chinese, /执行命令、写入或修改文件前会先向你确认/)
   } finally {
     setUiLanguage('zh-CN')
   }

@@ -138,22 +138,28 @@ export function RemoteDirectoryTree({
         placeholder="/cluster/lab/project"
         error={inputPathIsInvalid}
         helperText={
-          inputPathIsInvalid
-            ? projectCopy.enterAnAbsoluteServerPathStartingWith
-            : projectCopy.enterAnAbsolutePathOrChooseOneInTheDirectory
+          inputPathIsInvalid ? projectCopy.enterAnAbsoluteServerPathStartingWith : undefined
         }
         sx={projectFieldSx}
       />
       <Box
-        sx={{
+        sx={(theme) => ({
           height: folderCreator.isOpen ? 308 : 248,
           minHeight: 210,
           overflow: 'hidden',
-          border: 1,
-          borderColor: 'divider',
-          borderRadius: 1.5,
-          bgcolor: 'background.paper'
-        }}
+          border: '1px solid',
+          borderColor:
+            theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.09)',
+          borderRadius: '14px',
+          bgcolor:
+            theme.palette.mode === 'dark'
+              ? 'rgba(255, 255, 255, 0.045)'
+              : 'rgba(255, 255, 255, 0.44)',
+          boxShadow:
+            theme.palette.mode === 'dark'
+              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05)'
+              : 'inset 0 1px 0 rgba(255, 255, 255, 0.65)'
+        })}
       >
         <ProjectFileTree
           key={hostProfileId}

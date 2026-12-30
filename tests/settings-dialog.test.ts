@@ -505,6 +505,11 @@ test('settings dialog uses a calm single-layer compositor transition without rip
   assert.doesNotMatch(transitionSource, /ellipse\(|rotate\(/)
   assert.match(transitionSource, /prefersReducedMotion\(\)/)
   assert.doesNotMatch(transitionSource, /offsetHeight|offsetWidth|getBoundingClientRect/)
+  // Keep `fill: 'forwards'` exit animation tracked until onExited / next enter cancels it,
+  // preventing keepMounted dialogs (e.g. SettingsDialog via Manage Servers) from reopening invisible.
+  assert.match(transitionSource, /onExited=\{\(\) => \{[\s\S]*?cancelAnimations\(\)/)
+  const exitSection = transitionSource.slice(transitionSource.indexOf('const handleExit'))
+  assert.doesNotMatch(exitSection, /animationsRef\.current = \[\]/)
 })
 
 test('appearance settings expose three background style options defaulting to weather and time', () => {

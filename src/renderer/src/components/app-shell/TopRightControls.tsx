@@ -12,7 +12,6 @@ import { useUiLanguage } from '../../lib/i18n'
 import type { WorkspaceSidePanelMode } from '../../lib/workspaceSidePanelMode'
 import { preloadSidePanelMode } from '../../lib/app-shell/sidePanelPreload'
 import { AppUpdateTopBarIndicator } from './AppUpdateTopBarIndicator'
-import { EnvSetupTopBarIndicator } from './EnvSetupTopBarIndicator'
 
 /** Shared with App.tsx so the titlebar offsets stay in sync with the controls below. */
 export const titlebarChromeIconButtonSize = 28
@@ -104,13 +103,6 @@ export const TopRightControls = memo(function TopRightControls({
             </IconButton>
           </span>
         </Tooltip>
-      ) : null}
-      {showSidePanelButtons ? (
-        <EnvSetupTopBarIndicator
-          onOpenMessages={() => {
-            if (!activePanels.includes('messages')) onTogglePanel('messages')
-          }}
-        />
       ) : null}
       {showSidePanelButtons ? <AppUpdateTopBarIndicator /> : null}
       {showSidePanelButtons ? (

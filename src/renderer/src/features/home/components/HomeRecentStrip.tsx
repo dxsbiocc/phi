@@ -1,5 +1,5 @@
 import { memo, useMemo } from 'react'
-import { Box, Typography } from '@mui/material'
+import { Box, Tooltip, Typography } from '@mui/material'
 import { alpha, type Theme } from '@mui/material/styles'
 import { useUiLanguage } from '../../../lib/i18n'
 import { GLASS_BACKDROP } from '../../../minimalTheme/tokens'
@@ -76,10 +76,9 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
       borderColor: alpha(theme.palette.primary.main, dark ? 0.48 : 0.42),
       bgcolor: dark
         ? alpha(theme.palette.background.paper, 0.38)
-        : alpha(theme.palette.background.paper, 0.62),
-      transform: 'translateY(-1px)'
+        : alpha(theme.palette.background.paper, 0.62)
     },
-    '&:active': { transform: 'translateY(0) scale(0.985)' },
+    '&:active': { transform: 'scale(0.985)' },
     '&:focus-visible': {
       outline: '2px solid',
       outlineColor: theme.palette.primary.main,
@@ -194,37 +193,45 @@ const RecentConversationPills = memo(function RecentConversationPills({
         )
         const tooltip = [title, projectName, statusBadge].filter(Boolean).join(' · ')
         return (
-          <Box
+          <Tooltip
             key={session.path}
-            component="button"
-            type="button"
-            onClick={() => onOpenSession(session.path)}
-            aria-label={ariaLabel}
             title={tooltip}
-            data-phi-home-recent-item="true"
-            data-phi-snow-cap="true"
-            sx={glassPillSx}
+            arrow
+            placement="top"
+            enterDelay={400}
+            enterNextDelay={200}
+            disableInteractive
           >
-            <Box component="span" aria-hidden="true" sx={STATUS_DOT_SX_BY_TONE[tone]} />
-            <Typography component="span" variant="caption" noWrap sx={PILL_TITLE_SX}>
-              {title}
-            </Typography>
-            {statusBadge ? (
-              <Typography
-                component="span"
-                variant="caption"
-                noWrap
-                sx={tone === 'attention' ? STATUS_BADGE_SX_ATTENTION : STATUS_BADGE_SX_ACTIVE}
-              >
-                {statusBadge}
+            <Box
+              component="button"
+              type="button"
+              onClick={() => onOpenSession(session.path)}
+              aria-label={ariaLabel}
+              data-phi-home-recent-item="true"
+              data-phi-snow-cap="true"
+              sx={glassPillSx}
+            >
+              <Box component="span" aria-hidden="true" sx={STATUS_DOT_SX_BY_TONE[tone]} />
+              <Typography component="span" variant="caption" noWrap sx={PILL_TITLE_SX}>
+                {title}
               </Typography>
-            ) : null}
-            {projectName ? (
-              <Typography component="span" variant="caption" noWrap sx={PILL_PROJECT_SX}>
-                · {projectName}
-              </Typography>
-            ) : null}
-          </Box>
+              {statusBadge ? (
+                <Typography
+                  component="span"
+                  variant="caption"
+                  noWrap
+                  sx={tone === 'attention' ? STATUS_BADGE_SX_ATTENTION : STATUS_BADGE_SX_ACTIVE}
+                >
+                  {statusBadge}
+                </Typography>
+              ) : null}
+              {projectName ? (
+                <Typography component="span" variant="caption" noWrap sx={PILL_PROJECT_SX}>
+                  · {projectName}
+                </Typography>
+              ) : null}
+            </Box>
+          </Tooltip>
         )
       })}
     </Box>

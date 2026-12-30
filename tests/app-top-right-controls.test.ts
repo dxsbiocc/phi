@@ -9,7 +9,7 @@ import { TopRightControls } from '../src/renderer/src/components/app-shell/TopRi
 import type { WorkspaceSidePanelMode } from '../src/renderer/src/lib/workspaceSidePanelMode'
 import { workspaceSidebarModeIsExpanded } from '../src/renderer/src/lib/workspaceSidebar'
 import { workspaceScopeLabelForCwd } from '../src/renderer/src/lib/workspaceScope'
-import { publishEnvSetupState } from '../src/renderer/src/lib/envSetupStore'
+import { publishEnvSetupState, summarizeEnvSetupError } from '../src/renderer/src/lib/envSetupStore'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
 
 test.beforeEach(() => setUiLanguage('zh-CN'))
@@ -669,7 +669,7 @@ test('docked conversation state is decoupled from the conversations list and sid
   assert.match(sidebarSource, /memo\((?:AppWorkspaceSidebarImpl|function AppWorkspaceSidebar\()/)
 })
 
-test('active env setup telemetry shows top-bar indicator without inflating background job badge count', () => {
+test('active env setup telemetry does not render a duplicate top-bar pill (progress lives in background jobs)', () => {
   publishEnvSetupState({
     stage: 'preparing',
     runtime: 'r',
@@ -679,30 +679,20 @@ test('active env setup telemetry shows top-bar indicator without inflating backg
   })
   try {
     const markup = renderControls({ showSidePanelRefresh: false })
-    assert.match(markup, /data-phi-env-setup-indicator="preparing"/)
-    assert.match(markup, /准备 R 环境 30%/)
+    assert.doesNotMatch(markup, /data-phi-env-setup-indicator/)
+    assert.doesNotMatch(markup, /准备 R 环境/)
     assert.match(markup, /data-phi-background-jobs-running-count="0"/)
   } finally {
     publishEnvSetupState({ stage: 'idle' })
   }
 })
 
-test('env setup error indicator summarizes raw dyld/Rscript stderr instead of dumping it into tooltip', () => {
-  publishEnvSetupState({
-    stage: 'error',
-    runtime: 'r',
-    envName: 'visualization',
-    percent: 0,
-    message:
-      '/Users/demo/.phi/runtimes/r/Rscript --vanilla /tmp/plan.R exited with 1\ndyld[987]: Library not loaded: @rpath/libR.dylib'
-  })
-  try {
-    const markup = renderControls({ showSidePanelRefresh: false })
-    assert.match(markup, /data-phi-env-setup-indicator="error"/)
-    assert.match(markup, /R 环境失败/)
-    assert.match(markup, /R 运行时动态库加载失败，点击在消息中查看详情/)
-    assert.doesNotMatch(markup, /dyld\[|Library not loaded|exited with 1/)
-  } finally {
-    publishEnvSetupState({ stage: 'idle' })
-  }
+test('summarizeEnvSetupError summarizes raw dyld/Rscript stderr instead of dumping raw traces', () => {
+  const summary = summarizeEnvSetupError(
+    '/Users/demo/.phi/runtimes/r/Rscript --vanilla /tmp/plan.R exited with 1\ndyld[987]: Library not loaded: @rpath/libR.dylib',
+    'r',
+    true
+  )
+  assert.match(summary, /R 运行时动态库加载失败/)
+  assert.doesNotMatch(summary, /dyld\[|Library not loaded|exited with 1/)
 })
