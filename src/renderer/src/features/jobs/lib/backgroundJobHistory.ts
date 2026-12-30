@@ -2,6 +2,11 @@ import { getUiLocale } from '../../../lib/i18n'
 import { jobsCopy } from './jobsCopy'
 import type { LiveBackgroundJob, UnifiedBackgroundJob } from './backgroundJobs'
 import {
+  BACKGROUND_JOB_CATEGORY_ORDER,
+  jobKindToCategory,
+  type BackgroundJobCategoryId
+} from './backgroundJobCategories'
+import {
   jobDetailFields,
   jobSource,
   jobStatus,
@@ -12,6 +17,8 @@ import {
 
 export const BACKGROUND_JOB_HISTORY_KEY = 'phi.background-jobs-history.v1'
 export const MAX_RETAINED_BACKGROUND_JOBS = 50
+export const MAX_TOTAL_RETAINED_BACKGROUND_JOBS =
+  MAX_RETAINED_BACKGROUND_JOBS * BACKGROUND_JOB_CATEGORY_ORDER.length
 const MAX_STORAGE_BYTES = 128 * 1024
 const KINDS = new Set([
   'agent',
@@ -317,10 +324,127 @@ function newestFirst(left: { timestamp: string }, right: { timestamp: string }):
   return right.timestamp > left.timestamp ? 1 : right.timestamp < left.timestamp ? -1 : 0
 }
 
+function categoryOfUnifiedJob(item: UnifiedBackgroundJob): BackgroundJobCategoryId {
+  return jobKindToCategory(item.kind === 'history' ? item.snapshot.sourceKind : item.kind)
+}
+
+function createCategoryCounters(): Record<BackgroundJobCategoryId, number> {
+  return {
+    subagents: 0,
+    workflows: 0,
+    shell: 0,
+    compute: 0,
+    system: 0
+  }
+}
+
+/** Zero-allocation exact UTF-8 byte length for JS strings (matches TextEncoder / Buffer.byteLength). */
+export function utf8ByteLength(value: string): number {
+  let bytes = 0
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code < 0x80) {
+      bytes += 1
+    } else if (code < 0x800) {
+      bytes += 2
+    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
+      const next = value.charCodeAt(i + 1)
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4
+        i += 1
+      } else {
+        bytes += 3
+      }
+    } else {
+      bytes += 3
+    }
+  }
+  return bytes
+}
+
+function isSortedNewestFirst(items: readonly { timestamp: string }[]): boolean {
+  for (let i = 1; i < items.length; i += 1) {
+    if (items[i]!.timestamp > items[i - 1]!.timestamp) return false
+  }
+  return true
+}
+
+/**
+ * Retains up to `maxPerCategory` newest items in each UI category so high-frequency
+ * shell commands cannot evict subagents, workflows, compute, or system records.
+ * Expects `sortedItems` to be ordered newest-first.
+ */
+function retainNewestPerCategory<T>(
+  sortedItems: readonly T[],
+  categoryOf: (item: T) => BackgroundJobCategoryId,
+  maxPerCategory = MAX_RETAINED_BACKGROUND_JOBS
+): T[] {
+  if (sortedItems.length <= maxPerCategory) return sortedItems.slice()
+  const counts = createCategoryCounters()
+  const retained: T[] = []
+  for (let i = 0; i < sortedItems.length; i += 1) {
+    const item = sortedItems[i]!
+    const category = categoryOf(item)
+    if (counts[category] >= maxPerCategory) continue
+    counts[category] += 1
+    retained.push(item)
+  }
+  return retained
+}
+
+/**
+ * Evicts oldest records from the largest categories in a single O(N) pass until
+ * estimated serialized UTF-8 byte size fits within `MAX_STORAGE_BYTES`.
+ */
+function evictRecordsForByteBudget(
+  records: JobHistorySnapshot[],
+  excessBytes: number
+): { kept: JobHistorySnapshot[]; evicted: JobHistorySnapshot[] } {
+  const buckets: Record<BackgroundJobCategoryId, number[]> = {
+    subagents: [],
+    workflows: [],
+    shell: [],
+    compute: [],
+    system: []
+  }
+  for (let i = 0; i < records.length; i += 1) {
+    buckets[jobKindToCategory(records[i]!.sourceKind)].push(i)
+  }
+
+  const removed = new Uint8Array(records.length)
+  const evicted: JobHistorySnapshot[] = []
+  let remainingExcess = excessBytes
+
+  while (remainingExcess > 0) {
+    let targetCategory: BackgroundJobCategoryId | null = null
+    let maxCount = 0
+    for (let i = 0; i < BACKGROUND_JOB_CATEGORY_ORDER.length; i += 1) {
+      const category = BACKGROUND_JOB_CATEGORY_ORDER[i]!
+      const count = buckets[category].length
+      if (count > maxCount) {
+        maxCount = count
+        targetCategory = category
+      }
+    }
+    if (!targetCategory || maxCount === 0) break
+    const idx = buckets[targetCategory].pop()!
+    removed[idx] = 1
+    const snapshot = records[idx]!
+    evicted.push(snapshot)
+    remainingExcess -= utf8ByteLength(JSON.stringify(snapshot)) + 1
+  }
+
+  const kept: JobHistorySnapshot[] = []
+  for (let i = 0; i < records.length; i += 1) {
+    if (removed[i] === 0) kept.push(records[i]!)
+  }
+  return { kept, evicted }
+}
+
 function readDismissedMap(value: unknown): Record<string, string> {
   const dismissed: Record<string, string> = {}
   if (!record(value)) return dismissed
-  for (const [key, at] of Object.entries(value).slice(0, MAX_RETAINED_BACKGROUND_JOBS)) {
+  for (const [key, at] of Object.entries(value).slice(0, MAX_TOTAL_RETAINED_BACKGROUND_JOBS)) {
     const endedAt = timestamp(at)
     if (key.length <= 512 && KINDS.has(key.split(':')[0]) && endedAt) dismissed[key] = endedAt
   }
@@ -329,12 +453,14 @@ function readDismissedMap(value: unknown): Record<string, string> {
 
 function readRecordsMap(rawRecords: unknown[]): JobHistorySnapshot[] {
   const records = new Map<string, JobHistorySnapshot>()
-  for (const candidate of rawRecords.slice(0, MAX_RETAINED_BACKGROUND_JOBS)) {
+  for (const candidate of rawRecords.slice(0, MAX_TOTAL_RETAINED_BACKGROUND_JOBS)) {
     const item = checkedSnapshot(candidate)
     if (item && (!records.has(item.key) || records.get(item.key)!.timestamp < item.timestamp))
       records.set(item.key, item)
   }
-  return [...records.values()].sort(newestFirst)
+  return retainNewestPerCategory([...records.values()].sort(newestFirst), (item) =>
+    jobKindToCategory(item.sourceKind)
+  )
 }
 
 function readState(storage: StorageLike | undefined): HistoryState {
@@ -429,7 +555,9 @@ export class BackgroundJobHistory {
     }
     this.state = {
       schema: 1,
-      records: [...records.values()].sort(newestFirst).slice(0, MAX_RETAINED_BACKGROUND_JOBS),
+      records: retainNewestPerCategory([...records.values()].sort(newestFirst), (item) =>
+        jobKindToCategory(item.sourceKind)
+      ),
       clearedBefore:
         [this.state.clearedBefore, incoming.clearedBefore]
           .filter((at): at is string => !!at)
@@ -438,7 +566,7 @@ export class BackgroundJobHistory {
       dismissed: Object.fromEntries(
         Object.entries(dismissed)
           .sort((left, right) => (right[1] > left[1] ? 1 : right[1] < left[1] ? -1 : 0))
-          .slice(0, MAX_RETAINED_BACKGROUND_JOBS)
+          .slice(0, MAX_TOTAL_RETAINED_BACKGROUND_JOBS)
       )
     }
     this.state.records = this.state.records.filter((item) => this.visible(item))
@@ -459,13 +587,22 @@ export class BackgroundJobHistory {
   ): string {
     const hasVanished = Boolean(vanished && vanished.length > 0)
     if (!hasVanished && this.lastObservedRecentRef === live.recent) {
-      let evicted = false
+      let evictedKeys: Set<string> | undefined
       for (let i = 0; i < live.active.length; i += 1) {
-        if (this.recordsByKey.delete(live.active[i]!.key)) {
-          evicted = true
+        const key = live.active[i]!.key
+        if (this.recordsByKey.has(key)) {
+          if (!evictedKeys) evictedKeys = new Set()
+          evictedKeys.add(key)
         }
       }
-      if (!evicted) return this.saved
+      if (!evictedKeys) return this.saved
+      for (const key of evictedKeys) {
+        this.recordsByKey.delete(key)
+        this.retainedByKey.delete(key)
+      }
+      this.state.records = this.state.records.filter((item) => !evictedKeys!.has(item.key))
+      this.historyRevision += 1
+      return this.save()
     }
 
     const combined: LiveBackgroundJob[] = []
@@ -495,29 +632,13 @@ export class BackgroundJobHistory {
       }
     }
 
-    let floorTimestamp =
-      !dirty &&
-      this.recordsByKey.size >= MAX_RETAINED_BACKGROUND_JOBS &&
-      this.state.records.length >= MAX_RETAINED_BACKGROUND_JOBS
-        ? this.state.records[MAX_RETAINED_BACKGROUND_JOBS - 1]!.timestamp
-        : undefined
-
     for (let i = 0; i < items.length; i += 1) {
       const item = items[i]!
       if (item.active) continue
       const snapshot = snapshotOf(item)
       if (!snapshot || !this.visible(snapshot)) continue
       const prev = this.recordsByKey.get(item.key)
-      if (!prev) {
-        if (floorTimestamp !== undefined && snapshot.timestamp <= floorTimestamp) {
-          continue
-        }
-        this.recordsByKey.set(item.key, snapshot)
-        dirty = true
-      } else if (!sameSnapshot(prev, snapshot)) {
-        if (snapshot.timestamp < prev.timestamp) {
-          floorTimestamp = undefined
-        }
+      if (!prev || !sameSnapshot(prev, snapshot)) {
         this.recordsByKey.set(item.key, snapshot)
         dirty = true
       }
@@ -529,11 +650,9 @@ export class BackgroundJobHistory {
       if (this.visible(snapshot)) sorted.push(snapshot)
     }
     sorted.sort(newestFirst)
-    if (sorted.length > MAX_RETAINED_BACKGROUND_JOBS) {
-      sorted.length = MAX_RETAINED_BACKGROUND_JOBS
-    }
-    this.state.records = sorted
-    this.recordsByKey = new Map(sorted.map((item) => [item.key, item]))
+    const retained = retainNewestPerCategory(sorted, (item) => jobKindToCategory(item.sourceKind))
+    this.state.records = retained
+    this.recordsByKey = new Map(retained.map((item) => [item.key, item]))
     this.syncRetainedWrappers()
     this.historyRevision += 1
     return this.save()
@@ -567,21 +686,43 @@ export class BackgroundJobHistory {
     for (let i = 0; i < live.active.length; i += 1) liveKeys.add(live.active[i]!.key)
     for (let i = 0; i < live.recent.length; i += 1) liveKeys.add(live.recent[i]!.key)
 
-    const mergedRecent: UnifiedBackgroundJob[] = []
-    for (let i = 0; i < live.recent.length; i += 1) {
-      const item = live.recent[i]!
-      if (this.visible(item)) mergedRecent.push(item)
+    // Both `live.recent` and `this.state.records` are normally pre-sorted newest-first.
+    // Merge them in O(N) with inline per-category caps instead of re-sorting on every change.
+    const sortedLiveRecent = isSortedNewestFirst(live.recent)
+      ? live.recent
+      : live.recent.slice().sort(newestFirst)
+    const counts = createCategoryCounters()
+    const cappedRecent: UnifiedBackgroundJob[] = []
+    let li = 0
+    let hi = 0
+
+    const pushIfWithinCap = (item: UnifiedBackgroundJob): void => {
+      const category = categoryOfUnifiedJob(item)
+      if (counts[category] >= MAX_RETAINED_BACKGROUND_JOBS) return
+      counts[category] += 1
+      cappedRecent.push(item)
     }
-    for (let i = 0; i < this.state.records.length; i += 1) {
-      const snapshot = this.state.records[i]!
-      if (!liveKeys.has(snapshot.key) && this.visible(snapshot)) {
-        const retained = this.retainedByKey.get(snapshot.key)
-        if (retained) mergedRecent.push(retained)
+
+    while (li < sortedLiveRecent.length || hi < this.state.records.length) {
+      while (li < sortedLiveRecent.length && !this.visible(sortedLiveRecent[li]!)) li += 1
+      while (
+        hi < this.state.records.length &&
+        (liveKeys.has(this.state.records[hi]!.key) || !this.visible(this.state.records[hi]!))
+      ) {
+        hi += 1
       }
-    }
-    if (mergedRecent.length > 1) mergedRecent.sort(newestFirst)
-    if (mergedRecent.length > MAX_RETAINED_BACKGROUND_JOBS) {
-      mergedRecent.length = MAX_RETAINED_BACKGROUND_JOBS
+      if (li >= sortedLiveRecent.length && hi >= this.state.records.length) break
+      if (hi >= this.state.records.length) {
+        pushIfWithinCap(sortedLiveRecent[li++]!)
+      } else if (li >= sortedLiveRecent.length) {
+        const retained = this.retainedByKey.get(this.state.records[hi++]!.key)
+        if (retained) pushIfWithinCap(retained)
+      } else if (sortedLiveRecent[li]!.timestamp >= this.state.records[hi]!.timestamp) {
+        pushIfWithinCap(sortedLiveRecent[li++]!)
+      } else {
+        const retained = this.retainedByKey.get(this.state.records[hi++]!.key)
+        if (retained) pushIfWithinCap(retained)
+      }
     }
 
     this.cachedSelect = {
@@ -589,11 +730,11 @@ export class BackgroundJobHistory {
       liveRecentRef: live.recent,
       liveRecent: live.recent.slice(),
       activeOverlapSig,
-      recent: mergedRecent
+      recent: cappedRecent
     }
     return {
       active: [...live.active],
-      recent: mergedRecent
+      recent: cappedRecent
     }
   }
 
@@ -613,7 +754,9 @@ export class BackgroundJobHistory {
       .sort(newestFirst)
     const dismissed = new Map<string, string>()
     for (const item of future) if (!dismissed.has(item.key)) dismissed.set(item.key, item.timestamp)
-    this.state.dismissed = Object.fromEntries([...dismissed].slice(0, MAX_RETAINED_BACKGROUND_JOBS))
+    this.state.dismissed = Object.fromEntries(
+      [...dismissed].slice(0, MAX_TOTAL_RETAINED_BACKGROUND_JOBS)
+    )
     this.state.records = []
     this.recordsByKey.clear()
     this.retainedByKey.clear()
@@ -632,20 +775,38 @@ export class BackgroundJobHistory {
   private save(): string {
     let serialized = JSON.stringify(this.state)
     if (serialized === this.saved) return serialized
-    // Max UTF-8 length of a UTF-16 code unit is 3 bytes (or 4 bytes per surrogate pair = 2 bytes/unit).
+    // Max UTF-8 length of a UTF-16 code unit is 3 bytes (surrogate pair = 4 bytes / 2 units).
     if (serialized.length * 3 > MAX_STORAGE_BYTES) {
-      let bytes = SHARED_UTF8_ENCODER.encode(serialized).byteLength
+      let bytes = utf8ByteLength(serialized)
       while (bytes > MAX_STORAGE_BYTES && this.state.records.length > 0) {
-        const popped = this.state.records.pop()
-        if (popped) {
-          this.recordsByKey.delete(popped.key)
-          this.retainedByKey.delete(popped.key)
+        const { kept, evicted } = evictRecordsForByteBudget(
+          this.state.records,
+          bytes - MAX_STORAGE_BYTES
+        )
+        if (evicted.length === 0) break
+        this.state.records = kept
+        for (let i = 0; i < evicted.length; i += 1) {
+          const key = evicted[i]!.key
+          this.recordsByKey.delete(key)
+          this.retainedByKey.delete(key)
         }
         serialized = JSON.stringify(this.state)
         bytes =
           serialized.length * 3 <= MAX_STORAGE_BYTES
             ? serialized.length
-            : SHARED_UTF8_ENCODER.encode(serialized).byteLength
+            : utf8ByteLength(serialized)
+      }
+      if (bytes > MAX_STORAGE_BYTES) {
+        const entries = Object.entries(this.state.dismissed)
+        while (bytes > MAX_STORAGE_BYTES && entries.length > 0) {
+          entries.pop()
+          this.state.dismissed = Object.fromEntries(entries)
+          serialized = JSON.stringify(this.state)
+          bytes =
+            serialized.length * 3 <= MAX_STORAGE_BYTES
+              ? serialized.length
+              : utf8ByteLength(serialized)
+        }
       }
       if (serialized === this.saved || bytes > MAX_STORAGE_BYTES) {
         this.saved = serialized
@@ -661,8 +822,6 @@ export class BackgroundJobHistory {
     return serialized
   }
 }
-
-const SHARED_UTF8_ENCODER = new TextEncoder()
 
 export function backgroundJobHistoryStorage(): StorageLike | undefined {
   try {

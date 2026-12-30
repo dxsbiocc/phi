@@ -154,6 +154,13 @@ function measureRows(state: EngineState): void {
   let prevBottom = -Infinity
   for (let i = 0; i < n; i += 1) {
     const item = state.items[i]
+    const height = item.offsetHeight
+    if (height <= 0) {
+      // Preserve monotonic binary-search bounds when a hidden/collapsed row has zero height.
+      tops[i] = prevBottom === -Infinity ? 0 : prevBottom
+      heights[i] = 0
+      continue
+    }
     const top = offsetTopRelativeTo(
       item,
       ancestor,
@@ -161,7 +168,6 @@ function measureRows(state: EngineState): void {
       ancestorOffsetTop,
       getAncestorRectTop
     )
-    const height = item.offsetHeight
     if (top < prevTop || top + height < prevBottom) sorted = false
     prevTop = top
     prevBottom = top + height
@@ -276,16 +282,20 @@ function revealRows(state: EngineState, entrance: boolean, reconcileAll = false)
     return
   }
 
-  let visStart = -1
-  let visEnd = -1
   for (let i = 0; i < state.items.length; i += 1) {
     updateRowAtIndex(state, i, scrollTop, clientHeight, opts, useEntrance, orderRef)
-    if (state.rowStates[i] === 'in') {
-      if (visStart === -1) visStart = i
-      visEnd = i
-    }
   }
-  state.visibleRange = visStart === -1 ? [0, -1] : [visStart, visEnd]
+  // visibleRange must reflect the geometric viewport slice, not rows kept 'in' by animateOnce;
+  // otherwise previously-seen rows far above/below widen the scroll guard across unseen rows.
+  state.visibleRange = state.boxesSorted
+    ? findVisibleRowRangeTyped(
+        state.boxTops,
+        state.boxHeights,
+        state.boxCount,
+        scrollTop,
+        clientHeight
+      )
+    : [0, state.items.length - 1]
   recomputeScrollGuard(state, scrollTop, clientHeight)
 }
 
@@ -357,16 +367,21 @@ function syncRows(state: EngineState, forceReset: boolean): void {
     stageRowsForEntrance(state, restyle, nextMode, fullEntrance)
     return
   }
+  if (state.pendingElements.size > 0) {
+    for (const item of state.pendingElements) {
+      if (!item.isConnected) state.pendingElements.delete(item)
+    }
+  }
   state.rowStates = state.items.map(
     (item) => (item.dataset.alState as RowRevealState | undefined) ?? 'in'
   )
   if (state.revealRafOuter !== 0) return
   measureRows(state)
   updateViewportFades(state)
-  if (state.pendingElements.size === 0) revealRows(state, false, true)
+  revealRows(state, false, true)
 }
 
-function createAnimatedListEngine(
+export function createAnimatedListEngine(
   viewport: HTMLElement,
   content: HTMLElement | null,
   optionsRef: RefObject<ResolvedListOptions>
@@ -559,6 +574,10 @@ export function useAnimatedList(
     animation
   })
 
+  // Sync latest options and track live DOM element identity (`viewportRef.current` /
+  // `contentRef.current`) in a single layout effect so conditional unmounts/remounts
+  // never leave the engine bound to a detached viewport node, and `enabled === false`
+  // allocates zero observers.
   useIsomorphicLayoutEffect(() => {
     optionsRef.current = {
       animation,
@@ -568,12 +587,6 @@ export function useAnimatedList(
       fadeSize,
       disabled
     }
-  })
-
-  // Track live DOM element identity (`viewportRef.current` / `contentRef.current`) on every
-  // commit so conditional unmounts/remounts (e.g. Job Detail -> Job List) never leave the
-  // engine bound to a detached viewport node, and `enabled === false` allocates zero observers.
-  useIsomorphicLayoutEffect(() => {
     if (typeof window === 'undefined') return
     const viewport = enabled ? viewportRef.current : null
     const content = enabled ? (contentRef?.current ?? null) : null

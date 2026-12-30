@@ -42,6 +42,32 @@ test('background history rejects symlink reads and oversized writes', () => {
       /size limit/
     )
     assert.throws(() => writeBackgroundJobHistory('任务'.repeat(24_000), agentDir), /size limit/)
+
+    const crossCategoryRecords = Array.from({ length: 60 }, (_, index) => ({
+      key: `shell:run-${index}`,
+      sourceKind: 'shell',
+      timestamp: '2026-10-15T10:01:00.000Z',
+      title: `cmd-${index}`,
+      source: 'Shell',
+      status: { label: 'Completed', tone: 'success' },
+      fields: []
+    }))
+    const validMultiCategory = JSON.stringify({
+      schema: 1,
+      records: crossCategoryRecords,
+      clearedBefore: null,
+      dismissed: {}
+    })
+    writeBackgroundJobHistory(validMultiCategory, agentDir)
+    assert.equal(readBackgroundJobHistory(agentDir), validMultiCategory)
+
+    const tooManyRecords = JSON.stringify({
+      schema: 1,
+      records: Array.from({ length: 251 }, (_, index) => ({ key: `shell:${index}` })),
+      clearedBefore: null,
+      dismissed: {}
+    })
+    assert.throws(() => writeBackgroundJobHistory(tooManyRecords, agentDir), /Invalid/)
   } finally {
     rmSync(agentDir, { recursive: true, force: true })
   }

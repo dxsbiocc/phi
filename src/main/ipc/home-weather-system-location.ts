@@ -1,49 +1,117 @@
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync } from 'node:fs'
-import { rename, unlink, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
+import { existsSync, readFileSync } from 'node:fs'
+import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import type {
   HomeWeatherCityCandidate,
   HomeWeatherSystemLocationResult
 } from '../../shared/homeWeatherTypes'
+import { getPhiAgentDir } from '../agent/runtime-paths'
 
 export type CitySearchFetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>
 
 const GEOCODING_TIMEOUT_MS = 4_500
 const MAX_GEOCODING_BYTES = 262_144
-const SYSTEM_LOCATION_TIMEOUT_MS = 9_500
-const SWIFTC_COMPILE_TIMEOUT_MS = 12_000
+const SYSTEM_LOCATION_TIMEOUT_MS = 35_000
+const SWIFTC_COMPILE_TIMEOUT_MS = 18_000
+const CODESIGN_TIMEOUT_MS = 8_000
+const LOCATION_HELPER_BUNDLE_ID = 'cn.phiscience.phi.location-helper'
+const LOCATION_HELPER_EXECUTABLE = 'PhiLocationHelper'
+const LOCATION_USAGE_DESCRIPTION =
+  'Phi uses your location to show local weather and sun/moon times on the Home screen.'
+
+export function buildLocationHelperInfoPlist(): string {
+  return `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDevelopmentRegion</key>
+  <string>en</string>
+  <key>CFBundleDisplayName</key>
+  <string>Phi</string>
+  <key>CFBundleExecutable</key>
+  <string>${LOCATION_HELPER_EXECUTABLE}</string>
+  <key>CFBundleIdentifier</key>
+  <string>${LOCATION_HELPER_BUNDLE_ID}</string>
+  <key>CFBundleInfoDictionaryVersion</key>
+  <string>6.0</string>
+  <key>CFBundleName</key>
+  <string>Phi</string>
+  <key>CFBundlePackageType</key>
+  <string>APPL</string>
+  <key>CFBundleShortVersionString</key>
+  <string>1.0</string>
+  <key>CFBundleVersion</key>
+  <string>1</string>
+  <key>LSUIElement</key>
+  <true/>
+  <key>NSLocationUsageDescription</key>
+  <string>${LOCATION_USAGE_DESCRIPTION}</string>
+  <key>NSLocationWhenInUseUsageDescription</key>
+  <string>${LOCATION_USAGE_DESCRIPTION}</string>
+</dict>
+</plist>
+`
+}
 
 const MACOS_CORE_LOCATION_SWIFT = `
+import AppKit
 import CoreLocation
 import Foundation
 
 final class PhiLocationDelegate: NSObject, CLLocationManagerDelegate {
   let manager = CLLocationManager()
   var finished = false
+  var gotLocation = false
+  var timeoutWorkItem: DispatchWorkItem?
 
   func finish(_ payload: [String: Any]) {
     guard !finished else { return }
     finished = true
+    timeoutWorkItem?.cancel()
+    timeoutWorkItem = nil
+    manager.stopUpdatingLocation()
     if let data = try? JSONSerialization.data(withJSONObject: payload),
        let text = String(data: data, encoding: .utf8) {
       print(text)
+      fflush(stdout)
     }
     exit(0)
   }
 
-  func start() {
+  func armTimeout(_ seconds: TimeInterval) {
+    timeoutWorkItem?.cancel()
+    let work = DispatchWorkItem { [weak self] in
+      self?.finish(["ok": false, "reason": "timeout"])
+    }
+    timeoutWorkItem = work
+    DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: work)
+  }
+
+  func start() -> Bool {
+    guard CLLocationManager.locationServicesEnabled() else {
+      finish(["ok": false, "reason": "denied", "message": "Location Services disabled"])
+      return false
+    }
     let status = manager.authorizationStatus
     if status == .denied || status == .restricted {
       finish(["ok": false, "reason": "denied"])
-      return
+      return false
     }
     manager.delegate = self
     manager.desiredAccuracy = kCLLocationAccuracyKilometer
+    if status == .authorizedAlways || status == .authorized {
+      armTimeout(12.0)
+      manager.startUpdatingLocation()
+      return true
+    }
+    // On macOS, calling both requestWhenInUseAuthorization() and startUpdatingLocation()
+    // from an NSApplication-backed .app bundle triggers the TCC Location Services prompt.
+    armTimeout(25.0)
     manager.requestWhenInUseAuthorization()
-    manager.requestLocation()
+    manager.startUpdatingLocation()
+    return true
   }
 
   func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
@@ -51,17 +119,22 @@ final class PhiLocationDelegate: NSObject, CLLocationManagerDelegate {
     if status == .denied || status == .restricted {
       finish(["ok": false, "reason": "denied"])
     } else if status == .authorizedAlways || status == .authorized {
-      manager.requestLocation()
+      // Grant a full fix window once the user approves the TCC prompt.
+      armTimeout(12.0)
+      manager.startUpdatingLocation()
     }
   }
 
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
-    guard let loc = locations.last else {
-      finish(["ok": false, "reason": "unavailable"])
-      return
-    }
+    guard !gotLocation, let loc = locations.last else { return }
+    gotLocation = true
+    manager.stopUpdatingLocation()
     let lat = loc.coordinate.latitude
     let lon = loc.coordinate.longitude
+    // Do not let reverse geocoding stall valid coordinates on restricted/slow networks.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+      self.finish(["ok": true, "latitude": lat, "longitude": lon])
+    }
     CLGeocoder().reverseGeocodeLocation(loc) { placemarks, _ in
       var out: [String: Any] = ["ok": true, "latitude": lat, "longitude": lon]
       if let place = placemarks?.first {
@@ -82,16 +155,20 @@ final class PhiLocationDelegate: NSObject, CLLocationManagerDelegate {
       finish(["ok": false, "reason": "denied"])
       return
     }
+    if nsErr.domain == kCLErrorDomain && nsErr.code == CLError.locationUnknown.rawValue {
+      // Transient while CoreLocation is acquiring a Wi-Fi fix; keep waiting.
+      return
+    }
     finish(["ok": false, "reason": "unavailable", "message": error.localizedDescription])
   }
 }
 
+let app = NSApplication.shared
+app.setActivationPolicy(.accessory)
 let delegate = PhiLocationDelegate()
-delegate.start()
-DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) {
-  delegate.finish(["ok": false, "reason": "timeout"])
+if delegate.start() {
+  app.run()
 }
-RunLoop.main.run()
 `
 
 function nonEmptyString(value: unknown): string | undefined {
@@ -329,7 +406,7 @@ export function parseSystemLocationJson(stdout: string): HomeWeatherSystemLocati
 let cachedHelperBinaryPromise: Promise<string | null> | null = null
 let inFlightSystemLocation: Promise<HomeWeatherSystemLocationResult> | null = null
 
-function compileSwiftHelper(srcPath: string, tmpBinPath: string): Promise<boolean> {
+function runSimpleProcess(command: string, args: string[], timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false
     const finish = (ok: boolean): void => {
@@ -338,28 +415,78 @@ function compileSwiftHelper(srcPath: string, tmpBinPath: string): Promise<boolea
       clearTimeout(timer)
       resolve(ok)
     }
-    const child = spawn('/usr/bin/swiftc', ['-O', srcPath, '-o', tmpBinPath], {
+    const child = spawn(command, args, {
       stdio: ['ignore', 'ignore', 'ignore']
     })
     const timer = setTimeout(() => {
       child.kill('SIGKILL')
       finish(false)
-    }, SWIFTC_COMPILE_TIMEOUT_MS)
+    }, timeoutMs)
     if (typeof timer === 'object' && 'unref' in timer) timer.unref()
     child.on('error', () => finish(false))
-    child.on('close', (code) => finish(code === 0 && existsSync(tmpBinPath)))
+    child.on('close', (code) => finish(code === 0))
   })
 }
 
-async function buildHelperAtomically(binPath: string): Promise<string | null> {
-  const suffix = `${process.pid}-${randomBytes(4).toString('hex')}`
-  const srcPath = `${binPath}.${suffix}.swift`
-  const tmpBinPath = `${binPath}.${suffix}.tmp`
+async function compileSwiftHelper(srcPath: string, tmpBinPath: string): Promise<boolean> {
+  const ok = await runSimpleProcess(
+    '/usr/bin/swiftc',
+    [
+      '-O',
+      '-framework',
+      'AppKit',
+      '-framework',
+      'CoreLocation',
+      '-framework',
+      'Foundation',
+      srcPath,
+      '-o',
+      tmpBinPath
+    ],
+    SWIFTC_COMPILE_TIMEOUT_MS
+  )
+  return ok && existsSync(tmpBinPath)
+}
+
+function codesignLocationHelperBundle(bundleDir: string): Promise<boolean> {
+  return runSimpleProcess(
+    '/usr/bin/codesign',
+    ['--force', '--sign', '-', '--identifier', LOCATION_HELPER_BUNDLE_ID, bundleDir],
+    CODESIGN_TIMEOUT_MS
+  )
+}
+
+function readStoredHash(hashPath: string): string | null {
   try {
+    return readFileSync(hashPath, 'utf8').trim()
+  } catch {
+    return null
+  }
+}
+
+async function buildHelperAppBundleAtomically(
+  bundleDir: string,
+  expectedHash: string
+): Promise<string | null> {
+  const contentsDir = join(bundleDir, 'Contents')
+  const macosDir = join(contentsDir, 'MacOS')
+  const binPath = join(macosDir, LOCATION_HELPER_EXECUTABLE)
+  const plistPath = join(contentsDir, 'Info.plist')
+  const hashPath = join(contentsDir, '.source-hash')
+  const suffix = `${process.pid}-${randomBytes(4).toString('hex')}`
+  const srcPath = join(macosDir, `.${LOCATION_HELPER_EXECUTABLE}.${suffix}.swift`)
+  const tmpBinPath = join(macosDir, `.${LOCATION_HELPER_EXECUTABLE}.${suffix}.tmp`)
+  try {
+    await mkdir(macosDir, { recursive: true, mode: 0o700 })
+    await writeFile(plistPath, buildLocationHelperInfoPlist(), 'utf8')
     await writeFile(srcPath, MACOS_CORE_LOCATION_SWIFT, 'utf8')
     const ok = await compileSwiftHelper(srcPath, tmpBinPath)
     if (!ok) return null
+    await chmod(tmpBinPath, 0o755)
     await rename(tmpBinPath, binPath)
+    const signed = await codesignLocationHelperBundle(bundleDir)
+    if (!signed) return null
+    await writeFile(hashPath, expectedHash, 'utf8')
     return binPath
   } catch {
     return null
@@ -371,23 +498,31 @@ async function buildHelperAtomically(binPath: string): Promise<string | null> {
 
 function ensureCompiledLocationHelper(): Promise<string | null> {
   if (cachedHelperBinaryPromise) return cachedHelperBinaryPromise
-  const hash = createHash('sha256').update(MACOS_CORE_LOCATION_SWIFT).digest('hex').slice(0, 12)
-  const binPath = join(tmpdir(), `phi-corelocation-helper-${hash}`)
-  if (existsSync(binPath)) {
+  const expectedHash = createHash('sha256')
+    .update(MACOS_CORE_LOCATION_SWIFT)
+    .update('\n---plist---\n')
+    .update(buildLocationHelperInfoPlist())
+    .digest('hex')
+    .slice(0, 16)
+  const bundleDir = join(getPhiAgentDir(), 'helpers', `${LOCATION_HELPER_EXECUTABLE}.app`)
+  const binPath = join(bundleDir, 'Contents', 'MacOS', LOCATION_HELPER_EXECUTABLE)
+  const hashPath = join(bundleDir, 'Contents', '.source-hash')
+  if (existsSync(binPath) && readStoredHash(hashPath) === expectedHash) {
     cachedHelperBinaryPromise = Promise.resolve(binPath)
     return cachedHelperBinaryPromise
   }
-  cachedHelperBinaryPromise = buildHelperAtomically(binPath).then((compiled) => {
-    if (!compiled) cachedHelperBinaryPromise = null
-    return compiled
-  })
+  cachedHelperBinaryPromise = buildHelperAppBundleAtomically(bundleDir, expectedHash).then(
+    (compiled) => {
+      if (!compiled) cachedHelperBinaryPromise = null
+      return compiled
+    }
+  )
   return cachedHelperBinaryPromise
 }
 
 function runLocationCommand(
   command: string,
-  args: string[],
-  stdinText?: string
+  args: string[]
 ): Promise<HomeWeatherSystemLocationResult> {
   return new Promise((resolve) => {
     let settled = false
@@ -399,7 +534,7 @@ function runLocationCommand(
     }
 
     const child = spawn(command, args, {
-      stdio: [stdinText !== undefined ? 'pipe' : 'ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'pipe']
     })
 
     let stdout = ''
@@ -414,12 +549,12 @@ function runLocationCommand(
     }, SYSTEM_LOCATION_TIMEOUT_MS)
     if (typeof timer === 'object' && 'unref' in timer) timer.unref()
 
-    child.on('error', () => finish({ ok: false, reason: 'unavailable' }))
+    child.on('error', () => {
+      // Invalidate cached binary path so a deleted/corrupted helper rebuilds on next attempt.
+      cachedHelperBinaryPromise = null
+      finish({ ok: false, reason: 'unavailable' })
+    })
     child.on('close', () => finish(parseSystemLocationJson(stdout)))
-
-    if (stdinText !== undefined && child.stdin) {
-      child.stdin.end(stdinText)
-    }
   })
 }
 
@@ -430,8 +565,8 @@ export function detectMacOsSystemLocation(): Promise<HomeWeatherSystemLocationRe
   if (inFlightSystemLocation) return inFlightSystemLocation
   const request = (async (): Promise<HomeWeatherSystemLocationResult> => {
     const compiledBin = await ensureCompiledLocationHelper()
-    if (compiledBin) return runLocationCommand(compiledBin, [])
-    return runLocationCommand('/usr/bin/swift', ['-'], MACOS_CORE_LOCATION_SWIFT)
+    if (!compiledBin) return { ok: false, reason: 'unsupported' }
+    return runLocationCommand(compiledBin, [])
   })().finally(() => {
     if (inFlightSystemLocation === request) inFlightSystemLocation = null
   })

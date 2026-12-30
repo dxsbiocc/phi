@@ -17,7 +17,7 @@ import { isRecord } from '../../../shared/guards'
 import { getPhiAgentDir } from '../runtime-paths'
 
 const MAX_BYTES = 128 * 1024
-const MAX_RECORDS = 50
+const MAX_RECORDS = 250
 
 export function backgroundJobHistoryPath(agentDir = getPhiAgentDir()): string {
   return join(agentDir, 'background-jobs', 'history-v1.json')

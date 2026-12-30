@@ -30,6 +30,7 @@ import {
 } from '../src/renderer/src/features/home/lib/homeAtmosphereTextures'
 import { createHomeWeatherService, mapWmoWeatherCode } from '../src/main/ipc/home-weather'
 import {
+  buildLocationHelperInfoPlist,
   parseSystemLocationJson,
   searchOpenMeteoCities
 } from '../src/main/ipc/home-weather-system-location'
@@ -568,6 +569,18 @@ test('parseSystemLocationJson and searchOpenMeteoCities handle valid, denied, ti
   assert.equal(cities[0].name, 'Shanghai')
   assert.equal(cities[0].countryCode, 'CN')
   assert.equal(cities[0].admin1, undefined)
+})
+
+test('buildLocationHelperInfoPlist declares macOS CoreLocation TCC bundle metadata', () => {
+  const plist = buildLocationHelperInfoPlist()
+  assert.match(
+    plist,
+    /<key>CFBundleIdentifier<\/key>\s*<string>cn\.phiscience\.phi\.location-helper<\/string>/
+  )
+  assert.match(plist, /<key>CFBundleExecutable<\/key>\s*<string>PhiLocationHelper<\/string>/)
+  assert.match(plist, /<key>LSUIElement<\/key>\s*<true\/>/)
+  assert.match(plist, /<key>NSLocationUsageDescription<\/key>/)
+  assert.match(plist, /<key>NSLocationWhenInUseUsageDescription<\/key>/)
 })
 
 test('HomeWeatherCapsule renders clickable mismatch bubble and location trigger when IP timezone mismatches', () => {

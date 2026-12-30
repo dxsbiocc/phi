@@ -7,6 +7,7 @@ import {
   ANIMATED_LIST_VIEWPORT_SX,
   computeRowRevealState,
   computeScrollGuardInterval,
+  createAnimatedListEngine,
   findVisibleRowRange,
   hasAnimatedRowMutation,
   offsetTopRelativeTo
@@ -216,4 +217,159 @@ test('animated list panels gate observer allocation with enabled and avoid neste
   const scheduleBlock = animatedListSource.slice(scheduleStart, scheduleEnd)
   assert.doesNotMatch(scheduleBlock, /cancelScheduledReveal/)
   assert.match(scheduleBlock, /if \(state\.revealRafOuter !== 0\) return/)
+})
+
+test('createAnimatedListEngine with animateOnce keeps scroll guard anchored to viewport rather than seen rows', () => {
+  const rafQueue = new Map<number, FrameRequestCallback>()
+  let nextRafId = 1
+  const prevWindow = globalThis.window
+  const listeners = new Map<string, Set<() => void>>()
+
+  type FakeRow = {
+    isConnected: boolean
+    offsetParent: unknown
+    offsetTop: number
+    offsetHeight: number
+    dataset: Record<string, string | undefined>
+    style: {
+      opacity: string
+      transform: string
+      transition: string
+      transitionDelay: string
+    }
+  }
+
+  const rows: FakeRow[] = []
+  const viewport = {
+    scrollTop: 0,
+    clientHeight: 160,
+    get scrollHeight() {
+      return rows.length * 32
+    },
+    offsetParent: null,
+    offsetTop: 0,
+    style: {
+      maskImage: '',
+      webkitMaskImage: '',
+      setProperty: () => undefined
+    },
+    getBoundingClientRect: () => ({ top: 0 }),
+    querySelectorAll: () => rows,
+    addEventListener: (event: string, fn: () => void) => {
+      let set = listeners.get(event)
+      if (!set) {
+        set = new Set()
+        listeners.set(event, set)
+      }
+      set.add(fn)
+    },
+    removeEventListener: (event: string, fn: () => void) => {
+      listeners.get(event)?.delete(fn)
+    }
+  }
+
+  const makeRow = (index: number): FakeRow => ({
+    isConnected: true,
+    offsetParent: viewport,
+    offsetTop: index * 32,
+    offsetHeight: 32,
+    dataset: {},
+    style: { opacity: '', transform: '', transition: '', transitionDelay: '' }
+  })
+
+  for (let i = 0; i < 30; i += 1) rows.push(makeRow(i))
+
+  const flushRaf = (): void => {
+    const batch = [...rafQueue.entries()]
+    rafQueue.clear()
+    for (const [, cb] of batch) cb(16)
+  }
+
+  const dispatchScroll = (nextScrollTop: number): void => {
+    viewport.scrollTop = nextScrollTop
+    for (const fn of listeners.get('scroll') ?? []) fn()
+    flushRaf()
+  }
+
+  ;(globalThis as unknown as { window: unknown }).window = {
+    requestAnimationFrame: (cb: FrameRequestCallback) => {
+      const id = nextRafId++
+      rafQueue.set(id, cb)
+      return id
+    },
+    cancelAnimationFrame: (id: number) => {
+      rafQueue.delete(id)
+    },
+    matchMedia: () => ({ matches: false })
+  }
+
+  try {
+    const engine = createAnimatedListEngine(viewport as unknown as HTMLElement, null, {
+      current: {
+        animation: 'pop',
+        stagger: 0.016,
+        maxStaggerIndex: 8,
+        animateOnce: true,
+        fadeSize: 36,
+        disabled: false
+      }
+    })
+
+    // 1. Initial entrance at scrollTop=0 reveals rows 0..4 and marks them as seen.
+    flushRaf()
+    assert.equal(rows[0].dataset.alState, 'in')
+    assert.equal(rows[0].style.opacity, '')
+    assert.equal(rows[17].dataset.alState, 'below')
+    assert.equal(rows[17].style.opacity, '0')
+
+    // 2. Jump down to rows 20..24 (auto-reveal deep folder) and run full reconcile.
+    viewport.scrollTop = 640
+    engine.sync(false)
+    flushRaf()
+    assert.equal(rows[20].dataset.alState, 'in')
+    assert.equal(rows[21].dataset.alState, 'in')
+    // Rows 15..19 above the deep target are still unseen ('above').
+    assert.equal(rows[17].dataset.alState, 'above')
+    assert.equal(rows[17].style.opacity, '0')
+
+    // 3. Scroll up into rows 15..19 (strictly between seen row 0 and seen row 20).
+    // Previously, visibleRange=[0,24] widened the scroll guard across [58,650], skipping revealRows.
+    dispatchScroll(480)
+    for (let i = 15; i <= 19; i += 1) {
+      assert.equal(rows[i].dataset.alState, 'in', `row ${i} should be revealed after scrolling up`)
+      assert.equal(rows[i].style.opacity, '', `row ${i} opacity should be cleared`)
+    }
+
+    // 4. Insert a new unseen child row between previously seen rows 20 and 21 while scrolled away,
+    //    then scroll back to row 20 and verify the inserted child row is revealed.
+    viewport.scrollTop = 0
+    const insertedChild = makeRow(21)
+    rows.splice(21, 0, insertedChild)
+    for (let i = 0; i < rows.length; i += 1) rows[i].offsetTop = i * 32
+    engine.sync(false)
+    flushRaf()
+    assert.equal(insertedChild.dataset.alState, 'below')
+    assert.equal(insertedChild.style.opacity, '0')
+
+    dispatchScroll(640)
+    assert.equal(insertedChild.dataset.alState, 'in')
+    assert.equal(insertedChild.style.opacity, '')
+
+    // 5. A hidden/collapsed row (offsetHeight=0, offsetTop=0) in the middle of the list
+    //    must not break sorted binary-search bounds or prevent scrolling reveal of subsequent rows.
+    const hiddenRow = makeRow(0)
+    hiddenRow.offsetHeight = 0
+    hiddenRow.offsetTop = 0
+    rows.splice(10, 0, hiddenRow)
+    viewport.scrollTop = 0
+    engine.sync(false)
+    flushRaf()
+    dispatchScroll(700)
+    assert.equal(rows[23].dataset.alState, 'in')
+    assert.equal(rows[23].style.opacity, '')
+
+    engine.dispose()
+  } finally {
+    ;(globalThis as unknown as { window: unknown }).window = prevWindow
+  }
 })

@@ -78,6 +78,33 @@ function upsertBy<T>(current: T[], next: T, same: (item: T) => boolean): T[] {
   return copy
 }
 
+function capFinishedJobs<T>(items: T[], isActive: (item: T) => boolean, maxFinished = 50): T[] {
+  let finishedCount = 0
+  let exceeds = false
+  for (let i = 0; i < items.length; i += 1) {
+    if (!isActive(items[i]!)) {
+      finishedCount += 1
+      if (finishedCount > maxFinished) {
+        exceeds = true
+        break
+      }
+    }
+  }
+  if (!exceeds) return items
+  const capped: T[] = []
+  let keptFinished = 0
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i]!
+    if (isActive(item)) {
+      capped.push(item)
+    } else if (keptFinished < maxFinished) {
+      keptFinished += 1
+      capped.push(item)
+    }
+  }
+  return capped
+}
+
 // IPC job DTOs are serializable records. Structural zero-allocation equality
 // short-circuits on the first mismatch without allocating JSON strings every 2s.
 function sameRecord(left: unknown, right: unknown): boolean {
@@ -311,14 +338,9 @@ export class BackgroundJobsStore {
       job,
       (item) => item.targetKind === job.targetKind && item.targetId === job.targetId
     )
-    const finished = next.filter((item) => item.state !== 'running')
-    const capped =
-      finished.length > 50
-        ? next.filter((item) => item.state === 'running' || !finished.slice(50).includes(item))
-        : next
     this.publish({
       ...this.state.data,
-      resourceUninstallJobs: capped
+      resourceUninstallJobs: capFinishedJobs(next, (item) => item.state === 'running')
     })
   }
 
@@ -328,19 +350,12 @@ export class BackgroundJobsStore {
       job,
       (item) => item.sessionId === job.sessionId
     )
-    const finished = next.filter((item) => item.state !== 'waiting' && item.state !== 'resuming')
-    const capped =
-      finished.length > 50
-        ? next.filter(
-            (item) =>
-              item.state === 'waiting' ||
-              item.state === 'resuming' ||
-              !finished.slice(50).includes(item)
-          )
-        : next
     this.publish({
       ...this.state.data,
-      olderKernelWaitJobs: capped
+      olderKernelWaitJobs: capFinishedJobs(
+        next,
+        (item) => item.state === 'waiting' || item.state === 'resuming'
+      )
     })
   }
 
@@ -780,12 +795,10 @@ export class BackgroundJobsStore {
           job,
           (item) => item.pluginId === job.pluginId && (item.packageType ?? 'plugin') === targetType
         )
-        const finished = next.filter((item) => item.state !== 'running')
-        const capped =
-          finished.length > 50
-            ? next.filter((item) => item.state === 'running' || !finished.slice(50).includes(item))
-            : next
-        this.patchSource('pluginInstallJobs', capped)
+        this.patchSource(
+          'pluginInstallJobs',
+          capFinishedJobs(next, (item) => item.state === 'running')
+        )
       })
     ]
   }

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { memo, useCallback, useMemo, useRef, useState } from 'react'
 import {
   Box,
   Button,
@@ -15,8 +15,7 @@ import {
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import type {
   HomeWeatherCityCandidate,
-  HomeWeatherLocationPreference,
-  HomeWeatherSystemLocationResult
+  HomeWeatherLocationPreference
 } from '../../../../../shared/homeWeatherTypes'
 import {
   SCROLL_UNROLL_TIMEOUT,
@@ -25,14 +24,11 @@ import {
 import { composerPopupGlassStyles } from '../../../components/chat/composerControlStyles'
 import { useUiLanguage } from '../../../lib/i18n'
 import {
-  requestSystemWeatherLocation,
-  searchWeatherCities,
   setHomeWeatherLocationPreference,
   useHomeWeatherLocationPreference
 } from '../hooks/useHomeWeather'
+import { useCitySearch, useSystemLocationRequest } from '../hooks/useHomeWeatherLocation'
 import { homeCopy } from '../lib/homeCopy'
-
-const SEARCH_DEBOUNCE_MS = 260
 
 const POPOVER_SLOTS = { transition: ScrollUnrollDownTransition } as const
 const POPOVER_ANCHOR_ORIGIN = { vertical: 'bottom', horizontal: 'center' } as const
@@ -42,20 +38,6 @@ function formatSourceLabel(mode: HomeWeatherLocationPreference['mode']): string 
   if (mode === 'system') return homeCopy.locationSourceSystem
   if (mode === 'manual') return homeCopy.locationSourceManual
   return homeCopy.locationSourceAuto
-}
-
-function formatSystemLocationError(result: HomeWeatherSystemLocationResult): string {
-  if (result.ok) return ''
-  switch (result.reason) {
-    case 'denied':
-      return homeCopy.locationErrorDenied
-    case 'timeout':
-      return homeCopy.locationErrorTimeout
-    case 'unsupported':
-      return homeCopy.locationErrorUnsupported
-    default:
-      return homeCopy.locationErrorUnknown
-  }
 }
 
 function formatCandidateSubtitle(candidate: HomeWeatherCityCandidate): string {
@@ -149,48 +131,6 @@ const ERROR_TEXT_SX = { lineHeight: 1.4 } as const
 
 const LOCATION_PIN_ICON = <LocationPinGlyph />
 const LOCATING_SPINNER = <CircularProgress size={13} />
-
-function useCitySearch(
-  open: boolean,
-  query: string,
-  language: string
-): { results: HomeWeatherCityCandidate[]; searching: boolean; hasSearched: boolean } {
-  const activeQuery = open && query.trim().length >= 2 ? query.trim() : ''
-  const cacheKey = activeQuery ? `${language}:${activeQuery}` : ''
-  const [completed, setCompleted] = useState<{
-    key: string
-    results: HomeWeatherCityCandidate[]
-  } | null>(null)
-  const reqIdRef = useRef(0)
-
-  useEffect(() => {
-    if (!activeQuery) return
-    const myReqId = ++reqIdRef.current
-    const myKey = `${language}:${activeQuery}`
-    const timer = setTimeout(() => {
-      void searchWeatherCities(activeQuery, language)
-        .then((candidates) => {
-          if (reqIdRef.current === myReqId) {
-            setCompleted({ key: myKey, results: candidates })
-          }
-        })
-        .catch(() => {
-          if (reqIdRef.current === myReqId) {
-            setCompleted({ key: myKey, results: [] })
-          }
-        })
-    }, SEARCH_DEBOUNCE_MS)
-    return () => clearTimeout(timer)
-  }, [activeQuery, language])
-
-  if (!cacheKey) return { results: [], searching: false, hasSearched: false }
-  const isCurrent = completed?.key === cacheKey
-  return {
-    results: isCurrent ? completed.results : [],
-    searching: !isCurrent,
-    hasSearched: isCurrent
-  }
-}
 
 const CitySearchResults = memo(function CitySearchResults({
   results,
@@ -331,64 +271,6 @@ const LocationSearchInput = memo(function LocationSearchInput({
     </>
   )
 })
-
-function useSystemLocationRequest(
-  open: boolean,
-  onSuccess: () => void
-): {
-  locating: boolean
-  error: string | null
-  trigger: () => void
-  reset: () => void
-} {
-  const [locating, setLocating] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-  const reqIdRef = useRef(0)
-  const locatingRef = useRef(false)
-
-  useEffect(() => {
-    if (!open) {
-      reqIdRef.current += 1
-      locatingRef.current = false
-    }
-    return () => {
-      reqIdRef.current += 1
-      locatingRef.current = false
-    }
-  }, [open])
-
-  const reset = useCallback((): void => {
-    reqIdRef.current += 1
-    locatingRef.current = false
-    setLocating(false)
-    setError(null)
-  }, [])
-
-  const trigger = useCallback((): void => {
-    if (locatingRef.current) return
-    const reqId = ++reqIdRef.current
-    locatingRef.current = true
-    setError(null)
-    setLocating(true)
-    void requestSystemWeatherLocation()
-      .then((result) => {
-        if (reqIdRef.current !== reqId) return
-        if (result.ok) onSuccess()
-        else setError(formatSystemLocationError(result))
-      })
-      .catch(() => {
-        if (reqIdRef.current === reqId) setError(homeCopy.locationErrorUnknown)
-      })
-      .finally(() => {
-        if (reqIdRef.current === reqId) {
-          locatingRef.current = false
-          setLocating(false)
-        }
-      })
-  }, [onSuccess])
-
-  return { locating, error, trigger, reset }
-}
 
 export const HomeWeatherLocationPopover = memo(function HomeWeatherLocationPopover({
   open,

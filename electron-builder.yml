@@ -219,6 +219,8 @@ mac:
     NSMicrophoneUsageDescription: null
     NSDocumentsFolderUsageDescription: Phi accesses documents and project files you choose to open.
     NSDownloadsFolderUsageDescription: Phi saves exported and downloaded results where you choose.
+    NSLocationUsageDescription: Phi uses your location to show local weather and sun/moon times on the Home screen.
+    NSLocationWhenInUseUsageDescription: Phi uses your location to show local weather and sun/moon times on the Home screen.
   notarize: false
 dmg:
   artifactName: ${name}-${version}.${ext}

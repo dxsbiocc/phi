@@ -13,7 +13,8 @@ import type { RemoteProjectUploadJob } from '../src/shared/remoteProjectUploadTy
 import type { WrapperRun } from '../src/shared/wrapperTypes'
 import {
   BackgroundJobHistory,
-  BACKGROUND_JOB_HISTORY_KEY
+  BACKGROUND_JOB_HISTORY_KEY,
+  utf8ByteLength
 } from '../src/renderer/src/features/jobs/lib/backgroundJobHistory'
 import {
   selectBackgroundJobs,
@@ -633,4 +634,165 @@ test('new background export metadata uses localized titles and redaction markers
     assert.ok(storage.value!.includes('colabfold_batch'))
   }
   setUiLanguage('zh-CN')
+})
+
+test('high-frequency shell commands never evict older subagent, workflow, compute, or system records', () => {
+  const storage = new MemoryStorage()
+  const history = new BackgroundJobHistory(storage)
+
+  const earlier = '2026-10-15T09:00:00.000Z'
+  const earlierJobs = terminalJobs().map((item) =>
+    item.kind === 'agent'
+      ? { ...item, timestamp: earlier, run: { ...item.run, completedAt: earlier } }
+      : item.kind === 'wrapper'
+        ? { ...item, timestamp: earlier, run: { ...item.run, updatedAt: earlier } }
+        : item.kind === 'environment'
+          ? { ...item, timestamp: earlier, build: { ...item.build, finishedAt: earlier } }
+          : item.kind === 'jupyter'
+            ? { ...item, timestamp: earlier, job: { ...item.job, finishedAt: earlier } }
+            : item
+  )
+  const nonShellEarlier = earlierJobs.filter((item) => item.kind !== 'shell')
+
+  const shellFlood = selectBackgroundJobs(
+    [],
+    [],
+    { maxRecent: Number.MAX_SAFE_INTEGER },
+    Array.from({ length: 65 }, (_, index): BackgroundShellJob => {
+      const completedAt = new Date(Date.parse(end) + index * 1000).toISOString()
+      return {
+        agentSessionId: 'runtime-1',
+        jobId: `shell-flood-${index}`,
+        sessionId: 'session-1',
+        sessionPath: 'phi-session:session-1',
+        sessionTitle: 'Sample analysis',
+        state: 'completed',
+        command: index % 2 === 0 ? 'python3 script.py' : 'cat output.txt',
+        output: '',
+        startedAt: end,
+        completedAt
+      }
+    })
+  )
+
+  const combinedLive = {
+    active: [] as LiveBackgroundJob[],
+    recent: [...nonShellEarlier, ...shellFlood.recent]
+  }
+  history.observeLive(combinedLive)
+
+  const selected = history.select(combinedLive).recent
+  const selectedShells = selected.filter(
+    (item) => (item.kind === 'history' ? item.snapshot.sourceKind : item.kind) === 'shell'
+  )
+  assert.equal(selectedShells.length, 50)
+  for (const preserved of nonShellEarlier) {
+    assert.ok(
+      selected.some((item) => item.key === preserved.key),
+      `expected ${preserved.key} to remain visible despite 65 newer shell jobs`
+    )
+  }
+
+  // Also verify persisted history restores all non-shell categories after restart.
+  const restored = new BackgroundJobHistory(storage).select(empty()).recent
+  const restoredShells = restored.filter(
+    (item) => item.kind === 'history' && item.snapshot.sourceKind === 'shell'
+  )
+  assert.equal(restoredShells.length, 50)
+  for (const preserved of nonShellEarlier) {
+    assert.ok(
+      restored.some((item) => item.key === preserved.key),
+      `expected ${preserved.key} to survive persistence alongside 50 newer shell jobs`
+    )
+  }
+})
+
+test('observeLive evicts a superseded retained snapshot even when live.recent reference is unchanged', () => {
+  const storage = new MemoryStorage()
+  const history = new BackgroundJobHistory(storage)
+  const completedAgent = selectBackgroundJobs([agent()], []).recent
+  const emptyRecent: LiveBackgroundJob[] = []
+
+  // Seed history with a completed agent, then observe with an empty recent list (reference captured).
+  history.observeLive({ active: [], recent: completedAgent })
+  history.observeLive({ active: [], recent: emptyRecent })
+  assert.equal(history.select({ active: [], recent: emptyRecent }).recent.length, 1)
+
+  // Now the same job key becomes active again while `live.recent` keeps the exact same array ref.
+  const restartedAgent = selectBackgroundJobs(
+    [agent({ state: 'running', completedAt: undefined })],
+    []
+  ).active
+  history.observeLive({ active: restartedAgent, recent: emptyRecent })
+
+  // Both in-memory state and persisted storage must drop the superseded snapshot.
+  assert.equal(history.select({ active: [], recent: emptyRecent }).recent.length, 0)
+  const persisted = JSON.parse(storage.value!) as { records: Array<{ key: string }> }
+  assert.equal(persisted.records.length, 0)
+})
+
+test('utf8ByteLength matches Buffer.byteLength across ASCII, CJK, and surrogate-pair emoji', () => {
+  const samples = ['', 'hello', '后台命令与脚本', '🚀🔬🧬', 'mix 中A😀\u07ff\u0800']
+  for (const sample of samples) {
+    assert.equal(utf8ByteLength(sample), Buffer.byteLength(sample, 'utf8'))
+  }
+})
+
+test('byte-budget overflow evicts oldest records from largest categories in a single pass and stays <= 128 KB', () => {
+  const storage = new MemoryStorage()
+  const history = new BackgroundJobHistory(storage)
+
+  const bigTitle = '中'.repeat(50)
+  const shells = Array.from({ length: 50 }, (_, index): BackgroundShellJob => {
+    const completedAt = new Date(Date.parse(end) + index * 1000).toISOString()
+    return {
+      agentSessionId: 'runtime-1',
+      jobId: `shell-big-${index}-${'x'.repeat(240)}`,
+      sessionId: 'session-1',
+      sessionPath: 'phi-session:session-1',
+      sessionTitle: `${bigTitle}-${index}`,
+      state: 'completed',
+      command: `python3 ${'a'.repeat(120)}`,
+      output: '',
+      startedAt: end,
+      completedAt
+    }
+  })
+  const agents = Array.from({ length: 50 }, (_, index): BackgroundAgentJob => {
+    const completedAt = new Date(Date.parse(end) + index * 1000).toISOString()
+    return agent({
+      agentRunId: `run-big-${index}-${'y'.repeat(240)}`,
+      sessionTitle: `${bigTitle}-${index}`,
+      agentName: `Agent-${'z'.repeat(80)}`,
+      completedAt
+    })
+  })
+  const envs = Array.from({ length: 50 }, (_, index): EnvironmentBuild => {
+    const finishedAt = new Date(Date.parse(end) + index * 1000).toISOString()
+    return {
+      envId: `env-big-${index}-${'e'.repeat(240)}`,
+      ref: `phi-env-${'r'.repeat(80)}`,
+      state: 'ready',
+      phase: 'done',
+      message: '',
+      startedAt: end,
+      finishedAt,
+      estimate: { packages: 1, cachedPackages: 1 },
+      progress: { packagesDone: 1, packages: 1 }
+    }
+  })
+  const live = selectBackgroundJobs(
+    agents,
+    [],
+    { maxRecent: Number.MAX_SAFE_INTEGER },
+    shells,
+    envs
+  )
+  const serialized = history.observeLive(live)
+  assert.ok(Buffer.byteLength(serialized, 'utf8') <= 128 * 1024)
+  const parsed = JSON.parse(serialized) as { records: Array<{ sourceKind: string }> }
+  // All three categories should remain represented rather than one category being wiped out.
+  assert.ok(parsed.records.some((r) => r.sourceKind === 'shell'))
+  assert.ok(parsed.records.some((r) => r.sourceKind === 'agent'))
+  assert.ok(parsed.records.some((r) => r.sourceKind === 'environment'))
 })
