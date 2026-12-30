@@ -52,16 +52,14 @@ export function composerPopupGlassStyles(theme: Theme): Record<string, unknown> 
   const dark = theme.palette.mode === 'dark'
   const styles: Record<string, unknown> = {
     backgroundImage: 'none',
-    backgroundColor: alpha(theme.palette.background.paper, dark ? 0.34 : 0.48),
+    backgroundColor: alpha(theme.palette.background.paper, dark ? 0.38 : 0.58),
     backdropFilter: GLASS_BACKDROP.heavy,
     WebkitBackdropFilter: GLASS_BACKDROP.heavy,
     border: '1px solid',
-    borderColor: dark
-      ? alpha(theme.palette.common.white, 0.16)
-      : alpha(theme.palette.common.white, 0.65),
+    borderColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 42, 48, 0.12)',
     boxShadow: dark
-      ? '0 20px 52px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
-      : '0 18px 44px rgba(15, 23, 42, 0.12), 0 0 0 0.5px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.8)'
+      ? '0 20px 52px rgba(0, 0, 0, 0.46), 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
+      : '0 16px 40px -6px rgba(15, 23, 42, 0.15), 0 4px 12px -2px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85)'
   }
   composerPopupGlassCache.set(theme, styles)
   return styles
