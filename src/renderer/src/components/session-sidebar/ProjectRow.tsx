@@ -33,6 +33,7 @@ import {
   sessionPinKey
 } from '../../lib/sessionOrder'
 import { usePinnedSessions } from '../../lib/usePinnedSessions'
+import { useSessionRowActionsByPath } from './useSessionRowActionsByPath'
 import { useSidebarDragOutDelete } from '../../lib/useSidebarDragOutDelete'
 import { triggerPoofAnnihilation } from '../../lib/annihilation/domSnapshotSampler'
 import {
@@ -506,36 +507,33 @@ export function ProjectSessionList({
         searchSessions === undefined &&
         deletingSessionsByPath.size === 0
     })
-  const sessionRowActionsByPath = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        onSelect: () => void
-        onRename: (name: string) => void | Promise<void>
-        onDelete: () => void
-        onExport: () => void
-        onTogglePin: () => void
-      }
-    >()
-    for (const session of orderedSessions) {
-      map.set(session.path, {
-        onSelect: () => onSelectSession(session.path, project.id),
-        onRename: (name) => onRenameSession(session.path, name),
-        onDelete: () => onDeleteSession(session, project.id),
-        onExport: () => onExportSession(session),
-        onTogglePin: () => togglePinSession(session)
-      })
-    }
-    return map
-  }, [
-    onDeleteSession,
-    onExportSession,
-    onRenameSession,
-    onSelectSession,
+  const handleProjectSessionSelect = useCallback(
+    (session: SessionSummary) => {
+      onSelectSession(session.path, project.id)
+    },
+    [onSelectSession, project.id]
+  )
+  const handleProjectSessionRename = useCallback(
+    (session: SessionSummary, name: string) => onRenameSession(session.path, name),
+    [onRenameSession]
+  )
+  const handleProjectSessionDelete = useCallback(
+    (session: SessionSummary) => {
+      onDeleteSession(session, project.id)
+    },
+    [onDeleteSession, project.id]
+  )
+  const sessionRowActionsByPath = useSessionRowActionsByPath(
     orderedSessions,
-    project.id,
-    togglePinSession
-  ])
+    {
+      onSelect: handleProjectSessionSelect,
+      onRename: handleProjectSessionRename,
+      onDelete: handleProjectSessionDelete,
+      onExport: onExportSession,
+      onTogglePin: togglePinSession
+    },
+    project.id
+  )
   const pinnedSessionIds = useMemo(
     () => pinnedSessions.map((session) => sessionPinKey(session)),
     [pinnedSessions]

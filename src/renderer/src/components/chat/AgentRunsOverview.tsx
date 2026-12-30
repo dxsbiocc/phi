@@ -31,6 +31,12 @@ import { agentDisplayLabel } from '../../lib/agentAvatar'
 import { useWallClockNow } from '../../lib/wallClockTicker'
 
 const StopIcon = PhiIcons.action.stop
+const AGENT_RUNS_PAPER_SX = composerPopupPaperSx({
+  width: 'min(420px, calc(100vw - 32px))',
+  maxHeight: '60vh',
+  overflowY: 'auto',
+  borderRadius: 2
+})
 
 function errorText(error: unknown): string {
   const message = formatUserFacingError(error)
@@ -447,12 +453,7 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
             elevation={0}
             onMouseEnter={hover.onEnter}
             onMouseLeave={hover.onLeave}
-            sx={composerPopupPaperSx({
-              width: 'min(420px, calc(100vw - 32px))',
-              maxHeight: '60vh',
-              overflowY: 'auto',
-              borderRadius: 2
-            })}
+            sx={AGENT_RUNS_PAPER_SX}
           >
             <AgentRunsListContent runs={runs} open={open} onOpenSession={handleOpenFromList} />
           </Paper>

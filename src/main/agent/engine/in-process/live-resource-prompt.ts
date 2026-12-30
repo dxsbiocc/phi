@@ -609,11 +609,11 @@ export function createLiveResourcePromptExtension(options: {
     const wrapSig = (cat.installedWrappers ?? [])
       .map((w) => `${w.id}:${w.version ?? ''}`)
       .join('\x1f')
-    const pkgLen = cat.catalogPackages?.length ?? 0
-    const firstPkg = pkgLen > 0 ? cat.catalogPackages![0]!.id : ''
-    const lastPkg = pkgLen > 1 ? cat.catalogPackages![pkgLen - 1]!.id : firstPkg
+    const pkgSig = (cat.catalogPackages ?? [])
+      .map((pkg) => `${pkg.id}:${pkg.installed ? 1 : 0}`)
+      .join('\x1f')
     const plugSig = (cat.installedPluginIds ?? []).join(',')
-    return `gen:${cat.generation ?? ''}|w:${wrapSig}|p:${pkgLen}:${firstPkg}:${lastPkg}|ip:${plugSig}|ag:${agentsSig}`
+    return `gen:${cat.generation ?? ''}|w:${wrapSig}|p:${pkgSig}|ip:${plugSig}|ag:${agentsSig}`
   }
 
   const refreshCatalogEntries = (
@@ -646,15 +646,6 @@ export function createLiveResourcePromptExtension(options: {
     const dynamicDiscovery = options.dynamicDiscovery
     if (dynamicDiscovery && dynamicDiscovery.mode !== 'shadow') {
       pi.on('tool_result', (event) => {
-        const liveRevision = options.getRevision?.() ?? -1
-        if (
-          cachedCatalogEntries.length === 0 ||
-          !options.getRevision ||
-          liveRevision !== cachedCatalogRevision
-        ) {
-          refreshCatalogEntries(liveRevision, options.listMcpSummaries?.())
-        }
-        if (cachedCatalogEntries.length === 0) return undefined
         let boundedPrompt: string | undefined
         let pendingReadKey: string | undefined
         let pendingEnvKey: string | undefined
@@ -675,6 +666,15 @@ export function createLiveResourcePromptExtension(options: {
           pendingEnvKey = envKey
         }
         if (!boundedPrompt) return undefined
+        const liveRevision = options.getRevision?.() ?? -1
+        if (
+          cachedCatalogEntries.length === 0 ||
+          !options.getRevision ||
+          liveRevision !== cachedCatalogRevision
+        ) {
+          refreshCatalogEntries(liveRevision, options.listMcpSummaries?.())
+        }
+        if (cachedCatalogEntries.length === 0) return undefined
         const discoveryContext = dynamicDiscovery.getContext(boundedPrompt)
         if (!discoveryContext) return undefined
         if (pendingReadKey !== undefined) {

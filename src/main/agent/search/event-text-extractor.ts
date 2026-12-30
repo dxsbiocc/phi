@@ -35,7 +35,7 @@ export const SEARCHABLE_TOOL_EVENT_TYPES = new Set([
 ])
 
 function sanitizeText(raw: string, maxLength = MAX_CONTENT_CHARS): string {
-  const withoutDataUris = raw.includes('data:') ? raw.replace(DATA_URI_RE, ' ') : raw
+  const withoutDataUris = /data:/i.test(raw) ? raw.replace(DATA_URI_RE, ' ') : raw
   // Strip decorative markdown syntax while preserving readable text and code identifiers (including underscores).
   const cleaned = withoutDataUris
     .replace(/```[a-zA-Z0-9_-]*\n?/g, ' ')

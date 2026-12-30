@@ -310,7 +310,7 @@ function readNewJsonlEvents(
       Math.min(READ_CHUNK_BYTES, Math.max(4096, fileSize - fromOffset))
     )
     const events: StoredSessionEvent[] = []
-    let carry: Buffer | null = null
+    let carryChunks: Buffer[] = []
     let position = fromOffset
     let remaining = fileSize - fromOffset
     let committedOffset = fromOffset
@@ -327,9 +327,10 @@ function readNewJsonlEvents(
         nl = buffer.indexOf(0x0a, start)
       ) {
         let parsed: StoredSessionEvent | null
-        if (carry) {
-          const fullLine = Buffer.concat([carry, buffer.subarray(start, nl)])
-          carry = null
+        if (carryChunks.length > 0) {
+          carryChunks.push(buffer.subarray(start, nl))
+          const fullLine = Buffer.concat(carryChunks)
+          carryChunks = []
           parsed = parseJsonlLineRange(fullLine, 0, fullLine.length)
         } else {
           parsed = parseJsonlLineRange(buffer, start, nl)
@@ -340,8 +341,7 @@ function readNewJsonlEvents(
       }
 
       if (start < bytesRead) {
-        const tail = buffer.subarray(start, bytesRead)
-        carry = carry ? Buffer.concat([carry, tail]) : Buffer.from(tail)
+        carryChunks.push(Buffer.from(buffer.subarray(start, bytesRead)))
       }
 
       position += bytesRead

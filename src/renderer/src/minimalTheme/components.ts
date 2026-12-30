@@ -6,6 +6,7 @@ import {
   MOTION_TOOLTIP_NEXT_DELAY_MS,
   MOTION_TOOLTIP_TRANSITION_TIMEOUT
 } from '../lib/motionTokens'
+import { buildGlassDialogSurface } from '../lib/workspaceAtmosphere'
 import { pxToRem } from './typography'
 import {
   elevatedOverlaySurface,
@@ -330,27 +331,16 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
             backgroundColor: isDark ? 'rgba(4, 10, 20, 0.34)' : 'rgba(15, 23, 42, 0.16)'
           }
         },
-        paper: ({ theme }) => {
-          const base = isDark ? theme.palette.background.default : theme.palette.background.paper
-          return {
-            // Modal content must override window drag regions behind it.
-            WebkitAppRegion: 'no-drag',
-            borderRadius: 16,
-            backgroundClip: 'padding-box',
-            boxShadow: isDark
-              ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 24px 60px -12px rgba(0, 0, 0, 0.72), 0 8px 22px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
-              : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 22px 56px -12px rgba(15, 23, 42, 0.18), 0 6px 18px -4px rgba(15, 23, 42, 0.08)',
-            backgroundImage: 'none',
-            backgroundColor: isDark
-              ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 56%, #121622) 64%, transparent)`
-              : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 38%, #ffffff) 66%, transparent)`,
-            backdropFilter: GLASS_BACKDROP.heavy,
-            WebkitBackdropFilter: GLASS_BACKDROP.heavy,
-            border: isDark
-              ? '1px solid rgba(255, 255, 255, 0.18)'
-              : '1px solid rgba(15, 23, 42, 0.11)'
-          }
-        }
+        paper: ({ theme }) => ({
+          // Modal content must override window drag regions behind it.
+          WebkitAppRegion: 'no-drag',
+          borderRadius: 16,
+          ...buildGlassDialogSurface(theme, {
+            alphaDark: 64,
+            alphaLight: 66,
+            compactShadow: true
+          })
+        })
       }
     },
     MuiDialogTitle: {

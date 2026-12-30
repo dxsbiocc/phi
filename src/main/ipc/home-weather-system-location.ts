@@ -140,6 +140,8 @@ final class PhiLocationDelegate: NSObject, CLLocationManagerDelegate {
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
     guard !gotLocation, let loc = locations.last else { return }
     gotLocation = true
+    timeoutWorkItem?.cancel()
+    timeoutWorkItem = nil
     manager.stopUpdatingLocation()
     let lat = loc.coordinate.latitude
     let lon = loc.coordinate.longitude
@@ -637,6 +639,7 @@ export async function ensureLocationHelperBundleInDir(helpersDir: string): Promi
   const stageSrcPath = join(stageRoot, `${LOCATION_HELPER_EXECUTABLE}.swift`)
   const backupBundleDir = join(helpersDir, `.location-prev-${suffix}.app`)
 
+  let promoted = false
   try {
     await mkdir(stageMacosDir, { recursive: true, mode: 0o700 })
     await writeFile(stagePlistPath, buildLocationHelperInfoPlist(), 'utf8')
@@ -653,9 +656,13 @@ export async function ensureLocationHelperBundleInDir(helpersDir: string): Promi
       )
     }
     await rename(stageBundleDir, bundleDir)
+    promoted = true
     await writeFile(hashSidecarPath, `${expectedHash}\n`, 'utf8')
     return binPath
   } catch {
+    if (!promoted && existsSync(backupBundleDir) && !existsSync(bundleDir)) {
+      await rename(backupBundleDir, bundleDir).catch(() => undefined)
+    }
     return null
   } finally {
     void rm(stageRoot, { recursive: true, force: true }).catch(() => undefined)
@@ -687,7 +694,7 @@ function runLocationCommand(
     }
 
     const child = spawn(command, args, {
-      stdio: ['ignore', 'pipe', 'pipe']
+      stdio: ['ignore', 'pipe', 'ignore']
     })
 
     let stdout = ''

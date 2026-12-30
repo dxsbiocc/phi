@@ -667,7 +667,10 @@ export class BackgroundJobsStore {
     try {
       while (this.desiredHistory !== null && this.desiredHistory !== this.persistedHistory) {
         const api = this.getApi()
-        if (typeof api?.writeBackgroundJobHistory !== 'function') break
+        if (typeof api?.writeBackgroundJobHistory !== 'function') {
+          this.desiredHistory = null
+          break
+        }
         const target = this.desiredHistory
         try {
           await api.writeBackgroundJobHistory(target)

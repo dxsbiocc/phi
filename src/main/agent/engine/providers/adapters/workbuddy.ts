@@ -347,10 +347,6 @@ export function createWorkBuddyAdapter(
               activeIdentity = decoded
             }
           }
-          const sourceInput = isRequestInput ? input.clone() : input
-          const targetInput = currentIdentity
-            ? resolveWorkBuddyChatTargetInput(sourceInput, currentIdentity.domain)
-            : sourceInput
           if (currentIdentity) {
             const wbHeaders = buildWorkBuddyChatHeaders(currentIdentity, { deviceSalt, bodyJson })
             for (const [key, value] of Object.entries(wbHeaders)) {
@@ -358,19 +354,27 @@ export function createWorkBuddyAdapter(
             }
           }
           if (isRequestInput && bodyOverride !== undefined) {
+            const resolvedTarget = currentIdentity
+              ? resolveWorkBuddyChatTargetInput(input.url, currentIdentity.domain)
+              : input.url
             const targetHref =
-              typeof targetInput === 'string'
-                ? targetInput
-                : targetInput instanceof URL
-                  ? targetInput.href
-                  : targetInput.url
+              typeof resolvedTarget === 'string'
+                ? resolvedTarget
+                : resolvedTarget instanceof URL
+                  ? resolvedTarget.href
+                  : resolvedTarget.url
             return baseFetch(targetHref, {
               method: input.method,
+              signal: input.signal,
               ...init,
               body: bodyOverride,
               headers
             })
           }
+          const sourceInput = isRequestInput ? input.clone() : input
+          const targetInput = currentIdentity
+            ? resolveWorkBuddyChatTargetInput(sourceInput, currentIdentity.domain)
+            : sourceInput
           return baseFetch(targetInput, {
             ...init,
             ...(bodyOverride !== undefined ? { body: bodyOverride } : {}),

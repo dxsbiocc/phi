@@ -61,13 +61,18 @@ function skipFieldInRowTail(
   return { pos: len, endedRow: true }
 }
 
-function skipRestOfRowGeneral(text: string, start: number, delimCode: number): number {
+function skipRestOfRowGeneral(
+  text: string,
+  start: number,
+  delimCode: number,
+  hasLf: boolean
+): number {
   const len = text.length
-  const nl = text.indexOf('\n', start)
-  const lineWindow = nl === -1 ? text.slice(start) : text.slice(start, nl)
-  const crRel = lineWindow.indexOf('\r')
-  if (nl === -1 && crRel === -1) return len
-  const eol = crRel !== -1 ? start + crRel : nl
+  const eolSearch = hasLf ? text.indexOf('\n', start) : text.indexOf('\r', start)
+  const lineWindow = eolSearch === -1 ? text.slice(start) : text.slice(start, eolSearch)
+  const crRel = hasLf ? lineWindow.indexOf('\r') : -1
+  if (eolSearch === -1 && crRel === -1) return len
+  const eol = crRel !== -1 ? start + crRel : eolSearch
   const quoteWindow = crRel !== -1 ? lineWindow.slice(0, crRel) : lineWindow
   if (quoteWindow.indexOf('"') === -1) {
     return advancePastEol(text, eol)
@@ -195,19 +200,30 @@ export function parseDelimitedText(
   const rows: string[][] = []
   let row: string[] = []
   let atFieldStartAfterDelim = false
+  let hasLf = true
 
   while (pos < len) {
-    // L1-cache-resident per-row fast path: find `\n` once, inspect the hot row slice
-    // for `\r` and `"` while still in L1D cache, and extract only the first `colLimit` cells.
+    // L1-cache-resident per-row fast path: find `\n` (or `\r` for CR-only files) once,
+    // inspect the hot row slice for `"` and stray `\r` while still in L1D cache,
+    // and extract only the first `colLimit` cells.
     if (row.length === 0) {
-      const nl = text.indexOf('\n', pos)
-      const rawLineEnd = nl === -1 ? len : nl
+      let eol = hasLf ? text.indexOf('\n', pos) : text.indexOf('\r', pos)
+      if (hasLf && eol === -1) {
+        const cr = text.indexOf('\r', pos)
+        if (cr !== -1 && cr < len - 1) {
+          hasLf = false
+          eol = cr
+        }
+      }
+      const rawLineEnd = eol === -1 ? len : eol
       const cleanEnd =
-        rawLineEnd > pos && text.charCodeAt(rawLineEnd - 1) === 13 ? rawLineEnd - 1 : rawLineEnd
+        hasLf && rawLineEnd > pos && text.charCodeAt(rawLineEnd - 1) === 13
+          ? rawLineEnd - 1
+          : rawLineEnd
       const lineSlice = text.slice(pos, cleanEnd)
-      if (lineSlice.indexOf('"') === -1 && lineSlice.indexOf('\r') === -1) {
+      if (lineSlice.indexOf('"') === -1 && (!hasLf || lineSlice.indexOf('\r') === -1)) {
         rows.push(parseCleanLinePrefix(lineSlice, delimiter, colLimit))
-        pos = nl === -1 ? len : nl + 1
+        pos = eol === -1 ? len : eol + 1
         if (rows.length >= rowLimit) return rows
         continue
       }
@@ -231,7 +247,7 @@ export function parseDelimitedText(
         atFieldStartAfterDelim = true
         continue
       }
-      pos = skipRestOfRowGeneral(text, pos, delimCode)
+      pos = skipRestOfRowGeneral(text, pos, delimCode, hasLf)
     } else {
       pos = advancePastEol(text, pos)
     }

@@ -21,6 +21,7 @@ import {
 } from '@mui/material'
 import type { RemoteProjectCreateInput } from '../../../../shared/projectLocation'
 import { PERMISSION_MODE_ICON_META } from '../../icons'
+import { glassInsetSurfaceSx } from '../../lib/minimalGlassStyles'
 import { permissionToggleButtonSx } from '../../lib/permissionModeStyle'
 import type { PermissionMode, RemoteHostProfile } from '../../types'
 import {
@@ -236,6 +237,7 @@ function NewProjectDialog({
           <Box
             component="label"
             sx={(theme) => ({
+              ...glassInsetSurfaceSx(theme),
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'space-between',
@@ -243,16 +245,11 @@ function NewProjectDialog({
               px: 1.5,
               py: 1.125,
               borderRadius: '12px',
-              backgroundClip: 'padding-box',
-              border: '1px solid',
-              borderColor:
-                theme.palette.mode === 'dark'
-                  ? 'rgba(255, 255, 255, 0.09)'
-                  : 'rgba(15, 23, 42, 0.08)',
               bgcolor:
                 theme.palette.mode === 'dark'
                   ? 'rgba(255, 255, 255, 0.035)'
                   : 'rgba(255, 255, 255, 0.28)',
+              boxShadow: 'none',
               cursor: 'pointer',
               userSelect: 'none',
               transition: 'border-color 180ms ease, background-color 180ms ease',

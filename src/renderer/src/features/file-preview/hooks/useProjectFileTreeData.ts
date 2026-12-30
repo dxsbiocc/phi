@@ -305,6 +305,23 @@ export function useProjectFileTreeData({
     if (cacheRevision === lastCacheRevisionRef.current || remoteConnectionUnavailable) return
     lastCacheRevisionRef.current = cacheRevision
     invalidateDirectoryCacheForSubtree(rootPath, treeStateKey)
+    for (const [path, version] of directoryVersions.current) {
+      if (path !== rootPath && !expandedPaths.has(path)) {
+        directoryVersions.current.set(path, version + 1)
+      }
+    }
+    setDirectories((current) => {
+      let changed = false
+      const next: Record<string, DirectoryLoadState> = {}
+      for (const [path, state] of Object.entries(current)) {
+        if (path === rootPath || expandedPaths.has(path)) {
+          next[path] = state
+        } else {
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
     loadDirectory(rootPath)
     for (const path of expandedPaths) {
       if (path !== rootPath) loadDirectory(path)

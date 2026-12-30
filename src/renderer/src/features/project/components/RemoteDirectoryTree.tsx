@@ -1,3 +1,4 @@
+import { glassInsetSurfaceSx } from '../../../lib/minimalGlassStyles'
 import { projectCopy } from '../lib/projectCopy'
 import { useUiLanguage } from '../../../lib/i18n'
 import { Box, Button, Stack, TextField } from '@mui/material'
@@ -144,20 +145,14 @@ export function RemoteDirectoryTree({
       />
       <Box
         sx={(theme) => ({
+          ...glassInsetSurfaceSx(theme),
           height: folderCreator.isOpen ? 308 : 248,
           minHeight: 210,
-          overflow: 'hidden',
-          backgroundClip: 'padding-box',
-          border: '1px solid',
-          borderColor:
-            theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.09)',
           borderRadius: '14px',
           bgcolor:
             theme.palette.mode === 'dark'
               ? 'rgba(255, 255, 255, 0.045)'
-              : 'rgba(255, 255, 255, 0.28)',
-          boxShadow:
-            theme.palette.mode === 'dark' ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05)' : 'none'
+              : 'rgba(255, 255, 255, 0.28)'
         })}
       >
         <ProjectFileTree

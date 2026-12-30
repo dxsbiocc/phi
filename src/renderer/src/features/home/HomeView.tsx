@@ -73,6 +73,9 @@ function recentWorkItemSignature(item: HomeRecentWorkItem): string {
     session.status ?? '',
     session.unreadKind ?? '',
     session.backgroundRunning ? '1' : '0',
+    String(session.messageCount ?? 0),
+    session.lastActivityAt ?? '',
+    session.modified ?? '',
     project?.id ?? '',
     project?.name ?? ''
   ].join('\0')
@@ -117,6 +120,9 @@ function useHomeRecentWork(
           ? cachedHomeProjectWorkResult.work
           : (projectResult?.work ?? cachedHomeProjectWorkResult?.work ?? EMPTY_PROJECT_WORK)
     if (source.length === 0) return EMPTY_PROJECT_WORK
+    if (source.every((item) => !item.project || activeProjectIds.has(item.project.id))) {
+      return source
+    }
     return source.filter((item) => !item.project || activeProjectIds.has(item.project.id))
   }, [activeProjectIds, projectResult, projectScopeKey, projects.length])
 

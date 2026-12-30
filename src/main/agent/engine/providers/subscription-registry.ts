@@ -210,6 +210,7 @@ export async function fetchSubscriptionProviderUsage(
     return cached.value
   }
 
+  let activeSig = initialSig
   try {
     let oauthEntry = listOAuthEntry()
     if (
@@ -222,7 +223,7 @@ export async function fetchSubscriptionProviderUsage(
 
     let credential: UsageFetchParams['credential'] | undefined
     let accountLabel: string | undefined
-    let activeSig = storedCredentialIdentitySig(authStorage, providerId)
+    activeSig = storedCredentialIdentitySig(authStorage, providerId)
     if (oauthEntry?.credential.type === 'oauth') {
       const cred = oauthEntry.credential
       accountLabel = cred.email ?? cred.accountId
@@ -248,6 +249,16 @@ export async function fetchSubscriptionProviderUsage(
       return undefined
     }
 
+    if (
+      !options.force &&
+      cached &&
+      cached.expiresAt > Date.now() &&
+      activeSig.length > 0 &&
+      cached.credentialSig === activeSig
+    ) {
+      return cached.value
+    }
+
     const fallbackCached = cached && cached.credentialSig === activeSig ? cached.value : undefined
     const params: UsageFetchParams = {
       provider: providerId,
@@ -270,7 +281,12 @@ export async function fetchSubscriptionProviderUsage(
     })
     return mapped
   } catch {
-    const activeSig = storedCredentialIdentitySig(authStorage, providerId)
-    return !options.force && cached && cached.credentialSig === activeSig ? cached.value : undefined
+    const fallbackSig = activeSig || storedCredentialIdentitySig(authStorage, providerId)
+    return !options.force &&
+      cached &&
+      fallbackSig.length > 0 &&
+      cached.credentialSig === fallbackSig
+      ? cached.value
+      : undefined
   }
 }

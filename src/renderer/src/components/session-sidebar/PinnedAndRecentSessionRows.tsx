@@ -76,7 +76,10 @@ export function PinnedAndRecentSessionRows({
             onDragEnd={onDragEnd}
             onDragCancel={onDragCancel}
           >
-            <SortableContext items={[...pinnedSessionIds]} strategy={verticalListSortingStrategy}>
+            <SortableContext
+              items={pinnedSessionIds as string[]}
+              strategy={verticalListSortingStrategy}
+            >
               {pinnedSessions.map((session) => {
                 const isDeleting = deletingSessionsByPath.get(session.path) === 'remote'
                 const rowActions = sessionRowActionsByPath.get(session.path)!

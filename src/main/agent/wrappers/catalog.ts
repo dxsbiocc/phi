@@ -52,10 +52,7 @@ interface CachedWrapperDirRecord {
   readonly markerStamp: FileStatStamp | null
   readonly manifestStamp: FileStatStamp | null
   readonly entry: WrapperCatalogEntry | undefined
-  validatedAtMs: number
 }
-
-const DIRECT_STAT_BURST_TTL_MS = 25
 
 interface CachedWrapperCatalogSnapshot {
   readonly treeSignature: string
@@ -336,24 +333,27 @@ function loadOrReuseWrapperDirRecord(
   dir: string,
   prev: CachedWrapperDirRecord | undefined
 ): { record: CachedWrapperDirRecord; reused: boolean } | null {
-  const now = Date.now()
-  if (prev && now - prev.validatedAtMs < DIRECT_STAT_BURST_TTL_MS) {
-    return { record: prev, reused: true }
-  }
   const dirStamp = readFileStatStamp(dir)
   if (!dirStamp) {
     directWrapperDirCache.delete(dir)
     return null
   }
-  const markerStamp = readFileStatStamp(join(dir, SOURCE_MARKER_FILE))
   const manifestStamp = readFileStatStamp(join(dir, MANIFEST_FILE))
+  if (
+    prev &&
+    sameFileStatStamp(prev.dirStamp, dirStamp) &&
+    sameFileStatStamp(prev.manifestStamp, manifestStamp)
+  ) {
+    rememberDirectWrapperDirRecord(dir, prev)
+    return { record: prev, reused: true }
+  }
+  const markerStamp = readFileStatStamp(join(dir, SOURCE_MARKER_FILE))
   if (
     prev &&
     sameFileStatStamp(prev.dirStamp, dirStamp) &&
     sameFileStatStamp(prev.markerStamp, markerStamp) &&
     sameFileStatStamp(prev.manifestStamp, manifestStamp)
   ) {
-    prev.validatedAtMs = now
     rememberDirectWrapperDirRecord(dir, prev)
     return { record: prev, reused: true }
   }
@@ -361,8 +361,7 @@ function loadOrReuseWrapperDirRecord(
     dirStamp,
     markerStamp,
     manifestStamp,
-    entry: markerStamp && manifestStamp ? loadCatalogEntryFromDir(dir) : undefined,
-    validatedAtMs: now
+    entry: markerStamp && manifestStamp ? loadCatalogEntryFromDir(dir) : undefined
   }
   rememberDirectWrapperDirRecord(dir, record)
   return { record, reused: false }

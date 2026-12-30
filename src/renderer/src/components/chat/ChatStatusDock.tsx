@@ -1,5 +1,6 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Box, ButtonBase, ClickAwayListener, IconButton, Paper, Popper } from '@mui/material'
+import { alpha } from '@mui/material/styles'
 import { chatCopy } from '../../features/chat/lib/chatCopy'
 import { PhiIcons } from '../../icons'
 import { agentRunOverviewLabel, type AgentRunOverviewEntry } from '../../lib/agentRunsOverview'
@@ -22,6 +23,7 @@ const HOVER_CLOSE_DELAY_MS = 220
 const SLIDE_INTERVAL_MS = 7000
 const STATUS_DOCK_PILL_WIDTH = 180
 const STATUS_DOCK_POPOVER_MAX_WIDTH = 420
+const STATUS_DOCK_POPOVER_PAPER_SX = composerPopupPaperSx({ overflow: 'hidden', borderRadius: 2 })
 
 type StatusSlideKind = 'agents' | 'todo'
 
@@ -148,7 +150,10 @@ function CarouselArrowButton({
         height: 24,
         border: 1,
         borderColor: 'divider',
-        '&:hover': { bgcolor: 'action.hover', borderColor: 'primary.main' }
+        '&:hover': {
+          bgcolor: alpha(theme.palette.background.paper, theme.palette.mode === 'dark' ? 0.56 : 0.78),
+          borderColor: 'primary.main'
+        }
       })}
     >
       <Box
@@ -365,10 +370,7 @@ function StatusDockPopover({
           width: `min(${STATUS_DOCK_POPOVER_MAX_WIDTH}px, calc(100vw - 32px))`
         }}
       >
-        <Paper
-          elevation={0}
-          sx={composerPopupPaperSx({ overflow: 'hidden', borderRadius: 2 })}
-        >
+        <Paper elevation={0} sx={STATUS_DOCK_POPOVER_PAPER_SX}>
           <Box sx={{ position: 'relative', overflow: 'hidden' }}>
             {slides.map((kind, slideIndex) => {
               const isActive = slideIndex === carousel.active

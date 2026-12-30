@@ -25,6 +25,7 @@ import { resolveProjectExpandedIds, type ProjectExpansionOverrides } from '../li
 import type { ProjectSidebarScrollTarget } from '../lib/app-shell/useWorkspaceSidebar'
 import { PinnedAndRecentSessionRows } from './session-sidebar/PinnedAndRecentSessionRows'
 import { ProjectRow } from './session-sidebar/ProjectRow'
+import { useSessionRowActionsByPath } from './session-sidebar/useSessionRowActionsByPath'
 import { SessionDeleteDialogs } from './session-sidebar/SessionDeleteDialogs'
 import {
   SidebarDragOverlay,
@@ -295,98 +296,23 @@ function SessionSidebarImpl({
   // Elapsed time is only rendered inside hovered SessionRow tooltips
   // (SessionHoverStatusText), which owns its own live clock subscription
   // while open — avoiding 1Hz full-sidebar re-renders during active runs.
-  const sessionRowActionsCacheRef = useRef<{
-    deps: readonly [
-      typeof onSelectSession,
-      typeof onRenameSession,
-      typeof requestSessionDelete,
-      typeof onExportSession,
-      typeof togglePinSession
-    ]
-    entries: Map<
-      string,
-      {
-        session: SessionSummary
-        actions: {
-          onSelect: () => void
-          onRename: (name: string) => void | Promise<void>
-          onDelete: () => void
-          onExport: () => void
-          onTogglePin: () => void
-        }
-      }
-    >
-  } | null>(null)
-  /* eslint-disable react-hooks/refs -- Intentional render-time incremental cache to preserve per-session action callback identity. */
-  const sessionRowActionsByPath = useMemo(() => {
-    const prev = sessionRowActionsCacheRef.current
-    const depsSame =
-      prev !== null &&
-      prev.deps[0] === onSelectSession &&
-      prev.deps[1] === onRenameSession &&
-      prev.deps[2] === requestSessionDelete &&
-      prev.deps[3] === onExportSession &&
-      prev.deps[4] === togglePinSession
-    const nextEntries = new Map<
-      string,
-      {
-        session: SessionSummary
-        actions: {
-          onSelect: () => void
-          onRename: (name: string) => void | Promise<void>
-          onDelete: () => void
-          onExport: () => void
-          onTogglePin: () => void
-        }
-      }
-    >()
-    const map = new Map<
-      string,
-      {
-        onSelect: () => void
-        onRename: (name: string) => void | Promise<void>
-        onDelete: () => void
-        onExport: () => void
-        onTogglePin: () => void
-      }
-    >()
-    for (const session of orderedSessions) {
-      const cached = depsSame ? prev.entries.get(session.path) : undefined
-      const actions =
-        cached && cached.session === session
-          ? cached.actions
-          : {
-              onSelect: () => {
-                void onSelectSession(session.path)
-              },
-              onRename: (name: string) => onRenameSession(session.path, name),
-              onDelete: () => requestSessionDelete(session),
-              onExport: () => onExportSession(session),
-              onTogglePin: () => togglePinSession(session)
-            }
-      nextEntries.set(session.path, { session, actions })
-      map.set(session.path, actions)
-    }
-    sessionRowActionsCacheRef.current = {
-      deps: [
-        onSelectSession,
-        onRenameSession,
-        requestSessionDelete,
-        onExportSession,
-        togglePinSession
-      ],
-      entries: nextEntries
-    }
-    return map
-  }, [
-    onExportSession,
-    onRenameSession,
-    onSelectSession,
-    orderedSessions,
-    requestSessionDelete,
-    togglePinSession
-  ])
-  /* eslint-enable react-hooks/refs */
+  const handleSelectOrderedSession = useCallback(
+    (session: SessionSummary) => {
+      void onSelectSession(session.path)
+    },
+    [onSelectSession]
+  )
+  const handleRenameOrderedSession = useCallback(
+    (session: SessionSummary, name: string) => onRenameSession(session.path, name),
+    [onRenameSession]
+  )
+  const sessionRowActionsByPath = useSessionRowActionsByPath(orderedSessions, {
+    onSelect: handleSelectOrderedSession,
+    onRename: handleRenameOrderedSession,
+    onDelete: requestSessionDelete,
+    onExport: onExportSession,
+    onTogglePin: togglePinSession
+  })
 
   useEffect(() => () => trustedDialogs.dispose(), [trustedDialogs])
 

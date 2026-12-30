@@ -16,6 +16,7 @@ import type { TransitionProps } from '@mui/material/transitions'
 import { LuX } from 'react-icons/lu'
 
 import { acquireUiTransitionBudget, prefersReducedMotion } from '../lib/motionTokens'
+import { buildGlassDialogSurface } from '../lib/workspaceAtmosphere'
 
 export type GlassBlurIntensity = 'sm' | 'md' | 'xl'
 
@@ -399,33 +400,28 @@ export function MinimalGlassDialog({
     () => ({
       backdrop: GLASS_BACKDROP_SLOT,
       paper: {
-        sx: (theme: Theme) => {
-          const isDark = theme.palette.mode === 'dark'
-          return {
-            position: 'relative',
-            width: '100%',
-            maxWidth,
-            m: { xs: 2, sm: 3 },
-            p: 3,
-            borderRadius: '24px',
-            overflow: 'hidden',
-            backgroundClip: 'padding-box',
-            backgroundImage: 'none',
-            // Keep true translucency (~72% alpha) so sharp background content
-            // visibly refracts through the glass while preserving high text contrast.
-            backgroundColor: isDark
-              ? 'color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, #18181b) 38%, #16161a) 72%, transparent)'
-              : 'color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, #ffffff) 34%, #ffffff) 72%, transparent)',
-            border: isDark
-              ? '1px solid rgba(255, 255, 255, 0.16)'
-              : '1px solid rgba(15, 23, 42, 0.11)',
-            boxShadow: isDark
-              ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 28px 70px -12px rgba(0, 0, 0, 0.76), 0 8px 24px -4px rgba(0, 0, 0, 0.42), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
-              : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 24px 64px -12px rgba(15, 23, 42, 0.2), 0 6px 20px -4px rgba(15, 23, 42, 0.08)',
-            backdropFilter: `blur(${blurPx}px) saturate(1.8)`,
-            WebkitBackdropFilter: `blur(${blurPx}px) saturate(1.8)`
-          }
-        }
+        sx: (theme: Theme) => ({
+          position: 'relative',
+          width: '100%',
+          maxWidth,
+          m: { xs: 2, sm: 3 },
+          p: 3,
+          borderRadius: '24px',
+          overflow: 'hidden',
+          // Keep true translucency (~72% alpha) so sharp background content
+          // visibly refracts through the glass while preserving high text contrast.
+          ...buildGlassDialogSurface(theme, {
+            alphaDark: 72,
+            alphaLight: 72,
+            darkBaseMix: 38,
+            lightBaseMix: 34,
+            darkBaseFallback: '#18181b',
+            darkTintColor: '#16161a',
+            lightBaseFallback: '#ffffff',
+            darkBorderAlpha: 0.16,
+            backdropFilter: `blur(${blurPx}px) saturate(1.8)`
+          })
+        })
       }
     }),
     [blurPx, maxWidth]

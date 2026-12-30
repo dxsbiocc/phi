@@ -47,7 +47,7 @@ export function normalizeSearchText(value: string): string {
       (code < 0x20 && code !== 9 && code !== 10 && code !== 13) ||
       code === 0x7f
     ) {
-      return stripControlChars(value).normalize('NFKC').toLocaleLowerCase()
+      return stripControlChars(value).normalize('NFKC').toLowerCase()
     }
     if (code >= 65 && code <= 90) needsUpperFold = true
   }
