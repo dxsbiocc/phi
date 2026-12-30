@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import type { RemoteDoctorReport } from '../../shared/remoteDoctorTypes'
 import type { RemoteProjectCreateInput } from '../../shared/projectLocation'
 import { readAppUiLanguage } from './app-settings'
@@ -20,6 +19,7 @@ import {
 } from './wrappers/remote-ssh-diagnostics'
 import { shellQuote, type RemoteSshSession } from './wrappers/remote-ssh-session'
 import { connectSharedSshSession } from './wrappers/shared-ssh-connection'
+import { systemSftpAvailable } from './wrappers/system-sftp'
 
 const REQUIRED_CHECKS = ['ssh', 'sftp', 'path', 'path_read', 'path_write', 'shell'] as const
 const WORKSPACE_CHECK_SENTINEL = '__PHI_WSC_V1__'
@@ -27,16 +27,7 @@ const CREATE_CONNECT_TIMEOUT_MS = 15_000
 const CREATE_EXEC_TIMEOUT_MS = 15_000
 const CREATE_QUEUE_TIMEOUT_MS = 10_000
 
-let cachedSystemSftpAvailable: boolean | undefined
 const verifiedHostShells = new Set<string>()
-
-function systemSftpAvailable(): boolean {
-  if (cachedSystemSftpAvailable === true) return true
-  const result = spawnSync('sftp', ['-h'], { stdio: 'ignore', timeout: 2_000 })
-  const available = !result.error
-  if (available) cachedSystemSftpAvailable = true
-  return available
-}
 
 /** Clears the in-memory verified Bash login-shell cache (primarily for tests). */
 export function clearVerifiedRemoteHostShellCache(): void {
@@ -50,7 +41,8 @@ function hostShellCacheKey(agentDir: string, profile: RemoteHostProfile): string
     profile.hostAlias,
     profile.user ?? '',
     profile.port ?? '',
-    profile.identityFile ?? ''
+    profile.identityFile ?? '',
+    profile.source ?? ''
   ])
 }
 

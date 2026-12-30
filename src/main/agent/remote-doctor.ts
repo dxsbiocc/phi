@@ -1,4 +1,3 @@
-import { spawnSync } from 'node:child_process'
 import type {
   RemoteDoctorCheck,
   RemoteDoctorOptions,
@@ -39,6 +38,7 @@ import {
   shellQuote,
   type RemoteSshSession
 } from './wrappers/remote-ssh-session'
+import { systemSftpAvailable } from './wrappers/system-sftp'
 
 const CHECK_TIMEOUT_MS = 15_000
 const CONNECT_TIMEOUT_MS = 15_000
@@ -61,16 +61,6 @@ export interface RemoteDoctorDependencies {
   persistAvailability?: boolean
   /** Bypass in-flight deduplication for isolated tests. */
   skipInFlightDedupe?: boolean
-}
-
-let cachedSystemSftpAvailable: boolean | undefined
-
-function systemSftpAvailable(): boolean {
-  if (cachedSystemSftpAvailable === true) return true
-  const result = spawnSync('sftp', ['-h'], { stdio: 'ignore', timeout: 2_000 })
-  const available = !result.error
-  if (available) cachedSystemSftpAvailable = true
-  return available
 }
 
 class DoctorTimeoutError extends Error {}

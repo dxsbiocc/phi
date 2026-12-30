@@ -23,14 +23,56 @@ const SEARCH_CONTROL_CHAR_TEST_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/
 // eslint-disable-next-line no-control-regex
 const SEARCH_CONTROL_CHAR_REPLACE_RE = /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+/g
 
+const EMPTY_PHRASES: string[] = []
+
 function stripControlChars(value: string): string {
   return SEARCH_CONTROL_CHAR_TEST_RE.test(value)
     ? value.replace(SEARCH_CONTROL_CHAR_REPLACE_RE, ' ')
     : value
 }
 
+/**
+ * Fast ASCII-path normalization that avoids crossing into ICU `normalize('NFKC')`
+ * and `toLocaleLowerCase()` when `value` contains only printable ASCII (`0x20..0x7E`)
+ * or standard ASCII whitespace (`\t`, `\n`, `\r`). Falls back to full NFKC + locale
+ * case-folding whenever any non-ASCII or control character is present.
+ */
 export function normalizeSearchText(value: string): string {
-  return stripControlChars(value).normalize('NFKC').toLocaleLowerCase()
+  const len = value.length
+  let needsUpperFold = false
+  for (let i = 0; i < len; i += 1) {
+    const code = value.charCodeAt(i)
+    if (
+      code >= 0x80 ||
+      (code < 0x20 && code !== 9 && code !== 10 && code !== 13) ||
+      code === 0x7f
+    ) {
+      return stripControlChars(value).normalize('NFKC').toLocaleLowerCase()
+    }
+    if (code >= 65 && code <= 90) needsUpperFold = true
+  }
+  return needsUpperFold ? value.toLowerCase() : value
+}
+
+/**
+ * Computes a 32-bit character presence bitmask over normalized lowercase text:
+ * bits 0..25: 'a'..'z'
+ * bits 26..30: digits ('0'..'9' folded mod 5)
+ * bit 31: non-ASCII / CJK presence
+ */
+export function computeNormalizedSearchCharMask(normalized: string): number {
+  let mask = 0
+  for (let i = 0; i < normalized.length; i += 1) {
+    const c = normalized.charCodeAt(i)
+    if (c >= 97 && c <= 122) {
+      mask |= 1 << (c - 97)
+    } else if (c >= 48 && c <= 57) {
+      mask |= 1 << (26 + ((c - 48) % 5))
+    } else if (c >= 0x80) {
+      mask |= 1 << 31
+    }
+  }
+  return mask | 0
 }
 
 function parseRoleFilter(value: string): SearchMessageRole | null {
@@ -39,6 +81,14 @@ function parseRoleFilter(value: string): SearchMessageRole | null {
   if (normalized === 'assistant' || normalized === 'ai') return 'assistant'
   if (normalized === 'tool' || normalized === 'file') return 'tool'
   return null
+}
+
+function isSimpleSingleTokenQuery(cleaned: string): boolean {
+  for (let i = 0; i < cleaned.length; i += 1) {
+    const c = cleaned.charCodeAt(i)
+    if (c <= 32 || c === 34 || c === 58 || c >= 0x80) return false
+  }
+  return true
 }
 
 export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
@@ -56,17 +106,33 @@ export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
     }
   }
 
+  if (isSimpleSingleTokenQuery(cleaned)) {
+    const lower = cleaned.toLowerCase()
+    return {
+      raw: rawQuery,
+      normalized: lower,
+      terms: [lower],
+      phrases: EMPTY_PHRASES.slice(),
+      projectFilter: null,
+      roleFilter: null,
+      titleOnly: false,
+      hasContentCriteria: true
+    }
+  }
+
   const phrases: string[] = []
   const terms: string[] = []
   let projectFilter: string | null = null
   let roleFilter: SearchMessageRole | null = null
   let titleOnly = false
 
-  const withoutPhrases = cleaned.replace(/"([^"]+)"/g, (_match, inner: string) => {
-    const normalizedPhrase = normalizeSearchText(inner).trim()
-    if (normalizedPhrase) phrases.push(normalizedPhrase)
-    return ' '
-  })
+  const withoutPhrases = cleaned.includes('"')
+    ? cleaned.replace(/"([^"]+)"/g, (_match, inner: string) => {
+        const normalizedPhrase = normalizeSearchText(inner).trim()
+        if (normalizedPhrase) phrases.push(normalizedPhrase)
+        return ' '
+      })
+    : cleaned
 
   for (const rawToken of withoutPhrases.split(/\s+/)) {
     const token = rawToken.trim()
@@ -94,7 +160,7 @@ export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
     }
   }
 
-  const allTokens = [...phrases, ...terms]
+  const allTokens = phrases.length === 0 ? terms : [...phrases, ...terms]
   return {
     raw: rawQuery,
     normalized: allTokens.join(' '),
@@ -113,14 +179,11 @@ export function parseSearchQuery(rawQuery: string): ParsedSearchQuery {
  */
 function normalizeWithIndexMap(text: string): {
   normalized: string
-  mapRange: (start: number, end: number) => HighlightRange
+  mapRange?: (start: number, end: number) => HighlightRange
 } {
   const fastNormalized = normalizeSearchText(text)
   if (fastNormalized.length === text.length) {
-    return {
-      normalized: fastNormalized,
-      mapRange: (start, end) => ({ start, end })
-    }
+    return { normalized: fastNormalized }
   }
 
   let normalized = ''
@@ -152,24 +215,127 @@ function normalizeWithIndexMap(text: string): {
   }
 }
 
+function isWordCharCode(code: number): boolean {
+  return (
+    (code >= 97 && code <= 122) || (code >= 48 && code <= 57) || (code >= 0x4e00 && code <= 0x9fff)
+  )
+}
+
+function isSeparatorCharCode(code: number): boolean {
+  return (
+    code === 32 ||
+    code === 9 ||
+    code === 10 ||
+    code === 13 ||
+    code === 45 || // '-'
+    code === 95 || // '_'
+    code === 46 || // '.'
+    code === 47 || // '/'
+    code === 58 // ':'
+  )
+}
+
+export function isAsciiAlnumShortTerm(term: string): boolean {
+  if (term.length < 2 || term.length > 8) return false
+  for (let i = 0; i < term.length; i += 1) {
+    const c = term.charCodeAt(i)
+    if (!((c >= 97 && c <= 122) || (c >= 48 && c <= 57))) return false
+  }
+  return true
+}
+
+function hasInitialSubsequenceMatch(text: string, query: string): boolean {
+  let queryIndex = 0
+  let atBoundary = true
+  const qLen = query.length
+  const tLen = text.length
+
+  for (let i = 0; i < tLen && queryIndex < qLen; i += 1) {
+    const code = text.charCodeAt(i)
+    const isWord = isWordCharCode(code)
+    if (atBoundary && isWord && code === query.charCodeAt(queryIndex)) {
+      queryIndex += 1
+      atBoundary = false
+      continue
+    }
+    atBoundary = !isWord
+  }
+  return queryIndex === qLen
+}
+
 function findInitialSubsequenceRanges(text: string, query: string): HighlightRange[] | null {
   const ranges: HighlightRange[] = []
   let queryIndex = 0
   let atBoundary = true
 
   for (let i = 0; i < text.length && queryIndex < query.length; i += 1) {
-    const ch = text[i]
-    const isWordChar = /[a-z0-9\u4e00-\u9fff]/.test(ch)
-    if (atBoundary && isWordChar && ch === query[queryIndex]) {
+    const code = text.charCodeAt(i)
+    const isWord = isWordCharCode(code)
+    if (atBoundary && isWord && code === query.charCodeAt(queryIndex)) {
       ranges.push({ start: i, end: i + 1 })
       queryIndex += 1
       atBoundary = false
       continue
     }
-    atBoundary = !isWordChar
+    atBoundary = !isWord
   }
 
   return queryIndex === query.length ? ranges : null
+}
+
+function appendTokenHighlightRanges(
+  token: string,
+  normalized: string,
+  mapRange: ((start: number, end: number) => HighlightRange) | undefined,
+  ranges: HighlightRange[]
+): void {
+  if (!token) return
+  let searchFrom = 0
+  let foundDirect = false
+  const normLen = normalized.length
+  const tokenLen = token.length
+  const step = tokenLen > 1 ? tokenLen : 1
+  while (searchFrom < normLen) {
+    const idx = normalized.indexOf(token, searchFrom)
+    if (idx === -1) break
+    foundDirect = true
+    ranges.push(mapRange ? mapRange(idx, idx + tokenLen) : { start: idx, end: idx + tokenLen })
+    searchFrom = idx + step
+  }
+
+  if (!foundDirect && isAsciiAlnumShortTerm(token)) {
+    const initials = findInitialSubsequenceRanges(normalized, token)
+    if (initials) {
+      for (let i = 0; i < initials.length; i += 1) {
+        const r = initials[i]!
+        ranges.push(mapRange ? mapRange(r.start, r.end) : r)
+      }
+    }
+  }
+}
+
+/**
+ * Computes highlight ranges reusing an already-computed `preNormalized` string
+ * whenever `preNormalized.length === text.length` (skipping redundant normalization).
+ */
+export function computeHighlightRangesWithNormalized(
+  text: string,
+  preNormalized: string,
+  terms: readonly string[],
+  phrases: readonly string[]
+): HighlightRange[] {
+  if (!text || (terms.length === 0 && phrases.length === 0)) return []
+  if (preNormalized.length !== text.length) {
+    return computeHighlightRanges(text, terms, phrases)
+  }
+  const ranges: HighlightRange[] = []
+  for (let i = 0; i < phrases.length; i += 1) {
+    appendTokenHighlightRanges(phrases[i]!, preNormalized, undefined, ranges)
+  }
+  for (let i = 0; i < terms.length; i += 1) {
+    appendTokenHighlightRanges(terms[i]!, preNormalized, undefined, ranges)
+  }
+  return ranges.length <= 1 ? ranges : mergeHighlightRanges(ranges)
 }
 
 /**
@@ -181,46 +347,59 @@ export function computeHighlightRanges(
   terms: readonly string[],
   phrases: readonly string[]
 ): HighlightRange[] {
-  if (!text) return []
-  const tokens = [...phrases, ...terms].filter((token) => token.length > 0)
-  if (tokens.length === 0) return []
+  if (!text || (terms.length === 0 && phrases.length === 0)) return []
 
   const { normalized, mapRange } = normalizeWithIndexMap(text)
   const ranges: HighlightRange[] = []
-
-  for (const token of tokens) {
-    let searchFrom = 0
-    let foundDirect = false
-    while (searchFrom < normalized.length) {
-      const idx = normalized.indexOf(token, searchFrom)
-      if (idx === -1) break
-      foundDirect = true
-      ranges.push(mapRange(idx, idx + token.length))
-      searchFrom = idx + Math.max(1, token.length)
-    }
-
-    if (!foundDirect && token.length >= 2 && token.length <= 8 && /^[a-z0-9]+$/.test(token)) {
-      const initials = findInitialSubsequenceRanges(normalized, token)
-      if (initials) {
-        for (const r of initials) ranges.push(mapRange(r.start, r.end))
-      }
-    }
+  for (let i = 0; i < phrases.length; i += 1) {
+    appendTokenHighlightRanges(phrases[i]!, normalized, mapRange, ranges)
   }
-
-  return mergeHighlightRanges(ranges)
+  for (let i = 0; i < terms.length; i += 1) {
+    appendTokenHighlightRanges(terms[i]!, normalized, mapRange, ranges)
+  }
+  return ranges.length <= 1 ? ranges : mergeHighlightRanges(ranges)
 }
 
-function scoreSingleTerm(normalized: string, term: string): number {
+function scoreSingleTerm(normalized: string, term: string, allowInitial: boolean): number {
   const idx = normalized.indexOf(term)
   if (idx !== -1) {
     if (idx === 0) return 2.5
-    if (idx > 0 && /[\s\-_./:]/.test(normalized[idx - 1])) return 1.9
+    if (isSeparatorCharCode(normalized.charCodeAt(idx - 1))) return 1.9
     return 1.4
   }
-  if (term.length >= 2 && term.length <= 8 && /^[a-z0-9]+$/.test(term)) {
-    return findInitialSubsequenceRanges(normalized, term) ? 0.9 : 0
+  if (allowInitial) {
+    return hasInitialSubsequenceMatch(normalized, term) ? 0.9 : 0
   }
   return 0
+}
+
+/**
+ * Zero-allocation scorer against an already-normalized lowercase field string.
+ */
+export function scoreNormalizedFieldMatch(
+  normalized: string,
+  phrases: readonly string[],
+  terms: readonly string[],
+  termAllowInitial?: readonly boolean[]
+): number {
+  if (!normalized) return 0
+  let score = 0
+
+  for (let i = 0; i < phrases.length; i += 1) {
+    const idx = normalized.indexOf(phrases[i]!)
+    if (idx === -1) return 0
+    score += idx === 0 ? 3.0 : 2.2
+  }
+
+  for (let i = 0; i < terms.length; i += 1) {
+    const term = terms[i]!
+    const allowInitial = termAllowInitial ? termAllowInitial[i]! : isAsciiAlnumShortTerm(term)
+    const termScore = scoreSingleTerm(normalized, term, allowInitial)
+    if (termScore <= 0) return 0
+    score += termScore
+  }
+
+  return score
 }
 
 /**
@@ -229,22 +408,7 @@ function scoreSingleTerm(normalized: string, term: string): number {
  */
 export function scoreFieldMatch(text: string, parsed: ParsedSearchQuery): number {
   if (!parsed.hasContentCriteria || !text) return 0
-  const normalized = normalizeSearchText(text)
-  let score = 0
-
-  for (const phrase of parsed.phrases) {
-    const idx = normalized.indexOf(phrase)
-    if (idx === -1) return 0
-    score += idx === 0 ? 3.0 : 2.2
-  }
-
-  for (const term of parsed.terms) {
-    const termScore = scoreSingleTerm(normalized, term)
-    if (termScore <= 0) return 0
-    score += termScore
-  }
-
-  return score
+  return scoreNormalizedFieldMatch(normalizeSearchText(text), parsed.phrases, parsed.terms)
 }
 
 /**

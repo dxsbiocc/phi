@@ -113,7 +113,10 @@ test('background wakeup injects direct todo reconciliation guidance and nudges o
   const toolResult = handlers.get('tool_result')!
 
   // Run 1 initializes todo in the active user turn
-  beforeStart({ prompt: 'Run GATK HaplotypeCaller and count SNPs', systemPrompt: ['BASE_SYSTEM'] }, mainCtx)
+  beforeStart(
+    { prompt: 'Run GATK HaplotypeCaller and count SNPs', systemPrompt: ['BASE_SYSTEM'] },
+    mainCtx
+  )
   toolResult(
     {
       toolCallId: 'call_init',
@@ -139,7 +142,7 @@ test('background wakeup injects direct todo reconciliation guidance and nudges o
   assert.match(wakeup.systemPrompt[1], /background task or system continuation just resumed/i)
   assert.doesNotMatch(wakeup.systemPrompt[1], /unrelated quick question/i)
 
-  const runBash = (n: number) =>
+  const runBash = (n: number): { additionalContext?: string } | undefined =>
     toolResult(
       {
         toolCallId: `call_${n}`,
@@ -168,7 +171,11 @@ test('background wakeup injects direct todo reconciliation guidance and nudges o
       toolName: 'todo',
       input: { op: 'done', task: 'Provision GATK environment' },
       content: [{ type: 'text', text: 'ok' }],
-      details: { phases: [{ name: 'Analysis', tasks: [{ content: 'Count SNPs from VCF', status: 'in_progress' }] }] },
+      details: {
+        phases: [
+          { name: 'Analysis', tasks: [{ content: 'Count SNPs from VCF', status: 'in_progress' }] }
+        ]
+      },
       isError: false
     },
     mainCtx

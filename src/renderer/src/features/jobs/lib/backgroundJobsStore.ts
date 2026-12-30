@@ -211,9 +211,9 @@ export class BackgroundJobsStore {
   private readonly clearIntervalFn: NonNullable<BackgroundJobsStoreOptions['clearInterval']>
   private historyHydration: Promise<void> | undefined
   private historyReady = false
-  private historyWriteQueue: Promise<void> = Promise.resolve()
+  private writingHistory = false
   private persistedHistory: string | null = null
-  private pendingHistory: string | null = null
+  private desiredHistory: string | null = null
   private state: BackgroundJobsSnapshot
   private readonly listeners = new Set<() => void>()
   private readonly dataListeners = new Set<() => void>()
@@ -653,18 +653,40 @@ export class BackgroundJobsStore {
     const api = this.getApi()
     if (!this.historyReady || typeof api?.writeBackgroundJobHistory !== 'function') return
     const serialized = observed ?? this.history.serialize()
-    if (serialized === this.persistedHistory || serialized === this.pendingHistory) return
-    this.pendingHistory = serialized
-    this.historyWriteQueue = this.historyWriteQueue
-      .catch(() => undefined)
-      .then(() => api.writeBackgroundJobHistory(serialized))
-      .then(() => {
-        this.persistedHistory = serialized
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.pendingHistory === serialized) this.pendingHistory = null
-      })
+    this.desiredHistory = serialized
+    if (!this.writingHistory && serialized === this.persistedHistory) {
+      this.desiredHistory = null
+      return
+    }
+    if (this.writingHistory) return
+    this.writingHistory = true
+    void this.drainHistoryWrites()
+  }
+
+  private async drainHistoryWrites(): Promise<void> {
+    try {
+      while (this.desiredHistory !== null && this.desiredHistory !== this.persistedHistory) {
+        const api = this.getApi()
+        if (typeof api?.writeBackgroundJobHistory !== 'function') break
+        const target = this.desiredHistory
+        try {
+          await api.writeBackgroundJobHistory(target)
+          this.persistedHistory = target
+        } catch {
+          if (this.desiredHistory === target) this.desiredHistory = null
+          break
+        }
+      }
+      if (this.desiredHistory === this.persistedHistory) {
+        this.desiredHistory = null
+      }
+    } finally {
+      this.writingHistory = false
+      if (this.desiredHistory !== null && this.desiredHistory !== this.persistedHistory) {
+        this.writingHistory = true
+        void this.drainHistoryWrites()
+      }
+    }
   }
 
   private emitTick(): void {

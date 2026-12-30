@@ -659,7 +659,7 @@ export async function createRemoteProject(
       ...remoteConnectionConfigForProfile(profile)
     })
     try {
-      const result = await session.exec(`cd ${shellQuote(remoteRoot)} && pwd -P`)
+      const result = await session.exec(`cd -P -- ${shellQuote(remoteRoot)} && pwd -P`)
       canonicalRoot = result.stdout.replace(/\r?\n$/, '')
       if (result.code !== 0 || !canonicalRoot.startsWith('/') || /[\r\n\0]/.test(canonicalRoot)) {
         throw new Error('无法在服务器上确认项目目录')

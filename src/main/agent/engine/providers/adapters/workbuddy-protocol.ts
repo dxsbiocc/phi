@@ -217,6 +217,24 @@ export function workbuddyChatBase(domain: string | undefined, cnOverride?: strin
   return resolveWorkBuddyCnGateway(cnOverride) || WORKBUDDY_CN_CHAT_BASE
 }
 
+export function resolveWorkBuddyChatTargetInput(
+  input: string | URL | Request,
+  domain: string | undefined,
+  cnOverride?: string
+): string | URL | Request {
+  const endpoint = `${workbuddyChatBase(domain, cnOverride)}/v2/chat/completions`
+  if (typeof input === 'string') {
+    return input.includes('/v2/chat/completions') ? endpoint : input
+  }
+  if (input instanceof URL) {
+    return input.href.includes('/v2/chat/completions') ? endpoint : input
+  }
+  if (typeof Request !== 'undefined' && input instanceof Request) {
+    return input.url.includes('/v2/chat/completions') ? new Request(endpoint, input) : input
+  }
+  return input
+}
+
 export function workbuddyBillingBase(domain: string | undefined, cnOverride?: string): string {
   if (workbuddyRegionOf(domain) === 'global') return workbuddyGlobalBase(domain)
   return resolveWorkBuddyCnGateway(cnOverride) || WORKBUDDY_CN_BILLING_BASE
@@ -481,8 +499,7 @@ export async function refreshWorkBuddyToken(
   }
   const code = typeof doc.code === 'number' ? doc.code : -1
   if (!response.ok || (code !== 0 && code !== 200)) {
-    const isSessionDead =
-      code === 12153 || /offline user session not found/i.test(rawText)
+    const isSessionDead = code === 12153 || /offline user session not found/i.test(rawText)
     const isDefinitive = isSessionDead || response.status === 401 || response.status === 403
     const message = isSessionDead
       ? `WorkBuddy 登录会话已失效 (code ${code})，请重新登录。`
@@ -581,8 +598,149 @@ function formatDashedUuid(hex32: string): string {
   return `${hex32.slice(0, 8)}-${hex32.slice(8, 12)}-${hex32.slice(12, 16)}-${hex32.slice(16, 20)}-${hex32.slice(20, 32)}`
 }
 
+function skipJsonWhitespace(text: string, from: number): number {
+  let i = from
+  while (i < text.length) {
+    const c = text.charCodeAt(i)
+    if (c === 32 || c === 9 || c === 10 || c === 13) i += 1
+    else break
+  }
+  return i
+}
+
+function skipJsonStringLiteral(text: string, openQuoteIdx: number): number {
+  let i = openQuoteIdx + 1
+  while (i < text.length) {
+    const c = text.charCodeAt(i)
+    if (c === 34) return i + 1
+    if (c === 92) i += 2
+    else i += 1
+  }
+  return -1
+}
+
+function skipJsonValueSlice(text: string, startIdx: number): number {
+  const first = text.charCodeAt(startIdx)
+  if (first === 34) return skipJsonStringLiteral(text, startIdx)
+  if (first !== 123 && first !== 91) {
+    let i = startIdx
+    while (i < text.length) {
+      const c = text.charCodeAt(i)
+      if (c === 44 || c === 93 || c === 125 || c === 32 || c === 9 || c === 10 || c === 13) break
+      i += 1
+    }
+    return i > startIdx ? i : -1
+  }
+  let depth = 0
+  let i = startIdx
+  while (i < text.length) {
+    const c = text.charCodeAt(i)
+    if (c === 34) {
+      i = skipJsonStringLiteral(text, i)
+      if (i < 0) return -1
+      continue
+    }
+    if (c === 123 || c === 91) depth += 1
+    else if (c === 125 || c === 93) {
+      depth -= 1
+      if (depth === 0) return i + 1
+    }
+    i += 1
+  }
+  return -1
+}
+
+function endsWithClosingObjectBrace(text: string): boolean {
+  let i = text.length - 1
+  while (i >= 0) {
+    const c = text.charCodeAt(i)
+    if (c === 32 || c === 9 || c === 10 || c === 13) {
+      i -= 1
+      continue
+    }
+    return c === 125
+  }
+  return false
+}
+
+/**
+ * O(prefix) top-level scanner extracting `parsed.messages.slice(0, 2)` without
+ * `JSON.parse`-ing multi-megabyte conversation histories on every turn.
+ */
+function extractLeadingWorkBuddyMessagesPrefix(bodyJson: string): unknown[] | null {
+  if (!endsWithClosingObjectBrace(bodyJson)) return null
+  let i = skipJsonWhitespace(bodyJson, 0)
+  if (i >= bodyJson.length || bodyJson.charCodeAt(i) !== 123) return null
+  i += 1
+  while (i < bodyJson.length) {
+    i = skipJsonWhitespace(bodyJson, i)
+    if (i >= bodyJson.length) return null
+    const ch = bodyJson.charCodeAt(i)
+    if (ch === 125) return []
+    if (ch !== 34) return null
+    const keyEnd = skipJsonStringLiteral(bodyJson, i)
+    if (keyEnd < 0) return null
+    const isMessagesKey = keyEnd - i === 10 && bodyJson.startsWith('"messages"', i)
+    i = skipJsonWhitespace(bodyJson, keyEnd)
+    if (i >= bodyJson.length || bodyJson.charCodeAt(i) !== 58) return null
+    i = skipJsonWhitespace(bodyJson, i + 1)
+    if (i >= bodyJson.length) return null
+    if (!isMessagesKey) {
+      i = skipJsonValueSlice(bodyJson, i)
+      if (i < 0) return null
+      i = skipJsonWhitespace(bodyJson, i)
+      if (i < bodyJson.length && bodyJson.charCodeAt(i) === 44) {
+        i += 1
+        continue
+      }
+      if (i < bodyJson.length && bodyJson.charCodeAt(i) === 125) return []
+      return null
+    }
+    if (bodyJson.charCodeAt(i) !== 91) return null
+    i = skipJsonWhitespace(bodyJson, i + 1)
+    if (i >= bodyJson.length) return null
+    if (bodyJson.charCodeAt(i) === 93) return []
+    const elem0Start = i
+    const elem0End = skipJsonValueSlice(bodyJson, elem0Start)
+    if (elem0End < 0) return null
+    let after0 = skipJsonWhitespace(bodyJson, elem0End)
+    let rawArraySlice: string
+    if (after0 < bodyJson.length && bodyJson.charCodeAt(after0) === 44) {
+      after0 = skipJsonWhitespace(bodyJson, after0 + 1)
+      const elem1End = skipJsonValueSlice(bodyJson, after0)
+      if (elem1End < 0) return null
+      const after1 = skipJsonWhitespace(bodyJson, elem1End)
+      const nextCode = after1 < bodyJson.length ? bodyJson.charCodeAt(after1) : -1
+      if (nextCode !== 44 && nextCode !== 93) return null
+      rawArraySlice = `[${bodyJson.slice(elem0Start, elem0End)},${bodyJson.slice(after0, elem1End)}]`
+    } else if (after0 < bodyJson.length && bodyJson.charCodeAt(after0) === 93) {
+      rawArraySlice = `[${bodyJson.slice(elem0Start, elem0End)}]`
+    } else {
+      return null
+    }
+    const parsedSlice: unknown = JSON.parse(rawArraySlice)
+    return Array.isArray(parsedSlice) ? parsedSlice : null
+  }
+  return null
+}
+
+function hashWorkBuddyConversationPrefix(prefix: readonly unknown[]): string {
+  const hex = createHash('sha256')
+    .update(`phi-wb-conv/v1:${JSON.stringify(prefix)}`)
+    .digest('hex')
+  const chars = hex.slice(0, 32).split('')
+  chars[12] = '4'
+  chars[16] = ['8', '9', 'a', 'b'][Number.parseInt(chars[16]!, 16) % 4]!
+  return formatDashedUuid(chars.join(''))
+}
+
 export function deriveWorkBuddyStableConversationId(bodyJson: string): string {
   try {
+    const fastPrefix = extractLeadingWorkBuddyMessagesPrefix(bodyJson)
+    if (fastPrefix !== null) {
+      if (fastPrefix.length === 0) return formatDashedUuid(workbuddyUuidv7())
+      return hashWorkBuddyConversationPrefix(fastPrefix)
+    }
     const parsed: unknown = JSON.parse(bodyJson)
     if (
       !isWorkBuddyRecord(parsed) ||
@@ -591,14 +749,7 @@ export function deriveWorkBuddyStableConversationId(bodyJson: string): string {
     ) {
       return formatDashedUuid(workbuddyUuidv7())
     }
-    const prefix = parsed.messages.slice(0, 2)
-    const hex = createHash('sha256')
-      .update(`phi-wb-conv/v1:${JSON.stringify(prefix)}`)
-      .digest('hex')
-    const chars = hex.slice(0, 32).split('')
-    chars[12] = '4'
-    chars[16] = ['8', '9', 'a', 'b'][Number.parseInt(chars[16]!, 16) % 4]!
-    return formatDashedUuid(chars.join(''))
+    return hashWorkBuddyConversationPrefix(parsed.messages.slice(0, 2))
   } catch {
     return formatDashedUuid(workbuddyUuidv7())
   }

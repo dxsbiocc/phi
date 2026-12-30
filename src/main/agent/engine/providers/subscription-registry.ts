@@ -10,7 +10,10 @@ const DEFAULT_USAGE_TTL_MS = 60_000
 const ACCEPTED_RISK_ANSWERS = new Set(['yes', 'y', '确认', '继续', 'ok'])
 
 const registeredAdapters = new Map<string, SubscriptionProviderAdapter>()
-const usageCache = new Map<string, { value: RuntimeProviderUsage; expiresAt: number }>()
+const usageCache = new Map<
+  string,
+  { value: RuntimeProviderUsage; expiresAt: number; credentialSig: string }
+>()
 
 export interface RegisterSubscriptionProvidersOptions {
   readonly agentDir?: string
@@ -118,11 +121,34 @@ export function listSubscriptionProviderIds(): string[] {
 }
 
 function usageCacheKey(providerId: string, agentDir?: string): string {
-  return `${agentDir || 'default'}:${providerId}`
+  return `${agentDir || 'default'}\0${providerId}`
+}
+
+function storedCredentialIdentitySig(authStorage: AuthStorage, providerId: string): string {
+  const entries = authStorage.credentials.list(providerId)
+  if (entries.length === 0) return ''
+  const oauthEntry = entries.find((entry) => entry.credential.type === 'oauth')
+  if (oauthEntry?.credential.type === 'oauth') {
+    const cred = oauthEntry.credential
+    return `oauth:${cred.accountId ?? ''}:${cred.orgId ?? ''}:${cred.enterpriseUrl ?? ''}:${cred.access.slice(-16)}`
+  }
+  const first = entries[0]?.credential
+  if (first?.type === 'api_key') {
+    return `key:${first.key.slice(-16)}`
+  }
+  return `entries:${entries.length}`
 }
 
 export function invalidateSubscriptionProviderUsage(providerId: string, agentDir?: string): void {
-  usageCache.delete(usageCacheKey(providerId, agentDir))
+  if (agentDir) {
+    usageCache.delete(usageCacheKey(providerId, agentDir))
+    usageCache.delete(usageCacheKey(providerId, undefined))
+    return
+  }
+  const suffix = `\0${providerId}`
+  for (const key of [...usageCache.keys()]) {
+    if (key.endsWith(suffix)) usageCache.delete(key)
+  }
 }
 
 function normalizeUsageStatus(status: unknown): RuntimeProviderUsage['status'] {
@@ -172,9 +198,15 @@ export async function fetchSubscriptionProviderUsage(
   const cached = usageCache.get(key)
   const listOAuthEntry = (): ReturnType<AuthStorage['credentials']['list']>[number] | undefined =>
     authStorage.credentials.list(providerId).find((entry) => entry.credential.type === 'oauth')
-  const hasStoredCredential = authStorage.credentials.list(providerId).length > 0
+  const initialSig = storedCredentialIdentitySig(authStorage, providerId)
 
-  if (!options.force && cached && cached.expiresAt > Date.now() && hasStoredCredential) {
+  if (
+    !options.force &&
+    cached &&
+    cached.expiresAt > Date.now() &&
+    initialSig.length > 0 &&
+    cached.credentialSig === initialSig
+  ) {
     return cached.value
   }
 
@@ -190,6 +222,7 @@ export async function fetchSubscriptionProviderUsage(
 
     let credential: UsageFetchParams['credential'] | undefined
     let accountLabel: string | undefined
+    let activeSig = storedCredentialIdentitySig(authStorage, providerId)
     if (oauthEntry?.credential.type === 'oauth') {
       const cred = oauthEntry.credential
       accountLabel = cred.email ?? cred.accountId
@@ -207,6 +240,7 @@ export async function fetchSubscriptionProviderUsage(
       const apiKey = await authStorage.getApiKey(providerId).catch(() => undefined)
       if (apiKey) {
         credential = { type: 'api_key', apiKey }
+        if (!activeSig) activeSig = `key:${apiKey.slice(-16)}`
       }
     }
     if (!credential) {
@@ -214,6 +248,7 @@ export async function fetchSubscriptionProviderUsage(
       return undefined
     }
 
+    const fallbackCached = cached && cached.credentialSig === activeSig ? cached.value : undefined
     const params: UsageFetchParams = {
       provider: providerId,
       credential,
@@ -225,12 +260,17 @@ export async function fetchSubscriptionProviderUsage(
       fetch: options.fetchImpl ?? fetch
     })
     const mapped = mapUsageReport(report, accountLabel)
-    if (!mapped) return options.force ? undefined : cached?.value
+    if (!mapped) return options.force ? undefined : fallbackCached
 
     const ttlMs = usageProvider.minRefreshIntervalMs ?? DEFAULT_USAGE_TTL_MS
-    usageCache.set(key, { value: mapped, expiresAt: Date.now() + ttlMs })
+    usageCache.set(key, {
+      value: mapped,
+      expiresAt: Date.now() + ttlMs,
+      credentialSig: activeSig
+    })
     return mapped
   } catch {
-    return options.force ? undefined : cached?.value
+    const activeSig = storedCredentialIdentitySig(authStorage, providerId)
+    return !options.force && cached && cached.credentialSig === activeSig ? cached.value : undefined
   }
 }

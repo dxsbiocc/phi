@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, readFileSync } from 'node:fs'
-import { chmod, mkdir, rename, unlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, rename, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import type {
@@ -20,6 +20,18 @@ const LOCATION_HELPER_BUNDLE_ID = 'cn.phiscience.phi.location-helper'
 const LOCATION_HELPER_EXECUTABLE = 'PhiLocationHelper'
 const LOCATION_USAGE_DESCRIPTION =
   'Phi uses your location to show local weather and sun/moon times on the Home screen.'
+
+const DIRECT_MACOS_SWIFTC_CANDIDATES = [
+  '/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc',
+  '/Library/Developer/CommandLineTools/usr/bin/swiftc'
+] as const
+
+const DIRECT_MACOS_SDK_CANDIDATES = [
+  '/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk',
+  '/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk'
+] as const
+
+const MACOS_HELPER_MIN_DEPLOYMENT = '13.0'
 
 export function buildLocationHelperInfoPlist(): string {
   return `<?xml version="1.0" encoding="UTF-8"?>
@@ -209,7 +221,7 @@ function parseCityCandidate(raw: unknown): HomeWeatherCityCandidate | null {
   }
 }
 
-const NOMINATIM_USER_AGENT = 'PhiDesktop/0.3.7'
+const NOMINATIM_USER_AGENT = 'PhiDesktop/0.5.2'
 const SHORT_CJK_CITY_RE = /^[\u4e00-\u9fff]{2,6}$/
 const CJK_ADMIN_SUFFIX_RE = /[省市区县镇盟州旗]$/
 
@@ -224,8 +236,39 @@ function parseFiniteCoord(value: unknown): number | undefined {
 
 function cancelGeocodingBody(response: Response): void {
   if (response.body && typeof response.body.cancel === 'function') {
-    void response.body.cancel()
+    void response.body.cancel().catch(() => undefined)
   }
+}
+
+async function readBoundedResponseText(
+  response: Response,
+  maxBytes: number
+): Promise<string | null> {
+  const reader = response.body?.getReader?.()
+  if (!reader) {
+    const text = await response.text()
+    return text && Buffer.byteLength(text, 'utf8') <= maxBytes ? text : null
+  }
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value || value.byteLength === 0) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        void reader.cancel().catch(() => undefined)
+        return null
+      }
+      chunks.push(value)
+    }
+  } catch {
+    void reader.cancel().catch(() => undefined)
+    return null
+  }
+  if (total === 0) return null
+  return Buffer.concat(chunks, total).toString('utf8')
 }
 
 async function fetchJsonText(
@@ -247,8 +290,8 @@ async function fetchJsonText(
       cancelGeocodingBody(response)
       return null
     }
-    const text = await response.text()
-    if (!text || text.length > MAX_GEOCODING_BYTES) return null
+    const text = await readBoundedResponseText(response, MAX_GEOCODING_BYTES)
+    if (!text) return null
     return JSON.parse(text) as unknown
   } catch {
     return null
@@ -406,6 +449,58 @@ export function parseSystemLocationJson(stdout: string): HomeWeatherSystemLocati
 let cachedHelperBinaryPromise: Promise<string | null> | null = null
 let inFlightSystemLocation: Promise<HomeWeatherSystemLocationResult> | null = null
 
+/**
+ * Resolves a real installed Swift compiler binary without invoking `/usr/bin/swiftc`
+ * when Command Line Tools are absent (which would trigger Apple's modal CLT installer popup).
+ */
+export async function resolveMacOsSwiftCompilerPath(): Promise<string | null> {
+  for (const candidate of DIRECT_MACOS_SWIFTC_CANDIDATES) {
+    if (existsSync(candidate)) return candidate
+  }
+  const activeDevDir = await runStdoutProcess('/usr/bin/xcode-select', ['-p'], 2_000)
+  if (!activeDevDir) return null
+  const customToolchainSwiftc = join(
+    activeDevDir,
+    'Toolchains',
+    'XcodeDefault.xctoolchain',
+    'usr',
+    'bin',
+    'swiftc'
+  )
+  if (existsSync(customToolchainSwiftc)) return customToolchainSwiftc
+  const customCltSwiftc = join(activeDevDir, 'usr', 'bin', 'swiftc')
+  return existsSync(customCltSwiftc) ? customCltSwiftc : null
+}
+
+function runStdoutProcess(
+  command: string,
+  args: string[],
+  timeoutMs: number
+): Promise<string | null> {
+  return new Promise((resolve) => {
+    let settled = false
+    let stdout = ''
+    const finish = (value: string | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(value)
+    }
+    const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'ignore'] })
+    child.stdout?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      if (stdout.length < 1024) stdout += chunk
+    })
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL')
+      finish(null)
+    }, timeoutMs)
+    if (typeof timer === 'object' && 'unref' in timer) timer.unref()
+    child.on('error', () => finish(null))
+    child.on('close', (code) => finish(code === 0 ? stdout.trim() || null : null))
+  })
+}
+
 function runSimpleProcess(command: string, args: string[], timeoutMs: number): Promise<boolean> {
   return new Promise((resolve) => {
     let settled = false
@@ -428,11 +523,45 @@ function runSimpleProcess(command: string, args: string[], timeoutMs: number): P
   })
 }
 
-async function compileSwiftHelper(srcPath: string, tmpBinPath: string): Promise<boolean> {
+async function resolveMacOsSdkPath(swiftcPath: string): Promise<string | null> {
+  if (swiftcPath.startsWith('/Applications/Xcode.app/')) {
+    const xcodeSdk = DIRECT_MACOS_SDK_CANDIDATES[0]
+    if (existsSync(xcodeSdk)) return xcodeSdk
+  }
+  if (swiftcPath.startsWith('/Library/Developer/CommandLineTools/')) {
+    const cltSdk = DIRECT_MACOS_SDK_CANDIDATES[1]
+    if (existsSync(cltSdk)) return cltSdk
+  }
+  for (const candidate of DIRECT_MACOS_SDK_CANDIDATES) {
+    if (existsSync(candidate)) return candidate
+  }
+  if (!existsSync('/usr/bin/xcrun')) return null
+  const resolved = await runStdoutProcess(
+    '/usr/bin/xcrun',
+    ['--sdk', 'macosx', '--show-sdk-path'],
+    2_000
+  )
+  return resolved && existsSync(resolved) ? resolved : null
+}
+
+function macOsSwiftTargetTriple(): string {
+  const arch = process.arch === 'x64' ? 'x86_64' : 'arm64'
+  return `${arch}-apple-macosx${MACOS_HELPER_MIN_DEPLOYMENT}`
+}
+
+async function compileSwiftHelper(
+  swiftcPath: string,
+  srcPath: string,
+  outBinPath: string
+): Promise<boolean> {
+  const sdkPath = await resolveMacOsSdkPath(swiftcPath)
   const ok = await runSimpleProcess(
-    '/usr/bin/swiftc',
+    swiftcPath,
     [
       '-O',
+      ...(sdkPath ? ['-sdk', sdkPath] : []),
+      '-target',
+      macOsSwiftTargetTriple(),
       '-framework',
       'AppKit',
       '-framework',
@@ -441,17 +570,23 @@ async function compileSwiftHelper(srcPath: string, tmpBinPath: string): Promise<
       'Foundation',
       srcPath,
       '-o',
-      tmpBinPath
+      outBinPath
     ],
     SWIFTC_COMPILE_TIMEOUT_MS
   )
-  return ok && existsSync(tmpBinPath)
+  return ok && existsSync(outBinPath)
 }
 
-function codesignLocationHelperBundle(bundleDir: string): Promise<boolean> {
-  return runSimpleProcess(
+async function codesignAndVerifyHelperBundle(bundleDir: string): Promise<boolean> {
+  const signed = await runSimpleProcess(
     '/usr/bin/codesign',
     ['--force', '--sign', '-', '--identifier', LOCATION_HELPER_BUNDLE_ID, bundleDir],
+    CODESIGN_TIMEOUT_MS
+  )
+  if (!signed) return false
+  return runSimpleProcess(
+    '/usr/bin/codesign',
+    ['--verify', '--deep', '--strict', bundleDir],
     CODESIGN_TIMEOUT_MS
   )
 }
@@ -464,59 +599,77 @@ function readStoredHash(hashPath: string): string | null {
   }
 }
 
-async function buildHelperAppBundleAtomically(
-  bundleDir: string,
-  expectedHash: string
-): Promise<string | null> {
-  const contentsDir = join(bundleDir, 'Contents')
-  const macosDir = join(contentsDir, 'MacOS')
-  const binPath = join(macosDir, LOCATION_HELPER_EXECUTABLE)
-  const plistPath = join(contentsDir, 'Info.plist')
-  const hashPath = join(contentsDir, '.source-hash')
-  const suffix = `${process.pid}-${randomBytes(4).toString('hex')}`
-  const srcPath = join(macosDir, `.${LOCATION_HELPER_EXECUTABLE}.${suffix}.swift`)
-  const tmpBinPath = join(macosDir, `.${LOCATION_HELPER_EXECUTABLE}.${suffix}.tmp`)
-  try {
-    await mkdir(macosDir, { recursive: true, mode: 0o700 })
-    await writeFile(plistPath, buildLocationHelperInfoPlist(), 'utf8')
-    await writeFile(srcPath, MACOS_CORE_LOCATION_SWIFT, 'utf8')
-    const ok = await compileSwiftHelper(srcPath, tmpBinPath)
-    if (!ok) return null
-    await chmod(tmpBinPath, 0o755)
-    await rename(tmpBinPath, binPath)
-    const signed = await codesignLocationHelperBundle(bundleDir)
-    if (!signed) return null
-    await writeFile(hashPath, expectedHash, 'utf8')
-    return binPath
-  } catch {
-    return null
-  } finally {
-    void unlink(srcPath).catch(() => undefined)
-    void unlink(tmpBinPath).catch(() => undefined)
-  }
-}
-
-function ensureCompiledLocationHelper(): Promise<string | null> {
-  if (cachedHelperBinaryPromise) return cachedHelperBinaryPromise
-  const expectedHash = createHash('sha256')
+function computeExpectedLocationHelperHash(): string {
+  return createHash('sha256')
+    .update(process.arch)
+    .update('\n---swift---\n')
     .update(MACOS_CORE_LOCATION_SWIFT)
     .update('\n---plist---\n')
     .update(buildLocationHelperInfoPlist())
     .digest('hex')
     .slice(0, 16)
-  const bundleDir = join(getPhiAgentDir(), 'helpers', `${LOCATION_HELPER_EXECUTABLE}.app`)
+}
+
+/**
+ * Compiles and ad-hoc signs `PhiLocationHelper.app` in an isolated staging directory
+ * outside `Contents/MacOS/` so temporary `.swift` files never cause `codesign` to fail
+ * with `code object is not signed at all` or invalidate sealed `CodeResources`.
+ */
+export async function ensureLocationHelperBundleInDir(helpersDir: string): Promise<string | null> {
+  const expectedHash = computeExpectedLocationHelperHash()
+  const bundleDir = join(helpersDir, `${LOCATION_HELPER_EXECUTABLE}.app`)
   const binPath = join(bundleDir, 'Contents', 'MacOS', LOCATION_HELPER_EXECUTABLE)
-  const hashPath = join(bundleDir, 'Contents', '.source-hash')
-  if (existsSync(binPath) && readStoredHash(hashPath) === expectedHash) {
-    cachedHelperBinaryPromise = Promise.resolve(binPath)
-    return cachedHelperBinaryPromise
+  const hashSidecarPath = join(helpersDir, `${LOCATION_HELPER_EXECUTABLE}.sha256`)
+  if (existsSync(binPath) && readStoredHash(hashSidecarPath) === expectedHash) {
+    return binPath
   }
-  cachedHelperBinaryPromise = buildHelperAppBundleAtomically(bundleDir, expectedHash).then(
-    (compiled) => {
-      if (!compiled) cachedHelperBinaryPromise = null
-      return compiled
+
+  const swiftcPath = await resolveMacOsSwiftCompilerPath()
+  if (!swiftcPath) return null
+
+  const suffix = `${process.pid}-${randomBytes(4).toString('hex')}`
+  const stageRoot = join(helpersDir, `.location-stage-${suffix}`)
+  const stageBundleDir = join(stageRoot, `${LOCATION_HELPER_EXECUTABLE}.app`)
+  const stageContentsDir = join(stageBundleDir, 'Contents')
+  const stageMacosDir = join(stageContentsDir, 'MacOS')
+  const stageBinPath = join(stageMacosDir, LOCATION_HELPER_EXECUTABLE)
+  const stagePlistPath = join(stageContentsDir, 'Info.plist')
+  const stageSrcPath = join(stageRoot, `${LOCATION_HELPER_EXECUTABLE}.swift`)
+  const backupBundleDir = join(helpersDir, `.location-prev-${suffix}.app`)
+
+  try {
+    await mkdir(stageMacosDir, { recursive: true, mode: 0o700 })
+    await writeFile(stagePlistPath, buildLocationHelperInfoPlist(), 'utf8')
+    await writeFile(stageSrcPath, MACOS_CORE_LOCATION_SWIFT, 'utf8')
+    const compiled = await compileSwiftHelper(swiftcPath, stageSrcPath, stageBinPath)
+    if (!compiled) return null
+    await chmod(stageBinPath, 0o755)
+    const signed = await codesignAndVerifyHelperBundle(stageBundleDir)
+    if (!signed) return null
+
+    if (existsSync(bundleDir)) {
+      await rename(bundleDir, backupBundleDir).catch(() =>
+        rm(bundleDir, { recursive: true, force: true })
+      )
     }
-  )
+    await rename(stageBundleDir, bundleDir)
+    await writeFile(hashSidecarPath, `${expectedHash}\n`, 'utf8')
+    return binPath
+  } catch {
+    return null
+  } finally {
+    void rm(stageRoot, { recursive: true, force: true }).catch(() => undefined)
+    void rm(backupBundleDir, { recursive: true, force: true }).catch(() => undefined)
+  }
+}
+
+function ensureCompiledLocationHelper(): Promise<string | null> {
+  if (cachedHelperBinaryPromise) return cachedHelperBinaryPromise
+  const helpersDir = join(getPhiAgentDir(), 'helpers')
+  cachedHelperBinaryPromise = ensureLocationHelperBundleInDir(helpersDir).then((compiled) => {
+    if (!compiled) cachedHelperBinaryPromise = null
+    return compiled
+  })
   return cachedHelperBinaryPromise
 }
 

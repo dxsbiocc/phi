@@ -35,6 +35,7 @@ import {
   normalizeWorkBuddyChatPayload,
   pollWorkBuddyOAuthOnce,
   refreshWorkBuddyToken,
+  resolveWorkBuddyChatTargetInput,
   startWorkBuddyOAuth,
   workbuddyChatBase,
   type WorkBuddyRegion
@@ -317,10 +318,20 @@ export function createWorkBuddyAdapter(
           : (activeIdentity?.accessToken ?? streamOptions?.apiKey)
 
       const wrappedFetch: FetchImpl = async (input, init) => {
+        const isRequestInput = typeof Request !== 'undefined' && input instanceof Request
+        const initialBodyJson =
+          typeof init?.body === 'string'
+            ? init.body
+            : isRequestInput && !input.bodyUsed && input.method !== 'GET' && input.method !== 'HEAD'
+              ? await input
+                  .clone()
+                  .text()
+                  .catch(() => undefined)
+              : undefined
+
         const sendOnce = async (bodyOverride?: string): Promise<Response> => {
-          const bodyJson =
-            bodyOverride ?? (typeof init?.body === 'string' ? init.body : undefined)
-          const headers = new Headers(init?.headers)
+          const bodyJson = bodyOverride ?? initialBodyJson
+          const headers = new Headers(init?.headers ?? (isRequestInput ? input.headers : undefined))
           for (const key of [...headers.keys()]) {
             if (key.toLowerCase().startsWith('x-stainless-')) {
               headers.delete(key)
@@ -336,17 +347,31 @@ export function createWorkBuddyAdapter(
               activeIdentity = decoded
             }
           }
-          const targetUrl =
-            currentIdentity && typeof input === 'string' && input.includes('/v2/chat/completions')
-              ? `${workbuddyChatBase(currentIdentity.domain)}/v2/chat/completions`
-              : input
+          const sourceInput = isRequestInput ? input.clone() : input
+          const targetInput = currentIdentity
+            ? resolveWorkBuddyChatTargetInput(sourceInput, currentIdentity.domain)
+            : sourceInput
           if (currentIdentity) {
             const wbHeaders = buildWorkBuddyChatHeaders(currentIdentity, { deviceSalt, bodyJson })
             for (const [key, value] of Object.entries(wbHeaders)) {
               headers.set(key, value)
             }
           }
-          return baseFetch(targetUrl, {
+          if (isRequestInput && bodyOverride !== undefined) {
+            const targetHref =
+              typeof targetInput === 'string'
+                ? targetInput
+                : targetInput instanceof URL
+                  ? targetInput.href
+                  : targetInput.url
+            return baseFetch(targetHref, {
+              method: input.method,
+              ...init,
+              body: bodyOverride,
+              headers
+            })
+          }
+          return baseFetch(targetInput, {
             ...init,
             ...(bodyOverride !== undefined ? { body: bodyOverride } : {}),
             headers
@@ -373,8 +398,8 @@ export function createWorkBuddyAdapter(
         let bodyText = await response.text().catch(() => '')
         let kind = classifyWorkBuddyError(response.status, bodyText)
         let retriedNeutralHead = false
-        if (kind === 'channel_reject' && typeof init?.body === 'string') {
-          const neutralBody = applyWorkBuddyNeutralHead(init.body)
+        if (kind === 'channel_reject' && typeof initialBodyJson === 'string') {
+          const neutralBody = applyWorkBuddyNeutralHead(initialBodyJson)
           if (neutralBody) {
             retriedNeutralHead = true
             const retryResponse = await sendOnce(neutralBody)

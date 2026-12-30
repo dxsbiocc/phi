@@ -3,33 +3,12 @@ export const TEXT_SEARCH_MATCH_LIMIT = 10_000
 
 const REGEXP_SPECIAL_CHARS_RE = /[.*+?^${}()|[\]\\]/g
 
-/**
- * Checks that every UTF-16 code unit in `value` folds 1-to-1 under ECMAScript
- * `RegExp(..., 'giu')` Simple Case Folding and `String.prototype.toLowerCase()`
- * (excludes `U+017F` `ſ`, `U+212A` `K`, `U+0130` `İ`, `ß`/`ẞ`, ligatures, and surrogates).
- */
-function isSafeFastFoldText(value: string): boolean {
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code <= 0x7f) continue
-    if (
-      (code >= 0x2000 && code <= 0x206f) ||
-      (code >= 0x2500 && code <= 0x257f) ||
-      (code >= 0x3000 && code <= 0x30ff) ||
-      (code >= 0x4e00 && code <= 0x9fff) ||
-      (code >= 0xff00 && code <= 0xffef)
-    ) {
-      continue
-    }
-    return false
-  }
-  return true
-}
-
 const BLOCK_INDEX_MIN_TEXT_LENGTH = 32_768
 const BLOCK_SIZE = 4096
 const MAX_INDEXED_NEEDLE_PREFIX = 64
 const BLOCK_OVERLAP = MAX_INDEXED_NEEDLE_PREFIX - 1
+const ASCII_CHAR_COUNT = 128
+const ASCII_BIGRAM_COUNT = ASCII_CHAR_COUNT * ASCII_CHAR_COUNT
 const EMPTY_BLOCKS = new Int32Array(0)
 
 export function escapeLiteralSearchQuery(query: string): string {
@@ -38,6 +17,13 @@ export function escapeLiteralSearchQuery(query: string): string {
 
 export function createLiteralSearchRegExp(query: string, caseSensitive = false): RegExp {
   return new RegExp(escapeLiteralSearchQuery(query), caseSensitive ? 'gu' : 'giu')
+}
+
+function isAsciiText(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) > 0x7f) return false
+  }
+  return true
 }
 
 function isWellFormedUtf16(value: string): boolean {
@@ -54,59 +40,141 @@ function isWellFormedUtf16(value: string): boolean {
   return true
 }
 
+interface FoldSafetyFlags {
+  /**
+   * True when `text.toLowerCase()` preserves 1-to-1 UTF-16 code-unit length
+   * (no `U+0130` `İ`) and contains no character whose `RegExp(..., 'giu')`
+   * Simple Case Folding maps to ASCII while `.toLowerCase()` does not (`U+017F` `ſ`).
+   */
+  readonly asciiQuerySafe: boolean
+  /**
+   * True when `value` is well-formed UTF-16 and every code point's `.toLowerCase()`
+   * equivalence class matches `RegExp(..., 'giu')` Simple Case Folding 1-to-1.
+   */
+  readonly unicodeQuerySafe: boolean
+}
+
+const ASCII_SAFE_ALL_FLAGS: FoldSafetyFlags = { asciiQuerySafe: true, unicodeQuerySafe: true }
+const UNSAFE_ALL_FLAGS: FoldSafetyFlags = { asciiQuerySafe: false, unicodeQuerySafe: false }
+
+function isCrossBucketBmpCode(code: number): boolean {
+  if (code === 0x00b5 || code === 0x0131 || code === 0x2126) return true
+  if (code >= 0x0345 && code <= 0x052f) return true
+  if (code >= 0x1c80 && code <= 0x1c8f) return true
+  return (code >= 0x1e60 && code <= 0x1e9f) || (code >= 0x1f00 && code <= 0x1fff)
+}
+
+function analyzeFoldSafety(value: string): FoldSafetyFlags {
+  let unicodeQuerySafe = true
+
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x7f) continue
+    if (code === 0x0130 || code === 0x017f) return UNSAFE_ALL_FLAGS
+    if (!unicodeQuerySafe) continue
+
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = i + 1 < value.length ? value.charCodeAt(i + 1) : 0
+      if (next < 0xdc00 || next > 0xdfff || code === 0xd837) {
+        unicodeQuerySafe = false
+      } else {
+        i += 1
+      }
+    } else if ((code >= 0xdc00 && code <= 0xdfff) || isCrossBucketBmpCode(code)) {
+      unicodeQuerySafe = false
+    }
+  }
+
+  return unicodeQuerySafe ? ASCII_SAFE_ALL_FLAGS : { asciiQuerySafe: true, unicodeQuerySafe: false }
+}
+
 interface BlockBigramIndex {
   readonly blockCount: number
-  readonly charBlocks: ReadonlyMap<number, Int32Array>
-  readonly bigramBlocks: ReadonlyMap<number, Int32Array>
+  readonly asciiCharBlocks: ReadonlyArray<Int32Array | undefined>
+  readonly unicodeCharBlocks: ReadonlyMap<number, Int32Array>
+  readonly asciiBigramBlocks: ReadonlyArray<Int32Array | undefined>
+  readonly unicodeBigramBlocks: ReadonlyMap<number, Int32Array>
+}
+
+function pushIndexedBucket(
+  buckets: Array<number[] | undefined>,
+  lastSeen: Int32Array,
+  key: number,
+  block: number
+): void {
+  if (lastSeen[key] === block) return
+  lastSeen[key] = block
+  const existing = buckets[key]
+  if (existing) existing.push(block)
+  else buckets[key] = [block]
+}
+
+function pushMapBucket(buckets: Map<number, number[]>, key: number, block: number): void {
+  const existing = buckets.get(key)
+  if (!existing) buckets.set(key, [block])
+  else if (existing[existing.length - 1] !== block) existing.push(block)
+}
+
+function freezeArrayBuckets(
+  buckets: ReadonlyArray<number[] | undefined>,
+  size: number
+): Array<Int32Array | undefined> {
+  const out = new Array<Int32Array | undefined>(size)
+  for (let i = 0; i < size; i += 1) {
+    const list = buckets[i]
+    if (list) out[i] = Int32Array.from(list)
+  }
+  return out
+}
+
+function freezeMapBuckets(buckets: ReadonlyMap<number, number[]>): Map<number, Int32Array> {
+  const out = new Map<number, Int32Array>()
+  for (const [k, list] of buckets) out.set(k, Int32Array.from(list))
+  return out
 }
 
 function buildBlockBigramIndex(lowerText: string): BlockBigramIndex {
   const len = lowerText.length
   const blockCount = Math.ceil(len / BLOCK_SIZE)
-  const charBuckets = new Map<number, number[]>()
-  const bigramBuckets = new Map<number, number[]>()
+
+  const asciiCharBuckets = new Array<number[] | undefined>(ASCII_CHAR_COUNT)
+  const lastAsciiChar = new Int32Array(ASCII_CHAR_COUNT).fill(-1)
+  const unicodeCharBuckets = new Map<number, number[]>()
+
+  const asciiBigramBuckets = new Array<number[] | undefined>(ASCII_BIGRAM_COUNT)
+  const lastAsciiBigram = new Int32Array(ASCII_BIGRAM_COUNT).fill(-1)
+  const unicodeBigramBuckets = new Map<number, number[]>()
+
+  const addChar = (code: number, b: number): void => {
+    if (code < ASCII_CHAR_COUNT) pushIndexedBucket(asciiCharBuckets, lastAsciiChar, code, b)
+    else pushMapBucket(unicodeCharBuckets, code, b)
+  }
 
   for (let b = 0; b < blockCount; b += 1) {
     const start = b * BLOCK_SIZE
     const end = Math.min(len, start + BLOCK_SIZE + BLOCK_OVERLAP)
     let prev = lowerText.charCodeAt(start)
-    let firstCharList = charBuckets.get(prev)
-    if (!firstCharList) {
-      firstCharList = [b]
-      charBuckets.set(prev, firstCharList)
-    } else if (firstCharList[firstCharList.length - 1] !== b) {
-      firstCharList.push(b)
-    }
+    addChar(prev, b)
 
     for (let i = start + 1; i < end; i += 1) {
       const code = lowerText.charCodeAt(i)
-      let cList = charBuckets.get(code)
-      if (!cList) {
-        cList = [b]
-        charBuckets.set(code, cList)
-      } else if (cList[cList.length - 1] !== b) {
-        cList.push(b)
-      }
-
-      const bg = ((prev & 0xffff) << 16) | (code & 0xffff)
-      let bList = bigramBuckets.get(bg)
-      if (!bList) {
-        bList = [b]
-        bigramBuckets.set(bg, bList)
-      } else if (bList[bList.length - 1] !== b) {
-        bList.push(b)
+      addChar(code, b)
+      if (prev < ASCII_CHAR_COUNT && code < ASCII_CHAR_COUNT) {
+        pushIndexedBucket(asciiBigramBuckets, lastAsciiBigram, (prev << 7) | code, b)
+      } else {
+        pushMapBucket(unicodeBigramBuckets, (prev & 0xffff) * 65536 + (code & 0xffff), b)
       }
       prev = code
     }
   }
 
-  const charBlocks = new Map<number, Int32Array>()
-  for (const [ch, list] of charBuckets) charBlocks.set(ch, Int32Array.from(list))
-
-  const bigramBlocks = new Map<number, Int32Array>()
-  for (const [bg, list] of bigramBuckets) bigramBlocks.set(bg, Int32Array.from(list))
-
-  return { blockCount, charBlocks, bigramBlocks }
+  return {
+    blockCount,
+    asciiCharBlocks: freezeArrayBuckets(asciiCharBuckets, ASCII_CHAR_COUNT),
+    unicodeCharBlocks: freezeMapBuckets(unicodeCharBuckets),
+    asciiBigramBlocks: freezeArrayBuckets(asciiBigramBuckets, ASCII_BIGRAM_COUNT),
+    unicodeBigramBlocks: freezeMapBuckets(unicodeBigramBuckets)
+  }
 }
 
 function intersectBlockPostings(first: Int32Array, second: Int32Array): Int32Array {
@@ -116,8 +184,8 @@ function intersectBlockPostings(first: Int32Array, second: Int32Array): Int32Arr
   let i = 0
   let j = 0
   while (i < first.length && j < second.length) {
-    const a = first[i]
-    const b = second[j]
+    const a = first[i]!
+    const b = second[j]!
     if (a === b) {
       buf[out] = a
       out += 1
@@ -132,30 +200,46 @@ function intersectBlockPostings(first: Int32Array, second: Int32Array): Int32Arr
   return out === 0 ? EMPTY_BLOCKS : out === maxOut ? buf : buf.subarray(0, out)
 }
 
+function lookupCharPosting(index: BlockBigramIndex, ch: number): Int32Array {
+  return (
+    (ch < ASCII_CHAR_COUNT ? index.asciiCharBlocks[ch] : index.unicodeCharBlocks.get(ch)) ??
+    EMPTY_BLOCKS
+  )
+}
+
+function lookupBigramPosting(
+  index: BlockBigramIndex,
+  prev: number,
+  code: number
+): Int32Array | undefined {
+  if (prev < ASCII_CHAR_COUNT && code < ASCII_CHAR_COUNT) {
+    return index.asciiBigramBlocks[(prev << 7) | code]
+  }
+  return index.unicodeBigramBlocks.get((prev & 0xffff) * 65536 + (code & 0xffff))
+}
+
 function selectCandidateBlocks(index: BlockBigramIndex, lowerNeedle: string): Int32Array {
   const len = lowerNeedle.length
-  if (len === 0) return EMPTY_BLOCKS
-  if (len === 1) {
-    return index.charBlocks.get(lowerNeedle.charCodeAt(0)) ?? EMPTY_BLOCKS
-  }
+  if (len <= 1)
+    return len === 0 ? EMPTY_BLOCKS : lookupCharPosting(index, lowerNeedle.charCodeAt(0))
 
   const prefixLen = Math.min(len, MAX_INDEXED_NEEDLE_PREFIX)
   let narrowest: Int32Array | null = null
-  let narrowestBg = -1
+  let narrowestKey = -1
   let secondNarrowest: Int32Array | null = null
   let prev = lowerNeedle.charCodeAt(0)
 
   for (let i = 1; i < prefixLen; i += 1) {
     const code = lowerNeedle.charCodeAt(i)
-    const bg = ((prev & 0xffff) << 16) | (code & 0xffff)
+    const key = (prev & 0xffff) * 65536 + (code & 0xffff)
+    const posting = lookupBigramPosting(index, prev, code)
     prev = code
-    if (bg === narrowestBg) continue
-    const posting = index.bigramBlocks.get(bg)
+    if (key === narrowestKey) continue
     if (!posting) return EMPTY_BLOCKS
     if (!narrowest || posting.length < narrowest.length) {
       secondNarrowest = narrowest
       narrowest = posting
-      narrowestBg = bg
+      narrowestKey = key
       if (narrowest.length <= 1) return narrowest
     } else if (!secondNarrowest || posting.length < secondNarrowest.length) {
       secondNarrowest = posting
@@ -163,27 +247,26 @@ function selectCandidateBlocks(index: BlockBigramIndex, lowerNeedle: string): In
   }
 
   if (!narrowest) return EMPTY_BLOCKS
-  if (narrowest.length > 4 && secondNarrowest && secondNarrowest.length < index.blockCount) {
-    return intersectBlockPostings(narrowest, secondNarrowest)
-  }
-  return narrowest
+  const shouldIntersect =
+    narrowest.length > 4 && secondNarrowest !== null && secondNarrowest.length < index.blockCount
+  return shouldIntersect ? intersectBlockPostings(narrowest, secondNarrowest!) : narrowest
 }
 
 type PreparedSearchText = {
   readonly source: string
-  readonly safeFastFold: boolean
+  readonly foldSafety: FoldSafetyFlags
   lowerText: string | null
   queryCount: number
   blockIndex: BlockBigramIndex | null
 }
 
 const MAX_CACHEABLE_TEXT_LENGTH = 16_000_000
-const MAX_PREPARED_TEXT_CACHE_ENTRIES = 2
+const MAX_PREPARED_TEXT_CACHE_ENTRIES = 4
 const preparedTextCache: PreparedSearchText[] = []
 
 function getPreparedSearchText(text: string): PreparedSearchText {
   for (let i = 0; i < preparedTextCache.length; i += 1) {
-    const entry = preparedTextCache[i]
+    const entry = preparedTextCache[i]!
     if (entry.source === text) {
       if (i > 0) {
         preparedTextCache.splice(i, 1)
@@ -194,7 +277,7 @@ function getPreparedSearchText(text: string): PreparedSearchText {
   }
   const entry: PreparedSearchText = {
     source: text,
-    safeFastFold: isSafeFastFoldText(text),
+    foldSafety: analyzeFoldSafety(text),
     lowerText: null,
     queryCount: 0,
     blockIndex: null
@@ -244,7 +327,6 @@ function scanBlockIndexedSubstring(
   if (candidateBlocks.length === 0) {
     return { matches: [], limited: false }
   }
-  // When >50% of blocks match a high-frequency token, linear SIMD indexOf avoids slice overhead.
   if (candidateBlocks.length * 2 > index.blockCount) {
     return scanNonOverlappingSubstring(haystack, needle)
   }
@@ -255,7 +337,7 @@ function scanBlockIndexedSubstring(
   let cursor = 0
 
   for (let k = 0; k < candidateBlocks.length; k += 1) {
-    const b = candidateBlocks[k]
+    const b = candidateBlocks[k]!
     const blockMaxStart = Math.min(maxStart, (b + 1) * BLOCK_SIZE - 1)
     const searchFrom = Math.max(cursor, b * BLOCK_SIZE)
     if (searchFrom > blockMaxStart) continue
@@ -279,6 +361,51 @@ function scanBlockIndexedSubstring(
   return { matches, limited: false }
 }
 
+function canFastFoldInsensitive(
+  prepared: PreparedSearchText,
+  queryIsAscii: boolean,
+  queryFoldSafety: FoldSafetyFlags
+): boolean {
+  return queryIsAscii
+    ? prepared.foldSafety.asciiQuerySafe
+    : queryFoldSafety.unicodeQuerySafe && prepared.foldSafety.unicodeQuerySafe
+}
+
+function runLargePreparedSearch(
+  prepared: PreparedSearchText,
+  text: string,
+  query: string,
+  caseSensitive: boolean
+): { matches: TextFileMatch[]; limited: boolean } {
+  prepared.queryCount += 1
+  if (caseSensitive && prepared.queryCount < 2) {
+    return scanNonOverlappingSubstring(text, query)
+  }
+  const lowerNeedle = query.toLowerCase()
+  const lowerText = (prepared.lowerText ??= text.toLowerCase())
+  const haystack = caseSensitive ? text : lowerText
+  const needle = caseSensitive ? query : lowerNeedle
+  if (prepared.queryCount >= 2) {
+    const blockIndex = (prepared.blockIndex ??= buildBlockBigramIndex(lowerText))
+    return scanBlockIndexedSubstring(blockIndex, haystack, needle, lowerNeedle)
+  }
+  return scanNonOverlappingSubstring(haystack, needle)
+}
+
+function runFallbackRegExpSearch(
+  text: string,
+  query: string,
+  caseSensitive: boolean
+): { matches: TextFileMatch[]; limited: boolean } {
+  const pattern = createLiteralSearchRegExp(query, caseSensitive)
+  const matches: TextFileMatch[] = []
+  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
+    if (matches.length === TEXT_SEARCH_MATCH_LIMIT) return { matches, limited: true }
+    matches.push({ from: match.index, to: match.index + match[0].length })
+  }
+  return { matches, limited: false }
+}
+
 export function findTextFileMatches(
   text: string,
   query: string,
@@ -289,52 +416,33 @@ export function findTextFileMatches(
 } {
   if (!query || query.length > text.length) return { matches: [], limited: false }
 
-  const queryWellFormed = isWellFormedUtf16(query)
-  const querySafeFold = isSafeFastFoldText(query)
+  const queryIsAscii = isAsciiText(query)
+  const queryFoldSafety = queryIsAscii ? ASCII_SAFE_ALL_FLAGS : analyzeFoldSafety(query)
+  const queryWellFormed = queryIsAscii || isWellFormedUtf16(query)
 
-  if ((caseSensitive && queryWellFormed) || (!caseSensitive && querySafeFold)) {
-    if (text.length >= BLOCK_INDEX_MIN_TEXT_LENGTH && querySafeFold) {
-      const prepared = getPreparedSearchText(text)
-      if (prepared.safeFastFold) {
-        prepared.queryCount += 1
-        const lowerNeedle = query.toLowerCase()
-        if (prepared.queryCount >= 2 || !caseSensitive) {
-          const lowerText = (prepared.lowerText ??= text.toLowerCase())
-          if (prepared.queryCount >= 2) {
-            const blockIndex = (prepared.blockIndex ??= buildBlockBigramIndex(lowerText))
-            return scanBlockIndexedSubstring(
-              blockIndex,
-              caseSensitive ? text : lowerText,
-              caseSensitive ? query : lowerNeedle,
-              lowerNeedle
-            )
-          }
-          return scanNonOverlappingSubstring(
-            caseSensitive ? text : lowerText,
-            caseSensitive ? query : lowerNeedle
-          )
-        }
-        return scanNonOverlappingSubstring(text, query)
-      }
-    }
-
-    if (caseSensitive) {
-      return scanNonOverlappingSubstring(text, query)
-    }
+  if (text.length >= BLOCK_INDEX_MIN_TEXT_LENGTH) {
     const prepared = getPreparedSearchText(text)
-    if (prepared.safeFastFold) {
+    const eligible = caseSensitive
+      ? queryWellFormed && prepared.foldSafety.asciiQuerySafe
+      : canFastFoldInsensitive(prepared, queryIsAscii, queryFoldSafety)
+    if (eligible) {
+      return runLargePreparedSearch(prepared, text, query, caseSensitive)
+    }
+  }
+
+  if (caseSensitive && queryWellFormed) {
+    return scanNonOverlappingSubstring(text, query)
+  }
+
+  if (!caseSensitive) {
+    const prepared = getPreparedSearchText(text)
+    if (canFastFoldInsensitive(prepared, queryIsAscii, queryFoldSafety)) {
       const lowerText = (prepared.lowerText ??= text.toLowerCase())
       return scanNonOverlappingSubstring(lowerText, query.toLowerCase())
     }
   }
 
-  const pattern = createLiteralSearchRegExp(query, caseSensitive)
-  const matches: TextFileMatch[] = []
-  for (let match = pattern.exec(text); match; match = pattern.exec(text)) {
-    if (matches.length === TEXT_SEARCH_MATCH_LIMIT) return { matches, limited: true }
-    matches.push({ from: match.index, to: match.index + match[0].length })
-  }
-  return { matches, limited: false }
+  return runFallbackRegExpSearch(text, query, caseSensitive)
 }
 
 export function nextTextFileMatch(count: number, current: number, direction: 1 | -1): number {

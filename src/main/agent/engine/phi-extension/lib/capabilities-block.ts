@@ -222,9 +222,7 @@ function sliceCodePointsSafe(text: string, maxPoints: number): string {
   if (maxPoints <= 0) return ''
   let count = 0
   let end = 0
-  let prevEnd = 0
   while (end < text.length && count < maxPoints) {
-    prevEnd = end
     const code = text.charCodeAt(end)
     const step =
       code >= 0xd800 &&
@@ -237,7 +235,7 @@ function sliceCodePointsSafe(text: string, maxPoints: number): string {
     end += step
     count += 1
   }
-  return end < text.length ? text.slice(0, prevEnd) : text
+  return end < text.length ? text.slice(0, end) : text
 }
 
 const NEGATION_BOUNDARY_RE =
@@ -621,9 +619,10 @@ function resolveInstalledPluginSummaryChars(
   for (let i = 0; i < plugins.length; i += 1) {
     const text = plugins[i]!.description || plugins[i]!.delegation || ''
     if (!text) continue
-    const sample = text.length <= MAX_INSTALLED_PLUGIN_SUMMARY_CHARS
-      ? text
-      : text.slice(0, MAX_INSTALLED_PLUGIN_SUMMARY_CHARS)
+    const sample =
+      text.length <= MAX_INSTALLED_PLUGIN_SUMMARY_CHARS
+        ? text
+        : text.slice(0, MAX_INSTALLED_PLUGIN_SUMMARY_CHARS)
     totalChars += sample.length
     totalBytes += utf8ByteLength(sample)
   }

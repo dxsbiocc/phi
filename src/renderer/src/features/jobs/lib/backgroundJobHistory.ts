@@ -1,3 +1,4 @@
+import { utf8ByteLength } from '../../../../../shared/utf8Text'
 import { getUiLocale } from '../../../lib/i18n'
 import { jobsCopy } from './jobsCopy'
 import type { LiveBackgroundJob, UnifiedBackgroundJob } from './backgroundJobs'
@@ -14,6 +15,8 @@ import {
   type JobDetailField,
   type JobTone
 } from './backgroundJobLabels'
+
+export { utf8ByteLength }
 
 export const BACKGROUND_JOB_HISTORY_KEY = 'phi.background-jobs-history.v1'
 export const MAX_RETAINED_BACKGROUND_JOBS = 50
@@ -336,30 +339,6 @@ function createCategoryCounters(): Record<BackgroundJobCategoryId, number> {
     compute: 0,
     system: 0
   }
-}
-
-/** Zero-allocation exact UTF-8 byte length for JS strings (matches TextEncoder / Buffer.byteLength). */
-export function utf8ByteLength(value: string): number {
-  let bytes = 0
-  for (let i = 0; i < value.length; i += 1) {
-    const code = value.charCodeAt(i)
-    if (code < 0x80) {
-      bytes += 1
-    } else if (code < 0x800) {
-      bytes += 2
-    } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < value.length) {
-      const next = value.charCodeAt(i + 1)
-      if (next >= 0xdc00 && next <= 0xdfff) {
-        bytes += 4
-        i += 1
-      } else {
-        bytes += 3
-      }
-    } else {
-      bytes += 3
-    }
-  }
-  return bytes
 }
 
 function isSortedNewestFirst(items: readonly { timestamp: string }[]): boolean {

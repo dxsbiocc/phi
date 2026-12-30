@@ -68,7 +68,7 @@ interface PendingTruncatedMarker {
 }
 
 interface ExpandedTreeSnapshot {
-  readonly expandedSize: number
+  readonly expandedSignature: string
   readonly baseDepth: number
   readonly rootStatus: 'missing_or_loading' | 'error' | 'ready'
   readonly rootErrorRow: FileTreeRowDescriptor | null
@@ -94,17 +94,26 @@ const treeSnapshotCache = new WeakMap<
   WeakMap<Set<string>, Map<string, ExpandedTreeSnapshot>>
 >()
 
+function computeExpandedPathsSignature(expandedPaths: Set<string>): string {
+  if (expandedPaths.size === 0) return ''
+  if (expandedPaths.size === 1) {
+    for (const only of expandedPaths) return only
+  }
+  return [...expandedPaths].sort().join('\0')
+}
+
 function buildExpandedTreeSnapshot(
   rootPath: string,
   baseDepth: number,
   directories: Record<string, DirectoryLoadState>,
-  expandedPaths: Set<string>
+  expandedPaths: Set<string>,
+  expandedSignature: string
 ): ExpandedTreeSnapshot {
   const rootState = directories[rootPath]
   if (!rootState || rootState.status === 'loading') {
     const emptyCorpus = buildBigramPostingCorpus<FileTreeEntry>([], () => '')
     return {
-      expandedSize: expandedPaths.size,
+      expandedSignature,
       baseDepth,
       rootStatus: 'missing_or_loading',
       rootErrorRow: null,
@@ -135,7 +144,7 @@ function buildExpandedTreeSnapshot(
     }
     const emptyCorpus = buildBigramPostingCorpus<FileTreeEntry>([], () => '')
     return {
-      expandedSize: expandedPaths.size,
+      expandedSignature,
       baseDepth,
       rootStatus: 'error',
       rootErrorRow: errRow,
@@ -238,7 +247,7 @@ function buildExpandedTreeSnapshot(
   )
 
   return {
-    expandedSize: expandedPaths.size,
+    expandedSignature,
     baseDepth,
     rootStatus: 'ready',
     rootErrorRow: null,
@@ -285,9 +294,16 @@ function getExpandedTreeSnapshot(
     byExpanded.set(expandedPaths, byKey)
   }
   const cacheKey = `${baseDepth}:${rootPath}`
+  const expandedSignature = computeExpandedPathsSignature(expandedPaths)
   let snapshot = byKey.get(cacheKey)
-  if (!snapshot || snapshot.expandedSize !== expandedPaths.size) {
-    snapshot = buildExpandedTreeSnapshot(rootPath, baseDepth, directories, expandedPaths)
+  if (!snapshot || snapshot.expandedSignature !== expandedSignature) {
+    snapshot = buildExpandedTreeSnapshot(
+      rootPath,
+      baseDepth,
+      directories,
+      expandedPaths,
+      expandedSignature
+    )
     byKey.set(cacheKey, snapshot)
   }
   return snapshot

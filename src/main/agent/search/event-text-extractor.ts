@@ -23,8 +23,19 @@ const TOOL_ARG_KEYS = [
 ] as const
 const OBJECT_TEXT_KEYS = ['text', 'content', 'message', 'summary'] as const
 
+export const SEARCHABLE_TOOL_EVENT_TYPES = new Set([
+  'tool_call',
+  'tool_result',
+  'tool_call_started',
+  'tool_call_completed',
+  'agent_execution_started',
+  'agent_execution_completed',
+  'files_presented',
+  'workspace_changes'
+])
+
 function sanitizeText(raw: string, maxLength = MAX_CONTENT_CHARS): string {
-  const withoutDataUris = raw.replace(DATA_URI_RE, ' ')
+  const withoutDataUris = raw.includes('data:') ? raw.replace(DATA_URI_RE, ' ') : raw
   // Strip decorative markdown syntax while preserving readable text and code identifiers (including underscores).
   const cleaned = withoutDataUris
     .replace(/```[a-zA-Z0-9_-]*\n?/g, ' ')
@@ -73,7 +84,12 @@ function collectFileNames(files: unknown): string[] {
       result.push(file)
     } else if (file && typeof file === 'object') {
       const rec = file as Record<string, unknown>
-      const label = typeof rec.path === 'string' ? rec.path : rec.name
+      const label =
+        typeof rec.path === 'string'
+          ? rec.path
+          : typeof rec.displayPath === 'string'
+            ? rec.displayPath
+            : rec.name
       if (typeof label === 'string') result.push(label)
     }
   }
@@ -94,9 +110,34 @@ function collectToolArgParts(args: unknown): string[] {
 }
 
 function extractToolSummary(event: StoredSessionEvent): string {
+  // Non-error `tool_call_completed` records only carry raw stdout/stderr (already
+  // preceded by `tool_call_started` which indexed `toolName` + `args`). When
+  // `isError === false` (or `isError !== true` without an `error` string), skip duplicate indexing.
+  if (
+    event.type === 'tool_call_completed' &&
+    (event.isError === false ||
+      (event.isError !== true &&
+        typeof event.error !== 'string' &&
+        event.args === undefined &&
+        event.files === undefined))
+  ) {
+    return ''
+  }
+
   const parts: string[] = []
-  const toolName = typeof event.toolName === 'string' ? event.toolName : event.name
+  const toolName =
+    typeof event.toolName === 'string'
+      ? event.toolName
+      : typeof event.agentName === 'string'
+        ? event.agentName
+        : event.name
   if (typeof toolName === 'string' && toolName) parts.push(toolName)
+  if (typeof event.task === 'string' && event.task.trim()) {
+    parts.push(event.task.slice(0, 240))
+  }
+  if (typeof event.finalReport === 'string' && event.finalReport.trim()) {
+    parts.push(event.finalReport.slice(0, 240))
+  }
 
   parts.push(...collectToolArgParts(event.args))
 
@@ -140,11 +181,7 @@ export function extractSearchMessageFromEvent(
     const content = extractConversationBody(event)
     return content ? { ...base, role: 'assistant', content } : null
   }
-  if (
-    event.type === 'tool_call' ||
-    event.type === 'tool_result' ||
-    event.type === 'files_presented'
-  ) {
+  if (SEARCHABLE_TOOL_EVENT_TYPES.has(event.type)) {
     const content = extractToolSummary(event)
     return content ? { ...base, role: 'tool', content } : null
   }

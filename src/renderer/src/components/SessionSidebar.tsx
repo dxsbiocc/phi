@@ -19,18 +19,17 @@ import {
   type DragEndEvent
 } from '@dnd-kit/core'
 import { arrayMove, SortableContext, verticalListSortingStrategy } from '@dnd-kit/sortable'
-import { Box, Button, Divider, List, Stack } from '@mui/material'
+import { Box, Button, List, Stack } from '@mui/material'
 import { PhiIcons } from '../icons'
 import { resolveProjectExpandedIds, type ProjectExpansionOverrides } from '../lib/projectSidebar'
 import type { ProjectSidebarScrollTarget } from '../lib/app-shell/useWorkspaceSidebar'
+import { PinnedAndRecentSessionRows } from './session-sidebar/PinnedAndRecentSessionRows'
 import { ProjectRow } from './session-sidebar/ProjectRow'
 import { SessionDeleteDialogs } from './session-sidebar/SessionDeleteDialogs'
-import { SessionRow } from './session-sidebar/SessionRow'
 import {
   SidebarDragOverlay,
   SidebarDragOverlayCard,
-  SortableProjectRow,
-  SortableSessionRow
+  SortableProjectRow
 } from './session-sidebar/SortableSidebarRows'
 import {
   ROW_LABEL_FONT_SIZE,
@@ -670,78 +669,23 @@ function SessionSidebarImpl({
               })
             ))}
 
-          {isConversationsMode && (pinnedSessions.length > 0 || unpinnedSessions.length > 0) && (
-            <>
-              {pinnedSessions.length > 0 && (
-                <DndContext
-                  sensors={sensors}
-                  collisionDetection={closestCenter}
-                  autoScroll={SIDEBAR_AUTO_SCROLL_OPTIONS}
-                  onDragStart={pinnedSessionDragOutDelete.handleDragStart}
-                  onDragEnd={handlePinnedSessionDragEnd}
-                  onDragCancel={pinnedSessionDragOutDelete.handleDragCancel}
-                >
-                  <SortableContext items={pinnedSessionIds} strategy={verticalListSortingStrategy}>
-                    {pinnedSessions.map((session) => {
-                      const rowActions = sessionRowActionsByPath.get(session.path)!
-                      const isDeleting = deletingSessionsByPath.get(session.path) === 'remote'
-                      return (
-                        <SortableSessionRow
-                          key={session.path}
-                          sortId={sessionPinKey(session)}
-                          dragDisabled={isDeleting}
-                          deleteArmed={
-                            pinnedSessionDragOutDelete.dragDeleteId === sessionPinKey(session)
-                          }
-                          session={session}
-                          isActive={session.path === activeSessionPath}
-                          isContextTarget={deleteTarget?.path === session.path}
-                          isDeleting={isDeleting}
-                          isPinned
-                          onSelect={rowActions.onSelect}
-                          onRename={rowActions.onRename}
-                          onDelete={rowActions.onDelete}
-                          onExport={rowActions.onExport}
-                          onTogglePin={rowActions.onTogglePin}
-                        />
-                      )
-                    })}
-                  </SortableContext>
-                  <SidebarDragOverlay>
-                    {activeDraggedSession ? (
-                      <SidebarDragOverlayCard
-                        kind="session"
-                        label={sessionTitle(activeDraggedSession)}
-                        deleteArmed={
-                          pinnedSessionDragOutDelete.dragDeleteId ===
-                          sessionPinKey(activeDraggedSession)
-                        }
-                      />
-                    ) : null}
-                  </SidebarDragOverlay>
-                </DndContext>
-              )}
-              {pinnedSessions.length > 0 && unpinnedSessions.length > 0 && (
-                <Divider sx={{ mx: 1, my: 0.5, opacity: 0.6 }} />
-              )}
-              {unpinnedSessions.map((session) => {
-                const rowActions = sessionRowActionsByPath.get(session.path)!
-                return (
-                  <SessionRow
-                    key={session.path}
-                    session={session}
-                    isActive={session.path === activeSessionPath}
-                    isContextTarget={deleteTarget?.path === session.path}
-                    isDeleting={deletingSessionsByPath.get(session.path) === 'remote'}
-                    onSelect={rowActions.onSelect}
-                    onRename={rowActions.onRename}
-                    onDelete={rowActions.onDelete}
-                    onExport={rowActions.onExport}
-                    onTogglePin={rowActions.onTogglePin}
-                  />
-                )
-              })}
-            </>
+          {isConversationsMode && (
+            <PinnedAndRecentSessionRows
+              pinnedSessions={pinnedSessions}
+              unpinnedSessions={unpinnedSessions}
+              pinnedSessionIds={pinnedSessionIds}
+              canDragPinnedSessions={pinnedSessions.length > 0}
+              sensors={sensors}
+              activeDraggedSession={activeDraggedSession}
+              dragDeleteId={pinnedSessionDragOutDelete.dragDeleteId}
+              onDragStart={pinnedSessionDragOutDelete.handleDragStart}
+              onDragEnd={handlePinnedSessionDragEnd}
+              onDragCancel={pinnedSessionDragOutDelete.handleDragCancel}
+              deletingSessionsByPath={deletingSessionsByPath}
+              sessionRowActionsByPath={sessionRowActionsByPath}
+              activeSessionPath={activeSessionPath}
+              deleteTargetPath={deleteTarget?.path ?? null}
+            />
           )}
         </Box>
       </List>

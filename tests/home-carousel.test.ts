@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { carouselSlideMotion } from '../src/renderer/src/features/home/lib/homeCarouselMotion'
+import { carouselSlideMotion } from '../src/renderer/src/lib/carouselMotion'
 
 test('carousel parks the next card offscreen, then slides it across the frame', () => {
   const parkedNext = carouselSlideMotion(1, 0, 1, 1, false)

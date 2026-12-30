@@ -162,6 +162,19 @@ export async function resolveFuzzyTreePath(
 ): Promise<string> {
   const normalized = normalizeAbsoluteTreePath(inputPath)
   if (!normalized) return ''
+  if (isWindowsDrivePath(normalized)) {
+    const driveRoot = `${normalized.slice(0, 2)}\\`
+    const segments = normalized.slice(3).split('\\').filter(Boolean)
+    let current = driveRoot
+    for (const segment of segments) {
+      const match = fuzzyDirectoryMatch(segment, await listDirectories(current))
+      if (!match) return current
+      const resolved = normalizeAbsoluteTreePath(match.path)
+      if (!resolved) return current
+      current = resolved
+    }
+    return current
+  }
   const segments = normalized.split('/').filter(Boolean)
   let current = '/'
   for (const segment of segments) {

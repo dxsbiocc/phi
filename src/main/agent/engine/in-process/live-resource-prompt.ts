@@ -79,8 +79,7 @@ function toSkillSummary(skill: unknown): CapabilitySkillSummary | undefined {
       )
     : undefined
   const scripts = Array.isArray(value.scripts) ? value.scripts : undefined
-  const hasScripts =
-    value.hasScripts === true || (scripts !== undefined && scripts.length > 0)
+  const hasScripts = value.hasScripts === true || (scripts !== undefined && scripts.length > 0)
   return {
     name: value.name,
     ...(typeof value.description === 'string' ? { description: value.description } : {}),
@@ -601,8 +600,23 @@ export function createLiveResourcePromptExtension(options: {
   let cachedSteadyPromptArray: string[] = []
   const diagnostics = options.diagnostics ?? getDefaultCapabilityDiagnostics()
 
+  const computeSnapshotCatalogSig = (): string => {
+    const cat = options.snapshot.capabilityCatalog
+    const agentsSig = (options.snapshot.phiAgents ?? [])
+      .map((a) => `${a.name}:${a.pluginId ?? ''}:${a.description ?? ''}`)
+      .join('\x1f')
+    if (!cat) return `nocat|ag:${agentsSig}`
+    const wrapSig = (cat.installedWrappers ?? [])
+      .map((w) => `${w.id}:${w.version ?? ''}`)
+      .join('\x1f')
+    const pkgLen = cat.catalogPackages?.length ?? 0
+    const firstPkg = pkgLen > 0 ? cat.catalogPackages![0]!.id : ''
+    const lastPkg = pkgLen > 1 ? cat.catalogPackages![pkgLen - 1]!.id : firstPkg
+    const plugSig = (cat.installedPluginIds ?? []).join(',')
+    return `gen:${cat.generation ?? ''}|w:${wrapSig}|p:${pkgLen}:${firstPkg}:${lastPkg}|ip:${plugSig}|ag:${agentsSig}`
+  }
+
   const refreshCatalogEntries = (
-    fingerprint: string,
     revision: number,
     liveMcpTools: readonly CapabilityMcpToolSummary[] | undefined
   ): CatalogCapabilityEntry[] => {
@@ -615,7 +629,7 @@ export function createLiveResourcePromptExtension(options: {
           .map(toSkillSummary)
           .filter((s): s is CapabilitySkillSummary => s !== undefined)
       : undefined
-    const catalogKey = `${fingerprint}|ls:${(loaderSkills ?? []).map((s) => `${s.name}:${s.description ?? ''}`).join('\x1f')}|mcp:${(liveMcpTools ?? []).map((m) => `${m.name}:${m.active ? 1 : 0}`).join('\x1f')}`
+    const catalogKey = `rev:${revision}|${computeSnapshotCatalogSig()}|ls:${(loaderSkills ?? []).map((s) => `${s.name}:${s.description ?? ''}`).join('\x1f')}|mcp:${(liveMcpTools ?? []).map((m) => `${m.name}:${m.active ? 1 : 0}`).join('\x1f')}`
     if (catalogKey !== cachedCatalogKey) {
       cachedCatalogEntries = toCatalogEntriesFromSnapshot(
         options.snapshot,
@@ -635,12 +649,15 @@ export function createLiveResourcePromptExtension(options: {
         const liveRevision = options.getRevision?.() ?? -1
         if (
           cachedCatalogEntries.length === 0 ||
-          (options.getRevision && liveRevision !== cachedCatalogRevision)
+          !options.getRevision ||
+          liveRevision !== cachedCatalogRevision
         ) {
-          refreshCatalogEntries(`rev:${liveRevision}`, liveRevision, options.listMcpSummaries?.())
+          refreshCatalogEntries(liveRevision, options.listMcpSummaries?.())
         }
         if (cachedCatalogEntries.length === 0) return undefined
         let boundedPrompt: string | undefined
+        let pendingReadKey: string | undefined
+        let pendingEnvKey: string | undefined
         if (event.toolName === 'read') {
           if (event.isError === true) return undefined
           if (passiveReadDiscoveryChecks >= MAX_PASSIVE_READ_DISCOVERY_CHECKS) return undefined
@@ -648,20 +665,25 @@ export function createLiveResourcePromptExtension(options: {
           if (!readKey || checkedReadKeys.has(readKey)) return undefined
           boundedPrompt = extractTaskSpecReadGoal(event.input, event.content)
           if (!boundedPrompt) return undefined
-          checkedReadKeys.add(readKey)
-          passiveReadDiscoveryChecks += 1
+          pendingReadKey = readKey
         } else if (event.toolName === 'env_diagnose' || event.toolName === 'env_request') {
           if (passiveEnvDiscoveryChecks >= MAX_PASSIVE_ENV_DISCOVERY_CHECKS) return undefined
           boundedPrompt = extractEnvDiscoveryGoal(event.toolName, event.input)
           if (!boundedPrompt) return undefined
           const envKey = `${event.toolName}:${boundedPrompt.toLowerCase()}`
           if (checkedEnvGoals.has(envKey)) return undefined
-          checkedEnvGoals.add(envKey)
-          passiveEnvDiscoveryChecks += 1
+          pendingEnvKey = envKey
         }
         if (!boundedPrompt) return undefined
         const discoveryContext = dynamicDiscovery.getContext(boundedPrompt)
         if (!discoveryContext) return undefined
+        if (pendingReadKey !== undefined) {
+          checkedReadKeys.add(pendingReadKey)
+          passiveReadDiscoveryChecks += 1
+        } else if (pendingEnvKey !== undefined) {
+          checkedEnvGoals.add(pendingEnvKey)
+          passiveEnvDiscoveryChecks += 1
+        }
         const discStart = nowHighResMs()
         const delivery = discoverTaskCapabilities({
           catalog: cachedCatalogEntries,
@@ -776,15 +798,12 @@ export function createLiveResourcePromptExtension(options: {
           canReuseCache &&
           cachedCatalogEntries.length > 0 &&
           Boolean(options.getRevision) &&
+          revision === cachedCatalogRevision &&
           hasSnapshotSkills
 
         const discoveryMode = options.dynamicDiscovery.mode === 'shadow' ? 'shadow' : 'inject'
         if (!canReuseCatalogDirectly) {
-          refreshCatalogEntries(
-            fingerprint,
-            revision,
-            unversionedMcpTools ?? options.listMcpSummaries?.()
-          )
+          refreshCatalogEntries(revision, unversionedMcpTools ?? options.listMcpSummaries?.())
         }
 
         const catalogEntries = cachedCatalogEntries

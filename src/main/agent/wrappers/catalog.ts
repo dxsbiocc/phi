@@ -1,4 +1,12 @@
-import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  statSync,
+  writeFileSync
+} from 'node:fs'
 import { basename, join } from 'node:path'
 import { stringify as stringifyYaml } from 'yaml'
 
@@ -30,6 +38,72 @@ interface WrapperSourceMarker {
 
 const SOURCE_MARKER_FILE = '.source.json'
 const MANIFEST_FILE = 'wrapper.yaml'
+const MAX_WRAPPER_CATALOG_CACHE_ROOTS = 16
+
+interface FileStatStamp {
+  readonly ino: number
+  readonly mtimeMs: number
+  readonly ctimeMs: number
+  readonly size: number
+}
+
+interface CachedWrapperDirRecord {
+  readonly dirStamp: FileStatStamp
+  readonly markerStamp: FileStatStamp | null
+  readonly manifestStamp: FileStatStamp | null
+  readonly entry: WrapperCatalogEntry | undefined
+  validatedAtMs: number
+}
+
+const DIRECT_STAT_BURST_TTL_MS = 25
+
+interface CachedWrapperCatalogSnapshot {
+  readonly treeSignature: string
+  readonly dirRecords: ReadonlyMap<string, CachedWrapperDirRecord>
+  readonly entries: readonly WrapperCatalogEntry[]
+  readonly bundledEntries: readonly WrapperCatalogEntry[]
+  readonly byIdVersion: ReadonlyMap<string, WrapperCatalogEntry>
+}
+
+const MAX_DIRECT_WRAPPER_DIR_CACHE = 256
+const wrapperCatalogCacheByRoot = new Map<string, CachedWrapperCatalogSnapshot>()
+const directWrapperDirCache = new Map<string, CachedWrapperDirRecord>()
+
+export function invalidateWrapperCatalogCache(agentDir?: string): void {
+  if (!agentDir) {
+    wrapperCatalogCacheByRoot.clear()
+    directWrapperDirCache.clear()
+    return
+  }
+  const root = getInstalledWrappersDir(agentDir)
+  wrapperCatalogCacheByRoot.delete(root)
+  const prefix = `${root}/`
+  const winPrefix = `${root}\\`
+  for (const dir of directWrapperDirCache.keys()) {
+    if (dir === root || dir.startsWith(prefix) || dir.startsWith(winPrefix)) {
+      directWrapperDirCache.delete(dir)
+    }
+  }
+}
+
+function readFileStatStamp(targetPath: string): FileStatStamp | null {
+  try {
+    const st = statSync(targetPath)
+    return { ino: st.ino, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, size: st.size }
+  } catch {
+    return null
+  }
+}
+
+function sameFileStatStamp(a: FileStatStamp | null, b: FileStatStamp | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.ino === b.ino && a.mtimeMs === b.mtimeMs && a.ctimeMs === b.ctimeMs && a.size === b.size
+}
+
+function cloneCatalogEntry(entry: WrapperCatalogEntry): WrapperCatalogEntry {
+  return { ...entry }
+}
 
 function ensureDir(path: string): void {
   if (!existsSync(path)) {
@@ -37,7 +111,10 @@ function ensureDir(path: string): void {
   }
 }
 
-function installedDirFor(manifest: Pick<WrapperManifest, 'id' | 'version'>, agentDir: string): string {
+function installedDirFor(
+  manifest: Pick<WrapperManifest, 'id' | 'version'>,
+  agentDir: string
+): string {
   return join(getInstalledWrappersDir(agentDir), ...manifest.id.split('/'), manifest.version)
 }
 
@@ -59,19 +136,6 @@ function readSourceMarker(installedPath: string): WrapperSourceMarker | undefine
   }
 }
 
-/**
- * Copies every file in `sourceDir` into `installedPath` — not just
- * `wrapper.yaml`. Real pipeline code (`main.nf`, `workflows/`, `conf/`,
- * etc.) has to physically exist under `installedPath` for anything to
- * actually execute: `executor-nextflow.ts` resolves `engine.entrypoint`
- * relative to it, and the remote submit orchestrators upload its entire
- * contents (`uploadWrapperBundle`). Both bundled and custom installs used
- * to write only `wrapper.yaml` — invisible until now because the only
- * wrapper ever exercised (the fastq-qc demo fixture) never shipped a real
- * `main.nf` to begin with, so nothing ever needed the rest of the tree.
- * `.git` is excluded — a custom wrapper's source directory pointing at a
- * real git checkout shouldn't drag its whole history into `installed/`.
- */
 function copyWrapperSourceTree(sourceDir: string, installedPath: string): void {
   cpSync(sourceDir, installedPath, {
     recursive: true,
@@ -98,7 +162,7 @@ export { startLegacyBundledCleanup } from './legacy-bundled-cleanup'
 /** Preserve user-authored legacy wrappers without installing the bundled catalogue. */
 export function migrateLegacyCustomWrappers(agentDir: string): string[] {
   const migrated: string[] = []
-  for (const dir of findManifestDirs(getInstalledWrappersDir(agentDir))) {
+  for (const dir of findManifestDirs(getInstalledWrappersDir(agentDir)).dirs) {
     const marker = readSourceMarker(dir)
     if (marker?.trustTier !== 'custom') continue
     let manifest: WrapperManifest
@@ -201,26 +265,44 @@ export function addCustomWrapper(
   copyWrapperSourceTree(sourceDir, installedPath)
   const installedAt = new Date().toISOString()
   writeSourceMarker(installedPath, { trustTier: 'custom', installedAt, sourcePath: sourceDir })
+  invalidateWrapperCatalogCache(agentDir)
   const icon = findResourceIcon(installedPath)
   return { manifest, trustTier: 'custom', installedPath, installedAt, ...(icon ? { icon } : {}) }
 }
 
-function findManifestDirs(root: string): string[] {
-  if (!existsSync(root)) return []
+function findManifestDirs(root: string): { dirs: string[]; treeSignature: string } {
+  const rootStamp = readFileStatStamp(root)
+  if (!rootStamp) return { dirs: [], treeSignature: 'missing' }
   const found: string[] = []
+  const sigParts: string[] = [`${root}:${rootStamp.ino}:${rootStamp.mtimeMs}:${rootStamp.ctimeMs}`]
+
   const walk = (dir: string): void => {
-    if (existsSync(join(dir, MANIFEST_FILE))) {
-      found.push(dir)
+    let entries
+    try {
+      entries = readdirSync(dir, { withFileTypes: true })
+    } catch {
       return
     }
-    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    for (let i = 0; i < entries.length; i += 1) {
+      if (entries[i]!.name === MANIFEST_FILE) {
+        found.push(dir)
+        return
+      }
+    }
+    for (let i = 0; i < entries.length; i += 1) {
+      const entry = entries[i]!
       if (entry.isDirectory()) {
-        walk(join(dir, entry.name))
+        const sub = join(dir, entry.name)
+        const st = readFileStatStamp(sub)
+        if (st) {
+          sigParts.push(`${sub}:${st.ino}:${st.mtimeMs}:${st.ctimeMs}`)
+          walk(sub)
+        }
       }
     }
   }
   walk(root)
-  return found
+  return { dirs: found, treeSignature: sigParts.join('\n') }
 }
 
 function loadCatalogEntryFromDir(dir: string): WrapperCatalogEntry | undefined {
@@ -241,12 +323,111 @@ function loadCatalogEntryFromDir(dir: string): WrapperCatalogEntry | undefined {
   }
 }
 
-/** Lists every installed wrapper (bundled and custom) by scanning `installed/` for `wrapper.yaml` files. */
-export function listWrapperCatalog(agentDir = getPhiAgentDir()): WrapperCatalogEntry[] {
+function rememberDirectWrapperDirRecord(dir: string, record: CachedWrapperDirRecord): void {
+  directWrapperDirCache.delete(dir)
+  directWrapperDirCache.set(dir, record)
+  if (directWrapperDirCache.size > MAX_DIRECT_WRAPPER_DIR_CACHE) {
+    const oldest = directWrapperDirCache.keys().next().value
+    if (oldest !== undefined) directWrapperDirCache.delete(oldest)
+  }
+}
+
+function loadOrReuseWrapperDirRecord(
+  dir: string,
+  prev: CachedWrapperDirRecord | undefined
+): { record: CachedWrapperDirRecord; reused: boolean } | null {
+  const now = Date.now()
+  if (prev && now - prev.validatedAtMs < DIRECT_STAT_BURST_TTL_MS) {
+    return { record: prev, reused: true }
+  }
+  const dirStamp = readFileStatStamp(dir)
+  if (!dirStamp) {
+    directWrapperDirCache.delete(dir)
+    return null
+  }
+  const markerStamp = readFileStatStamp(join(dir, SOURCE_MARKER_FILE))
+  const manifestStamp = readFileStatStamp(join(dir, MANIFEST_FILE))
+  if (
+    prev &&
+    sameFileStatStamp(prev.dirStamp, dirStamp) &&
+    sameFileStatStamp(prev.markerStamp, markerStamp) &&
+    sameFileStatStamp(prev.manifestStamp, manifestStamp)
+  ) {
+    prev.validatedAtMs = now
+    rememberDirectWrapperDirRecord(dir, prev)
+    return { record: prev, reused: true }
+  }
+  const record: CachedWrapperDirRecord = {
+    dirStamp,
+    markerStamp,
+    manifestStamp,
+    entry: markerStamp && manifestStamp ? loadCatalogEntryFromDir(dir) : undefined,
+    validatedAtMs: now
+  }
+  rememberDirectWrapperDirRecord(dir, record)
+  return { record, reused: false }
+}
+
+function readCachedWrapperCatalogSnapshot(agentDir: string): CachedWrapperCatalogSnapshot {
   const root = getInstalledWrappersDir(agentDir)
-  return findManifestDirs(root)
-    .map((dir) => loadCatalogEntryFromDir(dir))
-    .filter((entry): entry is WrapperCatalogEntry => entry !== undefined)
+  const existing = wrapperCatalogCacheByRoot.get(root)
+  const { dirs, treeSignature } = findManifestDirs(root)
+
+  const dirRecords = new Map<string, CachedWrapperDirRecord>()
+  const entries: WrapperCatalogEntry[] = []
+  const bundledEntries: WrapperCatalogEntry[] = []
+  const byIdVersion = new Map<string, WrapperCatalogEntry>()
+  let allReusedFromExisting =
+    existing !== undefined &&
+    existing.treeSignature === treeSignature &&
+    existing.dirRecords.size === dirs.length
+
+  for (let i = 0; i < dirs.length; i += 1) {
+    const dir = dirs[i]!
+    const prevFromExisting = existing?.dirRecords.get(dir)
+    const loaded = loadOrReuseWrapperDirRecord(
+      dir,
+      prevFromExisting ?? directWrapperDirCache.get(dir)
+    )
+    if (!loaded) {
+      allReusedFromExisting = false
+      continue
+    }
+    if (!prevFromExisting || !loaded.reused) {
+      allReusedFromExisting = false
+    }
+    dirRecords.set(dir, loaded.record)
+    const entry = loaded.record.entry
+    if (!entry) continue
+    entries.push(entry)
+    if (entry.trustTier === 'bundled') bundledEntries.push(entry)
+    const key = `${entry.manifest.id}\0${entry.manifest.version}`
+    if (!byIdVersion.has(key)) byIdVersion.set(key, entry)
+  }
+
+  if (allReusedFromExisting && existing) {
+    return existing
+  }
+
+  const snapshot: CachedWrapperCatalogSnapshot = {
+    treeSignature,
+    dirRecords,
+    entries,
+    bundledEntries,
+    byIdVersion
+  }
+  wrapperCatalogCacheByRoot.delete(root)
+  wrapperCatalogCacheByRoot.set(root, snapshot)
+  if (wrapperCatalogCacheByRoot.size > MAX_WRAPPER_CATALOG_CACHE_ROOTS) {
+    const oldest = wrapperCatalogCacheByRoot.keys().next().value
+    if (oldest !== undefined) wrapperCatalogCacheByRoot.delete(oldest)
+  }
+  return snapshot
+}
+
+/** Lists every installed wrapper (bundled and custom) with stat-stamped YAML/schema memoization. */
+export function listWrapperCatalog(agentDir = getPhiAgentDir()): WrapperCatalogEntry[] {
+  return readCachedWrapperCatalogSnapshot(agentDir).entries.map(cloneCatalogEntry)
 }
 
 export function findWrapperCatalogEntry(
@@ -254,16 +435,24 @@ export function findWrapperCatalogEntry(
   version: string,
   agentDir = getPhiAgentDir()
 ): WrapperCatalogEntry | undefined {
+  const root = getInstalledWrappersDir(agentDir)
+  const existing = wrapperCatalogCacheByRoot.get(root)
   const directDir = installedDirFor({ id: canonicalId, version }, agentDir)
-  if (existsSync(join(directDir, MANIFEST_FILE))) {
-    const direct = loadCatalogEntryFromDir(directDir)
-    if (direct && direct.manifest.id === canonicalId && direct.manifest.version === version) {
-      return direct
-    }
-  }
-  return listWrapperCatalog(agentDir).find(
-    (entry) => entry.manifest.id === canonicalId && entry.manifest.version === version
+  const directLoaded = loadOrReuseWrapperDirRecord(
+    directDir,
+    existing?.dirRecords.get(directDir) ?? directWrapperDirCache.get(directDir)
   )
+  if (
+    directLoaded?.record.entry &&
+    directLoaded.record.entry.manifest.id === canonicalId &&
+    directLoaded.record.entry.manifest.version === version
+  ) {
+    return cloneCatalogEntry(directLoaded.record.entry)
+  }
+  const hit = readCachedWrapperCatalogSnapshot(agentDir).byIdVersion.get(
+    `${canonicalId}\0${version}`
+  )
+  return hit ? cloneCatalogEntry(hit) : undefined
 }
 
 /**
@@ -272,5 +461,5 @@ export function findWrapperCatalogEntry(
  * explicit user allowance and are never returned here.
  */
 export function listDefaultAgentToolWrappers(agentDir = getPhiAgentDir()): WrapperCatalogEntry[] {
-  return listWrapperCatalog(agentDir).filter((entry) => entry.trustTier === 'bundled')
+  return readCachedWrapperCatalogSnapshot(agentDir).bundledEntries.map(cloneCatalogEntry)
 }
