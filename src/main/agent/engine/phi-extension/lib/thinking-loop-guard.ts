@@ -6,6 +6,7 @@ import {
 } from './thinking-loop-meta'
 
 export * from './thinking-loop-meta'
+export * from './thinking-loop-budget'
 
 export interface ThinkingLoopDetectorOptions {
   /** Minimum pure-thinking characters before repetition checks run. */
@@ -32,6 +33,8 @@ export interface ThinkingLoopDetectorOptions {
   readonly maxPureThinkingChars?: number
   /** Hard cap on pure-thinking wall-clock duration (ms) with no text or tool call output. */
   readonly maxPureThinkingMs?: number
+  /** Idle stall timeout (ms) after thinking deltas stop arriving with no text or tool call output. */
+  readonly maxPureThinkingIdleMs?: number
   /** Maximum characters kept from the head of truncated thinking. */
   readonly preservedHeadChars?: number
   /** Maximum characters kept from the tail of truncated thinking. */
@@ -53,7 +56,8 @@ export const DEFAULT_THINKING_LOOP_OPTIONS: Required<Omit<ThinkingLoopDetectorOp
     minTailBytesForCompressionCheck: 10_000,
     maxCompressionRatio: 0.08,
     maxPureThinkingChars: 60_000,
-    maxPureThinkingMs: 120_000,
+    maxPureThinkingMs: 900_000,
+    maxPureThinkingIdleMs: 120_000,
     preservedHeadChars: 900,
     preservedTailChars: 900
   })
@@ -67,13 +71,15 @@ export const RECOVERY_CLAMP_THINKING_LOOP_OPTIONS: Readonly<
     | 'windowChars'
     | 'maxPureThinkingChars'
     | 'maxPureThinkingMs'
+    | 'maxPureThinkingIdleMs'
   >
 > = Object.freeze({
   minCharsForRepetitionCheck: 3_000,
   checkIntervalChars: 1_000,
   windowChars: 6_000,
   maxPureThinkingChars: 20_000,
-  maxPureThinkingMs: 60_000
+  maxPureThinkingMs: 300_000,
+  maxPureThinkingIdleMs: 60_000
 })
 
 function isSegmentDelimiterCode(code: number): boolean {
@@ -292,9 +298,11 @@ function formatCompactedThinkingFromChunks(
       ? 'repetitive reasoning loop'
       : detection.reason === 'excessive_thinking_duration'
         ? `excessive thinking duration (${Math.round((detection.elapsedMs ?? 0) / 1000)}s)`
-        : detection.reason === 'pure_thinking_max_tokens'
-          ? 'output token limit reached during reasoning'
-          : 'excessive thinking'
+        : detection.reason === 'thinking_stream_stalled'
+          ? `thinking stream stalled (${Math.round((detection.elapsedMs ?? 0) / 1000)}s)`
+          : detection.reason === 'pure_thinking_max_tokens'
+            ? 'output token limit reached during reasoning'
+            : 'excessive thinking'
   const divider = `[... truncated after ${detection.totalChars} chars (${reasonLabel}) ...]`
   const sliced = extractHeadTailSlices(chunks, '', headChars, tailChars)
   if (sliced.trimmedLength === 0) return divider
@@ -608,6 +616,10 @@ export class ThinkingLoopDetector {
 
   get maxPureThinkingMs(): number {
     return this.cfg.maxPureThinkingMs
+  }
+
+  get maxPureThinkingIdleMs(): number {
+    return this.cfg.maxPureThinkingIdleMs
   }
 
   get elapsedMs(): number | undefined {

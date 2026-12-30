@@ -91,7 +91,8 @@ function extractMessagesText(items: readonly Record<string, unknown>[]): string 
 
 test('Stage 1 pre-loop insight distillation strips degenerate repetition tails (a-7-7) and Stage 2 escalates to clean /no_think tie-breaker', () => {
   assert.equal(RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingChars, 20_000)
-  assert.equal(RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingMs, 60_000)
+  assert.equal(RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingMs, 300_000)
+  assert.equal(RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingIdleMs, 60_000)
 
   const detector = new ThinkingLoopDetector({
     minCharsForRepetitionCheck: 800,

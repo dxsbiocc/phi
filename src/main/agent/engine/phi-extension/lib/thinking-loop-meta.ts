@@ -2,6 +2,7 @@ export type ThinkingLoopReason =
   | 'repetitive_loop'
   | 'excessive_thinking'
   | 'excessive_thinking_duration'
+  | 'thinking_stream_stalled'
   | 'pure_thinking_max_tokens'
 
 export interface ThinkingLoopDetection {

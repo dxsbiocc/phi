@@ -11,6 +11,7 @@ import {
   isStrictNoThinkingRecoveryDowngradeEnv,
   recordThinkingLoopInterruption,
   recordThinkingRecoveryMeta,
+  resolveAdaptivePureThinkingChars,
   type ThinkingLoopDetection,
   type ThinkingLoopDetectorOptions,
   type ThinkingRecoveryMeta
@@ -137,22 +138,28 @@ function buildInterruptedAssistantMessage(params: {
 
 function resolveEffectiveDetectorOptions(
   base: ThinkingLoopStreamOptions | undefined,
-  isRecoveryClamp: boolean
+  isRecoveryClamp: boolean,
+  adaptiveMaxPureThinkingChars: number | undefined
 ): ThinkingLoopDetectorOptions | undefined {
-  if (!isRecoveryClamp) return base
+  const withAdaptive: ThinkingLoopDetectorOptions | undefined =
+    base?.maxPureThinkingChars !== undefined || adaptiveMaxPureThinkingChars === undefined
+      ? base
+      : { ...base, maxPureThinkingChars: adaptiveMaxPureThinkingChars }
+  if (!isRecoveryClamp) return withAdaptive
   const clamp = RECOVERY_CLAMP_THINKING_LOOP_OPTIONS
   const minOr = (a: number | undefined, b: number): number =>
     typeof a === 'number' && Number.isFinite(a) && a > 0 ? Math.min(a, b) : b
   return {
-    ...base,
+    ...withAdaptive,
     minCharsForRepetitionCheck: minOr(
-      base?.minCharsForRepetitionCheck,
+      withAdaptive?.minCharsForRepetitionCheck,
       clamp.minCharsForRepetitionCheck
     ),
-    checkIntervalChars: minOr(base?.checkIntervalChars, clamp.checkIntervalChars),
-    windowChars: minOr(base?.windowChars, clamp.windowChars),
-    maxPureThinkingChars: minOr(base?.maxPureThinkingChars, clamp.maxPureThinkingChars),
-    maxPureThinkingMs: minOr(base?.maxPureThinkingMs, clamp.maxPureThinkingMs)
+    checkIntervalChars: minOr(withAdaptive?.checkIntervalChars, clamp.checkIntervalChars),
+    windowChars: minOr(withAdaptive?.windowChars, clamp.windowChars),
+    maxPureThinkingChars: minOr(withAdaptive?.maxPureThinkingChars, clamp.maxPureThinkingChars),
+    maxPureThinkingMs: minOr(withAdaptive?.maxPureThinkingMs, clamp.maxPureThinkingMs),
+    maxPureThinkingIdleMs: minOr(withAdaptive?.maxPureThinkingIdleMs, clamp.maxPureThinkingIdleMs)
   }
 }
 
@@ -173,9 +180,17 @@ function resolveRecoveryTurnOptions(
     prepareThinkingLoopWireMessages(context.messages)
   }
   const isRecoveryClamp = contextHasThinkingRecoveryClampMarker(context)
-  const effectiveDetectorOptions = resolveEffectiveDetectorOptions(detectorOptions, isRecoveryClamp)
   if (!isRecoveryClamp) {
-    return { effectiveDetectorOptions, recoveryMeta: undefined, upstreamOptions: options }
+    const adaptiveMaxChars = resolveAdaptivePureThinkingChars(model, context, options)
+    return {
+      effectiveDetectorOptions: resolveEffectiveDetectorOptions(
+        detectorOptions,
+        false,
+        adaptiveMaxChars
+      ),
+      recoveryMeta: undefined,
+      upstreamOptions: options
+    }
   }
   const allowDowngrade =
     detectorOptions?.allowRecoveryDowngrade ?? !isStrictNoThinkingRecoveryDowngradeEnv()
@@ -202,6 +217,12 @@ function resolveRecoveryTurnOptions(
     downgrade.downgraded && downgrade.effectiveReasoning
       ? ({ ...options, reasoning: downgrade.effectiveReasoning } as typeof options)
       : options
+  const adaptiveMaxChars = resolveAdaptivePureThinkingChars(model, context, upstreamOptions)
+  const effectiveDetectorOptions = resolveEffectiveDetectorOptions(
+    detectorOptions,
+    true,
+    adaptiveMaxChars
+  )
   return { effectiveDetectorOptions, recoveryMeta, upstreamOptions }
 }
 
@@ -334,16 +355,21 @@ async function runThinkingLoopGuardPump(params: {
   let openThinkingIndex: number | undefined
   let interrupted = false
   let durationTimer: ReturnType<typeof setTimeout> | undefined
+  let idleTimer: ReturnType<typeof setTimeout> | undefined
 
-  const clearDurationTimer = (): void => {
+  const clearTimers = (): void => {
     if (durationTimer !== undefined) {
       clearTimeout(durationTimer)
       durationTimer = undefined
     }
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
+      idleTimer = undefined
+    }
   }
 
   const releaseUpstreamResources = (): void => {
-    clearDurationTimer()
+    clearTimers()
     callerSignal?.removeEventListener('abort', onCallerAbort)
     const iter = iterator
     iterator = undefined
@@ -354,7 +380,7 @@ async function runThinkingLoopGuardPump(params: {
   const triggerInterruption = (detection: ThinkingLoopDetection): void => {
     if (interrupted || callerSignal?.aborted) return
     interrupted = true
-    clearDurationTimer()
+    clearTimers()
     controller.abort(new Error('Phi thinking-loop guard interrupted runaway reasoning'))
     emitInterruptedCompletion({
       out,
@@ -396,6 +422,28 @@ async function runThinkingLoopGuardPump(params: {
     durationTimer.unref?.()
   }
 
+  const resetIdleTimerIfNeeded = (): void => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer)
+      idleTimer = undefined
+    }
+    if (hasActionableOutput || interrupted || effectiveDetectorOptions?.now !== undefined) {
+      return
+    }
+    const idleLimitMs = detector.maxPureThinkingIdleMs
+    if (!Number.isFinite(idleLimitMs) || idleLimitMs <= 0) return
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined
+      if (hasActionableOutput || interrupted || callerSignal?.aborted) return
+      triggerInterruption({
+        reason: 'thinking_stream_stalled',
+        totalChars: detector.totalChars,
+        elapsedMs: detector.elapsedMs ?? idleLimitMs
+      })
+    }, idleLimitMs)
+    idleTimer.unref?.()
+  }
+
   const handleThinkingEvent = (event: AssistantMessageEvent): boolean => {
     if (hasActionableOutput) return false
     if (event.type === 'thinking_start') {
@@ -405,6 +453,7 @@ async function runThinkingLoopGuardPump(params: {
     }
     if (event.type !== 'thinking_delta') return false
     armDurationTimerIfNeeded()
+    resetIdleTimerIfNeeded()
     const detection = detector.feed(event.delta)
     if (!detection || callerSignal?.aborted) return false
     triggerInterruption(detection)
@@ -432,7 +481,7 @@ async function runThinkingLoopGuardPump(params: {
       if ('partial' in event && event.partial) latestPartial = event.partial
       if (isActionableStreamEvent(event)) {
         hasActionableOutput = true
-        clearDurationTimer()
+        clearTimers()
       } else if (handleThinkingEvent(event)) {
         break
       }
@@ -448,7 +497,7 @@ async function runThinkingLoopGuardPump(params: {
           effectiveDetectorOptions
         )
         interrupted = true
-        clearDurationTimer()
+        clearTimers()
         emitInterruptedCompletion({
           out,
           openThinkingIndex,
@@ -470,7 +519,7 @@ async function runThinkingLoopGuardPump(params: {
       openThinkingIndex = updateOpenThinkingIndex(event, openThinkingIndex)
       out.push(event)
       if (event.type === 'done' || event.type === 'error') {
-        clearDurationTimer()
+        clearTimers()
         break
       }
     }

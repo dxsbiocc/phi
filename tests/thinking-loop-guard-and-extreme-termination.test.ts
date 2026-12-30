@@ -8,6 +8,9 @@ import { fileURLToPath } from 'node:url'
 import { serialize } from 'node:v8'
 import { resolveBunExecutable } from '../src/main/agent/engine/bun-executable'
 import {
+  DEFAULT_THINKING_LOOP_OPTIONS,
+  MAX_ADAPTIVE_PURE_THINKING_CHARS,
+  MIN_ADAPTIVE_PURE_THINKING_CHARS,
   PHI_THINKING_LOOP_INTERRUPTED_FIELD,
   PHI_THINKING_RECOVERY_CLAMP_FIELD,
   PHI_THINKING_RECOVERY_CLAMP_TAG,
@@ -26,6 +29,7 @@ import {
   isThinkingRecoveryClampApplied,
   recordThinkingLoopInterruption,
   recordThinkingRecoveryMeta,
+  resolveAdaptivePureThinkingChars,
   stripSyntheticRedactedThinkingFromMessages
 } from '../src/main/agent/engine/phi-extension/lib/thinking-loop-guard'
 import { toJsonSafe } from '../src/main/agent/engine/in-process/common'
@@ -3530,3 +3534,259 @@ test('toJsonSafe fast path, resolveStreamingMarkdownBlocks incremental O(tail), 
   const plainNoHint = 'Pure scientific output without any suggestion trailer.\n'.repeat(50)
   assert.equal(stripSuggestedNextActionFromText(plainNoHint), plainNoHint)
 })
+
+test('resolveAdaptivePureThinkingChars scales with effective output budget, remaining context, and reasoning level', () => {
+  assert.equal(DEFAULT_THINKING_LOOP_OPTIONS.maxPureThinkingMs, 900_000)
+  assert.equal(DEFAULT_THINKING_LOOP_OPTIONS.maxPureThinkingIdleMs, 120_000)
+  assert.equal(RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingMs, 300_000)
+  assert.equal(RECOVERY_CLAMP_THINKING_LOOP_OPTIONS.maxPureThinkingIdleMs, 60_000)
+
+  const qwenLocalModel = {
+    id: 'qwen4-35b-a3b-mlx-imprint',
+    contextWindow: 262_144,
+    maxTokens: 32_768
+  }
+  const highBudget = resolveAdaptivePureThinkingChars(
+    qwenLocalModel,
+    { messages: [{ role: 'user', content: 'Analyze chimeric junctions.' }] },
+    { reasoning: 'high' }
+  )
+  const mediumBudget = resolveAdaptivePureThinkingChars(
+    qwenLocalModel,
+    { messages: [{ role: 'user', content: 'Analyze chimeric junctions.' }] },
+    { reasoning: 'medium' }
+  )
+  const lowBudget = resolveAdaptivePureThinkingChars(
+    qwenLocalModel,
+    { messages: [{ role: 'user', content: 'Analyze chimeric junctions.' }] },
+    { reasoning: 'low' }
+  )
+  assert.equal(highBudget, Math.round(32_768 * 0.75 * 3.5))
+  assert.ok(highBudget! > mediumBudget! && mediumBudget! > lowBudget!)
+
+  // Near-full context window shrinks thinking budget to remaining context
+  const tightBudget = resolveAdaptivePureThinkingChars(
+    qwenLocalModel,
+    {
+      messages: [
+        {
+          role: 'assistant',
+          usage: { input: 250_000, cacheRead: 0, cacheWrite: 0, output: 5_000 },
+          content: [{ type: 'text', text: 'prior analysis' }]
+        },
+        { role: 'user', content: 'Continue' }
+      ]
+    },
+    { reasoning: 'high' }
+  )
+  assert.ok(tightBudget !== undefined && tightBudget < 25_000 && tightBudget >= 15_000)
+
+  // Very large output cap clamps to MAX_ADAPTIVE_PURE_THINKING_CHARS
+  assert.equal(
+    resolveAdaptivePureThinkingChars(
+      { contextWindow: 1_000_000, maxTokens: 128_000 },
+      { messages: [] },
+      { reasoning: 'high' }
+    ),
+    MAX_ADAPTIVE_PURE_THINKING_CHARS
+  )
+
+  // Nearly exhausted context clamps to MIN_ADAPTIVE_PURE_THINKING_CHARS
+  assert.equal(
+    resolveAdaptivePureThinkingChars(
+      { contextWindow: 32_000, maxTokens: 16_000 },
+      {
+        messages: [
+          {
+            role: 'assistant',
+            usage: { input: 31_000, cacheRead: 0, cacheWrite: 0, output: 500 },
+            content: [{ type: 'text', text: 'full' }]
+          }
+        ]
+      },
+      { reasoning: 'high' }
+    ),
+    MIN_ADAPTIVE_PURE_THINKING_CHARS
+  )
+
+  // Unknown model metadata returns undefined so static fallback applies
+  assert.equal(
+    resolveAdaptivePureThinkingChars({}, { messages: [] }, { reasoning: 'high' }),
+    undefined
+  )
+})
+
+bunTest(
+  'createThinkingLoopGuardStreamFn applies adaptive context budget by default and interrupts stalled delta streams via idle timeout',
+  async () => {
+    const { createThinkingLoopGuardStreamFn } =
+      await import('../src/main/agent/engine/phi-extension/lib/thinking-loop-stream')
+    type GuardStreamFn = ReturnType<typeof createThinkingLoopGuardStreamFn>
+
+    const tightModel = {
+      id: 'tight-context-model',
+      api: 'openai-completions',
+      provider: 'custom',
+      contextWindow: 32_000,
+      maxTokens: 16_000
+    } as unknown as Parameters<GuardStreamFn>[0]
+
+    // 1. Default options (no test-only maxPureThinkingChars override): near-full context tightens
+    //    adaptive cap to ~13,125 chars instead of waiting for static 60,000 chars.
+    const defaultGuarded = createThinkingLoopGuardStreamFn((_m, _ctx, opts) => {
+      const partial = {
+        role: 'assistant',
+        content: [{ type: 'thinking', thinking: '' }],
+        api: tightModel.api,
+        provider: tightModel.provider,
+        model: tightModel.id,
+        usage: {
+          input: 27_000,
+          output: 0,
+          cacheRead: 0,
+          cacheWrite: 0,
+          totalTokens: 27_000,
+          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+        },
+        stopReason: 'stop',
+        timestamp: Date.now()
+      }
+      return {
+        async *[Symbol.asyncIterator]() {
+          yield { type: 'thinking_start', contentIndex: 0, partial }
+          for (let i = 0; i < 400; i += 1) {
+            if (opts?.signal?.aborted) return
+            const delta = `Unique analysis step ${i} checking locus chr${(i % 22) + 1}:${10_000 + i * 73} delta=${(i * 19) % 97}.\n`
+            yield { type: 'thinking_delta', contentIndex: 0, delta, partial }
+          }
+          yield { type: 'done', reason: 'stop', message: partial }
+        },
+        async result() {
+          return partial
+        }
+      } as unknown as ReturnType<GuardStreamFn>
+    })
+
+    const tightResult = await defaultGuarded(
+      tightModel,
+      {
+        messages: [
+          {
+            role: 'assistant',
+            usage: { input: 26_000, cacheRead: 0, cacheWrite: 0, output: 1_000 },
+            content: [{ type: 'text', text: 'Previous turn' }]
+          },
+          { role: 'user', content: 'Continue' }
+        ]
+      } as Parameters<GuardStreamFn>[1],
+      { reasoning: 'high' } as Parameters<GuardStreamFn>[2]
+    ).result()
+
+    assert.equal(isThinkingLoopInterruptedMessage(tightResult), true)
+    const tightMeta = getThinkingLoopInterruption(tightResult)
+    assert.equal(tightMeta?.detection.reason, 'excessive_thinking')
+    assert.ok(
+      tightMeta &&
+        tightMeta.detection.totalChars >= 12_000 &&
+        tightMeta.detection.totalChars < 16_000,
+      `expected adaptive cap near 13,125 chars, got ${tightMeta?.detection.totalChars}`
+    )
+
+    // 2. Idle stall timeout interrupts when thinking_delta stops arriving, even while maxPureThinkingMs is large
+    const stalledGuard = createThinkingLoopGuardStreamFn(
+      (_m, _ctx, opts) => {
+        const partial = {
+          role: 'assistant',
+          content: [{ type: 'thinking', thinking: '' }],
+          api: tightModel.api,
+          provider: tightModel.provider,
+          model: tightModel.id,
+          usage: {
+            input: 100,
+            output: 0,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 100,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+          },
+          stopReason: 'stop',
+          timestamp: Date.now()
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'thinking_start', contentIndex: 0, partial }
+            yield { type: 'thinking_delta', contentIndex: 0, delta: 'Initial thought...', partial }
+            await new Promise<void>((resolve) => {
+              opts?.signal?.addEventListener('abort', () => resolve(), { once: true })
+            })
+          },
+          async result() {
+            return partial
+          }
+        } as unknown as ReturnType<GuardStreamFn>
+      },
+      { maxPureThinkingMs: 10_000, maxPureThinkingIdleMs: 40 }
+    )
+    const stalledResult = await stalledGuard(tightModel, {
+      messages: []
+    } as Parameters<GuardStreamFn>[1]).result()
+    assert.equal(isThinkingLoopInterruptedMessage(stalledResult), true)
+    assert.equal(
+      getThinkingLoopInterruption(stalledResult)?.detection.reason,
+      'thinking_stream_stalled'
+    )
+
+    // 3. Steady thinking_delta stream resets idle timer and completes normally beyond idle threshold
+    const steadyGuard = createThinkingLoopGuardStreamFn(
+      () => {
+        const partial = {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Completed after steady thinking.' }],
+          api: tightModel.api,
+          provider: tightModel.provider,
+          model: tightModel.id,
+          usage: {
+            input: 100,
+            output: 50,
+            cacheRead: 0,
+            cacheWrite: 0,
+            totalTokens: 150,
+            cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }
+          },
+          stopReason: 'stop',
+          timestamp: Date.now()
+        }
+        return {
+          async *[Symbol.asyncIterator]() {
+            yield { type: 'thinking_start', contentIndex: 0, partial }
+            for (let i = 0; i < 4; i += 1) {
+              yield {
+                type: 'thinking_delta',
+                contentIndex: 0,
+                delta: `Steady reasoning chunk ${i}.\n`,
+                partial
+              }
+              await new Promise<void>((resolve) => setTimeout(resolve, 25))
+            }
+            yield { type: 'thinking_end', contentIndex: 0, content: 'done', partial }
+            yield {
+              type: 'text_delta',
+              contentIndex: 1,
+              delta: 'Completed after steady thinking.',
+              partial
+            }
+            yield { type: 'done', reason: 'stop', message: partial }
+          },
+          async result() {
+            return partial
+          }
+        } as unknown as ReturnType<GuardStreamFn>
+      },
+      { maxPureThinkingMs: 10_000, maxPureThinkingIdleMs: 60 }
+    )
+    const steadyResult = await steadyGuard(tightModel, {
+      messages: []
+    } as Parameters<GuardStreamFn>[1]).result()
+    assert.equal(isThinkingLoopInterruptedMessage(steadyResult), false)
+  }
+)
