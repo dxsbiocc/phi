@@ -74,6 +74,7 @@ export const MAX_THINKING_LOOP_CONSECUTIVE_CONTINUATIONS = 2
 export const MAX_PROMPT_HARNESS_CONTINUATIONS = 6
 export const MAX_RUN_THINKING_RECOVERY_CONTINUATIONS = 24
 export const WRAPPER_DRIFT_BASH_THRESHOLD = 3
+export const TODO_STALE_TOOL_CALL_THRESHOLD = 6
 
 const WRAPPER_TROUBLESHOOTING_BASH_RE =
   /(?:wrappers\/(?:runs|bundles)\/|wrun_[0-9a-f-]+|\.nextflow\.log|\b(?:docker|podman)\s+(?:run|inspect|exec|pull|logs)\b|\b(?:singularity|apptainer)\s+(?:exec|run|pull|inspect)\b)/iu
@@ -208,6 +209,7 @@ export interface ToolResultGuidanceInput {
   loopNotice?: string
   pollingNotice?: string
   wrapperDriftNotice?: string
+  todoSyncNotice?: string
 }
 
 export function isWrapperTroubleshootingBashCall(toolName: string, args: unknown): boolean {
@@ -556,6 +558,7 @@ export function inspectToolResultGuidance(input: ToolResultGuidanceInput): {
   if (input.loopNotice) notices.push(input.loopNotice)
   if (input.pollingNotice) notices.push(input.pollingNotice)
   if (input.wrapperDriftNotice) notices.push(input.wrapperDriftNotice)
+  if (input.todoSyncNotice) notices.push(input.todoSyncNotice)
   if (notices.length === 0) return {}
   return {
     guidance: `<phi_execution_harness>\n${notices.join('\n')}\n</phi_execution_harness>`

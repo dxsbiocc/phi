@@ -93,6 +93,99 @@ test('before_agent_start injects active todo state on continue after restart and
   assert.deepEqual(settled.systemPrompt, ['BASE_SYSTEM'])
 })
 
+test('background wakeup injects direct todo reconciliation guidance and nudges once after stale tool stretch', () => {
+  const phases = [
+    {
+      name: 'Setup',
+      tasks: [{ content: 'Provision GATK environment', status: 'in_progress' }]
+    },
+    {
+      name: 'Analysis',
+      tasks: [{ content: 'Count SNPs from VCF', status: 'pending' }]
+    }
+  ]
+
+  const handlers = mountHarness({
+    getTodoPhases: () => phases,
+    isPlanModeActive: () => false
+  })
+  const beforeStart = handlers.get('before_agent_start')!
+  const toolResult = handlers.get('tool_result')!
+
+  // Run 1 initializes todo in the active user turn
+  beforeStart({ prompt: 'Run GATK HaplotypeCaller and count SNPs', systemPrompt: ['BASE_SYSTEM'] }, mainCtx)
+  toolResult(
+    {
+      toolCallId: 'call_init',
+      toolName: 'todo',
+      input: { op: 'init', list: [] },
+      content: [{ type: 'text', text: 'Overall: 0/2 done, 2 open.' }],
+      details: { phases },
+      isError: false
+    },
+    mainCtx
+  )
+
+  // Background wakeup should instruct direct checklist reconciliation without unrelated-question hedging
+  const wakeup = beforeStart(
+    {
+      prompt: '<phi_agent_run_finished>Wrapper finished and produced VCF.</phi_agent_run_finished>',
+      systemPrompt: ['BASE_SYSTEM']
+    },
+    mainCtx
+  ) as { systemPrompt: string[] }
+  assert.equal(wakeup.systemPrompt.length, 2)
+  assert.match(wakeup.systemPrompt[1], /<phi_active_todo_state>/)
+  assert.match(wakeup.systemPrompt[1], /background task or system continuation just resumed/i)
+  assert.doesNotMatch(wakeup.systemPrompt[1], /unrelated quick question/i)
+
+  const runBash = (n: number) =>
+    toolResult(
+      {
+        toolCallId: `call_${n}`,
+        toolName: 'bash',
+        input: { command: `echo step ${n}` },
+        content: [{ type: 'text', text: `step ${n}` }],
+        isError: false
+      },
+      mainCtx
+    ) as { additionalContext?: string } | undefined
+
+  for (let i = 1; i <= 5; i += 1) {
+    assert.equal(runBash(i), undefined)
+  }
+  const sixth = runBash(6)
+  assert.match(sixth?.additionalContext ?? '', /Active `todo` checklist has 2 open item\(s\)/)
+  assert.match(sixth?.additionalContext ?? '', /Batch a `todo` update/)
+
+  // One-shot: 7th call does not repeat the reminder
+  assert.equal(runBash(7), undefined)
+
+  // Updating todo resets the stale counter
+  toolResult(
+    {
+      toolCallId: 'call_todo',
+      toolName: 'todo',
+      input: { op: 'done', task: 'Provision GATK environment' },
+      content: [{ type: 'text', text: 'ok' }],
+      details: { phases: [{ name: 'Analysis', tasks: [{ content: 'Count SNPs from VCF', status: 'in_progress' }] }] },
+      isError: false
+    },
+    mainCtx
+  )
+  for (let i = 8; i <= 12; i += 1) {
+    assert.equal(runBash(i), undefined)
+  }
+  const thirteenth = runBash(13)
+  assert.match(thirteenth?.additionalContext ?? '', /has not been updated in 6 tool calls/)
+
+  // A new unrelated user prompt that never touches todo must NOT trigger stale-todo nudges
+  beforeStart({ prompt: 'Quick question: what is 2+2?', systemPrompt: ['BASE_SYSTEM'] }, mainCtx)
+  for (let i = 14; i <= 20; i += 1) {
+    assert.equal(runBash(i), undefined)
+  }
+})
+
 test('before_agent_start injects active plan summary over todo state and suppresses both in plan mode', () => {
   let planMode = false
   const handlers = mountHarness({

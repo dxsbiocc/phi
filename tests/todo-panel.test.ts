@@ -1487,6 +1487,37 @@ test('resolveTodoRunState pauses stale cross-run todos and stops spinning when a
   assert.equal(todoPillLabel(progress, 'paused'), '1/2 · 已暂停')
 })
 
+test('resolveTodoRunState keeps background-wakeup continuation in the same user turn running', () => {
+  const priorTodo: ChatItem = toolItem({ id: 'todo-prev', toolName: 'todo', todo: snapshotB })
+  const user1: ChatItem = { id: 'u1', role: 'user', content: 'analyze capsule_056' }
+  const user2: ChatItem = { id: 'u2', role: 'user', content: 'unrelated question' }
+  const completedRun: ChatItem = { id: 'r1', role: 'run', event: 'completed' }
+  const startedWakeupRun: ChatItem = { id: 'r2', role: 'run', event: 'started' }
+  const interruptedRun: ChatItem = { id: 'r3', role: 'run', event: 'interrupted' }
+
+  // Run 1 yielded after spawning background Wrapper (run_completed), then Run 2 auto-resumed
+  // without a new user message -> still the same active user turn, must stay 'running'.
+  assert.equal(
+    resolveTodoRunState([user1, priorTodo, completedRun, startedWakeupRun], true),
+    'running'
+  )
+
+  // Idle after run_completed with open todos still reports 'completed' (rendered as incomplete).
+  assert.equal(resolveTodoRunState([user1, priorTodo, completedRun], false), 'completed')
+
+  // Cross-user-turn (new user message after completedRun) still pauses until todo is touched.
+  assert.equal(
+    resolveTodoRunState([user1, priorTodo, completedRun, user2, startedWakeupRun], true),
+    'paused'
+  )
+
+  // Retry after abnormal termination (interrupted/failed) without a new user message still pauses.
+  assert.equal(
+    resolveTodoRunState([user1, priorTodo, interruptedRun, startedWakeupRun], true),
+    'paused'
+  )
+})
+
 test('todo-compat accepts op+todos hybrid calls and normalizes common op aliases', () => {
   assert.deepEqual(
     rewriteTodoInput({

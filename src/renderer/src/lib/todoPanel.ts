@@ -331,10 +331,7 @@ function hasSettledBoundaryAfterTodo(items: readonly ChatItem[]): boolean {
   for (let i = latestTodoIndex + 1; i < items.length; i += 1) {
     const item = items[i]
     if (item.role === 'user') return true
-    if (
-      item.role === 'run' &&
-      (item.event === 'completed' || item.event === 'failed' || item.event === 'interrupted')
-    ) {
+    if (item.role === 'run' && (item.event === 'failed' || item.event === 'interrupted')) {
       return true
     }
   }

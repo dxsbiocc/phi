@@ -29,12 +29,15 @@ import {
   inspectPrematureStop,
   inspectToolResultGuidance,
   isBackgroundToolInvocation,
+  isPollingOrStatusTool,
   isUserDeniedOrDeferredToolOutcome,
   isUserWaitOrReviewTool,
   isWrapperTroubleshootingBashCall,
   toolPreflightReason,
   unmanagedPackageInstallReason,
-  WRAPPER_DRIFT_BASH_THRESHOLD
+  TODO_STALE_TOOL_CALL_THRESHOLD,
+  WRAPPER_DRIFT_BASH_THRESHOLD,
+  type BeforeAgentStartPromptKind
 } from '../lib/execution-harness'
 import type { WriteLeaseStore } from '../../../agents/write-leases'
 import type { PlanMethodIntent } from '../../../../../shared/planRunTypes'
@@ -101,7 +104,10 @@ const ACTIVE_TODO_STATE_TAG = '<phi_active_todo_state>'
 const ACTIVE_PLAN_STATE_TAG = '<phi_active_plan_state>'
 const MAX_PROMPT_TODO_ITEMS = 10
 
-function formatActiveTodoStateBlock(phases: unknown): string | undefined {
+function formatActiveTodoStateBlock(
+  phases: unknown,
+  promptKind: BeforeAgentStartPromptKind = 'user_prompt'
+): string | undefined {
   if (!Array.isArray(phases) || phases.length === 0) return undefined
   const lines: string[] = []
   let totalOpen = 0
@@ -133,12 +139,16 @@ function formatActiveTodoStateBlock(phases: unknown): string | undefined {
   if (totalOpen === 0) return undefined
   const overflow =
     totalOpen > lines.length ? [`- ... and ${totalOpen - lines.length} more open item(s)`] : []
+  const guidanceLine =
+    promptKind === 'background_or_system_wakeup'
+      ? 'A background task or system continuation just resumed this work. Reconcile the checklist with `todo` (mark finished items `done` and `start` the current item) alongside your next tool call so progress stays accurate.'
+      : 'If the user is continuing or resuming this task, proceed from the open items above and keep the `todo` tool updated (`start` / `done` / `drop`) as progress is made. If the user is asking an unrelated quick question, answer directly without modifying `todo`.'
   return [
     ACTIVE_TODO_STATE_TAG,
     `This session has an active todo checklist (${totalCompleted} done, ${totalOpen} open):`,
     ...lines,
     ...overflow,
-    'If the user is continuing or resuming this task, proceed from the open items above and keep the `todo` tool updated (`start` / `done` / `drop`) as progress is made. If the user is asking an unrelated quick question, answer directly without modifying `todo`.',
+    guidanceLine,
     '</phi_active_todo_state>'
   ].join('\n')
 }
@@ -252,6 +262,9 @@ class HarnessTracker {
   private lastToolTurnStartedBackground = false
   private todoTouchedInRun = false
   private incompleteTodos: string[] = []
+  private lastPromptKind: BeforeAgentStartPromptKind = 'user_prompt'
+  private nonTodoToolCallsSinceTodoUpdate = 0
+  private todoSyncNoticeSent = false
   private wrapperDriftBashCalls = 0
   private wrapperDriftNoticeSent = false
   private consecutiveContinuations = 0
@@ -320,6 +333,8 @@ class HarnessTracker {
     this.lastToolTurnStartedBackground = false
     this.todoTouchedInRun = false
     this.incompleteTodos = []
+    this.nonTodoToolCallsSinceTodoUpdate = 0
+    this.todoSyncNoticeSent = false
     this.wrapperDriftBashCalls = 0
     this.wrapperDriftNoticeSent = false
     this.consecutiveContinuations = 0
@@ -365,6 +380,7 @@ class HarnessTracker {
 
   onBeforeAgentStart(prompt: unknown): { systemPrompt?: string } | undefined {
     const kind = classifyBeforeAgentStartPrompt(prompt)
+    this.lastPromptKind = kind
     if (kind === 'user_prompt') {
       this.resetRun()
       this.runSequence += 1
@@ -381,6 +397,8 @@ class HarnessTracker {
       this.consecutiveThinkingFailures = 0
       this.lastToolTurnHadWaitTool = false
       this.lastToolTurnStartedBackground = false
+      this.nonTodoToolCallsSinceTodoUpdate = 0
+      this.todoSyncNoticeSent = false
     }
     this.startTurn()
     return undefined
@@ -401,7 +419,7 @@ class HarnessTracker {
       if (planSummary) {
         activeBlock = `${ACTIVE_PLAN_STATE_TAG}\n${planSummary}\n</phi_active_plan_state>`
       } else if (this.getTodoPhases) {
-        activeBlock = formatActiveTodoStateBlock(this.getTodoPhases(ctx))
+        activeBlock = formatActiveTodoStateBlock(this.getTodoPhases(ctx), this.lastPromptKind)
       }
     }
 
@@ -703,6 +721,37 @@ class HarnessTracker {
     return undefined
   }
 
+  private evaluateTodoSyncNotice(
+    effectiveToolName: string,
+    activeTools: ReadonlySet<string>,
+    ctx?: unknown
+  ): string | undefined {
+    if (
+      effectiveToolName === 'todo' ||
+      !activeTools.has('todo') ||
+      this.isPlanModeActive?.(ctx) === true ||
+      isPollingOrStatusTool(effectiveToolName) ||
+      isUserWaitOrReviewTool(effectiveToolName)
+    ) {
+      return undefined
+    }
+    const openTodos = this.resolveIncompleteTodos(ctx)
+    if (openTodos.length === 0) return undefined
+    this.nonTodoToolCallsSinceTodoUpdate += 1
+    if (
+      this.nonTodoToolCallsSinceTodoUpdate < TODO_STALE_TOOL_CALL_THRESHOLD ||
+      this.todoSyncNoticeSent
+    ) {
+      return undefined
+    }
+    this.todoSyncNoticeSent = true
+    return (
+      `Active \`todo\` checklist has ${openTodos.length} open item(s) and has not been updated in ` +
+      `${this.nonTodoToolCallsSinceTodoUpdate} tool calls. Batch a \`todo\` update (\`done\` / \`start\`) ` +
+      'alongside your next real tool call so displayed progress stays aligned with actual work.'
+    )
+  }
+
   onToolResult(
     event: ToolResultEvent,
     activeTools: ReadonlySet<string>,
@@ -736,6 +785,8 @@ class HarnessTracker {
     })
     if (effectiveToolName === 'todo' && !event.isError) {
       this.todoTouchedInRun = true
+      this.nonTodoToolCallsSinceTodoUpdate = 0
+      this.todoSyncNoticeSent = false
       const incomplete = extractIncompleteTodosFromToolResult(details)
       if (incomplete !== undefined) {
         this.incompleteTodos = incomplete
@@ -763,13 +814,15 @@ class HarnessTracker {
       isBackground,
       activeTools
     )
+    const todoSyncNotice = this.evaluateTodoSyncNotice(effectiveToolName, activeTools, ctx)
     const outcome = inspectToolResultGuidance({
       toolName: event.toolName,
       resultText,
       activeTools,
       loopNotice,
       pollingNotice,
-      wrapperDriftNotice
+      wrapperDriftNotice,
+      todoSyncNotice
     })
     return outcome.guidance ? { additionalContext: outcome.guidance } : undefined
   }
