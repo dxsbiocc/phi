@@ -260,10 +260,10 @@ test('home-weather-system-location: cancels timeout on didUpdateLocations and ig
     join(process.cwd(), 'src/main/ipc/home-weather-system-location.ts'),
     'utf8'
   )
+  assert.match(source, /gotLocation = true\s+timeoutWorkItem\?\.cancel\(\)\s+timeoutWorkItem = nil/)
+  assert.match(source, /stdio:\s*\['ignore',\s*'pipe',\s*'ignore'\]/)
   assert.match(
     source,
-    /gotLocation = true\s+timeoutWorkItem\?\.cancel\(\)\s+timeoutWorkItem = nil/
+    /if \(!promoted && existsSync\(backupBundleDir\) && !existsSync\(bundleDir\)\)/
   )
-  assert.match(source, /stdio:\s*\['ignore',\s*'pipe',\s*'ignore'\]/)
-  assert.match(source, /if \(!promoted && existsSync\(backupBundleDir\) && !existsSync\(bundleDir\)\)/)
 })

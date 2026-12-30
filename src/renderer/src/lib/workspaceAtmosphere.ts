@@ -151,36 +151,51 @@ export interface GlassDialogSurfaceOptions {
   readonly compactShadow?: boolean
 }
 
+const GLASS_DIALOG_SHADOW = {
+  compactDark:
+    '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 24px 60px -12px rgba(0, 0, 0, 0.72), 0 8px 22px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)',
+  compactLight:
+    '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 22px 56px -12px rgba(15, 23, 42, 0.18), 0 6px 18px -4px rgba(15, 23, 42, 0.08)',
+  standardDark:
+    '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 28px 70px -12px rgba(0, 0, 0, 0.72), 0 8px 24px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)',
+  standardLight:
+    '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 24px 64px -12px rgba(15, 23, 42, 0.18), 0 6px 20px -4px rgba(15, 23, 42, 0.08)'
+} as const
+
 export function buildGlassDialogSurface(
   theme: Theme,
   options: GlassDialogSurfaceOptions = {}
 ): WorkspaceGlassDialogSurfaceStyle {
+  const {
+    alphaDark = 62,
+    alphaLight = 64,
+    darkBaseMix = 56,
+    lightBaseMix = 38,
+    darkBaseFallback = theme.palette.background.default,
+    darkTintColor = '#121622',
+    lightBaseFallback = theme.palette.background.paper,
+    darkBorderAlpha = 0.18,
+    backdropFilter = GLASS_BACKDROP.heavy,
+    compactShadow = false
+  } = options
   const dark = theme.palette.mode === 'dark'
-  const base = dark
-    ? (options.darkBaseFallback ?? theme.palette.background.default)
-    : (options.lightBaseFallback ?? theme.palette.background.paper)
-  const darkBaseMix = options.darkBaseMix ?? 56
-  const lightBaseMix = options.lightBaseMix ?? 38
-  const darkTint = options.darkTintColor ?? '#121622'
-  const alphaDark = options.alphaDark ?? 62
-  const alphaLight = options.alphaLight ?? 64
-  const darkBorderAlpha = options.darkBorderAlpha ?? 0.18
-  const backdropFilter = options.backdropFilter ?? GLASS_BACKDROP.heavy
-  const boxShadow = options.compactShadow
+  const shadowKey = compactShadow
     ? dark
-      ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 24px 60px -12px rgba(0, 0, 0, 0.72), 0 8px 22px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
-      : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 22px 56px -12px rgba(15, 23, 42, 0.18), 0 6px 18px -4px rgba(15, 23, 42, 0.08)'
+      ? 'compactDark'
+      : 'compactLight'
     : dark
-      ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 28px 70px -12px rgba(0, 0, 0, 0.72), 0 8px 24px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
-      : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 24px 64px -12px rgba(15, 23, 42, 0.18), 0 6px 20px -4px rgba(15, 23, 42, 0.08)'
+      ? 'standardDark'
+      : 'standardLight'
   return {
     backgroundImage: 'none',
     backgroundClip: 'padding-box',
     backgroundColor: dark
-      ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) ${darkBaseMix}%, ${darkTint}) ${alphaDark}%, transparent)`
-      : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) ${lightBaseMix}%, #ffffff) ${alphaLight}%, transparent)`,
-    border: dark ? `1px solid rgba(255, 255, 255, ${darkBorderAlpha})` : '1px solid rgba(15, 23, 42, 0.11)',
-    boxShadow,
+      ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${darkBaseFallback}) ${darkBaseMix}%, ${darkTintColor}) ${alphaDark}%, transparent)`
+      : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${lightBaseFallback}) ${lightBaseMix}%, #ffffff) ${alphaLight}%, transparent)`,
+    border: dark
+      ? `1px solid rgba(255, 255, 255, ${darkBorderAlpha})`
+      : '1px solid rgba(15, 23, 42, 0.11)',
+    boxShadow: GLASS_DIALOG_SHADOW[shadowKey],
     backdropFilter,
     WebkitBackdropFilter: backdropFilter
   }

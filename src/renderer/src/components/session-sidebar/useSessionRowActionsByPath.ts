@@ -27,13 +27,14 @@ export function useSessionRowActionsByPath(
   handlers: SessionRowActionHandlers,
   scopeKey?: string
 ): Map<string, SessionRowActions> {
+  const { onSelect, onRename, onDelete, onExport, onTogglePin } = handlers
   const cacheRef = useRef<{
     deps: readonly [
-      typeof handlers.onSelect,
-      typeof handlers.onRename,
-      typeof handlers.onDelete,
-      typeof handlers.onExport,
-      typeof handlers.onTogglePin,
+      typeof onSelect,
+      typeof onRename,
+      typeof onDelete,
+      typeof onExport,
+      typeof onTogglePin,
       string | undefined
     ]
     entries: Map<string, { session: SessionSummary; actions: SessionRowActions }>
@@ -44,11 +45,11 @@ export function useSessionRowActionsByPath(
     const prev = cacheRef.current
     const depsSame =
       prev !== null &&
-      prev.deps[0] === handlers.onSelect &&
-      prev.deps[1] === handlers.onRename &&
-      prev.deps[2] === handlers.onDelete &&
-      prev.deps[3] === handlers.onExport &&
-      prev.deps[4] === handlers.onTogglePin &&
+      prev.deps[0] === onSelect &&
+      prev.deps[1] === onRename &&
+      prev.deps[2] === onDelete &&
+      prev.deps[3] === onExport &&
+      prev.deps[4] === onTogglePin &&
       prev.deps[5] === scopeKey
     const nextEntries = new Map<string, { session: SessionSummary; actions: SessionRowActions }>()
     const map = new Map<string, SessionRowActions>()
@@ -59,42 +60,27 @@ export function useSessionRowActionsByPath(
           ? cached.actions
           : {
               onSelect: () => {
-                handlers.onSelect(session)
+                onSelect(session)
               },
-              onRename: (name: string) => handlers.onRename(session, name),
+              onRename: (name: string) => onRename(session, name),
               onDelete: () => {
-                handlers.onDelete(session)
+                onDelete(session)
               },
               onExport: () => {
-                handlers.onExport(session)
+                onExport(session)
               },
               onTogglePin: () => {
-                handlers.onTogglePin(session)
+                onTogglePin(session)
               }
             }
       nextEntries.set(session.path, { session, actions })
       map.set(session.path, actions)
     }
     cacheRef.current = {
-      deps: [
-        handlers.onSelect,
-        handlers.onRename,
-        handlers.onDelete,
-        handlers.onExport,
-        handlers.onTogglePin,
-        scopeKey
-      ],
+      deps: [onSelect, onRename, onDelete, onExport, onTogglePin, scopeKey],
       entries: nextEntries
     }
     return map
-  }, [
-    handlers.onDelete,
-    handlers.onExport,
-    handlers.onRename,
-    handlers.onSelect,
-    handlers.onTogglePin,
-    scopeKey,
-    sessions
-  ])
+  }, [onDelete, onExport, onRename, onSelect, onTogglePin, scopeKey, sessions])
   /* eslint-enable react-hooks/refs */
 }
