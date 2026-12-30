@@ -2,7 +2,7 @@ import { forwardRef, type CSSProperties, type ForwardedRef } from 'react'
 import { alpha, Box, Button, IconButton, Typography } from '@mui/material'
 import { appCopy } from '../lib/appCopy'
 import { useUiLanguage } from '../lib/i18n'
-import { ELEVATED_OVERLAY_SURFACE } from '../minimalTheme/tokens'
+import { ELEVATED_OVERLAY_SURFACE, GLASS_BACKDROP } from '../minimalTheme/tokens'
 import { FiAlertTriangle, FiCheckCircle, FiInfo, FiX, FiXCircle } from 'react-icons/fi'
 
 export type SnackbarSeverity = 'error' | 'info' | 'success' | 'warning'
@@ -100,11 +100,16 @@ export function AppSnackbarCardContent(
           pr: '8px',
           overflow: 'hidden',
           borderRadius: '10px',
-          border: isDark ? `1px solid ${alpha(color, 0.35)}` : '1px solid transparent',
-          bgcolor: isDark ? ELEVATED_OVERLAY_SURFACE.dark.solidBg : backgroundColor,
+          border: isDark ? `1px solid ${alpha(color, 0.42)}` : `1px solid ${alpha(color, 0.22)}`,
+          bgcolor: isDark ? alpha('#2B3646', 0.78) : alpha(backgroundColor, 0.72),
+          backgroundImage: isDark
+            ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.07) 0%, rgba(255, 255, 255, 0.02) 100%)'
+            : 'none',
+          backdropFilter: GLASS_BACKDROP.medium,
+          WebkitBackdropFilter: GLASS_BACKDROP.medium,
           boxShadow: isDark
-            ? ELEVATED_OVERLAY_SURFACE.dark.shadow
-            : '0 8px 24px rgba(149, 157, 165, 0.2)'
+            ? `${ELEVATED_OVERLAY_SURFACE.dark.shadow}, inset 0 1px 0 rgba(255, 255, 255, 0.18)`
+            : '0 8px 24px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.75)'
         }
       }}
     >
@@ -118,7 +123,7 @@ export function AppSnackbarCardContent(
           inset: '0 auto 0 0',
           width: 18,
           height: '100%',
-          fill: theme.palette.mode === 'dark' ? alpha(color, 0.22) : softColor
+          fill: theme.palette.mode === 'dark' ? alpha(color, 0.22) : alpha(softColor, 0.82)
         })}
       >
         <path d="M0 0H10Q18 5 10 10Q2 15 10 20Q18 25 10 30Q2 35 10 40H0Z" />
