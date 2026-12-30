@@ -75,14 +75,18 @@ test('release branding freezes the Phi identity and publishes to draft GitHub re
   assert.equal(packageText.includes('example.com'), false)
 })
 
-test('macOS permission descriptions match the file workflows Phi actually uses', () => {
+test('macOS permission descriptions match the workflows Phi actually uses', () => {
   assert.deepEqual(builder.mac?.extendInfo, {
     NSAudioCaptureUsageDescription: null,
     NSCameraUsageDescription: null,
     NSMicrophoneUsageDescription: null,
     NSDocumentsFolderUsageDescription:
       'Phi accesses documents and project files you choose to open.',
-    NSDownloadsFolderUsageDescription: 'Phi saves exported and downloaded results where you choose.'
+    NSDownloadsFolderUsageDescription: 'Phi saves exported and downloaded results where you choose.',
+    NSLocationUsageDescription:
+      'Phi uses your location to show local weather and sun/moon times on the Home screen.',
+    NSLocationWhenInUseUsageDescription:
+      'Phi uses your location to show local weather and sun/moon times on the Home screen.'
   })
 })
 
