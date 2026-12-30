@@ -32,7 +32,6 @@ PER_FILE_DEADLINE_SECS = int(os.environ.get("PHI_MIRROR_FILE_DEADLINE", "2700"))
 
 DEFAULT_MIRROR_PREFIXES = [
     "https://gh-proxy.com/",
-    "https://ghfast.top/",
     "https://ghproxy.net/",
     "",
 ]
@@ -77,6 +76,7 @@ def download_with_mirrors(dl_url: str, tmp: Path, expected_size: int) -> None:
             label = prefix.rstrip("/") if prefix else "direct"
             suffix = "" if pass_name == "fast" else f" ({pass_name})"
             resumes = 0
+            stalled_retries = 0
             while True:
                 remaining = int(deadline - time.monotonic())
                 if remaining <= 0:
@@ -84,16 +84,20 @@ def download_with_mirrors(dl_url: str, tmp: Path, expected_size: int) -> None:
                 if expected_size > 0 and tmp.is_file() and tmp.stat().st_size > expected_size:
                     tmp.unlink(missing_ok=True)
                 size_before = tmp.stat().st_size if tmp.is_file() else 0
-                resume_tag = f" [resume #{resumes} from {size_before / 1024 / 1024:.1f} MB]" if resumes > 0 else ""
+                resume_tag = (
+                    f" [resume #{resumes} from {size_before / 1024 / 1024:.1f} MB]"
+                    if resumes > 0
+                    else (f" [retry #{stalled_retries}]" if stalled_retries > 0 else "")
+                )
                 print(f"  -> [{label}]{suffix}{resume_tag}", flush=True)
+                # Never pass --retry to curl with -C -: curl's internal retry rewinds to the
+                # initial -C offset and discards all bytes downloaded before timeout.
                 cmd = [
                     "curl", "-fSL", "-C", "-",
                     "--connect-timeout", "20",
                     "--speed-time", str(speed_time),
                     "--speed-limit", str(speed_limit),
                     "--max-time", str(min(max_time, remaining)),
-                    "--retry", str(retries),
-                    "--retry-delay", "3",
                     "-o", str(tmp),
                     url,
                 ]
@@ -117,10 +121,19 @@ def download_with_mirrors(dl_url: str, tmp: Path, expected_size: int) -> None:
                 gained = size_after - size_before
                 if gained >= MIN_PROGRESS_BYTES and resumes < MAX_PROGRESS_RESUMES:
                     resumes += 1
+                    stalled_retries = 0
                     print(
                         f"  -> [{label}] gained {gained / 1024 / 1024:.1f} MB before exit {res.returncode}; resuming same source...",
                         flush=True,
                     )
+                    continue
+                if stalled_retries < retries:
+                    stalled_retries += 1
+                    print(
+                        f"  -> [{label}] failed (exit {res.returncode}, gained {gained / 1024:.0f} KB); retrying in 3s...",
+                        file=sys.stderr,
+                    )
+                    time.sleep(3)
                     continue
                 print(f"  -> [{label}] failed (exit {res.returncode}), trying next...", file=sys.stderr)
                 break
