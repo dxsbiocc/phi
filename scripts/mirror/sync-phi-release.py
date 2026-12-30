@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 import urllib.request
 from pathlib import Path
 
@@ -21,15 +22,33 @@ UPDATE_LATEST = os.environ.get("PHI_UPDATE_LATEST", "1").strip().lower() not in 
 WAIT_LOCK = os.environ.get("PHI_MIRROR_WAIT_LOCK", "0").strip().lower() in ("1", "true", "yes")
 SPEED_LIMIT = int(os.environ.get("PHI_MIRROR_SPEED_LIMIT", "204800"))  # 200 KB/s fast-failover floor
 SPEED_TIME = int(os.environ.get("PHI_MIRROR_SPEED_TIME", "30"))
-MAX_TIME = int(os.environ.get("PHI_MIRROR_MAX_TIME", "600"))  # 10 min cap per source attempt
-FALLBACK_SPEED_LIMIT = int(os.environ.get("PHI_MIRROR_FALLBACK_SPEED_LIMIT", "51200"))  # 50 KB/s
-FALLBACK_MAX_TIME = int(os.environ.get("PHI_MIRROR_FALLBACK_MAX_TIME", "1200"))  # 20 min fallback cap
+MAX_TIME = int(os.environ.get("PHI_MIRROR_MAX_TIME", "600"))  # 10 min cap per fast attempt
+FALLBACK_SPEED_LIMIT = int(os.environ.get("PHI_MIRROR_FALLBACK_SPEED_LIMIT", "20480"))  # 20 KB/s evening-peak floor
+FALLBACK_SPEED_TIME = int(os.environ.get("PHI_MIRROR_FALLBACK_SPEED_TIME", "60"))
+FALLBACK_MAX_TIME = int(os.environ.get("PHI_MIRROR_FALLBACK_MAX_TIME", "1200"))  # 20 min per chunk
+MAX_PROGRESS_RESUMES = int(os.environ.get("PHI_MIRROR_MAX_PROGRESS_RESUMES", "12"))
+MIN_PROGRESS_BYTES = 1024 * 1024  # 1 MB forward progress earns another -C - resume chunk
+PER_FILE_DEADLINE_SECS = int(os.environ.get("PHI_MIRROR_FILE_DEADLINE", "2700"))  # 45 min per file
 
+DEFAULT_MIRROR_PREFIXES = [
+    "https://gh-proxy.com/",
+    "https://ghfast.top/",
+    "https://ghproxy.net/",
+    "",
+]
+_env_mirrors = os.environ.get("GH_MIRROR_PREFIXES")
 _env_mirror = os.environ.get("GH_MIRROR_PREFIX")
-MIRROR_PREFIXES = (
-    [_env_mirror.rstrip("/") + "/"] if _env_mirror else
-    (["https://gh-proxy.com/", ""] if _env_mirror is None else [""])
-)
+if _env_mirrors is not None:
+    MIRROR_PREFIXES = [
+        (p.strip().rstrip("/") + "/") if p.strip() else ""
+        for p in _env_mirrors.split(",")
+    ]
+elif _env_mirror:
+    MIRROR_PREFIXES = [_env_mirror.rstrip("/") + "/"]
+elif _env_mirror is None:
+    MIRROR_PREFIXES = DEFAULT_MIRROR_PREFIXES
+else:
+    MIRROR_PREFIXES = [""]
 
 
 def fetch_release() -> dict:
@@ -47,42 +66,64 @@ def fetch_release() -> dict:
 
 def download_with_mirrors(dl_url: str, tmp: Path, expected_size: int) -> None:
     is_tty = sys.stdout.isatty()
+    deadline = time.monotonic() + PER_FILE_DEADLINE_SECS
     passes = [
         ("fast", SPEED_LIMIT, SPEED_TIME, MAX_TIME, 1),
-        ("fallback", FALLBACK_SPEED_LIMIT, max(SPEED_TIME, 45), FALLBACK_MAX_TIME, 2),
+        ("fallback", FALLBACK_SPEED_LIMIT, max(SPEED_TIME, FALLBACK_SPEED_TIME), FALLBACK_MAX_TIME, 2),
     ]
     for pass_name, speed_limit, speed_time, max_time, retries in passes:
         for prefix in MIRROR_PREFIXES:
-            if expected_size > 0 and tmp.is_file() and tmp.stat().st_size > expected_size:
-                tmp.unlink(missing_ok=True)
             url = f"{prefix}{dl_url}" if prefix else dl_url
             label = prefix.rstrip("/") if prefix else "direct"
             suffix = "" if pass_name == "fast" else f" ({pass_name})"
-            print(f"  -> [{label}]{suffix}", flush=True)
-            cmd = [
-                "curl", "-fSL", "-C", "-",
-                "--connect-timeout", "20",
-                "--speed-time", str(speed_time),
-                "--speed-limit", str(speed_limit),
-                "--max-time", str(max_time),
-                "--retry", str(retries),
-                "--retry-delay", "3",
-                "-o", str(tmp),
-                url,
-            ]
-            if not is_tty:
-                cmd.insert(1, "-sS")
-            res = subprocess.run(cmd)
-            if res.returncode == 0 and tmp.is_file():
-                actual = tmp.stat().st_size
-                if expected_size <= 0 or actual == expected_size:
-                    return
-                print(f"  -> [{label}] size mismatch ({actual} != {expected_size}), retrying...", file=sys.stderr)
-                tmp.unlink(missing_ok=True)
-            else:
+            resumes = 0
+            while True:
+                remaining = int(deadline - time.monotonic())
+                if remaining <= 0:
+                    raise RuntimeError(f"Per-file deadline ({PER_FILE_DEADLINE_SECS}s) exceeded for {dl_url}")
+                if expected_size > 0 and tmp.is_file() and tmp.stat().st_size > expected_size:
+                    tmp.unlink(missing_ok=True)
+                size_before = tmp.stat().st_size if tmp.is_file() else 0
+                resume_tag = f" [resume #{resumes} from {size_before / 1024 / 1024:.1f} MB]" if resumes > 0 else ""
+                print(f"  -> [{label}]{suffix}{resume_tag}", flush=True)
+                cmd = [
+                    "curl", "-fSL", "-C", "-",
+                    "--connect-timeout", "20",
+                    "--speed-time", str(speed_time),
+                    "--speed-limit", str(speed_limit),
+                    "--max-time", str(min(max_time, remaining)),
+                    "--retry", str(retries),
+                    "--retry-delay", "3",
+                    "-o", str(tmp),
+                    url,
+                ]
+                if not is_tty:
+                    cmd.insert(1, "-sS")
+                res = subprocess.run(cmd)
+                size_after = tmp.stat().st_size if tmp.is_file() else 0
+                if res.returncode == 0 and tmp.is_file():
+                    if expected_size <= 0 or size_after == expected_size:
+                        return
+                    print(
+                        f"  -> [{label}] size mismatch ({size_after} != {expected_size}), retrying...",
+                        file=sys.stderr,
+                    )
+                    tmp.unlink(missing_ok=True)
+                    break
                 if res.returncode == 33 and tmp.is_file():
                     tmp.unlink(missing_ok=True)
+                    print(f"  -> [{label}] range error (exit 33), cleared .part and trying next...", file=sys.stderr)
+                    break
+                gained = size_after - size_before
+                if gained >= MIN_PROGRESS_BYTES and resumes < MAX_PROGRESS_RESUMES:
+                    resumes += 1
+                    print(
+                        f"  -> [{label}] gained {gained / 1024 / 1024:.1f} MB before exit {res.returncode}; resuming same source...",
+                        flush=True,
+                    )
+                    continue
                 print(f"  -> [{label}] failed (exit {res.returncode}), trying next...", file=sys.stderr)
+                break
     raise RuntimeError(f"All download sources failed for {dl_url}")
 
 
