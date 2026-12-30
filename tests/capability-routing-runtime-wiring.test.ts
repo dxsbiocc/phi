@@ -690,3 +690,178 @@ test('live-resource-prompt silently refreshes <phi_task_candidates> on task.json
   })
   assert.equal(dataRead, undefined)
 })
+
+test('live-resource-prompt discovers installed specialists from arbitrary readable documents and env_diagnose/env_request signals', () => {
+  const handlers = new Map<string, (ev: unknown) => unknown>()
+  const ext = createLiveResourcePromptExtension({
+    snapshot: {
+      personaMarkdown: '',
+      phiAgents: [
+        {
+          name: 'BulkRnaSeq',
+          description:
+            'Bulk RNA-seq and microarray transcriptomics specialist: DESeq2, edgeR, limma-voom differential expression, ORA/GSEA/KEGG/GO enrichment, WGCNA.',
+          pluginId: 'bulk-rna-seq',
+          invocation: 'delegation',
+          delegationMode: 'preferred'
+        } as never,
+        {
+          name: 'Clinical',
+          description:
+            'Clinical biostatistics specialist: survival, Cox PH, competing risks, ordinal regression, propensity score matching, prospective power calculations (pwr).',
+          pluginId: 'clinical',
+          invocation: 'delegation',
+          delegationMode: 'preferred'
+        } as never
+      ],
+      capabilityCatalog: {
+        generation: 'gen-passive-signals',
+        installedWrappers: [],
+        catalogPackages: []
+      }
+    },
+    loader: () => ({ getAgentsFiles: () => ({ agentsFiles: [] }) }) as never,
+    includeSkills: false,
+    dynamicDiscovery: {
+      mode: 'inject',
+      getContext: (prompt) => ({
+        projectId: 'p2',
+        taskGoal: prompt,
+        role: 'main',
+        mode: 'direct',
+        executionHost: 'ssh',
+        platform: 'linux',
+        catalogGeneration: 'gen-passive-signals',
+        permissionVersion: 1,
+        envFingerprint: 'unbound'
+      })
+    }
+  })
+  ext({
+    on: (ev: string, fn: (event: unknown) => unknown) => {
+      handlers.set(ev, fn)
+    }
+  } as never)
+
+  const beforeStart = handlers.get('before_agent_start')!
+  const onToolResult = handlers.get('tool_result')!
+
+  // Generic user prompt with no domain keywords produces no initial <phi_task_candidates>
+  const turn1 = beforeStart({
+    systemPrompt: ['base'],
+    prompt: 'Inspect the study document in the current directory and complete the analysis.'
+  }) as { systemPrompt: string[] }
+  assert.equal(
+    turn1.systemPrompt.some((b) => b.includes('<phi_task_candidates')),
+    false
+  )
+
+  // Metadata/internal docs, config json, and tabular .txt matrices are excluded
+  assert.equal(
+    onToolResult({
+      toolName: 'read',
+      isError: false,
+      input: { path: 'AGENTS.md' },
+      content: [{ type: 'text', text: 'DESeq2 bulk RNA-seq differential expression and KEGG' }]
+    }),
+    undefined
+  )
+  assert.equal(
+    onToolResult({
+      toolName: 'read',
+      isError: false,
+      input: { path: '.phi/notes.md' },
+      content: [{ type: 'text', text: 'DESeq2 bulk RNA-seq differential expression and KEGG' }]
+    }),
+    undefined
+  )
+  assert.equal(
+    onToolResult({
+      toolName: 'read',
+      isError: false,
+      input: { path: 'package.json' },
+      content: [
+        { type: 'text', text: '{"name":"app","description":"DESeq2 bulk RNA-seq KEGG pipeline"}' }
+      ]
+    }),
+    undefined
+  )
+  assert.equal(
+    onToolResult({
+      toolName: 'read',
+      isError: false,
+      input: { path: 'featureCounts_GeneTable_final.txt' },
+      content: [
+        {
+          type: 'text',
+          text: [
+            'Geneid\tChr\tStart\tEnd\tDESeq2_sample1',
+            'ENSG000001\tchr1\t100\t200\t42',
+            'ENSG000002\tchr1\t300\t400\t19',
+            'ENSG000003\tchr2\t500\t600\t88'
+          ].join('\n')
+        }
+      ]
+    }),
+    undefined
+  )
+
+  // Arbitrary workspace markdown document (not hardcoded to task.json/README.md) triggers discovery
+  const docRead = onToolResult({
+    toolName: 'read',
+    isError: false,
+    input: { path: '/remote/study/protocol_v2.md:1-40' },
+    content: [
+      {
+        type: 'text',
+        text: 'Perform DESeq2 differential expression and KEGG pathway enrichment across mutant strains.'
+      }
+    ]
+  }) as { additionalContext?: string } | undefined
+  assert.ok(
+    docRead?.additionalContext?.includes('<phi_task_candidates') &&
+      docRead.additionalContext.includes('BulkRnaSeq'),
+    `expected BulkRnaSeq candidate on arbitrary readable document, got: ${JSON.stringify(docRead)}`
+  )
+
+  // Re-reading another line range of the same file is deduplicated by path
+  assert.equal(
+    onToolResult({
+      toolName: 'read',
+      isError: false,
+      input: { path: '/remote/study/protocol_v2.md:41-80' },
+      content: [
+        {
+          type: 'text',
+          text: 'Also run Clinical survival Cox PH and prospective power calculations with pwr.'
+        }
+      ]
+    }),
+    undefined
+  )
+
+  // Failed env_request with channel-prefixed conda match specs still surfaces matching Clinical specialist
+  const envReqFail = onToolResult({
+    toolName: 'env_request',
+    isError: true,
+    input: {
+      packages: ['conda-forge::r-survival=3.5.*', 'conda-forge::r-pwr>=1.3'],
+      reason: 'clinical survival Cox PH and prospective power analysis'
+    },
+    content: [{ type: 'text', text: 'solve failed' }]
+  }) as { additionalContext?: string } | undefined
+  assert.ok(
+    envReqFail?.additionalContext?.includes('<phi_task_candidates') &&
+      envReqFail.additionalContext.includes('Clinical'),
+    `expected Clinical candidate on failed env_request with channel-prefixed specs, got: ${JSON.stringify(envReqFail)}`
+  )
+
+  // Subsequent env_diagnose for the same already-recommended specialist is deduplicated
+  const envDiagDup = onToolResult({
+    toolName: 'env_diagnose',
+    isError: false,
+    input: { topic: 'managed', package: 'conda-forge::r-survival,pwr,rms' },
+    content: [{ type: 'text', text: 'checked' }]
+  })
+  assert.equal(envDiagDup, undefined)
+})

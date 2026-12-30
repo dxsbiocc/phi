@@ -248,6 +248,38 @@ test('v6 liveResourceBlock eliminates <phi_agents> specialist duplication, conve
   assert.match(winBlock, /\[MCP · available\]/)
 })
 
+test('renderGroupedCapabilitiesBlock preserves extended methodology keywords for installed plugins while keeping installable summaries compact', () => {
+  const longDesc =
+    'Bulk RNA-seq and microarray transcriptomics specialist: handles tximport, PCA QC, ComBat, DESeq2, edgeR, limma-voom, ORA/GSEA/GSVA enrichment, WGCNA, and multi-omics integration.'
+  const block = renderGroupedCapabilitiesBlock({
+    installedPlugins: [{ name: 'BulkRnaSeq', description: longDesc }],
+    installablePlugins: [
+      {
+        id: 'plugin-long-tail',
+        name: 'LongTailPlugin',
+        summary: longDesc
+      }
+    ]
+  })
+  assert.match(block, /\[Plugins · installed\]\nBulkRnaSeq — .*DESeq2.*ORA\/GSEA\/GSVA.*WGCNA/)
+  const installableLine = block
+    .split('\n')
+    .find((line) => line.startsWith('LongTailPlugin — '))
+  assert.ok(installableLine, 'expected installable plugin line')
+  assert.equal(installableLine.includes('WGCNA'), false)
+
+  // Tight maxChars budget scales down installed plugin summaries cleanly
+  const tightBlock = renderGroupedCapabilitiesBlock({
+    installedPlugins: [{ name: 'BulkRnaSeq', description: longDesc }],
+    maxChars: 600
+  })
+  const tightInstalledLine = tightBlock
+    .split('\n')
+    .find((line) => line.startsWith('BulkRnaSeq — '))
+  assert.ok(tightInstalledLine, 'expected BulkRnaSeq line in tight budget')
+  assert.equal(tightInstalledLine.includes('WGCNA'), false)
+})
+
 test('renderGroupedCapabilitiesBlock folds installable groups when budget is tight while preserving installed entries', () => {
   const manyInstallable = Array.from({ length: 40 }, (_, i) => ({
     id: `plugin-domain-${String(i).padStart(2, '0')}`,

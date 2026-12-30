@@ -12,7 +12,9 @@ import {
 import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
 import { supportsDelegationTool } from './session-agent-tools'
 import {
+  extractEnvDiscoveryGoal,
   extractTaskSpecReadGoal,
+  extractTaskSpecReadPath,
   isMainAttachedSkill,
   isWorkflowWrapperSummary,
   parseMcpToolName,
@@ -42,6 +44,7 @@ import {
 const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
 const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
 const TASK_CANDIDATES_PREFIX = '<phi_task_candidates'
+const MAX_PASSIVE_READ_DISCOVERY_CHECKS = 8
 const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
 const EMBEDDED_CAPABILITY_HINT_BLOCK = /<phi_capability_hint>[\s\S]*?<\/phi_capability_hint>\s*/g
 const EMBEDDED_TASK_CANDIDATES_BLOCK =
@@ -583,6 +586,8 @@ export function createLiveResourcePromptExtension(options: {
   let lastDiscoveryContextKey = ''
   const recommendedKeys = new Set<string>()
   let recommendedKeysVersion = 0
+  let passiveReadDiscoveryChecks = 0
+  const checkedReadPaths = new Set<string>()
   let cachedDiscoveryMemo: DiscoveryMemoEntry | null = null
   let cachedBasePromptRef: readonly string[] | null = null
   let cachedCleanedBasePrompt: string[] = []
@@ -595,9 +600,20 @@ export function createLiveResourcePromptExtension(options: {
       pi.on('tool_result', (event) => {
         if (!options.dynamicDiscovery || options.dynamicDiscovery.mode === 'shadow')
           return undefined
-        if (event.toolName !== 'read' || event.isError === true) return undefined
         if (cachedCatalogEntries.length === 0) return undefined
-        const boundedPrompt = extractTaskSpecReadGoal(event.input, event.content)
+        let boundedPrompt: string | undefined
+        if (event.toolName === 'read') {
+          if (event.isError === true) return undefined
+          if (passiveReadDiscoveryChecks >= MAX_PASSIVE_READ_DISCOVERY_CHECKS) return undefined
+          const readPath = extractTaskSpecReadPath(event.input)
+          if (!readPath || checkedReadPaths.has(readPath)) return undefined
+          boundedPrompt = extractTaskSpecReadGoal(event.input, event.content)
+          if (!boundedPrompt) return undefined
+          checkedReadPaths.add(readPath)
+          passiveReadDiscoveryChecks += 1
+        } else if (event.toolName === 'env_diagnose' || event.toolName === 'env_request') {
+          boundedPrompt = extractEnvDiscoveryGoal(event.toolName, event.input)
+        }
         if (!boundedPrompt) return undefined
         const discoveryContext = options.dynamicDiscovery.getContext(boundedPrompt)
         if (!discoveryContext) return undefined
@@ -753,6 +769,8 @@ export function createLiveResourcePromptExtension(options: {
                 recommendedKeys.clear()
                 recommendedKeysVersion += 1
               }
+              passiveReadDiscoveryChecks = 0
+              checkedReadPaths.clear()
               lastDiscoveryContextKey = nextContextKey
             }
             if (

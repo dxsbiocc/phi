@@ -16,14 +16,18 @@ export const MAX_ACTIVE_NATIVE_MCP = 32
 export const MAX_INLINE_WRAPPERS = 40
 export const MAX_CAPABILITY_SUMMARY_CHARS = 80
 export const MAX_GROUPED_SUMMARY_CHARS = 65
+/** Installed plugins are few and zero-friction; preserve their core methodology keywords in L0. */
+export const MAX_INSTALLED_PLUGIN_SUMMARY_CHARS = 260
 /** Tight UTF-8 byte budget for grouped `<phi_capabilities>` before folding installable sections. */
 export const MAX_GROUPED_L0_CHARS = 4500
 
 export const CAPABILITY_ACTIVATE_TOOL_NAME = 'capability_activate'
-export const MAX_TASK_SPEC_DISCOVERY_CHARS = 2_000
-
-const TASK_SPEC_BASENAME_RE =
-  /^(?:task|prompt|instructions?|brief|spec|readme)\.(?:json|ya?ml|md|txt)$/i
+export {
+  MAX_TASK_SPEC_DISCOVERY_CHARS,
+  extractEnvDiscoveryGoal,
+  extractTaskSpecReadGoal,
+  extractTaskSpecReadPath
+} from './passive-discovery-signals'
 
 export function isWorkflowWrapperSummary(w: {
   readonly wrapperKind?: string
@@ -32,39 +36,6 @@ export function isWorkflowWrapperSummary(w: {
 }): boolean {
   if (w.wrapperKind) return w.wrapperKind === 'workflow'
   return w.category === 'workflows' || w.id.startsWith('workflow-') || w.id.includes('/workflows/')
-}
-
-function extractReadContentText(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (!Array.isArray(content)) return ''
-  const parts: string[] = []
-  for (let i = 0; i < content.length; i += 1) {
-    const part = content[i] as { type?: unknown; text?: unknown } | null | undefined
-    if (part && typeof part === 'object' && part.type === 'text' && typeof part.text === 'string') {
-      parts.push(part.text)
-    }
-  }
-  return parts.join('\n')
-}
-
-export function extractTaskSpecReadGoal(
-  input: unknown,
-  content: unknown,
-  maxChars = MAX_TASK_SPEC_DISCOVERY_CHARS
-): string | undefined {
-  if (!input || typeof input !== 'object') return undefined
-  const record = input as { path?: unknown; file_path?: unknown }
-  const rawPath = typeof record.path === 'string' ? record.path : record.file_path
-  const trimmedPath = typeof rawPath === 'string' ? rawPath.trim() : ''
-  if (!trimmedPath || trimmedPath.startsWith('skill://')) return undefined
-  const base =
-    trimmedPath
-      .replace(/:\d+(?:-\d+)?$/, '')
-      .split(/[\\/]/)
-      .pop() ?? ''
-  if (!TASK_SPEC_BASENAME_RE.test(base)) return undefined
-  const trimmed = extractReadContentText(content).trim()
-  return trimmed ? trimmed.slice(0, maxChars) : undefined
 }
 
 export interface CapabilityMcpToolSummary {
@@ -452,9 +423,13 @@ function sanitizeGroupedLabel(label: string): string {
   return sanitizeCapabilityMetadataText(label) ?? label.replace(/[<>]/gu, '').trim()
 }
 
-function formatGroupedLine(label: string, summary: string | undefined): string {
+function formatGroupedLine(
+  label: string,
+  summary: string | undefined,
+  maxSummaryChars = MAX_GROUPED_SUMMARY_CHARS
+): string {
   const safeLabel = sanitizeGroupedLabel(label)
-  const clamped = truncateSummary(summary, MAX_GROUPED_SUMMARY_CHARS)
+  const clamped = truncateSummary(summary, maxSummaryChars)
   return clamped ? `${safeLabel} — ${clamped}` : safeLabel
 }
 
@@ -634,17 +609,30 @@ function collectInstalledPlugins(
   return map
 }
 
+function resolveInstalledPluginSummaryChars(maxChars: number, pluginCount: number): number {
+  if (maxChars < 1024 || pluginCount <= 0) return MAX_GROUPED_SUMMARY_CHARS
+  const perPluginBudget = Math.floor((maxChars * 0.45) / pluginCount)
+  return Math.max(
+    MAX_GROUPED_SUMMARY_CHARS,
+    Math.min(MAX_INSTALLED_PLUGIN_SUMMARY_CHARS, perPluginBudget)
+  )
+}
+
 function buildGroupedPluginSections(
   input: GroupedCapabilitiesBlockInput,
-  isCompatible: GroupedCompatibilityCheck
+  isCompatible: GroupedCompatibilityCheck,
+  maxChars: number
 ): GroupedSection[] {
   const sections: GroupedSection[] = []
   const installedPlugins = collectInstalledPlugins(input.installedPlugins, isCompatible)
   if (installedPlugins.size > 0) {
     const sorted = [...installedPlugins.values()].sort((a, b) => stableCompare(a.name, b.name))
+    const installedSummaryChars = resolveInstalledPluginSummaryChars(maxChars, sorted.length)
     sections.push({
       header: '[Plugins · installed]',
-      lines: sorted.map((sp) => formatGroupedLine(sp.name, sp.description || sp.delegation)),
+      lines: sorted.map((sp) =>
+        formatGroupedLine(sp.name, sp.description || sp.delegation, installedSummaryChars)
+      ),
       foldable: false,
       searchType: 'plugin'
     })
@@ -900,7 +888,7 @@ export function renderGroupedCapabilitiesBlock(input: GroupedCapabilitiesBlockIn
     profile ? isCapabilityCompatibleWithProfile({ type, ...item }, profile) : true
 
   const sections: GroupedSection[] = [
-    ...buildGroupedPluginSections(input, isCompatible),
+    ...buildGroupedPluginSections(input, isCompatible, maxChars),
     ...buildGroupedSkillSections(input, isCompatible),
     ...buildGroupedMcpSections(input, profile, isCompatible)
   ]
