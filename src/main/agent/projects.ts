@@ -30,6 +30,7 @@ import { getPhiAgentDir } from './runtime-paths'
 import type { ConnectImpl } from './wrappers/executor-remote'
 import { validateInputPathMapping } from './wrappers/path-mapping'
 import { connectRemoteSshSession, shellQuote } from './wrappers/remote-ssh-session'
+import { connectSharedSshSession } from './wrappers/shared-ssh-connection'
 
 const PROJECTS_FILE = 'projects.json'
 const remoteConnectionByProjectId = new Map<string, RemoteProjectConnectionState>()
@@ -634,7 +635,7 @@ export async function createRemoteProject(
     permissionMode: PermissionMode
     memoryEnabled?: boolean
   },
-  options: { connectImpl?: ConnectImpl } = {}
+  options: { connectImpl?: ConnectImpl; verifiedCanonicalRoot?: string } = {}
 ): Promise<Project> {
   const profile = getRemoteHostProfile(input.hostProfileId)
   if (!profile) throw new Error('SSH 服务器档案不存在')
@@ -642,18 +643,30 @@ export async function createRemoteProject(
   if (!remoteRoot.startsWith('/') || /[\r\n\0]/.test(remoteRoot)) {
     throw new Error('远程项目目录必须是服务器上的绝对路径')
   }
-  const session = await (options.connectImpl ?? connectRemoteSshSession)({
-    ...remoteConnectionConfigForProfile(profile)
-  })
   let canonicalRoot: string
-  try {
-    const result = await session.exec(`cd ${shellQuote(remoteRoot)} && pwd -P`)
-    canonicalRoot = result.stdout.replace(/\r?\n$/, '')
-    if (result.code !== 0 || !canonicalRoot.startsWith('/') || /[\r\n\0]/.test(canonicalRoot)) {
-      throw new Error('无法在服务器上确认项目目录')
+  if (
+    typeof options.verifiedCanonicalRoot === 'string' &&
+    options.verifiedCanonicalRoot.startsWith('/') &&
+    !/[\r\n\0]/.test(options.verifiedCanonicalRoot)
+  ) {
+    canonicalRoot = options.verifiedCanonicalRoot
+  } else {
+    const connect: ConnectImpl =
+      options.connectImpl ??
+      ((config) =>
+        connectSharedSshSession(config, connectRemoteSshSession, { allowCommandOverflow: true }))
+    const session = await connect({
+      ...remoteConnectionConfigForProfile(profile)
+    })
+    try {
+      const result = await session.exec(`cd ${shellQuote(remoteRoot)} && pwd -P`)
+      canonicalRoot = result.stdout.replace(/\r?\n$/, '')
+      if (result.code !== 0 || !canonicalRoot.startsWith('/') || /[\r\n\0]/.test(canonicalRoot)) {
+        throw new Error('无法在服务器上确认项目目录')
+      }
+    } finally {
+      await session.close()
     }
-  } finally {
-    await session.close()
   }
   canonicalRoot = posix.normalize(canonicalRoot)
   const projects = readProjects()

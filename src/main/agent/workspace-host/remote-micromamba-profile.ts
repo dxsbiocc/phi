@@ -100,15 +100,14 @@ export async function runtimeRootProfileWithMicromamba(input: {
   let resolved = input.previous
   let ripgrep = input.previousRipgrep
   if (usableRoot) {
-    resolved = await (input.resolve ?? defaultMicromambaProfile)(
-      input.session,
-      input.configuredRoot,
-      input.platform
-    )
-    ripgrep = await (input.resolveRipgrep ?? defaultRipgrepProfile)(
-      input.session,
-      input.configuredRoot
-    )
+    ;[resolved, ripgrep] = await Promise.all([
+      (input.resolve ?? defaultMicromambaProfile)(
+        input.session,
+        input.configuredRoot,
+        input.platform
+      ),
+      (input.resolveRipgrep ?? defaultRipgrepProfile)(input.session, input.configuredRoot)
+    ])
   }
   const micromamba = preserveDownloadCapability(resolved, input.previous)
   return runtimeRootCapabilityProfile(

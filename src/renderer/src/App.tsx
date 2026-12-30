@@ -1661,7 +1661,13 @@ function App(): React.JSX.Element {
         permissionMode,
         memoryEnabled
       )
-      await refreshProjects()
+      const nextProjects = [
+        project,
+        ...projectsRef.current.filter((item) => item.id !== project.id)
+      ]
+      projectsRef.current = nextProjects
+      setProjects(nextProjects)
+      void refreshProjects().catch(() => undefined)
       if (homeCreateSelectRef.current) {
         homeCreateSelectRef.current = false
         selectHomeProject(project.id)
@@ -1675,12 +1681,14 @@ function App(): React.JSX.Element {
     },
     [
       openHomeForNewConversation,
+      projectsRef,
       refreshProjects,
       rendererApi,
       requestScrollToProject,
       selectHomeProject,
       setIsSidebarOpen,
       setProjectExpansionOverrides,
+      setProjects,
       setWorkspaceSidebarMode
     ]
   )
@@ -1690,14 +1698,21 @@ function App(): React.JSX.Element {
       const knownIds = new Set(projectsRef.current.map((project) => project.id))
       const created = await rendererApi.createRemoteProject(input)
       remoteHostProbeStore.recordAvailability(input.hostProfileId, 'available')
-      await refreshProjects()
-      const targetProject =
-        (created?.id
-          ? projectsRef.current.find((project) => project.id === created.id)
-          : undefined) ??
-        projectsRef.current.find((project) => !knownIds.has(project.id)) ??
-        created ??
-        null
+      let targetProject: Project | null = null
+      if (created?.id) {
+        const nextProjects = [
+          created,
+          ...projectsRef.current.filter((item) => item.id !== created.id)
+        ]
+        projectsRef.current = nextProjects
+        setProjects(nextProjects)
+        targetProject = created
+        void refreshProjects().catch(() => undefined)
+      } else {
+        await refreshProjects()
+        targetProject =
+          projectsRef.current.find((project) => !knownIds.has(project.id)) ?? created ?? null
+      }
       if (homeCreateSelectRef.current) {
         homeCreateSelectRef.current = false
         if (targetProject) selectHomeProject(targetProject.id)
@@ -1720,6 +1735,7 @@ function App(): React.JSX.Element {
       selectHomeProject,
       setIsSidebarOpen,
       setProjectExpansionOverrides,
+      setProjects,
       setWorkspaceSidebarMode
     ]
   )

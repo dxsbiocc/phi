@@ -63,9 +63,14 @@ export interface RemoteDoctorDependencies {
   skipInFlightDedupe?: boolean
 }
 
+let cachedSystemSftpAvailable: boolean | undefined
+
 function systemSftpAvailable(): boolean {
+  if (cachedSystemSftpAvailable === true) return true
   const result = spawnSync('sftp', ['-h'], { stdio: 'ignore', timeout: 2_000 })
-  return !result.error
+  const available = !result.error
+  if (available) cachedSystemSftpAvailable = true
+  return available
 }
 
 class DoctorTimeoutError extends Error {}
@@ -429,18 +434,16 @@ async function runRemoteDoctor(params: {
         })
         checks.push(directory)
         if (directory.status === 'ok') {
-          checks.push(
-            await commandCheck(session, checkTimeoutMs, {
+          const [pathRead, pathWrite] = await Promise.all([
+            commandCheck(session, checkTimeoutMs, {
               id: 'path_read',
               command: `test -r ${shellQuote(remotePath)} && test -x ${shellQuote(remotePath)}`,
               success: 'The candidate directory can be read and entered',
               missing: 'The candidate directory cannot be read or entered',
               missingStatus: 'error',
               suggestion: 'Check read and execute permissions on the server directory.'
-            })
-          )
-          checks.push(
-            await commandCheck(session, checkTimeoutMs, {
+            }),
+            commandCheck(session, checkTimeoutMs, {
               id: 'path_write',
               command: `test -w ${shellQuote(remotePath)}`,
               success: 'The candidate directory is writable',
@@ -448,7 +451,8 @@ async function runRemoteDoctor(params: {
               missingStatus: 'error',
               suggestion: 'Choose a writable working directory.'
             })
-          )
+          ])
+          checks.push(pathRead, pathWrite)
         }
       }
     }
