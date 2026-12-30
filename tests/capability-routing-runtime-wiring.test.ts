@@ -806,7 +806,8 @@ test('live-resource-prompt discovers installed specialists from arbitrary readab
     undefined
   )
 
-  // Arbitrary workspace markdown document (not hardcoded to task.json/README.md) triggers discovery
+  // Arbitrary workspace markdown document with OMP hashline prefixes AND a phrase matching
+  // PURE_DISCUSSION_RE ("what is the difference between") still triggers passive discovery
   const docRead = onToolResult({
     toolName: 'read',
     isError: false,
@@ -814,22 +815,25 @@ test('live-resource-prompt discovers installed specialists from arbitrary readab
     content: [
       {
         type: 'text',
-        text: 'Perform DESeq2 differential expression and KEGG pathway enrichment across mutant strains.'
+        text: [
+          '1#AA|# Study Protocol',
+          '2#BB|Q1: What is the difference between treated and control log2FC using DESeq2 differential expression and KEGG pathway enrichment?'
+        ].join('\n')
       }
     ]
   }) as { additionalContext?: string } | undefined
   assert.ok(
     docRead?.additionalContext?.includes('<phi_task_candidates') &&
       docRead.additionalContext.includes('BulkRnaSeq'),
-    `expected BulkRnaSeq candidate on arbitrary readable document, got: ${JSON.stringify(docRead)}`
+    `expected BulkRnaSeq candidate on hashline-prefixed document, got: ${JSON.stringify(docRead)}`
   )
 
-  // Re-reading another line range of the same file is deduplicated by path
+  // Re-reading the exact same path & slice is deduplicated
   assert.equal(
     onToolResult({
       toolName: 'read',
       isError: false,
-      input: { path: '/remote/study/protocol_v2.md:41-80' },
+      input: { path: '/remote/study/protocol_v2.md:1-40' },
       content: [
         {
           type: 'text',
@@ -840,7 +844,142 @@ test('live-resource-prompt discovers installed specialists from arbitrary readab
     undefined
   )
 
-  // Failed env_request with channel-prefixed conda match specs still surfaces matching Clinical specialist
+  // Reading a later chunk of a multi-part document can still surface another specialist
+  const chunk2Read = onToolResult({
+    toolName: 'read',
+    isError: false,
+    input: { path: '/remote/study/protocol_v2.md:41-80' },
+    content: [
+      {
+        type: 'text',
+        text: 'Part 2: Run Clinical survival Cox PH and prospective power calculations with pwr.'
+      }
+    ]
+  }) as { additionalContext?: string } | undefined
+  assert.ok(
+    chunk2Read?.additionalContext?.includes('<phi_task_candidates') &&
+      chunk2Read.additionalContext.includes('Clinical'),
+    `expected Clinical candidate on chunk 2 of multi-part document, got: ${JSON.stringify(chunk2Read)}`
+  )
+
+  // Extensionless standard docs (e.g. README) are eligible; already-recommended specialists stay deduplicated
+  assert.equal(
+    onToolResult({
+      toolName: 'read',
+      isError: false,
+      input: { path: './README' },
+      content: [
+        {
+          type: 'text',
+          text: 'DESeq2 bulk RNA-seq differential expression and KEGG pathway enrichment'
+        }
+      ]
+    }),
+    undefined
+  )
+
+  // Subsequent env_request & env_diagnose for the already-recommended Clinical specialist are deduplicated
+  const envReqDup = onToolResult({
+    toolName: 'env_request',
+    isError: true,
+    input: {
+      packages: ['conda-forge::r-survival=3.5.*', 'conda-forge::r-pwr>=1.3'],
+      reason: 'clinical survival Cox PH and prospective power analysis'
+    },
+    content: [{ type: 'text', text: 'solve failed' }]
+  })
+  assert.equal(envReqDup, undefined)
+
+  const envDiagDup = onToolResult({
+    toolName: 'env_diagnose',
+    isError: false,
+    input: { topic: 'managed', package: 'conda-forge::r-survival,pwr,rms' },
+    content: [{ type: 'text', text: 'checked' }]
+  })
+  assert.equal(envDiagDup, undefined)
+})
+
+test('passive tool_result discovery refreshes catalog on mid-turn revision bump and surfaces failed env_request', () => {
+  const fakeLoader = { getAgentsFiles: () => ({ agentsFiles: [] }) } as never
+  let revision = 1
+  const snapshot: {
+    personaMarkdown: string
+    phiAgents: Array<{
+      name: string
+      pluginId: string
+      description: string
+      tools: string[]
+      skills: string[]
+      visibility: 'entry'
+      warnings: string[]
+      source: 'phi'
+      filePath: string
+      systemPrompt: string
+      delegation: string
+    }>
+    capabilityCatalog: {
+      generation: string
+      installedWrappers: never[]
+      catalogPackages: never[]
+    }
+  } = {
+    personaMarkdown: '',
+    phiAgents: [],
+    capabilityCatalog: {
+      generation: 'gen-rev',
+      installedWrappers: [],
+      catalogPackages: []
+    }
+  }
+
+  const handlers = new Map<string, (event: unknown) => unknown>()
+  const ext = createLiveResourcePromptExtension({
+    snapshot,
+    loader: () => fakeLoader,
+    includeSkills: false,
+    getRevision: () => revision,
+    dynamicDiscovery: {
+      mode: 'inject',
+      getContext: (prompt) => ({
+        projectId: 'p-rev',
+        taskGoal: prompt,
+        role: 'main',
+        mode: 'direct',
+        executionHost: 'ssh',
+        platform: 'linux',
+        catalogGeneration: `gen-rev-${revision}`,
+        permissionVersion: revision,
+        envFingerprint: 'unbound'
+      })
+    }
+  })
+  ext({
+    on: (ev: string, fn: (event: unknown) => unknown) => {
+      handlers.set(ev, fn)
+    }
+  } as never)
+
+  const beforeStart = handlers.get('before_agent_start')!
+  const onToolResult = handlers.get('tool_result')!
+
+  beforeStart({ systemPrompt: ['base'], prompt: 'Inspect the directory.' })
+
+  // Mid-turn capability_install hot-loads Clinical and bumps revision
+  snapshot.phiAgents.push({
+    name: 'Clinical',
+    pluginId: 'clinical',
+    description: 'Clinical survival Cox PH modeling and prospective power calculations with pwr',
+    tools: ['read', 'bash'],
+    skills: [],
+    visibility: 'entry',
+    warnings: [],
+    source: 'phi',
+    filePath: '/plugins/clinical/agent.md',
+    systemPrompt: 'Clinical specialist',
+    delegation: 'Delegate clinical tasks'
+  })
+  revision = 2
+
   const envReqFail = onToolResult({
     toolName: 'env_request',
     isError: true,
@@ -853,15 +992,6 @@ test('live-resource-prompt discovers installed specialists from arbitrary readab
   assert.ok(
     envReqFail?.additionalContext?.includes('<phi_task_candidates') &&
       envReqFail.additionalContext.includes('Clinical'),
-    `expected Clinical candidate on failed env_request with channel-prefixed specs, got: ${JSON.stringify(envReqFail)}`
+    `expected mid-turn revision refresh to surface Clinical on failed env_request, got: ${JSON.stringify(envReqFail)}`
   )
-
-  // Subsequent env_diagnose for the same already-recommended specialist is deduplicated
-  const envDiagDup = onToolResult({
-    toolName: 'env_diagnose',
-    isError: false,
-    input: { topic: 'managed', package: 'conda-forge::r-survival,pwr,rms' },
-    content: [{ type: 'text', text: 'checked' }]
-  })
-  assert.equal(envDiagDup, undefined)
 })

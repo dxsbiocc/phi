@@ -12,9 +12,6 @@ import {
 import { buildAgentLeaderPrompt } from '../../agents/leader-prompt'
 import { supportsDelegationTool } from './session-agent-tools'
 import {
-  extractEnvDiscoveryGoal,
-  extractTaskSpecReadGoal,
-  extractTaskSpecReadPath,
   isMainAttachedSkill,
   isWorkflowWrapperSummary,
   parseMcpToolName,
@@ -24,6 +21,11 @@ import {
   type CapabilityMcpToolSummary,
   type CapabilitySkillSummary
 } from '../phi-extension/lib/capabilities-block'
+import {
+  extractEnvDiscoveryGoal,
+  extractTaskSpecReadGoal,
+  extractTaskSpecReadKey
+} from '../phi-extension/lib/passive-discovery-signals'
 import type { ExecutionProfile } from '../phi-extension/lib/execution-profile'
 import {
   getDefaultCapabilityDiagnostics,
@@ -45,6 +47,7 @@ const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
 const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
 const TASK_CANDIDATES_PREFIX = '<phi_task_candidates'
 const MAX_PASSIVE_READ_DISCOVERY_CHECKS = 8
+const MAX_PASSIVE_ENV_DISCOVERY_CHECKS = 12
 const EMBEDDED_PHI_AGENTS_BLOCK = /<phi_agents>[\s\S]*?<\/phi_agents>\s*/g
 const EMBEDDED_CAPABILITY_HINT_BLOCK = /<phi_capability_hint>[\s\S]*?<\/phi_capability_hint>\s*/g
 const EMBEDDED_TASK_CANDIDATES_BLOCK =
@@ -582,12 +585,15 @@ export function createLiveResourcePromptExtension(options: {
     unavailableMcpCount: 0
   }
   let cachedCatalogKey = ''
+  let cachedCatalogRevision = Number.NaN
   let cachedCatalogEntries: CatalogCapabilityEntry[] = []
   let lastDiscoveryContextKey = ''
   const recommendedKeys = new Set<string>()
   let recommendedKeysVersion = 0
   let passiveReadDiscoveryChecks = 0
-  const checkedReadPaths = new Set<string>()
+  let passiveEnvDiscoveryChecks = 0
+  const checkedReadKeys = new Set<string>()
+  const checkedEnvGoals = new Set<string>()
   let cachedDiscoveryMemo: DiscoveryMemoEntry | null = null
   let cachedBasePromptRef: readonly string[] | null = null
   let cachedCleanedBasePrompt: string[] = []
@@ -595,35 +601,75 @@ export function createLiveResourcePromptExtension(options: {
   let cachedSteadyPromptArray: string[] = []
   const diagnostics = options.diagnostics ?? getDefaultCapabilityDiagnostics()
 
+  const refreshCatalogEntries = (
+    fingerprint: string,
+    revision: number,
+    liveMcpTools: readonly CapabilityMcpToolSummary[] | undefined
+  ): CatalogCapabilityEntry[] => {
+    const loader = options.loader()
+    const loaderSkills = options.includeSkills
+      ? (options.snapshot.skills && options.snapshot.skills.length > 0
+          ? options.snapshot.skills
+          : (loader?.getSkills?.().skills ?? [])
+        )
+          .map(toSkillSummary)
+          .filter((s): s is CapabilitySkillSummary => s !== undefined)
+      : undefined
+    const catalogKey = `${fingerprint}|ls:${(loaderSkills ?? []).map((s) => `${s.name}:${s.description ?? ''}`).join('\x1f')}|mcp:${(liveMcpTools ?? []).map((m) => `${m.name}:${m.active ? 1 : 0}`).join('\x1f')}`
+    if (catalogKey !== cachedCatalogKey) {
+      cachedCatalogEntries = toCatalogEntriesFromSnapshot(
+        options.snapshot,
+        liveMcpTools,
+        loaderSkills
+      )
+      cachedCatalogKey = catalogKey
+    }
+    cachedCatalogRevision = revision
+    return cachedCatalogEntries
+  }
+
   return (pi) => {
-    if (options.dynamicDiscovery && options.dynamicDiscovery.mode !== 'shadow') {
+    const dynamicDiscovery = options.dynamicDiscovery
+    if (dynamicDiscovery && dynamicDiscovery.mode !== 'shadow') {
       pi.on('tool_result', (event) => {
-        if (!options.dynamicDiscovery || options.dynamicDiscovery.mode === 'shadow')
-          return undefined
+        const liveRevision = options.getRevision?.() ?? -1
+        if (
+          cachedCatalogEntries.length === 0 ||
+          (options.getRevision && liveRevision !== cachedCatalogRevision)
+        ) {
+          refreshCatalogEntries(`rev:${liveRevision}`, liveRevision, options.listMcpSummaries?.())
+        }
         if (cachedCatalogEntries.length === 0) return undefined
         let boundedPrompt: string | undefined
         if (event.toolName === 'read') {
           if (event.isError === true) return undefined
           if (passiveReadDiscoveryChecks >= MAX_PASSIVE_READ_DISCOVERY_CHECKS) return undefined
-          const readPath = extractTaskSpecReadPath(event.input)
-          if (!readPath || checkedReadPaths.has(readPath)) return undefined
+          const readKey = extractTaskSpecReadKey(event.input)
+          if (!readKey || checkedReadKeys.has(readKey)) return undefined
           boundedPrompt = extractTaskSpecReadGoal(event.input, event.content)
           if (!boundedPrompt) return undefined
-          checkedReadPaths.add(readPath)
+          checkedReadKeys.add(readKey)
           passiveReadDiscoveryChecks += 1
         } else if (event.toolName === 'env_diagnose' || event.toolName === 'env_request') {
+          if (passiveEnvDiscoveryChecks >= MAX_PASSIVE_ENV_DISCOVERY_CHECKS) return undefined
           boundedPrompt = extractEnvDiscoveryGoal(event.toolName, event.input)
+          if (!boundedPrompt) return undefined
+          const envKey = `${event.toolName}:${boundedPrompt.toLowerCase()}`
+          if (checkedEnvGoals.has(envKey)) return undefined
+          checkedEnvGoals.add(envKey)
+          passiveEnvDiscoveryChecks += 1
         }
         if (!boundedPrompt) return undefined
-        const discoveryContext = options.dynamicDiscovery.getContext(boundedPrompt)
+        const discoveryContext = dynamicDiscovery.getContext(boundedPrompt)
         if (!discoveryContext) return undefined
         const discStart = nowHighResMs()
         const delivery = discoverTaskCapabilities({
           catalog: cachedCatalogEntries,
           context: discoveryContext,
           mode: 'inject',
-          maxCandidates: options.dynamicDiscovery.maxCandidates,
-          alreadyRecommendedKeys: recommendedKeys
+          maxCandidates: dynamicDiscovery.maxCandidates,
+          alreadyRecommendedKeys: recommendedKeys,
+          skipDiscussionFilter: true
         })
         const discMs = Math.max(0, nowHighResMs() - discStart)
         diagnostics.record({
@@ -638,18 +684,16 @@ export function createLiveResourcePromptExtension(options: {
           deliveredIds: delivery.delivered.map((d) => d.capability.id),
           durationMs: discMs
         })
-        options.dynamicDiscovery.onDelivery?.(delivery)
+        dynamicDiscovery.onDelivery?.(delivery)
         if (!delivery.injectedBlock) return undefined
-        delivery.delivered.forEach((item) => {
-          recommendedKeys.add(
-            buildDiscoveryDeliveryDedupKey(
-              item.canonicalKey,
-              discoveryContext,
-              item.contractVerificationPending ? 'pending' : 'verified'
-            )
+        const dedupKeys = delivery.delivered.map((item) =>
+          buildDiscoveryDeliveryDedupKey(
+            item.canonicalKey,
+            discoveryContext,
+            item.contractVerificationPending ? 'pending' : 'verified'
           )
-        })
-        recommendedKeysVersion += 1
+        )
+        if (recordNewDedupKeys(dedupKeys, recommendedKeys)) recommendedKeysVersion += 1
         return { additionalContext: delivery.injectedBlock }
       })
     }
@@ -736,24 +780,11 @@ export function createLiveResourcePromptExtension(options: {
 
         const discoveryMode = options.dynamicDiscovery.mode === 'shadow' ? 'shadow' : 'inject'
         if (!canReuseCatalogDirectly) {
-          const loaderSkills = options.includeSkills
-            ? (options.snapshot.skills && options.snapshot.skills.length > 0
-                ? options.snapshot.skills
-                : (loader.getSkills?.().skills ?? [])
-              )
-                .map(toSkillSummary)
-                .filter((s): s is CapabilitySkillSummary => s !== undefined)
-            : undefined
-          const liveMcpTools = unversionedMcpTools ?? options.listMcpSummaries?.()
-          const catalogKey = `${fingerprint}|ls:${(loaderSkills ?? []).map((s) => `${s.name}:${s.description ?? ''}`).join('\x1f')}|mcp:${(liveMcpTools ?? []).map((m) => `${m.name}:${m.active ? 1 : 0}`).join('\x1f')}`
-          if (catalogKey !== cachedCatalogKey) {
-            cachedCatalogEntries = toCatalogEntriesFromSnapshot(
-              options.snapshot,
-              liveMcpTools,
-              loaderSkills
-            )
-            cachedCatalogKey = catalogKey
-          }
+          refreshCatalogEntries(
+            fingerprint,
+            revision,
+            unversionedMcpTools ?? options.listMcpSummaries?.()
+          )
         }
 
         const catalogEntries = cachedCatalogEntries
@@ -770,7 +801,9 @@ export function createLiveResourcePromptExtension(options: {
                 recommendedKeysVersion += 1
               }
               passiveReadDiscoveryChecks = 0
-              checkedReadPaths.clear()
+              passiveEnvDiscoveryChecks = 0
+              checkedReadKeys.clear()
+              checkedEnvGoals.clear()
               lastDiscoveryContextKey = nextContextKey
             }
             if (

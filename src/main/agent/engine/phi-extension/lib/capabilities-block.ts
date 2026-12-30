@@ -10,6 +10,7 @@ import { enforceGroupedL0Budget, type GroupedSection } from './capabilities-bloc
 import { sanitizeCapabilityMetadataText } from './capability-discovery-types'
 import { stableCompare } from './capability-text-utils'
 import { isCapabilityCompatibleWithProfile, type ExecutionProfile } from './execution-profile'
+import { utf8ByteLength } from '../../../../../shared/utf8Text'
 
 export const DIRECT_NATIVE_MCP_THRESHOLD = 24
 export const MAX_ACTIVE_NATIVE_MCP = 32
@@ -26,6 +27,7 @@ export {
   MAX_TASK_SPEC_DISCOVERY_CHARS,
   extractEnvDiscoveryGoal,
   extractTaskSpecReadGoal,
+  extractTaskSpecReadKey,
   extractTaskSpecReadPath
 } from './passive-discovery-signals'
 
@@ -609,9 +611,24 @@ function collectInstalledPlugins(
   return map
 }
 
-function resolveInstalledPluginSummaryChars(maxChars: number, pluginCount: number): number {
-  if (maxChars < 1024 || pluginCount <= 0) return MAX_GROUPED_SUMMARY_CHARS
-  const perPluginBudget = Math.floor((maxChars * 0.45) / pluginCount)
+function resolveInstalledPluginSummaryChars(
+  maxChars: number,
+  plugins: readonly CapabilitySpecialistSummary[]
+): number {
+  if (maxChars < 1024 || plugins.length === 0) return MAX_GROUPED_SUMMARY_CHARS
+  let totalChars = 0
+  let totalBytes = 0
+  for (let i = 0; i < plugins.length; i += 1) {
+    const text = plugins[i]!.description || plugins[i]!.delegation || ''
+    if (!text) continue
+    const sample = text.length <= MAX_INSTALLED_PLUGIN_SUMMARY_CHARS
+      ? text
+      : text.slice(0, MAX_INSTALLED_PLUGIN_SUMMARY_CHARS)
+    totalChars += sample.length
+    totalBytes += utf8ByteLength(sample)
+  }
+  const bytesPerChar = totalChars > 0 ? Math.max(1, Math.min(3, totalBytes / totalChars)) : 1
+  const perPluginBudget = Math.floor((maxChars * 0.45) / (plugins.length * bytesPerChar))
   return Math.max(
     MAX_GROUPED_SUMMARY_CHARS,
     Math.min(MAX_INSTALLED_PLUGIN_SUMMARY_CHARS, perPluginBudget)
@@ -627,7 +644,7 @@ function buildGroupedPluginSections(
   const installedPlugins = collectInstalledPlugins(input.installedPlugins, isCompatible)
   if (installedPlugins.size > 0) {
     const sorted = [...installedPlugins.values()].sort((a, b) => stableCompare(a.name, b.name))
-    const installedSummaryChars = resolveInstalledPluginSummaryChars(maxChars, sorted.length)
+    const installedSummaryChars = resolveInstalledPluginSummaryChars(maxChars, sorted)
     sections.push({
       header: '[Plugins · installed]',
       lines: sorted.map((sp) =>

@@ -278,6 +278,29 @@ test('renderGroupedCapabilitiesBlock preserves extended methodology keywords for
     .find((line) => line.startsWith('BulkRnaSeq — '))
   assert.ok(tightInstalledLine, 'expected BulkRnaSeq line in tight budget')
   assert.equal(tightInstalledLine.includes('WGCNA'), false)
+
+  // Multi-byte CJK installed plugin descriptions respect the UTF-8 byte budget without starving L0
+  const cjkBlock = renderGroupedCapabilitiesBlock({
+    installedPlugins: Array.from({ length: 6 }, (_, idx) => ({
+      name: `Plugin${idx + 1}`,
+      description:
+        '面向高通量生物信息学数据分析的专业研究代理，覆盖差异表达检验、富集分析、生存建模、因果推断与出版级科研可视化规范流程，严格保障可重复性与统计方法透明性。'.repeat(
+          2
+        )
+    })),
+    installablePlugins: [
+      {
+        id: 'metagenomics',
+        name: 'Metagenomics',
+        summary: 'Shotgun metagenomics taxonomy & profiling'
+      }
+    ]
+  })
+  assert.ok(
+    Buffer.byteLength(cjkBlock, 'utf8') <= 4500,
+    `CJK installed plugin L0 block exceeded 4500 UTF-8 bytes: ${Buffer.byteLength(cjkBlock, 'utf8')}`
+  )
+  assert.match(cjkBlock, /Metagenomics/)
 })
 
 test('renderGroupedCapabilitiesBlock folds installable groups when budget is tight while preserving installed entries', () => {

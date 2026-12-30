@@ -643,8 +643,17 @@ export function discoverTaskCapabilities(options: {
   readonly maxCandidates?: number
   readonly maxCharsBudget?: number
   readonly alreadyRecommendedKeys?: ReadonlySet<string>
+  /** Skip the conceptual-chat discussion filter (for passive tool signals like read docs / env requests). */
+  readonly skipDiscussionFilter?: boolean
 }): DiscoveryDeliveryRecord {
-  const { catalog, context, mode = 'inject', maxCandidates = 3, maxCharsBudget = 1200 } = options
+  const {
+    catalog,
+    context,
+    mode = 'inject',
+    maxCandidates = 3,
+    maxCharsBudget = 1200,
+    skipDiscussionFilter = false
+  } = options
   const contextKey = buildDiscoveryContextKey(context)
   const preparedCatalog = getPreparedDiscoveryCatalog(catalog, canonicalCapabilityKey)
   const ctxSets = buildPreparedContextSets(context)
@@ -659,7 +668,7 @@ export function discoverTaskCapabilities(options: {
     requiredDiagnostics
   })
 
-  if (isPureDiscussionPrompt(context.taskGoal)) return emptyRecord()
+  if (!skipDiscussionFilter && isPureDiscussionPrompt(context.taskGoal)) return emptyRecord()
 
   const {
     directTokens,
