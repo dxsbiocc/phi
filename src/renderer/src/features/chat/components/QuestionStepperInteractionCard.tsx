@@ -11,9 +11,11 @@ import {
   TextField,
   Typography
 } from '@mui/material'
+import type { Theme } from '@mui/material/styles'
 import type React from 'react'
 import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
+import { composerPopupGlassStyles } from '../../../components/chat/composerControlStyles'
 import { PhiIcons } from '../../../icons'
 import { useUiLanguage } from '../../../lib/i18n'
 import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../types'
@@ -46,17 +48,15 @@ type QuestionRespondHandler = (
   cancelled?: boolean
 ) => void
 
-const STEPPER_PAPER_SX = {
+const STEPPER_PAPER_SX = (theme: Theme): Record<string, unknown> => ({
+  ...composerPopupGlassStyles(theme),
   width: '100%',
   mb: 1,
   borderRadius: 2,
   p: 1.25,
-  borderColor: 'divider',
-  bgcolor: 'background.paper',
-  boxShadow: 'none',
   maxHeight: 'min(52vh, 460px)',
   overflowY: 'auto'
-} as const
+})
 
 const QuestionOptionsList = memo(function QuestionOptionsList({
   question,
@@ -90,7 +90,7 @@ const QuestionOptionsList = memo(function QuestionOptionsList({
               border: '1px solid',
               borderColor: selected ? 'primary.main' : 'divider',
               borderRadius: 1.25,
-              bgcolor: selected ? 'action.selected' : 'background.paper',
+              bgcolor: selected ? 'action.selected' : 'transparent',
               px: 0.75,
               py: 0.25
             }}

@@ -2,6 +2,7 @@ import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/ma
 import { useEffect, useState } from 'react'
 
 import { useUiLanguage } from '../../../lib/i18n'
+import { composerPopupGlassStyles } from '../../../components/chat/composerControlStyles'
 import type { AgentUserInteractionResponse } from '../../../types'
 import {
   classifyMcpAuthError,
@@ -223,14 +224,14 @@ export function McpAuthPromptCard({
       role="alert"
       aria-label={mcpAuthPromptCopy.ariaLabel(request.connector.title)}
       data-phi-mcp-auth-prompt={request.connector.id}
-      sx={{
+      sx={(theme) => ({
+        ...composerPopupGlassStyles(theme),
         width: '100%',
         mb: 1,
         borderRadius: 2,
         p: 1.5,
-        borderColor: 'warning.main',
-        bgcolor: 'background.paper'
-      }}
+        borderColor: 'warning.main'
+      })}
     >
       <Stack spacing={1.25}>
         <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>

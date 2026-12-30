@@ -23,6 +23,7 @@ import {
 } from '../../lib/agentRunsOverview'
 import { runProgressLabel, runStateLabel } from '../../features/wrapper/lib/wrapperView'
 import { useLostAgentRunsStore } from '../../stores/lostAgentRunsStore'
+import { composerPillGlassStyles, composerPopupPaperSx } from './composerControlStyles'
 import { useHoverIntent } from './useHoverIntent'
 import { formatUserFacingError } from '../../lib/userFacingError'
 import { AgentAvatar } from '../AgentAvatar'
@@ -411,7 +412,8 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
           aria-haspopup="true"
           aria-expanded={open}
           aria-label={chatCopy.valueViewDetails(agentRunOverviewLabel(runs.length))}
-          sx={{
+          sx={(theme) => ({
+            ...composerPillGlassStyles(theme),
             pointerEvents: 'auto',
             flexShrink: 0,
             maxWidth: '100%',
@@ -422,13 +424,11 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
             px: 1.25,
             borderRadius: 14,
             color: 'text.primary',
-            bgcolor: 'background.paper',
             border: 1,
             borderColor: open ? 'primary.main' : 'divider',
-            boxShadow: 1,
             '&:hover': { borderColor: 'primary.main' },
             '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
-          }}
+          })}
         >
           <AgentRunsPillContent count={runs.length} />
         </ButtonBase>
@@ -444,14 +444,15 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
           sx={{ zIndex: 4, pointerEvents: 'auto' }}
         >
           <Paper
-            elevation={8}
+            elevation={0}
             onMouseEnter={hover.onEnter}
             onMouseLeave={hover.onLeave}
-            sx={{
+            sx={composerPopupPaperSx({
               width: 'min(420px, calc(100vw - 32px))',
               maxHeight: '60vh',
-              overflowY: 'auto'
-            }}
+              overflowY: 'auto',
+              borderRadius: 2
+            })}
           >
             <AgentRunsListContent runs={runs} open={open} onOpenSession={handleOpenFromList} />
           </Paper>

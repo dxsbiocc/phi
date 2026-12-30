@@ -37,6 +37,8 @@ import {
   type A2UISurfaceViewState
 } from '../../lib/a2uiModel'
 import { chatCopy } from '../../lib/chatCopy'
+import type { Theme } from '@mui/material/styles'
+import { composerPopupGlassStyles } from '../../../../components/chat/composerControlStyles'
 import {
   A2UIDegradedFallbackCard,
   A2UIErrorBoundary,
@@ -44,18 +46,16 @@ import {
 } from './A2UIErrorBoundary'
 import { A2UISurfaceRenderer } from './A2UISurfaceRenderer'
 
-const INTERACTION_CARD_PAPER_SX = {
+const INTERACTION_CARD_PAPER_SX = (theme: Theme): Record<string, unknown> => ({
+  ...composerPopupGlassStyles(theme),
   width: '100%',
   mb: 1.25,
   borderRadius: 2,
-  borderColor: 'divider',
-  bgcolor: 'background.paper',
-  boxShadow: 'none',
   maxHeight: 'min(66vh, 600px)',
   display: 'flex',
   flexDirection: 'column',
   overflow: 'hidden'
-} as const
+})
 
 const INTERACTION_CARD_HEADER_SX = {
   display: 'flex',

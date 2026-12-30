@@ -21,6 +21,7 @@ import {
   FiList,
   FiMessageSquare
 } from 'react-icons/fi'
+import { composerPopupPaperSx } from '../../../components/chat/composerControlStyles'
 import { markdownInsertLabel, type MarkdownInsertKind } from './markdownInsert'
 
 const icons = {
@@ -77,8 +78,13 @@ export function NotebookMarkdownSlashMenu({
         ref={paperRef}
         id={menuId}
         data-phi-notebook-markdown-slash-menu="true"
-        elevation={5}
-        sx={{ width: 236, maxHeight: 248, overflowY: 'auto', borderRadius: 2 }}
+        elevation={0}
+        sx={composerPopupPaperSx({
+          width: 236,
+          maxHeight: 248,
+          overflowY: 'auto',
+          borderRadius: 2
+        })}
       >
         {kinds.length ? (
           <MenuList role="listbox" aria-label={analysisCopy.insertIntoMarkdown} dense>

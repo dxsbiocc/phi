@@ -3,6 +3,7 @@ import { useUiLanguage } from '../../../lib/i18n'
 import { IconButton, Paper, Popper } from '@mui/material'
 import { useTheme } from '@mui/material/styles'
 import { FiBold, FiCode, FiHash, FiItalic, FiLink, FiList, FiMessageSquare } from 'react-icons/fi'
+import { composerPopupPaperSx } from '../../../components/chat/composerControlStyles'
 import { MOTION_TOOLTIP_ENTER_DELAY_MS } from '../../../lib/motionTokens'
 import { elevatedOverlaySurface } from '../../../minimalTheme/tokens'
 import { markdownInsertLabel, type MarkdownInsertKind } from './markdownInsert'
@@ -47,8 +48,14 @@ export function NotebookMarkdownToolbar({
         data-phi-notebook-markdown-toolbar="true"
         role="toolbar"
         aria-label={analysisCopy.markdownFormattingTools}
-        elevation={5}
-        sx={{ display: 'flex', alignItems: 'center', gap: 0.25, p: 0.5, borderRadius: 2 }}
+        elevation={0}
+        sx={composerPopupPaperSx({
+          display: 'flex',
+          alignItems: 'center',
+          gap: 0.25,
+          p: 0.5,
+          borderRadius: 2
+        })}
       >
         <WarmTooltipGroup
           delay={MOTION_TOOLTIP_ENTER_DELAY_MS}

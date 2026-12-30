@@ -8,6 +8,7 @@ import {
 import type { AgentUserInteractionRequest, AgentUserInteractionResponse } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
 import MarkdownContent from '../../../components/MarkdownContent'
+import { composerPopupGlassStyles } from '../../../components/chat/composerControlStyles'
 import { PhiProtocolBlock } from '../../../components/chat/PhiProtocolBlock'
 import { splitPhiProtocolSegments } from '../../../lib/phiProtocolTags'
 import { PhiIcons } from '../../../icons'
@@ -206,7 +207,8 @@ export function PlanReviewPanel({
       variant="outlined"
       role="alert"
       aria-label={planCopy.planAwaitingReview}
-      sx={{
+      sx={(theme) => ({
+        ...composerPopupGlassStyles(theme),
         width: '100%',
         mb: 1,
         px: 1.75,
@@ -214,7 +216,7 @@ export function PlanReviewPanel({
         borderRadius: 2,
         minWidth: 0,
         overflow: 'hidden'
-      }}
+      })}
     >
       <Stack spacing={1.25} sx={{ minWidth: 0 }}>
         <ReviewHeading title={plan.title} />

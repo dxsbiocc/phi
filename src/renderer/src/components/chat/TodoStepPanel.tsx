@@ -25,6 +25,7 @@ import type {
   TodoSnapshot,
   TodoTaskSnapshot
 } from '../../lib/todoTypes'
+import { composerPillGlassStyles, composerPopupPaperSx } from './composerControlStyles'
 import { useHoverIntent } from './useHoverIntent'
 
 const TodoIcon = PhiIcons.entity.todo
@@ -32,13 +33,15 @@ const TODO_PANEL_MAX_WIDTH = 360
 
 const TODO_POPPER_MODIFIERS = [{ name: 'offset', options: { offset: [0, 8] } }]
 const TODO_POPPER_SX = { zIndex: 4, pointerEvents: 'auto' } as const
-const TODO_PAPER_SX = {
+const TODO_PAPER_SX = composerPopupPaperSx({
   width: `min(${TODO_PANEL_MAX_WIDTH}px, calc(100vw - 32px))`,
   maxHeight: '60vh',
-  overflowY: 'auto'
-} as const
+  overflowY: 'auto',
+  borderRadius: 2
+})
 const TODO_DISPLAY_CONTENTS_SX = { display: 'contents' } as const
-const TODO_PILL_BASE_SX = {
+const TODO_PILL_OPEN_SX = (theme: Theme): Record<string, unknown> => ({
+  ...composerPillGlassStyles(theme),
   pointerEvents: 'auto',
   minWidth: 0,
   display: 'flex',
@@ -49,14 +52,15 @@ const TODO_PILL_BASE_SX = {
   px: 1.25,
   borderRadius: 14,
   color: 'text.primary',
-  bgcolor: 'background.paper',
   border: 1,
-  boxShadow: 1,
+  borderColor: 'primary.main',
   '&:hover': { borderColor: 'primary.main' },
   '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
-} as const
-const TODO_PILL_OPEN_SX = { ...TODO_PILL_BASE_SX, borderColor: 'primary.main' } as const
-const TODO_PILL_CLOSED_SX = { ...TODO_PILL_BASE_SX, borderColor: 'divider' } as const
+})
+const TODO_PILL_CLOSED_SX = (theme: Theme): Record<string, unknown> => ({
+  ...TODO_PILL_OPEN_SX(theme),
+  borderColor: 'divider'
+})
 const TODO_PILL_LABEL_SX = { fontWeight: 600, lineHeight: 1, minWidth: 0 } as const
 const TODO_LIST_WRAPPER_SX = { p: 0.75, textAlign: 'left' } as const
 const TODO_LIST_UL_SX = { m: 0, p: 0, py: 0.25, display: 'flex', flexDirection: 'column' } as const
@@ -447,7 +451,7 @@ function TodoStepPanel({ snapshot, runState = 'running' }: TodoStepPanelProps): 
           sx={TODO_POPPER_SX}
         >
           <Paper
-            elevation={8}
+            elevation={0}
             onMouseEnter={hover.onEnter}
             onMouseLeave={hover.onLeave}
             sx={TODO_PAPER_SX}

@@ -15,6 +15,7 @@ import type { AgentUserInteractionResponse } from '../../../types'
 import { useUiLanguage } from '../../../lib/i18n'
 import { PhiIcons } from '../../../icons'
 import { LabeledIconButton } from '../../../components/LabeledIconButton'
+import { composerPopupGlassStyles } from '../../../components/chat/composerControlStyles'
 import { chatCopy } from '../lib/chatCopy'
 import {
   isValidInstallLocation,
@@ -81,7 +82,7 @@ function OptionRow({
         border: '1px solid',
         borderColor: selected ? 'primary.main' : 'divider',
         borderRadius: 1.25,
-        bgcolor: selected ? 'action.selected' : 'background.paper',
+        bgcolor: selected ? 'action.selected' : 'transparent',
         px: 0.75,
         py: 0.25
       }}
@@ -170,17 +171,15 @@ export function MissingToolPromptCard({
       role="alert"
       aria-label={missingToolPromptCopy.requiredToolNotFoundValue(request.tool.label)}
       data-phi-missing-tool-prompt={request.tool.id}
-      sx={{
+      sx={(theme) => ({
+        ...composerPopupGlassStyles(theme),
         width: '100%',
         mb: 1,
         borderRadius: 2,
         p: 1.25,
-        borderColor: 'divider',
-        bgcolor: 'background.paper',
-        boxShadow: 'none',
         maxHeight: 'min(52vh, 460px)',
         overflowY: 'auto'
-      }}
+      })}
     >
       <Stack spacing={1.25}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>

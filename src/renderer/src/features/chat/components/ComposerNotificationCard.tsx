@@ -10,6 +10,7 @@ import {
 } from 'react'
 
 import { PhiIcons } from '../../../icons'
+import { composerPopupGlassStyles } from '../../../components/chat/composerControlStyles'
 import {
   advanceCardDrag,
   animateCardExit,
@@ -53,6 +54,7 @@ function buildCardSurfaceSx(tone: ComposerNotificationTone, clickable: boolean):
     const toneColor = resolveToneColor(theme, tone)
     const isDark = theme.palette.mode === 'dark'
     return {
+      ...composerPopupGlassStyles(theme),
       position: 'relative',
       display: 'flex',
       alignItems: 'center',
@@ -61,10 +63,6 @@ function buildCardSurfaceSx(tone: ComposerNotificationTone, clickable: boolean):
       px: 1.5,
       py: 1.125,
       borderRadius: '14px',
-      border: '1px solid',
-      borderColor: 'divider',
-      bgcolor: 'background.paper',
-      boxShadow: isDark ? '0 1px 3px rgba(0, 0, 0, 0.36)' : '0 1px 2px rgba(15, 23, 42, 0.06)',
       cursor: clickable ? 'pointer' : 'default',
       userSelect: 'none',
       touchAction: 'pan-y',

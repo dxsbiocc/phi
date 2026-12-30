@@ -8,6 +8,7 @@ import {
 } from '../../../shared/capabilityApproval'
 import type { ToolApprovalRequest, ToolApprovalResponseOptions } from '../types'
 import { resourceCatalogCopy } from '../lib/resourceUi'
+import { composerPopupGlassStyles } from './chat/composerControlStyles'
 
 const REMOTE_PROJECT_ANCHOR_RE = /(?:^|[/\\])remote-project-anchors(?:[/\\]|$)/i
 
@@ -159,18 +160,14 @@ function ToolApprovalDialog({ request, onRespond }: ToolApprovalDialogProps): Re
       aria-label={
         resourceApproval ? resourceCatalogCopy.permissionApproval : chatCopy.permissionApproval
       }
-      sx={{
+      sx={(theme) => ({
+        ...composerPopupGlassStyles(theme),
         width: '100%',
         mb: 1,
         borderRadius: 2,
         p: 2,
-        borderColor: 'warning.main',
-        bgcolor: 'background.paper',
-        boxShadow: (theme) =>
-          theme.palette.mode === 'dark'
-            ? '0 18px 48px rgba(0, 0, 0, 0.42)'
-            : '0 18px 48px rgba(15, 42, 48, 0.14)'
-      }}
+        borderColor: 'warning.main'
+      })}
     >
       <Stack spacing={1.25}>
         <Box>

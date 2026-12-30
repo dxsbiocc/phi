@@ -67,6 +67,25 @@ export function composerPopupGlassStyles(theme: Theme): Record<string, unknown> 
   return styles
 }
 
+const composerPillGlassCache = new WeakMap<Theme, Record<string, unknown>>()
+
+export function composerPillGlassStyles(theme: Theme): Record<string, unknown> {
+  const cached = composerPillGlassCache.get(theme)
+  if (cached) return cached
+  const dark = theme.palette.mode === 'dark'
+  const styles: Record<string, unknown> = {
+    backgroundImage: 'none',
+    backgroundColor: alpha(theme.palette.background.paper, dark ? 0.42 : 0.62),
+    backdropFilter: GLASS_BACKDROP.medium,
+    WebkitBackdropFilter: GLASS_BACKDROP.medium,
+    boxShadow: dark
+      ? '0 4px 14px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
+      : '0 4px 14px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.78)'
+  }
+  composerPillGlassCache.set(theme, styles)
+  return styles
+}
+
 const DEFAULT_COMPOSER_POPUP_PAPER_SX = (theme: Theme): Record<string, unknown> => ({
   '&&': {
     borderRadius: '16px',

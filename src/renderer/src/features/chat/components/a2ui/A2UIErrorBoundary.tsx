@@ -1,4 +1,5 @@
 import { Alert, Box, Button, Paper, Stack, TextField, Typography } from '@mui/material'
+import type { Theme } from '@mui/material/styles'
 import type React from 'react'
 import {
   Component,
@@ -13,6 +14,7 @@ import {
 } from 'react'
 import { A2UI_MAX_FALLBACK_TEXT_LENGTH } from '../../../../../../shared/kernel-protocol/a2ui-guards'
 import { LabeledIconButton } from '../../../../components/LabeledIconButton'
+import { composerPopupGlassStyles } from '../../../../components/chat/composerControlStyles'
 import { PhiIcons } from '../../../../icons'
 import { useUiLanguage } from '../../../../lib/i18n'
 import type { AgentUserInteractionResponse } from '../../../../types'
@@ -26,18 +28,16 @@ export type A2UIRespondHandler = (
   cancelled?: boolean
 ) => void
 
-const FALLBACK_PAPER_SX = {
+const FALLBACK_PAPER_SX = (theme: Theme): Record<string, unknown> => ({
+  ...composerPopupGlassStyles(theme),
   width: '100%',
   mb: 1.25,
   borderRadius: 2,
-  borderColor: 'divider',
-  bgcolor: 'background.paper',
-  boxShadow: 'none',
   maxHeight: 'min(66vh, 600px)',
   display: 'flex',
   flexDirection: 'column',
   overflow: 'hidden'
-} as const
+})
 
 const FALLBACK_HEADER_SX = {
   display: 'flex',

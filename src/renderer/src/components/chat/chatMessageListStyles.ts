@@ -1,4 +1,6 @@
+import type { Theme } from '@mui/material/styles'
 import { chatContentMaxWidth } from '../../layout'
+import { composerPillGlassStyles } from './composerControlStyles'
 
 export const MESSAGE_LIST_ROOT_SX = {
   flex: 1,
@@ -67,34 +69,33 @@ export const VIRTUAL_LIST_SX_IDLE = {
   '@container phi-chat (max-width: 560px)': { ...VIRTUAL_LIST_COMPACT_BASE_SX, pb: 1.5 }
 } as const
 
-const JUMP_TO_LATEST_BASE_SX = {
+const JUMP_TO_LATEST_BASE_SX = (theme: Theme): Record<string, unknown> => ({
+  ...composerPillGlassStyles(theme),
   position: 'absolute',
   bottom: 12,
   width: 36,
   height: 36,
   zIndex: 2,
   color: 'primary.main',
-  bgcolor: 'background.paper',
   border: 1,
   borderColor: 'divider',
-  boxShadow: 2,
   '&:hover': {
-    bgcolor: 'background.paper',
+    ...composerPillGlassStyles(theme),
     borderColor: 'primary.main',
     boxShadow: 3
   }
-} as const
+})
 
-export const JUMP_TO_LATEST_CENTER_SX = {
-  ...JUMP_TO_LATEST_BASE_SX,
+export const JUMP_TO_LATEST_CENTER_SX = (theme: Theme): Record<string, unknown> => ({
+  ...JUMP_TO_LATEST_BASE_SX(theme),
   left: '50%',
   right: 'auto',
   transform: 'translateX(-50%)'
-} as const
+})
 
-export const JUMP_TO_LATEST_RIGHT_SX = {
-  ...JUMP_TO_LATEST_BASE_SX,
+export const JUMP_TO_LATEST_RIGHT_SX = (theme: Theme): Record<string, unknown> => ({
+  ...JUMP_TO_LATEST_BASE_SX(theme),
   left: 'auto',
   right: 16,
   transform: 'none'
-} as const
+})

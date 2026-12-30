@@ -13,6 +13,7 @@ import { prefersReducedMotion } from '../../lib/motionTokens'
 import { todoProgress, type TodoProgress } from '../../lib/todoPanel'
 import type { TodoRunState, TodoSnapshot } from '../../lib/todoTypes'
 import { AgentRunsListContent, AgentRunsPillContent } from './AgentRunsOverview'
+import { composerPillGlassStyles, composerPopupPaperSx } from './composerControlStyles'
 import { TodoListContent, TodoPillContent } from './TodoStepPanel'
 import { useHoverIntent } from './useHoverIntent'
 
@@ -139,17 +140,16 @@ function CarouselArrowButton({
       onClick={onClick}
       onMouseEnter={onMouseEnter}
       onMouseLeave={onMouseLeave}
-      sx={{
+      sx={(theme) => ({
+        ...composerPillGlassStyles(theme),
         pointerEvents: 'auto',
         flexShrink: 0,
         width: 24,
         height: 24,
-        bgcolor: 'background.paper',
         border: 1,
         borderColor: 'divider',
-        boxShadow: 1,
         '&:hover': { bgcolor: 'action.hover', borderColor: 'primary.main' }
-      }}
+      })}
     >
       <Box
         component="span"
@@ -274,7 +274,8 @@ function StatusDockPillBar({
           aria-haspopup="true"
           aria-expanded={open}
           aria-label={pillAriaLabel(activeKind, runCount, progress)}
-          sx={{
+          sx={(theme) => ({
+            ...composerPillGlassStyles(theme),
             pointerEvents: 'auto',
             minWidth: 0,
             display: 'flex',
@@ -286,13 +287,11 @@ function StatusDockPillBar({
             px: 1.25,
             borderRadius: 14,
             color: 'text.primary',
-            bgcolor: 'background.paper',
             border: 1,
             borderColor: open ? 'primary.main' : 'divider',
-            boxShadow: 1,
             '&:hover': { borderColor: 'primary.main' },
             '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
-          }}
+          })}
         >
           {activeKind === 'agents' ? (
             <AgentRunsPillContent count={runCount} />
@@ -366,7 +365,10 @@ function StatusDockPopover({
           width: `min(${STATUS_DOCK_POPOVER_MAX_WIDTH}px, calc(100vw - 32px))`
         }}
       >
-        <Paper elevation={8} sx={{ overflow: 'hidden', borderRadius: 2 }}>
+        <Paper
+          elevation={0}
+          sx={composerPopupPaperSx({ overflow: 'hidden', borderRadius: 2 })}
+        >
           <Box sx={{ position: 'relative', overflow: 'hidden' }}>
             {slides.map((kind, slideIndex) => {
               const isActive = slideIndex === carousel.active
