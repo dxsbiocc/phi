@@ -193,6 +193,7 @@ function messageCardSx(read: boolean) {
       px: 1.5,
       py: 1.25,
       borderRadius: '12px',
+      backgroundClip: 'padding-box',
       border: '1px solid',
       borderColor: !read
         ? alpha(theme.palette.primary.main, isDark ? 0.34 : 0.24)
@@ -200,9 +201,7 @@ function messageCardSx(read: boolean) {
       bgcolor: !read
         ? alpha(theme.palette.primary.main, isDark ? 0.14 : 0.08)
         : alpha(theme.palette.background.paper, isDark ? 0.48 : 0.58),
-      boxShadow: isDark
-        ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05)'
-        : 'inset 0 1px 0 rgba(255, 255, 255, 0.6)',
+      boxShadow: isDark ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05)' : 'none',
       minWidth: 0,
       cursor: 'pointer',
       transition: 'background-color 150ms ease, border-color 150ms ease',

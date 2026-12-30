@@ -33,12 +33,13 @@ const viewSwitchSx: SxProps<Theme> = (theme) => {
       bgcolor: alpha(theme.palette.text.primary, isDark ? 0.05 : 0.03)
     },
     '& .MuiToggleButton-root.Mui-selected': {
+      backgroundClip: 'padding-box',
       bgcolor: isDark
         ? alpha(theme.palette.common.white, 0.12)
         : alpha(theme.palette.common.white, 0.54),
       borderColor: isDark
         ? alpha(theme.palette.common.white, 0.16)
-        : alpha(theme.palette.common.white, 0.72),
+        : 'rgba(15, 23, 42, 0.10)',
       color: 'primary.main',
       boxShadow: isDark ? '0 1px 3px rgba(0, 0, 0, 0.32)' : '0 1px 3px rgba(15, 23, 42, 0.08)'
     },

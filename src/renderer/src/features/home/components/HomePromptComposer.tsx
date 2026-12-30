@@ -80,6 +80,7 @@ function composerFormGlassSx(theme: Theme): Record<string, unknown> {
   return {
     '& > .MuiPaper-root:not([data-phi-drag-active="true"]), & > div > .MuiPaper-root:not([data-phi-drag-active="true"])':
       {
+        backgroundClip: 'padding-box',
         bgcolor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.44),
         backdropFilter: GLASS_BACKDROP.heavy,
         WebkitBackdropFilter: GLASS_BACKDROP.heavy,
@@ -89,7 +90,7 @@ function composerFormGlassSx(theme: Theme): Record<string, unknown> {
             : alpha(theme.palette.common.black, 0.09),
           boxShadow: dark
             ? '0 18px 48px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-            : '0 16px 40px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.65)'
+            : '0 16px 40px rgba(15, 23, 42, 0.08)'
         }
       }
   }

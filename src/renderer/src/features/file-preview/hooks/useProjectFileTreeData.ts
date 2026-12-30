@@ -300,6 +300,24 @@ export function useProjectFileTreeData({
     setDirectories
   )
 
+  const lastCacheRevisionRef = useRef(cacheRevision)
+  useEffect(() => {
+    if (cacheRevision === lastCacheRevisionRef.current || remoteConnectionUnavailable) return
+    lastCacheRevisionRef.current = cacheRevision
+    invalidateDirectoryCacheForSubtree(rootPath, treeStateKey)
+    loadDirectory(rootPath)
+    for (const path of expandedPaths) {
+      if (path !== rootPath) loadDirectory(path)
+    }
+  }, [
+    cacheRevision,
+    expandedPaths,
+    loadDirectory,
+    remoteConnectionUnavailable,
+    rootPath,
+    treeStateKey
+  ])
+
   useEffect(() => {
     if (remoteConnectionUnavailable) return
     let cancelled = false

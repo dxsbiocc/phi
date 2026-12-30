@@ -303,6 +303,7 @@ const SEARCH_DIALOG_SX_TRANSLUCENT = {
     const dark = theme.palette.mode === 'dark'
     return {
       ...SEARCH_PAPER_BASE_SX,
+      backgroundClip: 'padding-box',
       backgroundImage: 'none',
       backgroundColor: alpha(theme.palette.background.paper, dark ? 0.28 : 0.48),
       backdropFilter: GLASS_BACKDROP.heavy,
@@ -313,7 +314,7 @@ const SEARCH_DIALOG_SX_TRANSLUCENT = {
         : alpha(theme.palette.common.black, 0.09),
       boxShadow: dark
         ? '0 24px 60px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.10)'
-        : '0 20px 50px rgba(15, 23, 42, 0.12), inset 0 1px 0 rgba(255, 255, 255, 0.68)'
+        : '0 20px 50px rgba(15, 23, 42, 0.12)'
     }
   }
 } as const

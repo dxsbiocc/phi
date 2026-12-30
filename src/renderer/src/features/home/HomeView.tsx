@@ -167,6 +167,7 @@ const PERSONA_HINT_PILL_SX = {
   px: 1.5,
   py: 0.65,
   borderRadius: 999,
+  backgroundClip: 'padding-box',
   alignItems: 'center',
   justifyContent: 'space-between',
   border: 1,

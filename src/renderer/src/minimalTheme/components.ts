@@ -45,10 +45,11 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
     const base = isDark ? theme.palette.background.default : theme.palette.background.paper
     return {
       borderRadius: 12,
+      backgroundClip: 'padding-box',
       border: isDark ? '1px solid rgba(255, 255, 255, 0.16)' : '1px solid rgba(15, 23, 42, 0.10)',
       boxShadow: isDark
         ? '0 0 0 0.5px rgba(0, 0, 0, 0.52), 0 18px 44px -8px rgba(0, 0, 0, 0.68), 0 4px 14px -2px rgba(0, 0, 0, 0.36), inset 0 1px 0 0 rgba(255, 255, 255, 0.14)'
-        : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 16px 40px -8px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.06), inset 0 1px 0 0 rgba(255, 255, 255, 0.88)',
+        : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 16px 40px -8px rgba(15, 23, 42, 0.16), 0 4px 12px -2px rgba(15, 23, 42, 0.06)',
       backgroundImage: 'none',
       backgroundColor: isDark
         ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 62%, #101622) 68%, transparent)`
@@ -76,7 +77,7 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
 
     MuiPaper: {
       styleOverrides: {
-        root: { backgroundImage: 'none' },
+        root: { backgroundImage: 'none', backgroundClip: 'padding-box' },
         outlined: ({ theme }) => ({
           backgroundColor: 'transparent',
           borderColor: `var(--phi-workspace-border-color, ${theme.palette.divider})`
@@ -87,6 +88,7 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
       styleOverrides: {
         root: ({ theme }) => ({
           borderRadius: 12,
+          backgroundClip: 'padding-box',
           backgroundColor: 'transparent',
           border: `1px solid var(--phi-workspace-border-color, ${theme.palette.divider})`,
           boxShadow: 'none'
@@ -334,9 +336,10 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
             // Modal content must override window drag regions behind it.
             WebkitAppRegion: 'no-drag',
             borderRadius: 16,
+            backgroundClip: 'padding-box',
             boxShadow: isDark
               ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 24px 60px -12px rgba(0, 0, 0, 0.72), 0 8px 22px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
-              : '0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 22px 56px -12px rgba(15, 23, 42, 0.18), 0 6px 18px -4px rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.92)',
+              : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 22px 56px -12px rgba(15, 23, 42, 0.18), 0 6px 18px -4px rgba(15, 23, 42, 0.08)',
             backgroundImage: 'none',
             backgroundColor: isDark
               ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 56%, #121622) 64%, transparent)`
@@ -345,7 +348,7 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
             WebkitBackdropFilter: GLASS_BACKDROP.heavy,
             border: isDark
               ? '1px solid rgba(255, 255, 255, 0.18)'
-              : '1px solid rgba(255, 255, 255, 0.78)'
+              : '1px solid rgba(15, 23, 42, 0.11)'
           }
         }
       }

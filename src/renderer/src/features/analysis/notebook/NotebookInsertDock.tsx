@@ -101,6 +101,7 @@ export default function NotebookInsertDock({
           display: 'inline-flex',
           alignItems: 'center',
           overflow: 'hidden',
+          backgroundClip: 'padding-box',
           border: 1,
           borderColor: (theme) => alpha(theme.palette.text.primary, 0.12),
           borderRadius: 1.4,

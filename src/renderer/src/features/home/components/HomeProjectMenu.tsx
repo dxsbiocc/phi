@@ -39,6 +39,7 @@ const projectChipSx = (theme: Theme): Record<string, unknown> => {
     backdropFilter: GLASS_BACKDROP.medium,
     WebkitBackdropFilter: GLASS_BACKDROP.medium,
     bgcolor: alpha(theme.palette.background.paper, dark ? 0.26 : 0.42),
+    backgroundClip: 'padding-box',
     border: 1,
     borderColor: dark
       ? alpha(theme.palette.common.white, 0.14)

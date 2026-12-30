@@ -122,6 +122,7 @@ export function workspaceCanvasSurface(theme: Theme): WorkspaceSurfaceStyle {
 }
 
 export interface WorkspaceGlassDialogSurfaceStyle extends WorkspaceSurfaceStyle {
+  backgroundClip: string
   border: string
   boxShadow: string
   backdropFilter: string
@@ -144,13 +145,14 @@ export function workspaceGlassDialogSurface(theme: Theme): WorkspaceGlassDialogS
   const base = dark ? theme.palette.background.default : theme.palette.background.paper
   const style: WorkspaceGlassDialogSurfaceStyle = {
     backgroundImage: 'none',
+    backgroundClip: 'padding-box',
     backgroundColor: dark
       ? `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 56%, #121622) 62%, transparent)`
       : `color-mix(in srgb, color-mix(in srgb, var(--phi-workspace-bg-color, ${base}) 38%, #ffffff) 64%, transparent)`,
-    border: dark ? '1px solid rgba(255, 255, 255, 0.18)' : '1px solid rgba(255, 255, 255, 0.76)',
+    border: dark ? '1px solid rgba(255, 255, 255, 0.18)' : '1px solid rgba(15, 23, 42, 0.11)',
     boxShadow: dark
       ? '0 0 0 0.5px rgba(0, 0, 0, 0.55), 0 28px 70px -12px rgba(0, 0, 0, 0.72), 0 8px 24px -4px rgba(0, 0, 0, 0.38), inset 0 1px 0 0 rgba(255, 255, 255, 0.18)'
-      : '0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 24px 64px -12px rgba(15, 23, 42, 0.18), 0 6px 20px -4px rgba(15, 23, 42, 0.08), inset 0 1px 0 0 rgba(255, 255, 255, 0.92)',
+      : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 24px 64px -12px rgba(15, 23, 42, 0.18), 0 6px 20px -4px rgba(15, 23, 42, 0.08)',
     backdropFilter: GLASS_BACKDROP.heavy,
     WebkitBackdropFilter: GLASS_BACKDROP.heavy
   }

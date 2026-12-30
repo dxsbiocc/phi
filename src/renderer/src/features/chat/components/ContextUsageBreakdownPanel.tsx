@@ -40,9 +40,10 @@ const CATEGORY_ROW_SX: SxProps<Theme> = (theme) => ({
   m: 0,
   px: 1.25,
   height: 36,
-  display: 'flex',
+  display: 'grid',
+  gridTemplateColumns: '9px minmax(0, 1fr) 62px 96px',
   alignItems: 'center',
-  gap: 1,
+  columnGap: 1,
   minWidth: 0,
   borderRadius: '11px',
   color: 'inherit',
@@ -222,10 +223,9 @@ const ContextCategoryRow = memo(function ContextCategoryRow({
       <Typography
         variant="body2"
         noWrap
-        sx={{ flex: 1, minWidth: 0, fontSize: 13, fontWeight: isLargest ? 650 : 450 }}
+        sx={{ minWidth: 0, fontSize: 13, fontWeight: isLargest ? 600 : 450 }}
       >
         {category.label}
-        {isLargest ? chatCopy.largest : ''}
       </Typography>
       <ContextCategoryBar
         category={category}
@@ -238,7 +238,6 @@ const ContextCategoryRow = memo(function ContextCategoryRow({
         variant="caption"
         color="text.secondary"
         sx={{
-          minWidth: 74,
           textAlign: 'right',
           fontSize: 12,
           fontWeight: 500,
@@ -432,7 +431,8 @@ function ContextBreakdownList(props: ContextBreakdownListProps): React.JSX.Eleme
         p: 0.625,
         mt: 0.625,
         borderRadius: '15px',
-        bgcolor: isDark ? alpha('#000000', 0.22) : alpha('#ffffff', 0.44),
+        backgroundClip: 'padding-box',
+        bgcolor: isDark ? alpha('#000000', 0.22) : alpha('#ffffff', 0.28),
         boxShadow: isDark
           ? `inset 0 0 0 1px ${alpha('#ffffff', 0.07)}`
           : 'inset 0 0 0 1px rgba(15, 23, 42, 0.06)'

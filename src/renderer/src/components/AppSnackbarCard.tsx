@@ -100,6 +100,7 @@ export function AppSnackbarCardContent(
           pr: '8px',
           overflow: 'hidden',
           borderRadius: '10px',
+          backgroundClip: 'padding-box',
           border: isDark ? `1px solid ${alpha(color, 0.42)}` : `1px solid ${alpha(color, 0.22)}`,
           bgcolor: isDark ? alpha('#2B3646', 0.78) : alpha(backgroundColor, 0.72),
           backgroundImage: isDark
@@ -109,7 +110,7 @@ export function AppSnackbarCardContent(
           WebkitBackdropFilter: GLASS_BACKDROP.medium,
           boxShadow: isDark
             ? `${ELEVATED_OVERLAY_SURFACE.dark.shadow}, inset 0 1px 0 rgba(255, 255, 255, 0.18)`
-            : '0 8px 24px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.75)'
+            : '0 8px 24px -4px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06)'
         }
       }}
     >

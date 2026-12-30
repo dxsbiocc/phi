@@ -90,6 +90,7 @@ function buildCatalogCardSurfaceSx(interactive: boolean): SxProps<Theme> {
       minWidth: 0,
       minHeight: 108,
       p: 1.75,
+      backgroundClip: 'padding-box',
       border: '1px solid',
       borderColor: workspacePanelCardBorderColor(theme),
       borderRadius: 2,

@@ -68,7 +68,7 @@ export const WorkspaceFilesPane = memo(function WorkspaceFilesPane({
     <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex', flexDirection: 'column' }}>
       <ResultDownloadStatus state={downloadState} onCancel={onCancelDownload} />
       <ProjectFileTree
-        key={`${rootPath}:${treeRevision}`}
+        key={rootPath}
         rootPath={rootPath}
         activePath={activePath ?? rootPath}
         cacheRevision={treeRevision}

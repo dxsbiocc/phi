@@ -345,7 +345,7 @@ const WorkspaceSidePanelSlotCard = memo(function WorkspaceSidePanelSlotCard({
         boxShadow: glassSlot
           ? muiTheme.palette.mode === 'dark'
             ? 'inset 0 1px 0 rgba(255, 255, 255, 0.08)'
-            : 'inset 0 1px 0 rgba(255, 255, 255, 0.42)'
+            : 'none'
           : 'none',
         transition: 'border-color 220ms ease, background-color 320ms ease',
         '@media (prefers-reduced-motion: reduce)': {

@@ -233,6 +233,7 @@ const CAPSULE_BASE_SX: SxProps<Theme> = {
   px: 1.45,
   py: 0.45,
   borderRadius: 999,
+  backgroundClip: 'padding-box',
   border: 1,
   borderColor: (theme) =>
     theme.palette.mode === 'dark'
@@ -289,6 +290,7 @@ const LOCATION_BUTTON_SX: SxProps<Theme> = {
   p: 0,
   flexShrink: 0,
   borderRadius: 999,
+  backgroundClip: 'padding-box',
   border: 1,
   borderColor: (theme) =>
     theme.palette.mode === 'dark'

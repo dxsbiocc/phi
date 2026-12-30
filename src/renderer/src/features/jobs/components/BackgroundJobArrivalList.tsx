@@ -21,8 +21,9 @@ const ARRIVAL_PAPER_SX: SxProps<Theme> = (theme) => {
     mb: 0.75,
     borderRadius: 2,
     overflow: 'hidden',
+    backgroundClip: 'padding-box',
     border: '1px solid',
-    borderColor: isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(255, 255, 255, 0.72)',
+    borderColor: isDark ? 'rgba(255, 255, 255, 0.24)' : 'rgba(15, 23, 42, 0.11)',
     backgroundImage: isDark
       ? 'linear-gradient(180deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%)'
       : 'none',
@@ -33,7 +34,7 @@ const ARRIVAL_PAPER_SX: SxProps<Theme> = (theme) => {
     WebkitBackdropFilter: GLASS_BACKDROP.medium,
     boxShadow: isDark
       ? '0 0 0 0.5px rgba(0, 0, 0, 0.6), 0 16px 40px -6px rgba(0, 0, 0, 0.72), 0 6px 16px -2px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.22)'
-      : '0 0 0 0.5px rgba(15, 23, 42, 0.08), 0 12px 32px -8px rgba(15, 23, 42, 0.16), 0 4px 10px -2px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85)',
+      : '0 0 0 0.5px rgba(15, 23, 42, 0.06), 0 12px 32px -8px rgba(15, 23, 42, 0.16), 0 4px 10px -2px rgba(15, 23, 42, 0.06)',
     '&:hover .phi-background-job-arrival-dismiss, &:focus-within .phi-background-job-arrival-dismiss':
       { opacity: 1 }
   }

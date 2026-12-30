@@ -58,6 +58,7 @@ function glassPillSx(theme: Theme): Record<string, unknown> {
     px: 1.35,
     py: 0.6,
     borderRadius: 999,
+    backgroundClip: 'padding-box',
     border: 1,
     borderColor: dark
       ? alpha(theme.palette.common.white, 0.13)

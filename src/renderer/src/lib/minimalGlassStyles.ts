@@ -77,12 +77,11 @@ export const glassInsetSurfaceSx: GlassStyleFn = (theme) => {
   const isDark = theme.palette.mode === 'dark'
   return {
     borderRadius: '16px',
+    backgroundClip: 'padding-box',
     border: '1px solid',
     borderColor: isDark ? 'rgba(255, 255, 255, 0.09)' : 'rgba(15, 23, 42, 0.08)',
-    bgcolor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.52)',
-    boxShadow: isDark
-      ? 'inset 0 1px 0 0 rgba(255, 255, 255, 0.04)'
-      : 'inset 0 1px 0 0 rgba(255, 255, 255, 0.7)',
+    bgcolor: isDark ? 'rgba(255, 255, 255, 0.045)' : 'rgba(255, 255, 255, 0.34)',
+    boxShadow: isDark ? 'inset 0 1px 0 0 rgba(255, 255, 255, 0.04)' : 'none',
     overflow: 'hidden'
   }
 }

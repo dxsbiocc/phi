@@ -173,6 +173,7 @@ const templateCardSx: SxProps<Theme> = (theme) => {
     width: '100%',
     minWidth: 0,
     p: 0.75,
+    backgroundClip: 'padding-box',
     border: '1px solid',
     borderColor: workspacePanelCardBorderColor(theme),
     borderRadius: 2,
@@ -566,6 +567,7 @@ function CarouselButton({
             : alpha(theme.palette.common.white, 0.62),
           backdropFilter: GLASS_BACKDROP.subtle,
           WebkitBackdropFilter: GLASS_BACKDROP.subtle,
+          backgroundClip: 'padding-box',
           border: '1px solid',
           borderColor: workspacePanelCardBorderColor(theme),
           boxShadow: isDark

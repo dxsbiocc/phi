@@ -265,6 +265,7 @@ function DiagramControlsToolbar({ padding }: { padding: number }): React.JSX.Ele
         zIndex: 4,
         p: 0.35,
         borderRadius: 1.25,
+        backgroundClip: 'padding-box',
         border: '1px solid',
         borderColor: workspacePanelCardBorderColor(theme),
         bgcolor: isDark
@@ -505,6 +506,7 @@ export function WrapperFlowDiagram({
                   px: 1,
                   py: 0.35,
                   borderRadius: 1,
+                  backgroundClip: 'padding-box',
                   border: '1px solid',
                   borderColor: workspacePanelCardBorderColor(theme),
                   bgcolor: isDark

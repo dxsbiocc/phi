@@ -52,6 +52,7 @@ export function composerPopupGlassStyles(theme: Theme): Record<string, unknown> 
   const dark = theme.palette.mode === 'dark'
   const styles: Record<string, unknown> = {
     backgroundImage: 'none',
+    backgroundClip: 'padding-box',
     backgroundColor: alpha(theme.palette.background.paper, dark ? 0.38 : 0.58),
     backdropFilter: GLASS_BACKDROP.heavy,
     WebkitBackdropFilter: GLASS_BACKDROP.heavy,
@@ -59,7 +60,7 @@ export function composerPopupGlassStyles(theme: Theme): Record<string, unknown> 
     borderColor: dark ? 'rgba(255, 255, 255, 0.16)' : 'rgba(15, 42, 48, 0.12)',
     boxShadow: dark
       ? '0 20px 52px rgba(0, 0, 0, 0.46), 0 4px 14px rgba(0, 0, 0, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.14)'
-      : '0 16px 40px -6px rgba(15, 23, 42, 0.15), 0 4px 12px -2px rgba(15, 23, 42, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.85)'
+      : '0 16px 40px -6px rgba(15, 23, 42, 0.15), 0 4px 12px -2px rgba(15, 23, 42, 0.06)'
   }
   composerPopupGlassCache.set(theme, styles)
   return styles
@@ -73,12 +74,13 @@ export function composerPillGlassStyles(theme: Theme): Record<string, unknown> {
   const dark = theme.palette.mode === 'dark'
   const styles: Record<string, unknown> = {
     backgroundImage: 'none',
+    backgroundClip: 'padding-box',
     backgroundColor: alpha(theme.palette.background.paper, dark ? 0.42 : 0.62),
     backdropFilter: GLASS_BACKDROP.medium,
     WebkitBackdropFilter: GLASS_BACKDROP.medium,
     boxShadow: dark
       ? '0 4px 14px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.12)'
-      : '0 4px 14px rgba(15, 23, 42, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.78)'
+      : '0 4px 14px rgba(15, 23, 42, 0.08)'
   }
   composerPillGlassCache.set(theme, styles)
   return styles
@@ -137,6 +139,7 @@ export function composerSurfaceSx({
     position: 'relative',
     isolation: 'isolate',
     overflow: 'hidden',
+    backgroundClip: 'padding-box',
     borderRadius: 2,
     px: compact ? 1.25 : 2,
     pt: 1.5,
@@ -162,7 +165,7 @@ export function composerSurfaceSx({
         ? `0 0 0 3px ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.18 : 0.12)}`
         : theme.palette.mode === 'dark'
           ? '0 8px 24px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.08)'
-          : '0 8px 24px rgba(15, 23, 42, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.7)',
+          : '0 8px 24px rgba(15, 23, 42, 0.05)',
     transition: 'border-color 200ms, background-color 200ms, box-shadow 200ms',
     '& > :not(canvas)': { position: 'relative', zIndex: 1 },
     ...(disabled

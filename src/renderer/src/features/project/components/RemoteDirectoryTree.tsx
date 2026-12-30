@@ -147,6 +147,7 @@ export function RemoteDirectoryTree({
           height: folderCreator.isOpen ? 308 : 248,
           minHeight: 210,
           overflow: 'hidden',
+          backgroundClip: 'padding-box',
           border: '1px solid',
           borderColor:
             theme.palette.mode === 'dark' ? 'rgba(255, 255, 255, 0.1)' : 'rgba(15, 23, 42, 0.09)',
@@ -154,11 +155,9 @@ export function RemoteDirectoryTree({
           bgcolor:
             theme.palette.mode === 'dark'
               ? 'rgba(255, 255, 255, 0.045)'
-              : 'rgba(255, 255, 255, 0.44)',
+              : 'rgba(255, 255, 255, 0.28)',
           boxShadow:
-            theme.palette.mode === 'dark'
-              ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05)'
-              : 'inset 0 1px 0 rgba(255, 255, 255, 0.65)'
+            theme.palette.mode === 'dark' ? 'inset 0 1px 0 rgba(255, 255, 255, 0.05)' : 'none'
         })}
       >
         <ProjectFileTree

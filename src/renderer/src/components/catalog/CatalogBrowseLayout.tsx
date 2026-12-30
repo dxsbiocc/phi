@@ -191,6 +191,7 @@ const CATALOG_GROUP_ROW_SX = (theme: Theme): Record<string, unknown> => ({
 const CATALOG_SEARCH_FIELD_SX = (theme: Theme): Record<string, unknown> => ({
   '& .MuiOutlinedInput-root': {
     borderRadius: SETTINGS_RADIUS.control,
+    backgroundClip: 'padding-box',
     bgcolor:
       theme.palette.mode === 'dark'
         ? alpha(theme.palette.common.white, 0.03)

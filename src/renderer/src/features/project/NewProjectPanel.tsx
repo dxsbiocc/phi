@@ -243,6 +243,7 @@ function NewProjectDialog({
               px: 1.5,
               py: 1.125,
               borderRadius: '12px',
+              backgroundClip: 'padding-box',
               border: '1px solid',
               borderColor:
                 theme.palette.mode === 'dark'
@@ -251,7 +252,7 @@ function NewProjectDialog({
               bgcolor:
                 theme.palette.mode === 'dark'
                   ? 'rgba(255, 255, 255, 0.035)'
-                  : 'rgba(255, 255, 255, 0.36)',
+                  : 'rgba(255, 255, 255, 0.28)',
               cursor: 'pointer',
               userSelect: 'none',
               transition: 'border-color 180ms ease, background-color 180ms ease',
