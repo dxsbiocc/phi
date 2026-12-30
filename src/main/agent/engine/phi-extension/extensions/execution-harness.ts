@@ -300,7 +300,12 @@ class HarnessTracker {
   }
 
   private resolveIncompleteTodos(ctx?: unknown): readonly string[] {
-    if (!this.todoTouchedInRun && this.lastPromptKind !== 'background_or_system_wakeup') return []
+    if (
+      !this.todoTouchedInRun &&
+      !(this.lastPromptKind === 'background_or_system_wakeup' && this.toolCallsInRun > 0)
+    ) {
+      return []
+    }
     if (this.getTodoPhases) {
       const canonical = extractIncompleteTodosFromToolResult({
         phases: this.getTodoPhases(ctx)

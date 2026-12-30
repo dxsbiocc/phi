@@ -108,7 +108,7 @@ test('SSH project identity is host profile plus server-canonical path, never loc
       canonicalRoot: '/canonical/project'
     })
     assert.deepEqual(ssh.hosts, ['host-a', 'host-b'])
-    assert.match(ssh.commands[0], /^cd '\/server\/project with /)
+    assert.match(ssh.commands[0], /^cd -P -- '\/server\/project with /)
     assert.equal(ssh.closed(), 2)
     assert.equal(getProject(first.id)?.location.kind, 'ssh')
     assert.equal(getProjectByCwd(root), undefined)

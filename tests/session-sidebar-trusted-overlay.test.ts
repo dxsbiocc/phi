@@ -68,7 +68,10 @@ test('expanded session sidebar routes destructive confirmations through the app 
     sidebarSource,
     /requestSessionDelete = useCallback\([\s\S]{0,260}trustedDialogs\.request\(SESSION_DELETE_OVERLAY_KEY/
   )
-  assert.match(sidebarSource, /onDelete: \(\) => requestSessionDelete\(session\)/)
+  assert.match(
+    sidebarSource,
+    /useSessionRowActionsByPath\([\s\S]{0,240}onDelete:\s*requestSessionDelete/
+  )
   assert.match(sharedRowsSource, /onDelete=\{rowActions\.onDelete\}/)
   assert.match(appSidebarSource, /requestTrustedOverlay=\{requestTrustedOverlay\}/)
   assert.match(appSidebarSource, /cancelTrustedOverlay=\{cancelTrustedOverlay\}/)
