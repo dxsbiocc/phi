@@ -1,4 +1,5 @@
 import { chatCopy } from '../../features/chat/lib/chatCopy'
+import { appCopy } from '../../lib/appCopy'
 import { useUiLanguage } from '../../lib/i18n'
 import {
   Accordion,
@@ -389,7 +390,21 @@ export function ModelSelectorControl({
     handleToggleProvider
   } = useModelSelectorPopoverState({ models, defaultProviderId, disabled })
   const noModelsConfigured = !effectiveModel
-  const label = effectiveModel ? effectiveModel.name : chatCopy.noModelConfigured
+  const isSelectedModelUnavailable =
+    !disabled &&
+    Boolean(effectiveModel) &&
+    models.length > 0 &&
+    !models.some(
+      (option) =>
+        option.providerId === effectiveModel?.providerId &&
+        option.modelId === effectiveModel?.modelId
+    )
+  const isModelError = noModelsConfigured || isSelectedModelUnavailable
+  const label = !effectiveModel
+    ? chatCopy.noModelConfigured
+    : isSelectedModelUnavailable
+      ? appCopy.unavailableModel(`${effectiveModel.providerId}/${effectiveModel.modelId}`)
+      : effectiveModel.name
   const effectiveThinkingLevels =
     supportedThinkingLevels !== undefined
       ? supportedThinkingLevels
@@ -442,16 +457,20 @@ export function ModelSelectorControl({
       : null
   const triggerLabel = thinkingSelection
     ? chatCopy.chooseModelAndThinkingValue(label, thinkingSelection.label)
-    : compact || noModelsConfigured
+    : compact || isModelError
       ? chatCopy.chooseModelValue(label)
       : chatCopy.chooseModel
+  const providerQualifiedLabel =
+    effectiveModel && !isSelectedModelUnavailable
+      ? `${effectiveModel.providerId} · ${label}`
+      : label
   const tooltipTitle = noModelsConfigured
     ? compact
       ? label
       : ''
     : thinkingSelection
-      ? triggerLabel
-      : chatCopy.modelValue(label)
+      ? chatCopy.chooseModelAndThinkingValue(providerQualifiedLabel, thinkingSelection.label)
+      : chatCopy.modelValue(providerQualifiedLabel)
 
   return (
     <>
@@ -466,12 +485,13 @@ export function ModelSelectorControl({
             aria-label={triggerLabel}
             data-phi-model-thinking={showThinking ? 'true' : undefined}
             data-phi-model-unconfigured={noModelsConfigured ? 'true' : undefined}
-            sx={noModelsConfigured ? COMPACT_TRIGGER_ERROR_SX : COMPACT_TRIGGER_DEFAULT_SX}
+            data-phi-model-unavailable={isSelectedModelUnavailable ? 'true' : undefined}
+            sx={isModelError ? COMPACT_TRIGGER_ERROR_SX : COMPACT_TRIGGER_DEFAULT_SX}
           >
             <ProviderModelIcon
               providerId={effectiveModel?.providerId}
               disabled={disabled}
-              tone={noModelsConfigured ? 'error' : 'default'}
+              tone={isModelError ? 'error' : 'default'}
             />
           </IconButton>
         ) : (
@@ -484,21 +504,22 @@ export function ModelSelectorControl({
             aria-label={triggerLabel}
             data-phi-model-thinking={showThinking ? 'true' : undefined}
             data-phi-model-unconfigured={noModelsConfigured ? 'true' : undefined}
+            data-phi-model-unavailable={isSelectedModelUnavailable ? 'true' : undefined}
             startIcon={
               <ProviderModelIcon
                 providerId={effectiveModel?.providerId}
                 disabled={disabled}
-                tone={noModelsConfigured ? 'error' : 'default'}
+                tone={isModelError ? 'error' : 'default'}
               />
             }
             sx={{
               textTransform: 'none',
-              color: noModelsConfigured ? 'error.main' : 'text.secondary',
+              color: isModelError ? 'error.main' : 'text.secondary',
               fontSize: '0.85rem',
               minHeight: 32,
               minWidth: 0,
               flexShrink: 1,
-              maxWidth: noModelsConfigured ? 200 : showThinking ? 240 : 160,
+              maxWidth: isModelError ? 240 : showThinking ? 240 : 160,
               justifyContent: 'flex-start',
               px: 1,
               '&:hover': { bgcolor: 'action.hover' },
@@ -514,10 +535,10 @@ export function ModelSelectorControl({
                   whiteSpace: 'nowrap',
                   color: disabled
                     ? 'inherit'
-                    : noModelsConfigured
+                    : isModelError
                       ? 'error.main'
                       : 'text.secondary',
-                  fontWeight: noModelsConfigured ? 500 : undefined
+                  fontWeight: isModelError ? 500 : undefined
                 }}
               >
                 {label}
