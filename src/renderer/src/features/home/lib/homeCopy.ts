@@ -123,6 +123,11 @@ export const homeCopy = defineCopy(
     moonLastQuarter: 'Last quarter',
     moonWaningCrescent: 'Waning crescent',
     recentStripLabel: 'Recent conversations',
+    recentAttentionSummary: (count: number) =>
+      count === 1 ? '1 task needs attention' : `${count} tasks need attention`,
+    recentActiveSummary: (count: number) =>
+      count === 1 ? '1 task running' : `${count} tasks running`,
+    recentSummaryAndMore: (label: string) => `${label} & more`,
     starterStripLabel: 'Quick starters',
     starterAnalyzeDataLabel: 'Analyze a dataset',
     starterAnalyzeDataPrompt:
@@ -279,6 +284,9 @@ export const homeCopy = defineCopy(
     moonLastQuarter: '下弦月',
     moonWaningCrescent: '残月',
     recentStripLabel: '近期对话',
+    recentAttentionSummary: (count: number) => `${count} 项任务待处理`,
+    recentActiveSummary: (count: number) => `${count} 项任务运行中`,
+    recentSummaryAndMore: (label: string) => `${label} 等`,
     starterStripLabel: '快速开始',
     starterAnalyzeDataLabel: '分析一份数据',
     starterAnalyzeDataPrompt: '帮我检视一份本地数据或表格，总结关键规律，并给出下一步分析建议。',

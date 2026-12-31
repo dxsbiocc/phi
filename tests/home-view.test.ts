@@ -117,12 +117,8 @@ test('home screen renders full-viewport atmospheric sky, dynamic greeting, and l
   )
   assert.ok(markup.indexOf('data-phi-home-project') < markup.indexOf('data-phi-composer-editor'))
   assert.match(markup, /data-phi-home-starter-strip="true"/)
-  assert.match(markup, /data-phi-home-recent-strip="true"/)
-  assert.ok(
-    markup.indexOf('data-phi-home-starter-strip="true"') <
-      markup.indexOf('data-phi-home-recent-strip="true"')
-  )
-  assert.match(markup, /继续 \/ordinary/)
+  // Default fixture only has idle sessions, so the actionable strip stays hidden.
+  assert.doesNotMatch(markup, /data-phi-home-recent-strip="true"/)
   assert.doesNotMatch(markup, /过去一年的活跃度/)
   assert.doesNotMatch(markup, /data-phi-home-primary-card="true"/)
   assert.doesNotMatch(markup, /data-phi-home-resources-card="true"/)
@@ -493,4 +489,100 @@ test('HomeView renders a lightweight dismissible persona setup hint instead of a
   )
   assert.match(bootstrapSource, /setNeedsPersonaSetup\(!onboarded\)/)
   assert.doesNotMatch(bootstrapSource, /setShowOnboarding/)
+})
+
+test('HomeRecentStrip keeps starters and surfaces only actionable sessions without redundant tooltips', () => {
+  const markup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(HomeView, {
+        sessions: [
+          session('/task-1', 'failed'),
+          session('/task-2', 'needs_approval'),
+          session('/task-3', 'idle')
+        ],
+        sessionsLoading: false,
+        projects: [],
+        projectSessionRefreshKey: 0,
+        onFetchProjectSessions: async () => [],
+        resources: {
+          skills: { total: 0, active: 0 },
+          wrappers: { total: 0, active: 0 },
+          connectors: { total: 0, active: 0 },
+          plugins: { total: 0, active: 0 }
+        },
+        wrapperRuns: [],
+        wrapperCatalog: [],
+        lastClosedSessionPath: null,
+        onLoadResources: async () => undefined,
+        models: [],
+        selectedModel: null,
+        thinkingLevel: 'high',
+        busy: false,
+        onSelectModel: () => undefined,
+        onSelectThinkingLevel: () => undefined,
+        projectSelection: null,
+        onNewProject: () => undefined,
+        onOpenSession: () => undefined,
+        onStartPrompt: async () => undefined
+      })
+    )
+  )
+
+  assert.match(markup, /data-phi-home-starter-strip="true"/)
+  assert.match(markup, /data-phi-home-recent-strip="true"/)
+  assert.ok(
+    markup.indexOf('data-phi-home-starter-strip="true"') <
+      markup.indexOf('data-phi-home-recent-strip="true"')
+  )
+  assert.match(markup, /data-phi-home-recent-summary="true"/)
+  assert.match(markup, /aria-expanded="false"/)
+  assert.match(markup, /2 项任务待处理/)
+  assert.doesNotMatch(markup, /data-phi-home-recent-list="true"/)
+
+  // When only 1 actionable session exists alongside idle sessions, render a single direct pill
+  // instead of a collapsible dropdown mixing unrelated idle chats.
+  const singleAttentionMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme: createTheme() },
+      createElement(HomeView, {
+        sessions: [
+          session('/only-attention', 'failed'),
+          session('/idle-chat-1', 'idle'),
+          session('/idle-chat-2', 'idle')
+        ],
+        sessionsLoading: false,
+        projects: [],
+        projectSessionRefreshKey: 0,
+        onFetchProjectSessions: async () => [],
+        resources: {
+          skills: { total: 0, active: 0 },
+          wrappers: { total: 0, active: 0 },
+          connectors: { total: 0, active: 0 },
+          plugins: { total: 0, active: 0 }
+        },
+        wrapperRuns: [],
+        wrapperCatalog: [],
+        lastClosedSessionPath: null,
+        onLoadResources: async () => undefined,
+        models: [],
+        selectedModel: null,
+        thinkingLevel: 'high',
+        busy: false,
+        onSelectModel: () => undefined,
+        onSelectThinkingLevel: () => undefined,
+        projectSelection: null,
+        onNewProject: () => undefined,
+        onOpenSession: () => undefined,
+        onStartPrompt: async () => undefined
+      })
+    )
+  )
+  assert.match(singleAttentionMarkup, /data-phi-home-starter-strip="true"/)
+  assert.match(singleAttentionMarkup, /data-phi-home-recent-item="true"/)
+  assert.doesNotMatch(singleAttentionMarkup, /data-phi-home-recent-summary="true"/)
+  assert.match(singleAttentionMarkup, /继续 \/only-attention/)
+  assert.doesNotMatch(singleAttentionMarkup, /idle-chat-1/)
 })
