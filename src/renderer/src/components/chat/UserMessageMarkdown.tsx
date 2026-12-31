@@ -4,6 +4,7 @@ import { memo, useCallback, useContext, useMemo } from 'react'
 import ReactMarkdown, { defaultUrlTransform, type Components } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { useChatResourceMatcher } from '../../lib/chatResourceMentionContext'
+import { accessibleLinkColor, accessibleLinkHoverColor } from '../../minimalTheme'
 import { createResourceMentionRemarkPlugin } from '../../lib/markdownResourceMentions'
 import { remarkSoftBreaks } from '../../lib/markdownSoftBreaks'
 import { ResourceMention } from '../ResourceMention'
@@ -51,8 +52,8 @@ const containerSx = {
   '& > :last-child': { mb: 0 },
   '& input[type="checkbox"]': { mr: 0.75, verticalAlign: 'middle' },
   '& a': {
-    color: (theme) =>
-      theme.palette.mode === 'dark' ? theme.palette.primary.light : theme.palette.primary.dark
+    color: accessibleLinkColor,
+    '&:hover': { color: accessibleLinkHoverColor }
   }
 } as const
 

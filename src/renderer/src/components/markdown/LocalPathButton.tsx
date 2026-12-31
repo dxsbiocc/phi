@@ -3,6 +3,7 @@ import { useUiLanguage } from '../../lib/i18n'
 import { Box, Tooltip } from '@mui/material'
 import { alpha, type SxProps, type Theme } from '@mui/material/styles'
 import { directoryIconForPath, fileIconForPath, PhiIcons } from '../../icons'
+import { accessibleLinkColor, accessibleLinkHoverColor } from '../../minimalTheme'
 import { remotePathInsideRoot, remoteWorkspaceUri } from '../../../../shared/remoteWorkspacePath'
 import { useRemoteProjectFileContext } from '../../lib/remoteProjectFileContext'
 import { localPathLabel, type LocalPathKind } from '../../lib/markdownLocalPathReferences'
@@ -33,7 +34,7 @@ function localPathButtonSx(menuOpen: boolean): SxProps<Theme> {
       menuOpen
         ? `inset 0 0 0 1px ${alpha(theme.palette.primary.main, theme.palette.mode === 'dark' ? 0.4 : 0.28)}`
         : 'none',
-    color: menuOpen ? 'primary.dark' : 'primary.main',
+    color: menuOpen ? accessibleLinkHoverColor : accessibleLinkColor,
     font: 'inherit',
     fontWeight: 500,
     lineHeight: 'inherit',
@@ -47,7 +48,7 @@ function localPathButtonSx(menuOpen: boolean): SxProps<Theme> {
           theme.palette.primary.main,
           menuOpen ? (theme.palette.mode === 'dark' ? 0.22 : 0.14) : 0.08
         ),
-      color: 'primary.dark'
+      color: accessibleLinkHoverColor
     },
     '&:focus-visible': {
       outline: '2px solid',

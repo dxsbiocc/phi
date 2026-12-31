@@ -7,6 +7,7 @@ import {
   MOTION_TOOLTIP_TRANSITION_TIMEOUT
 } from '../lib/motionTokens'
 import { buildGlassDialogSurface } from '../lib/workspaceAtmosphere'
+import { accessibleLinkColor, accessibleLinkHoverColor } from './linkColor'
 import { pxToRem } from './typography'
 import {
   elevatedOverlaySurface,
@@ -583,7 +584,18 @@ export function buildMinimalComponents(isDark: boolean): ThemeOptions['component
       }
     },
     MuiLink: {
-      defaultProps: { underline: 'hover' }
+      defaultProps: { underline: 'hover' },
+      styleOverrides: {
+        root: ({ theme, ownerState }) =>
+          !ownerState.color || ownerState.color === 'primary'
+            ? {
+                color: accessibleLinkColor(theme),
+                '&:hover': {
+                  color: accessibleLinkHoverColor(theme)
+                }
+              }
+            : {}
+      }
     },
 
     // -- Data display -----------------------------------------------------------

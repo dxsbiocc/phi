@@ -7,6 +7,7 @@ import {
   tokenizeRemoteWorkspaceUris
 } from '../../../../shared/remoteWorkspacePath'
 import { useRemoteProjectFileContext } from '../../lib/remoteProjectFileContext'
+import { accessibleLinkColor, accessibleLinkHoverColor } from '../../minimalTheme'
 
 function LocalPathOutputButton({
   text,
@@ -41,7 +42,7 @@ function LocalPathOutputButton({
         m: 0,
         border: 0,
         bgcolor: 'transparent',
-        color: 'primary.light',
+        color: accessibleLinkColor,
         font: 'inherit',
         fontFamily: 'inherit',
         textDecoration: 'underline',
@@ -49,7 +50,7 @@ function LocalPathOutputButton({
         textUnderlineOffset: '2px',
         cursor: 'pointer',
         overflowWrap: 'anywhere',
-        '&:hover': { color: 'primary.main' },
+        '&:hover': { color: accessibleLinkHoverColor },
         '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main', borderRadius: 0.5 }
       }}
     >

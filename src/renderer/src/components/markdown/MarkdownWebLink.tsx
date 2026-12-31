@@ -4,6 +4,7 @@ import { Box, Link, Tooltip } from '@mui/material'
 import { useRef, type MouseEvent, type ReactNode } from 'react'
 import { FiGlobe } from 'react-icons/fi'
 import { PhiIcons } from '../../icons'
+import { accessibleLinkColor, accessibleLinkHoverColor } from '../../minimalTheme'
 import { describeWebLink, openWebUrlFromClick } from '../../lib/markdownWebLinks'
 import { textFromNode } from '../../lib/markdownText'
 import { InlineLinkMenu, type InlineLinkMenuAction } from './InlineLinkMenu'
@@ -118,7 +119,8 @@ export function MarkdownWebLink({
               : undefined
           }
           sx={{
-            color: 'primary.light',
+            color: accessibleLinkColor,
+            '&:hover': { color: accessibleLinkHoverColor },
             ...(presentation
               ? {
                   display: 'inline-flex',

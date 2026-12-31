@@ -108,4 +108,5 @@ export function createMinimalTheme(mode: 'light' | 'dark'): Theme {
 }
 
 export { MINIMAL_GREY, SEMANTIC_SCALES }
+export { accessibleLinkColor, accessibleLinkHoverColor } from './linkColor'
 export type { SemanticColor, SemanticScale }

@@ -3,6 +3,7 @@ import test from 'node:test'
 import { getContrastRatio, getLuminance, type Theme } from '@mui/material'
 
 import { createPaletteTheme } from '../src/renderer/src/theme'
+import { accessibleLinkColor, accessibleLinkHoverColor } from '../src/renderer/src/minimalTheme'
 import {
   THEME_PALETTES,
   THEME_PALETTE_IDS,
@@ -120,6 +121,37 @@ test('filled primary buttons use lighter surfaces with readable default and hove
         assert.ok(
           getContrastRatio(state.backgroundColor, state.color) >= 4.5,
           `${id}/${mode} filled button contrast`
+        )
+      }
+    }
+  }
+})
+
+test('theme link colors adapt to palette and mode with readable contrast', () => {
+  for (const mode of ['light', 'dark'] as const) {
+    for (const id of THEME_PALETTE_IDS) {
+      const theme = createPaletteTheme(mode, id)
+      const linkColor = accessibleLinkColor(theme)
+      const hoverColor = accessibleLinkHoverColor(theme)
+      const minBgContrast = mode === 'light' ? 6.0 : 5.0
+
+      assert.ok(
+        getContrastRatio(linkColor, theme.palette.background.default) >= minBgContrast,
+        `${id}/${mode} link contrast on background.default (${linkColor})`
+      )
+      assert.ok(
+        getContrastRatio(hoverColor, theme.palette.background.default) >= minBgContrast,
+        `${id}/${mode} hover link contrast on background.default (${hoverColor})`
+      )
+      if (mode === 'light') {
+        assert.ok(
+          getContrastRatio(linkColor, '#CFD9E6') >= 4.2,
+          `${id}/light link contrast on tinted sky surface (${linkColor})`
+        )
+      } else {
+        assert.ok(
+          getContrastRatio(linkColor, theme.palette.background.paper) >= 4.5,
+          `${id}/dark link contrast on background.paper (${linkColor})`
         )
       }
     }
