@@ -509,13 +509,18 @@ function useLocationPopoverState(): {
 } {
   const [anchor, setAnchor] = useState<HTMLElement | null>(null)
   const [open, setOpen] = useState(false)
-  const toggle = useCallback((event: MouseEvent<HTMLElement>) => {
-    setOpen((prev) => {
-      if (prev) return false
-      setAnchor(event.currentTarget)
-      return true
-    })
-  }, [])
+  const toggle = useCallback(
+    (event: MouseEvent<HTMLElement>) => {
+      const target = event.currentTarget
+      if (open) {
+        setOpen(false)
+        return
+      }
+      setAnchor(target)
+      setOpen(true)
+    },
+    [open]
+  )
   const close = useCallback(() => setOpen(false), [])
   const handleExited = useCallback(() => setAnchor(null), [])
   return { anchor, open, toggle, close, handleExited }

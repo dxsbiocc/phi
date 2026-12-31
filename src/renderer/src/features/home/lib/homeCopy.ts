@@ -107,7 +107,7 @@ export const homeCopy = defineCopy(
     moonProgressLabel: (percent: number) => `Moon arc ${percent}%`,
     windKmh: (speed: number) => `Wind ${speed} km/h`,
     windMph: (speed: number) => `Wind ${speed} mph`,
-    clickToAskForecast: 'Click to ask for detailed weather forecast',
+    clickToAskForecast: 'Click to fill a weather forecast prompt',
     weatherForecastPromptWithCity: (city: string, currentSummary: string, unit: 'C' | 'F') =>
       `Check the detailed 24-hour and 7-day weather forecast for ${city} (${currentSummary}; use °${unit}), including hourly temperature trends, precipitation chance, wind, and practical tips.`,
     weatherForecastPromptWithCoords: (coords: string, currentSummary: string, unit: 'C' | 'F') =>
@@ -268,7 +268,7 @@ export const homeCopy = defineCopy(
     moonProgressLabel: (percent: number) => `月行 ${percent}%`,
     windKmh: (speed: number) => `风速 ${speed} km/h`,
     windMph: (speed: number) => `风速 ${speed} mph`,
-    clickToAskForecast: '点击查看详细天气预报',
+    clickToAskForecast: '点击填入详细天气预报提示词',
     weatherForecastPromptWithCity: (city: string, currentSummary: string, unit: 'C' | 'F') =>
       `查看 ${city} 接下来 24 小时及未来 7 天的详细天气预报（当前：${currentSummary}，温度单位使用 °${unit}），包括逐时温度趋势、降水概率、风力变化与出行建议。`,
     weatherForecastPromptWithCoords: (coords: string, currentSummary: string, unit: 'C' | 'F') =>

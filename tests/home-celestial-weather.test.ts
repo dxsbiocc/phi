@@ -238,7 +238,7 @@ test('HomeCelestialBackdrop, regional °F/°C HomeWeatherCapsule, and forecast p
   assert.match(usCapsuleMarkup, /data-phi-home-weather-action="forecast"/)
   assert.match(usCapsuleMarkup, /65°F · 晴朗 · Los Angeles/)
   assert.match(usCapsuleMarkup, /风速 10 mph/)
-  assert.match(usCapsuleMarkup, /点击查看详细天气预报/)
+  assert.match(usCapsuleMarkup, /点击填入详细天气预报提示词/)
 
   const usPromptZh = buildWeatherForecastPrompt(nightState, usWeather, 'F')
   assert.match(usPromptZh, /Los Angeles/)
@@ -286,7 +286,7 @@ test('HomeCelestialBackdrop, regional °F/°C HomeWeatherCapsule, and forecast p
     )
     assert.match(offlineEnMarkup, /East-to-West sky/)
     assert.doesNotMatch(offlineEnMarkup, /Sunrise|Sunset/)
-    assert.match(offlineEnMarkup, /Click to ask for detailed weather forecast/)
+    assert.match(offlineEnMarkup, /Click to fill a weather forecast prompt/)
 
     const enPrompt = buildWeatherForecastPrompt(nightState, usWeather, 'F')
     assert.match(enPrompt, /Check the detailed 24-hour and 7-day weather forecast for Los Angeles/)

@@ -23,7 +23,6 @@ import { useSessionBackgroundActivity } from '../jobs/hooks/useBackgroundJobsDat
 import { withSessionBackgroundActivity } from '../jobs/lib/sessionBackgroundActivity'
 import { useSessionStore } from '../../stores/sessionStore'
 import type { HomeProjectSelection } from './hooks/useHomePrompt'
-import { resolveHomePromptModel } from './lib/homePromptModel'
 import { selectHomeRecentWork, type HomeRecentWorkItem } from './lib/homeOverview'
 
 interface HomeViewProps {
@@ -318,31 +317,6 @@ const HomeGlowLayer = memo(function HomeGlowLayer({
   )
 })
 
-function useAskWeatherForecast(
-  models: ModelOption[],
-  selectedModel: ModelOption | null,
-  onStartPrompt: (request: HomePromptRequest) => Promise<void>
-): (promptText: string) => Promise<void> {
-  return useCallback(
-    async (promptText: string): Promise<void> => {
-      const resolved = resolveHomePromptModel(models, selectedModel, null)
-      await onStartPrompt({
-        text: promptText,
-        projectId: null,
-        permissionMode: 'auto',
-        workMode: 'auto',
-        model: resolved.selectedModel
-          ? {
-              providerId: resolved.selectedModel.providerId,
-              modelId: resolved.selectedModel.modelId
-            }
-          : null
-      })
-    },
-    [models, onStartPrompt, selectedModel]
-  )
-}
-
 const HOME_SCROLL_SX = {
   position: 'absolute',
   top: 0,
@@ -389,11 +363,6 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
   )
   const effectiveSelectedModel =
     props.savedSelectedModel !== undefined ? props.savedSelectedModel : props.selectedModel
-  const handleAskWeatherForecast = useAskWeatherForecast(
-    props.models,
-    effectiveSelectedModel,
-    props.onStartPrompt
-  )
   const handleSelectStarter = useCallback((promptText: string): void => {
     setExternalDraft((prev) => ({ key: (prev?.key ?? 0) + 1, text: promptText }))
   }, [])
@@ -426,7 +395,7 @@ export const HomeView = memo(function HomeView(props: HomeViewProps): React.JSX.
       <HomeGlowLayer prefersReducedMotion={prefersReducedMotion} />
       <Box sx={HOME_SCROLL_SX}>
         <Box style={columnStyle} sx={HOME_COLUMN_SX}>
-          <HomeWeatherHeader disabled={props.busy} onAskForecast={handleAskWeatherForecast} />
+          <HomeWeatherHeader disabled={props.busy} onAskForecast={handleSelectStarter} />
           <HomePrompt
             projects={props.projects}
             models={props.models}
