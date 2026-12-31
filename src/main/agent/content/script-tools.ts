@@ -338,18 +338,19 @@ function resolveInputPath(
 
 function resolveProjectPath(projectDir: string, value: string): string {
   if (value.length === 0) throw new Error(`project-path '${value}' is outside the project`)
-  const absolute = isAbsolute(value) ? resolve(value) : resolve(projectDir, value)
-  if (!isInside(resolve(projectDir), absolute)) {
+  const resolvedProjectDir = resolve(projectDir)
+  const absolute = isAbsolute(value) ? resolve(value) : resolve(resolvedProjectDir, value)
+  if (!isAbsolute(value) && !isInside(resolvedProjectDir, absolute)) {
     throw new Error(`project-path '${value}' is outside the project`)
   }
-  const realRoot = realpathSync(projectDir)
-  const parent = dirname(absolute)
-  let realParent: string
-  try {
-    realParent = realpathSync(parent)
-  } catch {
-    throw new Error(`project-path '${value}' parent does not exist`)
+  const realRoot = realpathSync(resolvedProjectDir)
+  if (!isInside(resolvedProjectDir, absolute) && !isInside(realRoot, absolute)) {
+    throw new Error(`project-path '${value}' is outside the project`)
   }
+  if (absolute === resolvedProjectDir || absolute === realRoot) {
+    return realRoot
+  }
+  const realParent = resolveProjectParent(dirname(absolute), value)
   if (!isInside(realRoot, realParent)) {
     throw new Error(`project-path '${value}' is outside the project`)
   }
@@ -357,6 +358,23 @@ function resolveProjectPath(projectDir: string, value: string): string {
   if (!isInside(realRoot, resolved)) {
     throw new Error(`project-path '${value}' is outside the project`)
   }
+  return resolveProjectTarget(absolute, realRoot, resolved, value)
+}
+
+function resolveProjectParent(parent: string, value: string): string {
+  try {
+    return realpathSync(parent)
+  } catch {
+    throw new Error(`project-path '${value}' parent does not exist`)
+  }
+}
+
+function resolveProjectTarget(
+  absolute: string,
+  realRoot: string,
+  fallback: string,
+  value: string
+): string {
   try {
     const real = realpathSync(absolute)
     if (!isInside(realRoot, real)) {
@@ -365,7 +383,7 @@ function resolveProjectPath(projectDir: string, value: string): string {
     return real
   } catch (error) {
     if (error instanceof Error && error.message.includes('outside the project')) throw error
-    return resolved
+    return fallback
   }
 }
 

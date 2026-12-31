@@ -702,6 +702,49 @@ test('runScriptTool maps flags in property order and rewrites paths', async () =
   })
 })
 
+test('runScriptTool accepts projectDir itself and dot for project-path arguments', async () => {
+  await withRuntime(async (runtime) => {
+    const script = writeScript(runtime.skillDir, 'echo.py')
+    const tool = makeTool({
+      run: ['python', script],
+      args: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['project_root'],
+        properties: {
+          project_root: { type: 'string', format: 'project-path' }
+        }
+      }
+    })
+    const common = {
+      root: runtime.root,
+      projectDir: runtime.projectDir,
+      skill: runtime.skill,
+      tool,
+      environmentsDir: runtime.environmentsDir,
+      platform: runtime.platform
+    }
+    const expectedRoot = realpathSync(runtime.projectDir)
+
+    for (const candidate of [runtime.projectDir, expectedRoot, '.']) {
+      const result = await runScriptTool({ ...common, args: { project_root: candidate } })
+      assert.equal(result.ok, true, result.ok ? '' : `candidate=${candidate}: ${result.error}`)
+      if (result.ok) {
+        assert.deepEqual(result.output.argv, [script, '--project_root', expectedRoot])
+      }
+    }
+
+    for (const outsideCandidate of ['..', dirname(runtime.projectDir)]) {
+      const outside = await runScriptTool({
+        ...common,
+        args: { project_root: outsideCandidate }
+      })
+      assert.equal(outside.ok, false)
+      if (!outside.ok) assert.match(outside.error, /outside the project/)
+    }
+  })
+})
+
 test('runScriptTool parses JSON output and reports failures', async () => {
   await withRuntime(async (runtime) => {
     const schema = {
