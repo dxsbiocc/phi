@@ -784,12 +784,17 @@ function compileToolsYamlParams(
     }
     const prop: Record<string, unknown> = {}
     const rawType = typeof rawSpec.type === 'string' ? rawSpec.type : 'string'
+    const typedArrayMatch = /^array\[(string|number|integer|boolean)\]$/.exec(rawType)
     if (rawType === 'boolean' && rawSpec.default === true) {
       // script-tools.ts omits `--flag` when a boolean arg is false, so a default-true
       // boolean cannot be turned off unless passed explicitly as a string value.
       prop.type = 'string'
       prop.enum = ['true', 'false']
       prop.default = 'true'
+    } else if (typedArrayMatch) {
+      prop.type = 'array'
+      prop.items = isRecord(rawSpec.items) ? rawSpec.items : { type: typedArrayMatch[1] }
+      if (rawSpec.default !== undefined) prop.default = rawSpec.default
     } else {
       prop.type = SCALAR_ARG_TYPES.has(rawType) || rawType === 'array' ? rawType : 'string'
       if (Array.isArray(rawSpec.enum)) prop.enum = rawSpec.enum
@@ -799,7 +804,7 @@ function compileToolsYamlParams(
     if (typeof rawSpec.format === 'string' && PATH_FORMATS.has(rawSpec.format)) {
       prop.format = rawSpec.format
     }
-    if (prop.type === 'array') {
+    if (prop.type === 'array' && !prop.items) {
       prop.items = isRecord(rawSpec.items) ? rawSpec.items : { type: 'string' }
     }
     if (rawSpec.required === true) required.push(paramName)

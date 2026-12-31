@@ -4,6 +4,7 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
+import { rehypeAcademicCitationLinks } from './markdownCitationLinks'
 
 // singleDollarTextMath:false requires $$...$$ for math (both inline and
 // block use work with double dollars) instead of the ambiguous single $,
@@ -36,6 +37,10 @@ export function useMarkdownPlugins(enableMath: boolean): {
     () => (enableMath ? [remarkGfm, remarkMathPlugin] : [remarkGfm]),
     [enableMath]
   )
-  const rehypePlugins = useMemo(() => (enableMath ? [rehypeKatexPlugin] : []), [enableMath])
+  const rehypePlugins = useMemo(
+    () =>
+      enableMath ? [rehypeKatexPlugin, rehypeAcademicCitationLinks] : [rehypeAcademicCitationLinks],
+    [enableMath]
+  )
   return { remarkPlugins, rehypePlugins }
 }

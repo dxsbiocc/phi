@@ -42,6 +42,7 @@ import {
   type DiscoveryDeliveryRecord,
   type ExecutionLocality
 } from '../phi-extension/lib/capability-discovery'
+import { extractInterruptedTurnDiscoveryPrompt } from './interrupted-turn-discovery'
 
 const LIVE_RESOURCE_PREFIX = '<phi_live_resource_snapshot>'
 const CAPABILITY_HINT_PREFIX = '<phi_capability_hint>'
@@ -720,7 +721,7 @@ export function createLiveResourcePromptExtension(options: {
       })
     }
 
-    pi.on('before_agent_start', (event) => {
+    pi.on('before_agent_start', (event, ctx) => {
       const loader = options.loader()
       if (!loader) return undefined
       const revision = options.getRevision?.() ?? -1
@@ -862,6 +863,42 @@ export function createLiveResourcePromptExtension(options: {
                 )
               }
               cachedDiscoveryMemo = memoHit
+            }
+            if (memoHit && memoHit.delivery.delivered.length === 0) {
+              const branch = (
+                ctx as { sessionManager?: { getBranch?: () => readonly unknown[] } } | undefined
+              )?.sessionManager?.getBranch?.()
+              const continuationPrompt = extractInterruptedTurnDiscoveryPrompt(branch, event.prompt)
+              const continuationContext = continuationPrompt
+                ? options.dynamicDiscovery.getContext(continuationPrompt)
+                : undefined
+              if (continuationContext) {
+                const continuationDelivery = discoverTaskCapabilities({
+                  catalog: catalogEntries,
+                  context: continuationContext,
+                  mode: discoveryMode,
+                  maxCandidates: options.dynamicDiscovery.maxCandidates
+                })
+                if (continuationDelivery.delivered.length > 0) {
+                  memoHit = {
+                    catalogRef: catalogEntries,
+                    contextKey: nextContextKey,
+                    prompt: event.prompt,
+                    mode: discoveryMode,
+                    maxCandidates: options.dynamicDiscovery.maxCandidates,
+                    recommendedVersion: recommendedKeysVersion,
+                    delivery: continuationDelivery,
+                    deliveredIds: continuationDelivery.delivered.map((d) => d.capability.id),
+                    dedupKeys: continuationDelivery.delivered.map((item) =>
+                      buildDiscoveryDeliveryDedupKey(
+                        item.canonicalKey,
+                        continuationContext,
+                        item.contractVerificationPending ? 'pending' : 'verified'
+                      )
+                    )
+                  }
+                }
+              }
             }
           }
           discMs = Math.max(0, nowHighResMs() - discStart)

@@ -661,6 +661,39 @@ tools:
   assert.deepEqual((tools[0].args as { required?: string[] }).required, ['input'])
 })
 
+test('tools.yaml compiles array[string] and array[number] params to JSON Schema array types', () => {
+  const dir = writeTree('lit-demo', {
+    'SKILL.md': skillMd(`name: lit-demo
+description: ${DESCRIPTION}
+phi:
+  environment: phi:python@1
+  toolPrefix: lit
+  tools: ./tools.yaml`),
+    'scripts/search.py': '#!/usr/bin/env python3\n',
+    'tools.yaml': `skill: lit-demo
+environment: phi:python@1
+tools:
+  - name: search
+    script: ./scripts/search.py
+    run: [python, ./scripts/search.py]
+    approval: write
+    description: Batch search
+    params:
+      queries:
+        type: array[string]
+        required: false
+      weights:
+        type: array[number]
+        required: false
+`
+  })
+  const result = assertValid(dir)
+  const tools = scriptToolsOf(result.skill!, { prefix: 'lit' })
+  const props = (tools[0].args as { properties: Record<string, unknown> }).properties
+  assert.deepEqual(props.queries, { type: 'array', items: { type: 'string' } })
+  assert.deepEqual(props.weights, { type: 'array', items: { type: 'number' } })
+})
+
 test('plugin skill auto-loads sibling tools.yaml when phi.tools is omitted', () => {
   const dir = writeTree('omics-viz', {
     'SKILL.md': skillMd(`name: omics-viz
