@@ -5269,6 +5269,7 @@ async function harness(
     './agent/engine/phi-extension/lib/trust-zones',
     './agent/engine/phi-extension/lib/eval-boundary',
     './agent/engine/phi-extension/lib/project-path',
+    './agent/engine/phi-extension/lib/thinking-loop-budget',
     './agent/engine/phi-extension/lib/thinking-loop-guard',
     './agent/outside-project-session-grants',
     './agent/remote-workspace-tool-input',

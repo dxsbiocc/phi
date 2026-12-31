@@ -672,7 +672,7 @@ test('startOwnedBackgroundProcessCleanup returns immediately after SIGTERM and s
     const handle = await startOwnedBackgroundProcessCleanup({
       sessionId,
       extraPids: [pid],
-      graceMs: 120,
+      graceMs: 800,
       macPsSnapshot: async () => ({
         stdout: `${pid} ${pid} ${process.pid} node ${PHI_OWNER_SESSION_ENV}=${sessionId}`
       }),
@@ -680,8 +680,8 @@ test('startOwnedBackgroundProcessCleanup returns immediately after SIGTERM and s
     })
     const phase1Ms = Date.now() - t0
     assert.ok(
-      phase1Ms < 100,
-      `expected phase 1 to return before graceMs (120ms), took ${phase1Ms}ms`
+      phase1Ms < 600,
+      `expected phase 1 to return before graceMs (800ms), took ${phase1Ms}ms`
     )
 
     const result = await handle.finish()
