@@ -22,6 +22,7 @@ import {
   subscribeOpenAppUpdateDialog
 } from '../src/renderer/src/lib/appUpdateStore'
 import { setUiLanguage } from '../src/renderer/src/lib/i18n'
+import { glassPrimaryButtonSx } from '../src/renderer/src/lib/minimalGlassStyles'
 
 const IDLE_STATE: AppUpdateDownloadState = {
   stage: 'idle',
@@ -402,4 +403,17 @@ test('AppUpdateSection renders mirror selector, retry hint, and continue downloa
     ),
     /继续下载/
   )
+})
+
+test('glassPrimaryButtonSx defers colors and hover contrast to the active MUI primary theme', () => {
+  for (const mode of ['light', 'dark'] as const) {
+    const style = glassPrimaryButtonSx(createTheme({ palette: { mode } })) as Record<
+      string,
+      unknown
+    >
+    assert.equal(style.bgcolor, undefined)
+    assert.equal(style.backgroundColor, undefined)
+    assert.equal(style.color, undefined)
+    assert.equal(style['&:hover'], undefined)
+  }
 })

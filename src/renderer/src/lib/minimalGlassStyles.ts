@@ -3,7 +3,7 @@ import type { SystemStyleObject } from '@mui/system'
 
 export type GlassStyleFn = (theme: Theme) => SystemStyleObject<Theme>
 
-/** High-contrast primary button styled for liquid-glass modals. */
+/** Theme-aligned primary button geometry and motion for liquid-glass modals. */
 export const glassPrimaryButtonSx: GlassStyleFn = (theme) => {
   const isDark = theme.palette.mode === 'dark'
   return {
@@ -14,19 +14,10 @@ export const glassPrimaryButtonSx: GlassStyleFn = (theme) => {
     fontWeight: 600,
     textTransform: 'none',
     minHeight: 34,
-    bgcolor: isDark ? '#ffffff' : '#171717',
-    color: isDark ? '#171717' : '#ffffff',
-    boxShadow: isDark ? '0 1px 3px rgba(0, 0, 0, 0.32)' : '0 1px 3px rgba(0, 0, 0, 0.14)',
+    boxShadow: isDark ? '0 1px 3px rgba(0, 0, 0, 0.32)' : '0 1px 3px rgba(0, 0, 0, 0.12)',
     transition: 'opacity 140ms ease, transform 120ms ease, background-color 140ms ease',
-    '&:hover': {
-      bgcolor: isDark ? 'rgba(255, 255, 255, 0.9)' : '#262626'
-    },
     '&:active': {
       transform: 'scale(0.98)'
-    },
-    '&.Mui-disabled': {
-      bgcolor: isDark ? 'rgba(255, 255, 255, 0.18)' : 'rgba(23, 23, 23, 0.18)',
-      color: isDark ? 'rgba(255, 255, 255, 0.45)' : 'rgba(255, 255, 255, 0.72)'
     }
   }
 }
