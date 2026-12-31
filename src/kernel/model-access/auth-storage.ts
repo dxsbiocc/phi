@@ -74,6 +74,7 @@ async function oauthResolution(
   return {
     apiKey,
     credentialId: row.id,
+    oauthAccess: access.accessToken,
     oauthIdentity: {
       ...(access.accountId ? { accountId: access.accountId } : {}),
       ...(access.projectId ? { projectId: access.projectId } : {}),

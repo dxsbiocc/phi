@@ -208,6 +208,65 @@ async function executeChildScenario(scenario: string): Promise<void> {
 
     assert.equal(capturedBody?.stream, true)
     assert.equal((capturedBody?.messages as Array<{ role: string }>)[0]?.role, 'system')
+    assert.equal(capturedHeaders?.get('x-session-affinity'), null)
+    assert.equal(capturedHeaders?.get('x-client-request-id'), null)
+
+    // Verify transient APISIX HTML 401 on chat retries once cleanly and succeeds.
+    let gatewayAuthAttempts = 0
+    const retryAdapter = createWorkBuddyAdapter('cn', {
+      agentDir,
+      fetchImpl: async () => {
+        gatewayAuthAttempts += 1
+        if (gatewayAuthAttempts === 1) {
+          return new Response('<html><title>401 Authorization Required</title>APISIX</html>', {
+            status: 401,
+            headers: { 'content-type': 'text/html' }
+          })
+        }
+        return sseResponse('Recovered after APISIX 401')
+      }
+    })
+    const retryStream = retryAdapter.streamSimple(
+      model,
+      { messages: [{ role: 'user', content: 'retry test', timestamp: Date.now() }] },
+      { apiKey: async () => structuredKey }
+    )
+    const retryResult = await retryStream.result()
+    assert.equal(gatewayAuthAttempts, 2)
+    assert.equal(retryResult.stopReason, 'stop')
+
+    // Verify refreshToken keeps still-valid credential on transient APISIX 401 and preserves expires.
+    const futureExpires = Date.now() + 24 * 3_600_000
+    const validCred = {
+      access: 'wb-live-token',
+      refresh: 'wb-secret-refresh',
+      expires: futureExpires,
+      accountId: 'uid-99',
+      enterpriseUrl: 'www.codebuddy.cn'
+    }
+    const transientRefreshAdapter = createWorkBuddyAdapter('cn', {
+      agentDir,
+      fetchImpl: async () =>
+        new Response('<html><title>401 Authorization Required</title>APISIX</html>', {
+          status: 401,
+          headers: { 'content-type': 'text/html' }
+        })
+    })
+    const keptCred = await transientRefreshAdapter.refreshToken(validCred)
+    assert.deepEqual(keptCred, validCred)
+
+    const preserveExpiryAdapter = createWorkBuddyAdapter('cn', {
+      agentDir,
+      fetchImpl: async () =>
+        new Response(JSON.stringify({ code: 0, data: { accessToken: 'wb-fresh-token' } }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        })
+    })
+    const refreshedCred = await preserveExpiryAdapter.refreshToken(validCred)
+    assert.equal(refreshedCred.access, 'wb-fresh-token')
+    assert.equal(refreshedCred.expires, futureExpires)
+
     console.log(`phi-wb:${scenario}:ok`)
     return
   }

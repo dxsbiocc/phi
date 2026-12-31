@@ -33,6 +33,7 @@ import {
   fetchWorkBuddyModels,
   formatWorkBuddyUpstreamError,
   normalizeWorkBuddyChatPayload,
+  perturbWorkBuddyChannelFingerprints,
   pollWorkBuddyOAuthOnce,
   refreshWorkBuddyToken,
   resolveWorkBuddyChatTargetInput,
@@ -47,6 +48,8 @@ export const WORKBUDDY_CN_API_ID = 'workbuddy-cn-completions'
 export const WORKBUDDY_GLOBAL_API_ID = 'workbuddy-global-completions'
 
 const DEFAULT_POLL_INTERVAL_MS = 2_000
+const GATEWAY_AUTH_RETRY_DELAY_MS = 400
+const REFRESH_STILL_VALID_MARGIN_MS = 30_000
 const WORKBUDDY_RISK_WARNING =
   'WorkBuddy 接入依赖客户端非官方内部接口，上游风控或协议调整可能导致失效；调用将真实消耗您本人的 WorkBuddy 账号积分/额度。'
 
@@ -236,6 +239,9 @@ export function createWorkBuddyAdapter(
         )
       } catch (error) {
         if (error instanceof WorkBuddyRefreshError) {
+          if (!error.definitive && credentials.expires > Date.now() + REFRESH_STILL_VALID_MARGIN_MS) {
+            return credentials
+          }
           throw new OAuthError(error.message, {
             kind: 'token-refresh',
             provider: id,
@@ -253,7 +259,11 @@ export function createWorkBuddyAdapter(
         access: outcome.accessToken,
         refresh: outcome.refreshToken ?? credentials.refresh,
         expires:
-          outcome.expiresInSec !== undefined ? now + outcome.expiresInSec * 1000 : now + 3_600_000,
+          outcome.expiresInSec !== undefined
+            ? now + outcome.expiresInSec * 1000
+            : credentials.expires > now
+              ? credentials.expires
+              : now + 3_600_000,
         ...(outcome.domain ? { enterpriseUrl: outcome.domain } : {})
       }
     },
@@ -322,22 +332,21 @@ export function createWorkBuddyAdapter(
         const initialBodyJson =
           typeof init?.body === 'string'
             ? init.body
-            : isRequestInput && !input.bodyUsed && input.method !== 'GET' && input.method !== 'HEAD'
-              ? await input
-                  .clone()
-                  .text()
-                  .catch(() => undefined)
-              : undefined
+            : ArrayBuffer.isView(init?.body)
+              ? new TextDecoder().decode(init.body)
+              : isRequestInput && !input.bodyUsed && input.method !== 'GET' && input.method !== 'HEAD'
+                ? await input
+                    .clone()
+                    .text()
+                    .catch(() => undefined)
+                : undefined
 
         const sendOnce = async (bodyOverride?: string): Promise<Response> => {
           const bodyJson = bodyOverride ?? initialBodyJson
-          const headers = new Headers(init?.headers ?? (isRequestInput ? input.headers : undefined))
-          for (const key of [...headers.keys()]) {
-            if (key.toLowerCase().startsWith('x-stainless-')) {
-              headers.delete(key)
-            }
-          }
-          const authHeader = headers.get('authorization') ?? ''
+          const incomingHeaders = new Headers(
+            init?.headers ?? (isRequestInput ? input.headers : undefined)
+          )
+          const authHeader = incomingHeaders.get('authorization') ?? ''
           const bearer = authHeader.replace(/^Bearer\s+/i, '').trim()
           let currentIdentity = activeIdentity
           if (bearer.startsWith(WORKBUDDY_STRUCTURED_KEY_PREFIX)) {
@@ -347,10 +356,17 @@ export function createWorkBuddyAdapter(
               activeIdentity = decoded
             }
           }
-          if (currentIdentity) {
-            const wbHeaders = buildWorkBuddyChatHeaders(currentIdentity, { deviceSalt, bodyJson })
-            for (const [key, value] of Object.entries(wbHeaders)) {
-              headers.set(key, value)
+          // Build a clean header set strictly matching the WorkBuddy client wire
+          // contract (no leaked pi-ai / OpenAI SDK headers such as x-stainless-*,
+          // x-session-affinity, x-client-request-id, or content-encoding).
+          const headers = currentIdentity
+            ? new Headers(buildWorkBuddyChatHeaders(currentIdentity, { deviceSalt, bodyJson }))
+            : incomingHeaders
+          if (!currentIdentity) {
+            for (const key of [...headers.keys()]) {
+              if (key.toLowerCase().startsWith('x-stainless-')) {
+                headers.delete(key)
+              }
             }
           }
           if (isRequestInput && bodyOverride !== undefined) {
@@ -382,6 +398,7 @@ export function createWorkBuddyAdapter(
           })
         }
 
+        const requestSignal = init?.signal ?? (isRequestInput ? input.signal : undefined)
         let response: Response
         try {
           response = await sendOnce()
@@ -401,16 +418,44 @@ export function createWorkBuddyAdapter(
 
         let bodyText = await response.text().catch(() => '')
         let kind = classifyWorkBuddyError(response.status, bodyText)
+        let retriedGatewayAuth = false
+        if (kind === 'gateway_auth' && !requestSignal?.aborted) {
+          // Transient APISIX/openresty HTML 401 at the edge is not proof of token
+          // revocation (dsh #305/#316). Retry once after a short backoff with fresh
+          // per-request IDs before surfacing the failure.
+          retriedGatewayAuth = true
+          await sleepAbortable(GATEWAY_AUTH_RETRY_DELAY_MS, requestSignal)
+          const retryResponse = await sendOnce()
+          if (retryResponse.ok) return retryResponse
+          response = retryResponse
+          bodyText = await retryResponse.text().catch(() => '')
+          kind = classifyWorkBuddyError(response.status, bodyText)
+        }
+
         let retriedNeutralHead = false
-        if (kind === 'channel_reject' && typeof initialBodyJson === 'string') {
-          const neutralBody = applyWorkBuddyNeutralHead(initialBodyJson)
+        let retriedPerturbation = false
+        if (kind === 'channel_reject' && typeof initialBodyJson === 'string' && !requestSignal?.aborted) {
+          let rescueBody = initialBodyJson
+          const neutralBody = applyWorkBuddyNeutralHead(rescueBody)
           if (neutralBody) {
             retriedNeutralHead = true
+            rescueBody = neutralBody
             const retryResponse = await sendOnce(neutralBody)
             if (retryResponse.ok) return retryResponse
             response = retryResponse
             bodyText = await retryResponse.text().catch(() => '')
             kind = classifyWorkBuddyError(response.status, bodyText)
+          }
+          if (kind === 'channel_reject' && !requestSignal?.aborted) {
+            const perturbedBody = perturbWorkBuddyChannelFingerprints(rescueBody)
+            if (perturbedBody) {
+              retriedPerturbation = true
+              const retryResponse = await sendOnce(perturbedBody)
+              if (retryResponse.ok) return retryResponse
+              response = retryResponse
+              bodyText = await retryResponse.text().catch(() => '')
+              kind = classifyWorkBuddyError(response.status, bodyText)
+            }
           }
         }
 
@@ -422,7 +467,9 @@ export function createWorkBuddyAdapter(
             model: model.id,
             status: response.status,
             kind,
+            retriedGatewayAuth,
             retriedNeutralHead,
+            retriedPerturbation,
             hasIdentity: Boolean(activeIdentity),
             bodySnippet: bodyText.slice(0, 400)
           }

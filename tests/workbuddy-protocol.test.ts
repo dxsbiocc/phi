@@ -317,7 +317,55 @@ test('chat headers, payload normalization, error classification, and CN gateway 
   }) as Record<string, unknown>
   assert.equal(normalized.stream, true)
   assert.equal((normalized.messages as Array<{ role: string }>)[0]?.role, 'system')
-  assert.equal(normalized.tool_choice, 'required')
+  assert.equal(normalized.tool_choice, 'bash')
+
+  const noneChoice = normalizeWorkBuddyChatPayload({
+    model: 'hy4.1-flash',
+    messages: [
+      { role: 'system', content: 'sys' },
+      { role: 'assistant', content: 'ok', reasoning_content: 'chain of thought' }
+    ],
+    tools: [
+      {
+        type: 'function',
+        function: {
+          name: 'search',
+          parameters: {
+            type: 'object',
+            properties: {
+              limit: { type: 'number', minimum: 1, exclusiveMinimum: true },
+              pair: { type: 'array', items: [{ type: 'string' }, { type: 'number' }] }
+            },
+            required: 'invalid'
+          }
+        }
+      }
+    ],
+    tool_choice: 'auto'
+  }) as Record<string, unknown>
+  assert.equal(
+    (noneChoice.messages as Array<Record<string, unknown>>)[1]?.reasoning,
+    'chain of thought'
+  )
+  const toolParams = (
+    (noneChoice.tools as Array<{ function: { parameters: Record<string, unknown> } }>)[0]?.function
+      .parameters ?? {}
+  ) as Record<string, unknown>
+  const props = toolParams.properties as Record<string, Record<string, unknown>>
+  assert.equal(props.limit?.exclusiveMinimum, 1)
+  assert.equal(props.limit?.minimum, undefined)
+  assert.ok(Array.isArray(props.pair?.prefixItems))
+  assert.equal(props.pair?.items, undefined)
+  assert.equal(toolParams.required, undefined)
+
+  const suppressed = normalizeWorkBuddyChatPayload({
+    model: 'hy4.1-flash',
+    messages: [{ role: 'user', content: 'hi' }],
+    tools: [{ type: 'function', function: { name: 'bash' } }],
+    tool_choice: 'none'
+  }) as Record<string, unknown>
+  assert.equal(suppressed.tools, undefined)
+  assert.equal(suppressed.tool_choice, undefined)
 
   assert.equal(
     classifyWorkBuddyError(429, '{"code":14018,"msg":"Credits exhausted"}'),
@@ -479,4 +527,27 @@ test('conversation id fallback uses dashed UUID format and disabledCause preserv
     normalized?.message,
     'WorkBuddy 账号积分/额度异常 (HTTP 401/403)，详情见 <path>'
   )
+})
+
+test('applyWorkBuddyNeutralHead prepends in-place on system and perturbWorkBuddyChannelFingerprints inserts zero-width breaks', async () => {
+  const { applyWorkBuddyNeutralHead, perturbWorkBuddyChannelFingerprints } = await import(
+    '../src/main/agent/engine/providers/adapters/workbuddy-protocol'
+  )
+  const raw = JSON.stringify({
+    messages: [
+      { role: 'system', content: 'You are Phi. Follow instructions carefully.' },
+      { role: 'user', content: 'hello' }
+    ]
+  })
+  const headed = applyWorkBuddyNeutralHead(raw)
+  assert.ok(headed)
+  const parsed = JSON.parse(headed) as { messages: Array<{ role: string; content: string }> }
+  assert.equal(parsed.messages.length, 2, 'must not insert a synthetic user message')
+  assert.equal(parsed.messages[0]?.role, 'system')
+  assert.ok(parsed.messages[0]?.content.startsWith('You are a helpful assistant.\n\n'))
+  assert.equal(applyWorkBuddyNeutralHead(headed), undefined, 'must be idempotent')
+
+  const perturbed = perturbWorkBuddyChannelFingerprints(raw)
+  assert.ok(perturbed)
+  assert.ok(perturbed.includes('\u200B'))
 })
