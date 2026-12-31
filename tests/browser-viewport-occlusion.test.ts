@@ -4,7 +4,8 @@ import type { BrowserRendererBridge, BrowserViewport } from '../src/shared/brows
 import {
   browserViewportBlockedByOverlayRects,
   browserViewportRectsOverlap,
-  createBrowserViewportScheduler
+  createBrowserViewportScheduler,
+  hasVisibleBlockingDialog
 } from '../src/renderer/src/features/browser/hooks/useBrowserViewport'
 
 const viewport: BrowserViewport = { x: 900, y: 80, width: 340, height: 500 }
@@ -98,4 +99,70 @@ test('a queued browser frame rechecks a preview that moved before delivery', () 
   scheduler.dispose()
   assert.equal(frames.size, 0)
   assert.deepEqual(updates, [null, viewport, null])
+})
+
+test('keepMounted hidden dialogs do not occlude the native browser viewport', () => {
+  type FakeEl = {
+    classList: { contains: (cls: string) => boolean }
+    hasAttribute: (name: string) => boolean
+    getAttribute: (name: string) => string | null
+    closest: (selector: string) => Element | null
+    getBoundingClientRect: () => { width: number; height: number }
+    __style: { display: string; visibility: string; opacity: string }
+  }
+  const makeEl = (opts: {
+    classes?: string[]
+    ariaHidden?: string | null
+    hidden?: boolean
+    closestHidden?: boolean
+    display?: string
+    visibility?: string
+    width?: number
+    height?: number
+  }): FakeEl => ({
+    classList: { contains: (cls) => (opts.classes ?? []).includes(cls) },
+    hasAttribute: (name) => name === 'hidden' && Boolean(opts.hidden),
+    getAttribute: (name) => (name === 'aria-hidden' ? (opts.ariaHidden ?? null) : null),
+    closest: () => (opts.closestHidden ? ({} as Element) : null),
+    getBoundingClientRect: () => ({ width: opts.width ?? 800, height: opts.height ?? 600 }),
+    __style: {
+      display: opts.display ?? 'block',
+      visibility: opts.visibility ?? 'visible',
+      opacity: '1'
+    }
+  })
+
+  const prevWindow = (globalThis as { window?: unknown }).window
+  ;(globalThis as { window?: unknown }).window = {
+    getComputedStyle: (el: FakeEl) => el.__style
+  }
+  try {
+    const closedKeepMountedRoot = makeEl({
+      classes: ['MuiDialog-root', 'MuiModal-root', 'MuiModal-hidden'],
+      visibility: 'hidden'
+    })
+    const closedKeepMountedPaper = makeEl({
+      closestHidden: true,
+      visibility: 'hidden'
+    })
+    assert.equal(
+      hasVisibleBlockingDialog({
+        querySelectorAll: () => [closedKeepMountedRoot, closedKeepMountedPaper] as unknown as NodeListOf<Element>
+      }),
+      false
+    )
+
+    const openDialogRoot = makeEl({
+      classes: ['MuiDialog-root', 'MuiModal-root'],
+      visibility: 'visible'
+    })
+    assert.equal(
+      hasVisibleBlockingDialog({
+        querySelectorAll: () => [closedKeepMountedRoot, openDialogRoot] as unknown as NodeListOf<Element>
+      }),
+      true
+    )
+  } finally {
+    ;(globalThis as { window?: unknown }).window = prevWindow
+  }
 })

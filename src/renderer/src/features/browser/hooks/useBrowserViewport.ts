@@ -86,15 +86,53 @@ export function createBrowserViewportScheduler(options: {
   }
 }
 
-function isVisibleOverlayElement(element: Element): boolean {
-  const style = window.getComputedStyle(element)
+function isHiddenOverlaySubtree(element: Element): boolean {
   return (
-    style.display !== 'none' &&
-    style.visibility !== 'hidden' &&
-    style.visibility !== 'collapse' &&
-    style.opacity !== '0'
+    element.classList.contains('MuiModal-hidden') ||
+    element.hasAttribute('hidden') ||
+    element.getAttribute('aria-hidden') === 'true' ||
+    Boolean(element.closest('.MuiModal-hidden, [hidden], [aria-hidden="true"]'))
   )
 }
+
+export function isVisibleBlockingDialogElement(element: Element): boolean {
+  if (isHiddenOverlaySubtree(element)) return false
+  const style = window.getComputedStyle(element)
+  if (
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    style.visibility === 'collapse'
+  ) {
+    return false
+  }
+  const rect = element.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0
+}
+
+function isVisibleOverlayElement(element: Element): boolean {
+  if (isHiddenOverlaySubtree(element)) return false
+  const style = window.getComputedStyle(element)
+  if (
+    style.display === 'none' ||
+    style.visibility === 'hidden' ||
+    style.visibility === 'collapse' ||
+    style.opacity === '0'
+  ) {
+    return false
+  }
+  const rect = element.getBoundingClientRect()
+  return rect.width > 0 && rect.height > 0
+}
+
+export function hasVisibleBlockingDialog(root: Pick<Document, 'querySelectorAll'>): boolean {
+  for (const dialog of root.querySelectorAll(BLOCKING_DIALOG_SELECTOR)) {
+    if (isVisibleBlockingDialogElement(dialog)) return true
+  }
+  return false
+}
+
+const BLOCKING_DIALOG_SELECTOR =
+  '.MuiDialog-root, .MuiModal-root:not(.MuiPopover-root), [role="dialog"], [role="alertdialog"]'
 
 export function browserViewportBlockedByOverlayRects(
   viewport: BrowserViewportRect,
@@ -130,8 +168,6 @@ export function useBrowserViewport(options: {
 
     // Full-window dialogs hide the native WebContentsView unconditionally; non-dialog popovers
     // (e.g. Terminal menus in another workbench slot) only hide it when their paper overlaps.
-    const blockingDialogSelector =
-      '.MuiDialog-root, .MuiModal-root:not(.MuiPopover-root), [role="dialog"], [role="alertdialog"]'
     const positionedOverlaySelector = '.MuiPopover-root .MuiPaper-root'
     const getUnobstructedRect = (): BrowserViewportRect | null => {
       const rect = contentRef.current?.getBoundingClientRect() ?? null
@@ -144,7 +180,7 @@ export function useBrowserViewport(options: {
       if (
         browserViewportBlockedByOverlayRects(
           rect,
-          Boolean(document.querySelector(blockingDialogSelector)),
+          hasVisibleBlockingDialog(document),
           overlayRects
         )
       ) {
