@@ -235,10 +235,19 @@ export function useProjectFileTreeData({
 
   const ensureDirectoryLoaded = useCallback(
     (path: string): void => {
-      if (directories[path]) return
-      retryDirectory(path)
+      const existing = directories[path]
+      if (!existing) {
+        retryDirectory(path)
+        return
+      }
+      if (existing.status === 'ready') {
+        const cached = getRememberedDirectoryListing(path, treeStateKey)
+        if (!cached || Date.now() - cached.updatedAt >= DIRECTORY_CACHE_REVALIDATE_MS) {
+          loadDirectory(path)
+        }
+      }
     },
-    [directories, retryDirectory]
+    [directories, loadDirectory, retryDirectory, treeStateKey]
   )
 
   const rootStatus = directories[rootPath]?.status
@@ -270,9 +279,17 @@ export function useProjectFileTreeData({
         backgroundRevalidatedScopeRef.current !== treeScope
       ) {
         backgroundRevalidatedScopeRef.current = treeScope
-        const cached = getRememberedDirectoryListing(rootPath, treeStateKey)
-        if (!cached || Date.now() - cached.updatedAt >= DIRECTORY_CACHE_REVALIDATE_MS) {
+        const now = Date.now()
+        const cachedRoot = getRememberedDirectoryListing(rootPath, treeStateKey)
+        if (!cachedRoot || now - cachedRoot.updatedAt >= DIRECTORY_CACHE_REVALIDATE_MS) {
           loadDirectory(rootPath)
+        }
+        for (const path of expandedPaths) {
+          if (path === rootPath) continue
+          const cachedSub = getRememberedDirectoryListing(path, treeStateKey)
+          if (!cachedSub || now - cachedSub.updatedAt >= DIRECTORY_CACHE_REVALIDATE_MS) {
+            loadDirectory(path)
+          }
         }
       }
       return
@@ -283,6 +300,7 @@ export function useProjectFileTreeData({
     }
     return undefined
   }, [
+    expandedPaths,
     initialListing,
     loadDirectory,
     remoteConnectionUnavailable,

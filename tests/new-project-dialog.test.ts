@@ -294,6 +294,7 @@ test('remote directory tree provides single-line New folder action and pre-fills
       })
     )
     assert.match(englishTree, /New folder/)
+    assert.match(englishTree, /aria-label="Refresh folders"/)
     const englishBar = render(
       createElement(RemoteNewFolderBar, {
         parentPath: '/data2/dengxsh',
@@ -317,6 +318,7 @@ test('remote directory tree provides single-line New folder action and pre-fills
       })
     )
     assert.match(chineseTree, /新建文件夹/)
+    assert.match(chineseTree, /aria-label="刷新文件夹"/)
     const chineseBar = render(
       createElement(RemoteNewFolderBar, {
         parentPath: '/data2/dengxsh',

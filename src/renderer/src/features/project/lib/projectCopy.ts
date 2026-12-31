@@ -34,6 +34,7 @@ export const projectCopy = defineCopy(
     enterAnAbsolutePathOrChooseOneInTheDirectory:
       'Enter an absolute path or choose one in the directory tree below.',
     filterFolders: 'Filter folders…',
+    refreshFolders: 'Refresh folders',
     newFolder: 'New folder',
     folderName: 'Folder name',
     createFolderIn: (parentPath: string) => `Create in ${parentPath}`,
@@ -82,6 +83,7 @@ export const projectCopy = defineCopy(
     enterAnAbsoluteServerPathStartingWith: '请输入以 / 开头的服务器绝对路径。',
     enterAnAbsolutePathOrChooseOneInTheDirectory: '可直接输入绝对路径，或在下方目录树中选择。',
     filterFolders: '筛选文件夹...',
+    refreshFolders: '刷新文件夹',
     newFolder: '新建文件夹',
     folderName: '文件夹名称',
     createFolderIn: (parentPath: string) => `在 ${parentPath} 下新建`,
