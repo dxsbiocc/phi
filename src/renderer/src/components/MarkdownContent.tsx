@@ -40,6 +40,7 @@ import {
   MarkdownInlineChildren
 } from './markdown/MarkdownInlinePathComponents'
 import { MarkdownImage } from './markdown/MarkdownImage'
+import { MarkdownTable } from './markdown/MarkdownTable'
 import {
   MarkdownBlockTextContext,
   MarkdownLocalPathKindsContext
@@ -360,37 +361,37 @@ function MarkdownContentImpl({
       ),
       table: ({ children }) => {
         const colors = showColorPalettes ? paletteColorsFromText(textFromNode(children)) : []
+        return <MarkdownTable colors={colors}>{children}</MarkdownTable>
+      },
+      th: ({ children, style, align }) => {
+        const textAlign =
+          align === 'left' || align === 'center' || align === 'right' || align === 'justify'
+            ? align
+            : undefined
         return (
-          <Box sx={{ my: 1 }}>
-            {colors.length > 0 && <ColorPalette colors={colors} />}
-            <Box sx={{ overflowX: 'auto' }}>
-              <Box
-                component="table"
-                sx={{
-                  borderCollapse: 'collapse',
-                  '& th, & td': {
-                    border: 1,
-                    borderColor: 'grey.800',
-                    px: 1.5,
-                    py: 0.5,
-                    fontSize: '0.88rem',
-                    textAlign: 'left'
-                  },
-                  '& th': { bgcolor: 'rgba(148, 163, 184, 0.08)', fontWeight: 700 }
-                }}
-              >
-                {children}
-              </Box>
-            </Box>
+          <Box
+            component="th"
+            style={textAlign && !style?.textAlign ? { ...style, textAlign } : style}
+            sx={{ fontWeight: 700 }}
+          >
+            {renderInline(children)}
           </Box>
         )
       },
-      th: ({ children }) => (
-        <Box component="th" sx={{ fontWeight: 700 }}>
-          {renderInline(children)}
-        </Box>
-      ),
-      td: ({ children }) => <Box component="td">{renderInline(children)}</Box>,
+      td: ({ children, style, align }) => {
+        const textAlign =
+          align === 'left' || align === 'center' || align === 'right' || align === 'justify'
+            ? align
+            : undefined
+        return (
+          <Box
+            component="td"
+            style={textAlign && !style?.textAlign ? { ...style, textAlign } : style}
+          >
+            {renderInline(children)}
+          </Box>
+        )
+      },
       ...(inline
         ? {
             p: ({ children }: { children?: ReactNode }) => (

@@ -77,6 +77,40 @@ function BrowserTabGlyph(props: { tab: BrowserTabSnapshot; label: string }): Rea
   return <WebIcon aria-hidden="true" sx={{ fontSize: 15 }} />
 }
 
+function CloseActiveTabButton({
+  label,
+  disabled,
+  onClose
+}: {
+  label: string
+  disabled: boolean
+  onClose(): void
+}): React.JSX.Element {
+  return (
+    <Tooltip title={browserUi.closeValue(label)} arrow>
+      <span style={{ display: 'inline-flex', flexShrink: 0 }}>
+        <IconButton
+          type="button"
+          data-phi-browser-close-active-tab="true"
+          aria-label={browserUi.closeValue(label)}
+          disabled={disabled}
+          size="small"
+          onClick={(event) => {
+            event.stopPropagation()
+            onClose()
+          }}
+          onKeyDown={(event) => {
+            if (isBrowserTabActivationKey(event.key)) event.stopPropagation()
+          }}
+          sx={singleTabCloseButtonSx}
+        >
+          <CloseIcon sx={{ fontSize: 14 }} />
+        </IconButton>
+      </span>
+    </Tooltip>
+  )
+}
+
 function SingleBrowserTabHeader(props: {
   tab: BrowserTabSnapshot
   disabled: boolean
@@ -108,26 +142,11 @@ function SingleBrowserTabHeader(props: {
       >
         {label}
       </Typography>
-      <Tooltip title={browserUi.closeValue(label)} arrow>
-        <span style={{ display: 'inline-flex', flexShrink: 0 }}>
-          <IconButton
-            type="button"
-            aria-label={browserUi.closeValue(label)}
-            disabled={props.disabled}
-            size="small"
-            onClick={(event) => {
-              event.stopPropagation()
-              props.onClose(props.tab.id)
-            }}
-            onKeyDown={(event) => {
-              if (isBrowserTabActivationKey(event.key)) event.stopPropagation()
-            }}
-            sx={singleTabCloseButtonSx}
-          >
-            <CloseIcon sx={{ fontSize: 14 }} />
-          </IconButton>
-        </span>
-      </Tooltip>
+      <CloseActiveTabButton
+        label={label}
+        disabled={props.disabled}
+        onClose={() => props.onClose(props.tab.id)}
+      />
     </Box>
   )
 }
@@ -172,27 +191,39 @@ function BrowserTabSelection(props: {
       />
     )
   }
+  const activeTab = props.tabs.find((tab) => tab.id === props.activeTabId) ?? props.tabs[0]
+  const activeLabel = activeTab ? browserTabDisplayTitle(activeTab) : browserUi.newTab
   return (
-    <PanelItemSwitcher
-      ariaLabel={browserUi.selectTab}
-      menuLabel={browserUi.browserTabs}
-      activeId={props.activeTabId}
-      disabled={props.disabled}
-      defaultOpen={props.switcherDefaultOpen}
-      itemAttribute="data-phi-browser-tab"
-      items={props.tabs.map((tab) => {
-        const label = browserTabDisplayTitle(tab)
-        return {
-          id: tab.id,
-          label,
-          tooltip: tab.url && tab.url !== 'about:blank' ? tab.url : label,
-          icon: <BrowserTabGlyph tab={tab} label={label} />,
-          closeLabel: browserUi.closeValue(label)
-        }
-      })}
-      onSelect={props.onActivate}
-      onCloseItem={props.onClose}
-    />
+    <Box sx={{ minWidth: 0, display: 'inline-flex', alignItems: 'center', gap: 0.25 }}>
+      <PanelItemSwitcher
+        ariaLabel={browserUi.selectTab}
+        menuLabel={browserUi.browserTabs}
+        activeId={props.activeTabId}
+        disabled={props.disabled}
+        defaultOpen={props.switcherDefaultOpen}
+        keepOpenOnCloseItem
+        itemAttribute="data-phi-browser-tab"
+        items={props.tabs.map((tab) => {
+          const label = browserTabDisplayTitle(tab)
+          return {
+            id: tab.id,
+            label,
+            tooltip: tab.url && tab.url !== 'about:blank' ? tab.url : label,
+            icon: <BrowserTabGlyph tab={tab} label={label} />,
+            closeLabel: browserUi.closeValue(label)
+          }
+        })}
+        onSelect={props.onActivate}
+        onCloseItem={props.onClose}
+      />
+      {activeTab ? (
+        <CloseActiveTabButton
+          label={activeLabel}
+          disabled={props.disabled}
+          onClose={() => props.onClose(activeTab.id)}
+        />
+      ) : null}
+    </Box>
   )
 }
 
@@ -223,6 +254,19 @@ export function BrowserTabs(props: BrowserTabsProps): React.JSX.Element {
           onClose={props.onClose}
         />
       </Box>
+
+      {props.tabs.length > 1 ? (
+        <Box
+          aria-hidden="true"
+          sx={{
+            width: '1px',
+            height: 14,
+            mx: 0.25,
+            flexShrink: 0,
+            bgcolor: 'divider'
+          }}
+        />
+      ) : null}
 
       <Tooltip title={browserUi.newTab2} arrow>
         <span style={{ display: 'inline-flex', flexShrink: 0 }}>

@@ -1531,6 +1531,7 @@ const browserBridge: BrowserRendererBridge = {
   execute: (command) => ipcRenderer.invoke(IPC.browser.execute, command),
   snapshot: () => ipcRenderer.invoke(IPC.browser.snapshot),
   setViewport: (input) => ipcRenderer.invoke(IPC.browser.setViewport, input),
+  captureFreezeFrame: (input) => ipcRenderer.invoke(IPC.browser.captureFreezeFrame, input),
   onEvent: (callback) => {
     const handler = (_: unknown, envelope: BrowserRendererEventEnvelope): void => {
       try {

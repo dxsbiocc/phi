@@ -25,6 +25,11 @@ import type {
 } from '../../../../../../shared/a2uiTypes'
 import { getUiLocale, useUiLanguage } from '../../../../lib/i18n'
 import {
+  tableCardSurfaceColor,
+  tableHeadSurfaceColor,
+  tableStickyHeadBackdropColor
+} from '../../../../lib/tableSurface'
+import {
   formatA2UIFieldError,
   getCachedNodeAllowedSet,
   sanitizeAllowedA2UIStringList,
@@ -68,18 +73,15 @@ const HELPER_TEXT_SX = { mx: 0.25, mt: 0.5, lineHeight: 1.4 } as const
 const ROW_POINTER_SX = { cursor: 'pointer' } as const
 const ROW_DEFAULT_SX = { cursor: 'default' } as const
 
-function tableHeadColor(theme: Theme): string {
-  return theme.palette.mode === 'dark' ? theme.palette.grey[800] : theme.palette.grey[100]
-}
-
 const TABLE_SX_BY_COLUMNS = new Map<number, SxProps<Theme>>()
 
 function getTableSx(columnCount: number): SxProps<Theme> {
   const cached = TABLE_SX_BY_COLUMNS.get(columnCount)
   if (cached) return cached
-  const created: SxProps<Theme> = {
+  const created: SxProps<Theme> = (theme) => ({
     minWidth: Math.max(240, columnCount * 105),
     borderCollapse: 'collapse',
+    fontVariantNumeric: 'tabular-nums',
     '& .MuiTableCell-head': {
       position: 'sticky',
       top: 0,
@@ -87,14 +89,24 @@ function getTableSx(columnCount: number): SxProps<Theme> {
       height: TABLE_HEAD_HEIGHT,
       py: 0,
       boxSizing: 'border-box',
-      bgcolor: tableHeadColor,
+      color: 'text.primary',
+      bgcolor: tableStickyHeadBackdropColor(theme),
+      backgroundImage: `linear-gradient(${tableHeadSurfaceColor(theme)}, ${tableHeadSurfaceColor(theme)})`,
+      borderBottom: '1px solid',
+      borderBottomColor: 'divider'
+    },
+    '& .MuiTableSortLabel-root': {
+      color: 'inherit',
+      '&:hover, &.Mui-active': { color: 'text.primary' }
+    },
+    '& .MuiTableBody-root .MuiTableCell-root': {
       borderBottom: '1px solid',
       borderBottomColor: 'divider'
     },
     '& .MuiTableBody-root .MuiTableRow-root:last-of-type .MuiTableCell-root': {
       borderBottom: 0
     }
-  }
+  })
   TABLE_SX_BY_COLUMNS.set(columnCount, created)
   return created
 }
@@ -448,7 +460,8 @@ function buildTablePaperSx(borderColor: 'error.main' | 'divider'): SxProps<Theme
     borderRadius: 1.5,
     overflow: 'hidden',
     borderColor,
-    backgroundImage: `linear-gradient(${tableHeadColor(theme)} ${TABLE_HEAD_HEIGHT - 1}px, ${theme.palette.divider} ${TABLE_HEAD_HEIGHT - 1}px ${TABLE_HEAD_HEIGHT}px, transparent ${TABLE_HEAD_HEIGHT}px)`,
+    bgcolor: tableCardSurfaceColor(theme),
+    backgroundImage: `linear-gradient(${tableHeadSurfaceColor(theme)} ${TABLE_HEAD_HEIGHT - 1}px, ${theme.palette.divider} ${TABLE_HEAD_HEIGHT - 1}px ${TABLE_HEAD_HEIGHT}px, transparent ${TABLE_HEAD_HEIGHT}px)`,
     backgroundRepeat: 'no-repeat'
   })
 }

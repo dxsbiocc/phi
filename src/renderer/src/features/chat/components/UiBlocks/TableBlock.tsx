@@ -13,20 +13,23 @@ import {
   TableSortLabel,
   Tooltip
 } from '@mui/material'
-import type { Theme } from '@mui/material/styles'
-import { GoCopy } from 'react-icons/go'
+import { PhiIcons } from '../../../../icons'
+import {
+  tableCopyButtonSurfaceColor,
+  tableHeadSurfaceColor,
+  tableStickyHeadBackdropColor
+} from '../../../../lib/tableSurface'
 
 import type { TableUiBlock } from '../../../../../../shared/uiBlockTypes'
 import { sortTableRows, type TableSortDirection } from '../../lib/uiBlocks'
 import { UiBlockContainer } from './UiBlockContainer'
 
+const CopyIcon = PhiIcons.action.copy
+const CheckIcon = PhiIcons.state.check
+
 type CopyState = 'idle' | 'copied' | 'failed'
 
 const TABLE_HEAD_HEIGHT = 37
-
-function tableHeadColor(theme: Theme): string {
-  return theme.palette.mode === 'dark' ? theme.palette.grey[800] : theme.palette.grey[100]
-}
 
 export function TableBlock({ block }: { block: TableUiBlock }): React.JSX.Element {
   useUiLanguage()
@@ -76,7 +79,7 @@ export function TableBlock({ block }: { block: TableUiBlock }): React.JSX.Elemen
           position: 'relative',
           // The scrollbar track is transparent and shows this box, not the table.
           // Continue the header fill and its divider through that slot to the card edge.
-          backgroundImage: `linear-gradient(${tableHeadColor(theme)} ${TABLE_HEAD_HEIGHT - 1}px, ${theme.palette.divider} ${TABLE_HEAD_HEIGHT - 1}px ${TABLE_HEAD_HEIGHT}px, transparent ${TABLE_HEAD_HEIGHT}px)`,
+          backgroundImage: `linear-gradient(${tableHeadSurfaceColor(theme)} ${TABLE_HEAD_HEIGHT - 1}px, ${theme.palette.divider} ${TABLE_HEAD_HEIGHT - 1}px ${TABLE_HEAD_HEIGHT}px, transparent ${TABLE_HEAD_HEIGHT}px)`,
           backgroundRepeat: 'no-repeat',
           '&:hover .phi-table-copy, &:focus-within .phi-table-copy': {
             opacity: 1,
@@ -92,30 +95,40 @@ export function TableBlock({ block }: { block: TableUiBlock }): React.JSX.Elemen
             onClick={() => void copyTsv()}
             sx={{
               position: 'absolute',
-              top: 4,
-              right: 4,
+              top: 5,
+              right: 12,
               zIndex: 3,
               width: 26,
               height: 26,
               opacity: copyState === 'idle' ? 0 : 1,
               pointerEvents: copyState === 'idle' ? 'none' : 'auto',
-              color: copyState === 'failed' ? 'error.main' : 'text.secondary',
-              bgcolor: 'background.paper',
+              color:
+                copyState === 'copied'
+                  ? 'success.main'
+                  : copyState === 'failed'
+                    ? 'error.main'
+                    : 'text.secondary',
+              bgcolor: tableCopyButtonSurfaceColor,
               border: 1,
               borderColor: 'divider',
               '&:hover': { bgcolor: 'background.paper', color: 'text.primary' }
             }}
           >
-            <GoCopy size={14} aria-hidden="true" />
+            {copyState === 'copied' ? (
+              <CheckIcon size={14} aria-hidden="true" />
+            ) : (
+              <CopyIcon sx={{ fontSize: 14 }} aria-hidden="true" />
+            )}
           </IconButton>
         </Tooltip>
         <TableContainer sx={{ maxHeight: 360, overflow: 'auto', bgcolor: 'transparent' }}>
           <Table
             size="small"
             aria-label={block.title ?? chatCopy.structuredDataTable}
-            sx={{
-              minWidth: block.columns.length * 120,
+            sx={(theme) => ({
+              width: '100%',
               borderCollapse: 'collapse',
+              fontVariantNumeric: 'tabular-nums',
               '& .MuiTableCell-head': {
                 position: 'sticky',
                 top: 0,
@@ -123,41 +136,59 @@ export function TableBlock({ block }: { block: TableUiBlock }): React.JSX.Elemen
                 height: TABLE_HEAD_HEIGHT,
                 py: 0,
                 boxSizing: 'border-box',
-                bgcolor: tableHeadColor,
+                color: 'text.primary',
+                bgcolor: tableStickyHeadBackdropColor(theme),
+                backgroundImage: `linear-gradient(${tableHeadSurfaceColor(theme)}, ${tableHeadSurfaceColor(theme)})`,
+                borderBottom: '1px solid',
+                borderBottomColor: 'divider'
+              },
+              '& .MuiTableSortLabel-root': {
+                color: 'inherit',
+                '&:hover, &.Mui-active': { color: 'text.primary' }
+              },
+              '& .MuiTableBody-root .MuiTableCell-root': {
                 borderBottom: '1px solid',
                 borderBottomColor: 'divider'
               },
               '& .MuiTableBody-root .MuiTableRow-root:last-of-type .MuiTableCell-root': {
                 borderBottom: 0
               }
-            }}
+            })}
           >
             <TableHead>
               <TableRow>
-                {block.columns.map((column) => (
-                  <TableCell
-                    key={column.key}
-                    align={column.align ?? 'left'}
-                    sortDirection={sortKey === column.key ? direction : false}
-                    sx={{
-                      height: TABLE_HEAD_HEIGHT,
-                      py: 0,
-                      px: 1.25,
-                      verticalAlign: 'middle',
-                      fontWeight: 700,
-                      whiteSpace: 'nowrap',
-                      '@container phi-chat (max-width: 560px)': { px: 0.75, fontSize: '0.72rem' }
-                    }}
-                  >
-                    <TableSortLabel
-                      active={sortKey === column.key}
-                      direction={sortKey === column.key ? direction : 'asc'}
-                      onClick={() => sortBy(column.key)}
+                {block.columns.map((column, columnIndex) => {
+                  const isLastColumn = columnIndex === block.columns.length - 1
+                  return (
+                    <TableCell
+                      key={column.key}
+                      align={column.align ?? 'left'}
+                      sortDirection={sortKey === column.key ? direction : false}
+                      sx={{
+                        height: TABLE_HEAD_HEIGHT,
+                        py: 0,
+                        pl: 1.25,
+                        pr: isLastColumn ? 5.5 : 1.25,
+                        verticalAlign: 'middle',
+                        fontWeight: 700,
+                        whiteSpace: 'nowrap',
+                        '@container phi-chat (max-width: 560px)': {
+                          pl: 0.75,
+                          pr: isLastColumn ? 5 : 0.75,
+                          fontSize: '0.72rem'
+                        }
+                      }}
                     >
-                      {column.label}
-                    </TableSortLabel>
-                  </TableCell>
-                ))}
+                      <TableSortLabel
+                        active={sortKey === column.key}
+                        direction={sortKey === column.key ? direction : 'asc'}
+                        onClick={() => sortBy(column.key)}
+                      >
+                        {column.label}
+                      </TableSortLabel>
+                    </TableCell>
+                  )
+                })}
               </TableRow>
             </TableHead>
             <TableBody>

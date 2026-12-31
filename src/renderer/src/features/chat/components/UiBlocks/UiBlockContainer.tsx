@@ -1,5 +1,6 @@
 import { Box, Typography } from '@mui/material'
 import type { ReactNode } from 'react'
+import { tableCardSurfaceColor } from '../../../../lib/tableSurface'
 
 export function UiBlockContainer({
   title,
@@ -26,15 +27,15 @@ export function UiBlockContainer({
       ) : null}
       {framed ? (
         <Box
-          sx={{
+          sx={(theme) => ({
             minWidth: 0,
             overflow: 'hidden',
             border: 1,
             borderColor: 'divider',
             borderRadius: 2,
-            bgcolor: 'background.paper',
+            bgcolor: tableCardSurfaceColor(theme),
             '@container phi-chat (max-width: 560px)': { borderRadius: 1.5 }
-          }}
+          })}
         >
           {children}
         </Box>

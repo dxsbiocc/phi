@@ -208,6 +208,9 @@ export function browserAddressInputValue(activeTab: BrowserTabSnapshot | null): 
 
 export function browserTabDisplayTitle(tab: BrowserTabSnapshot): string {
   const title = tab.title.trim()
+  if (isBlankBrowserTab(tab) && (!title || title === 'about:blank' || title.toLowerCase() === 'new tab')) {
+    return browserUi.newTab
+  }
   if (title && title !== 'about:blank') return title
   const url = tab.url.trim()
   if (!url || url === 'about:blank') return browserUi.newTab

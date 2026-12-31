@@ -25,6 +25,7 @@ export interface PanelItemSwitcherProps {
   activeId: string | null
   disabled?: boolean
   defaultOpen?: boolean
+  keepOpenOnCloseItem?: boolean
   itemAttribute?: string
   onSelect(id: string): void
   onCloseItem?(id: string): void
@@ -281,6 +282,7 @@ export function PanelItemSwitcher(props: PanelItemSwitcherProps): React.JSX.Elem
         open={open}
         onClose={handleClose}
         disablePortal={isServer}
+        transitionDuration={{ enter: 100, exit: 0 }}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'left' }}
         transformOrigin={{ vertical: 'top', horizontal: 'left' }}
         slotProps={{
@@ -307,7 +309,7 @@ export function PanelItemSwitcher(props: PanelItemSwitcherProps): React.JSX.Elem
             onClose={
               props.onCloseItem
                 ? () => {
-                    handleClose()
+                    if (!props.keepOpenOnCloseItem || props.items.length <= 2) handleClose()
                     props.onCloseItem?.(item.id)
                   }
                 : undefined

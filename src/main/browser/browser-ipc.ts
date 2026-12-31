@@ -352,6 +352,26 @@ function parseViewport(input: unknown): {
   }
 }
 
+function parseFreezeFrameInput(input: unknown): {
+  sessionId: string
+  sessionGeneration: number
+  tabId: string
+} {
+  try {
+    if (!isRecord(input) || !exactKeys(input, ['sessionId', 'sessionGeneration', 'tabId'])) {
+      return invalidRequest()
+    }
+    return {
+      sessionId: boundedString(input.sessionId, MAX_ID_BYTES),
+      sessionGeneration: revision(input.sessionGeneration),
+      tabId: boundedString(input.tabId, MAX_ID_BYTES)
+    }
+  } catch (error) {
+    if (error instanceof BrowserIpcError) throw error
+    return invalidRequest()
+  }
+}
+
 function safeSession(session: BrowserIpcSession | undefined): BrowserIpcSession {
   if (
     !session ||
@@ -419,6 +439,35 @@ export class BrowserIpcCoordinator {
       }
       const workspace = await this.#workspace(session)
       await workspace.setViewport(parsed.tabId, parsed.viewport)
+    })
+  }
+
+  async captureFreezeFrameHuman(
+    sender: BrowserRendererSenderLike,
+    input: unknown
+  ): Promise<string | null> {
+    return this.#safe(async () => {
+      this.#assertTrustedRenderer(sender)
+      const parsed = parseFreezeFrameInput(input)
+      const session = humanSession(this.#resolveHumanSession())
+      if (
+        parsed.sessionId !== session.sessionId ||
+        parsed.sessionGeneration !== session.sessionGeneration
+      ) {
+        return null
+      }
+      const workspace = await this.#workspace(session)
+      const outcome = await workspace.execute(
+        { kind: 'human' },
+        {
+          type: 'snapshot',
+          requestId: `freeze-frame-${++this.#nextAppShellRequestId}`,
+          tabId: parsed.tabId,
+          requireActive: true
+        }
+      )
+      if (!outcome.ok || !outcome.screenshot?.data) return null
+      return `data:${outcome.screenshot.mediaType};base64,${outcome.screenshot.data}`
     })
   }
 
@@ -603,6 +652,13 @@ export function registerBrowserRendererIpc(
     coordinator.executeHuman(event.sender, input)
   )
   ipcMain.handle(IPC.browser.snapshot, (event) => coordinator.snapshotHuman(event.sender))
+  ipcMain.handle(IPC.browser.captureFreezeFrame, async (event, input) => {
+    try {
+      return await coordinator.captureFreezeFrameHuman(event.sender, input)
+    } catch {
+      return null
+    }
+  })
   ipcMain.handle(IPC.browser.setViewport, async (event, input) => {
     try {
       await coordinator.setViewportHuman(event.sender, input)

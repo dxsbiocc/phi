@@ -25,6 +25,7 @@ export function browserViewportRectsOverlap(
 
 export interface BrowserViewportScheduler {
   schedule(): void
+  cancelPending(): void
   hide(): void
   dispose(): void
 }
@@ -37,17 +38,27 @@ export function createBrowserViewportScheduler(options: {
   getRect: () => BrowserViewportRect | null
   requestFrame: (callback: (time: number) => void) => number
   cancelFrame: (id: number) => void
+  onViewportApplied?: (viewport: BrowserViewport | null) => void
 }): BrowserViewportScheduler {
   let disposed = false
   let frameId: number | null = null
+  let latestSeq = 0
 
+  const cancelPending = (): void => {
+    if (frameId !== null) options.cancelFrame(frameId)
+    frameId = null
+  }
   const send = (viewport: BrowserViewport | null): void => {
+    const seq = ++latestSeq
     void options.bridge
       .setViewport({
         sessionId: options.sessionId,
         sessionGeneration: options.sessionGeneration,
         tabId: options.tabId,
         viewport
+      })
+      .then(() => {
+        if (!disposed && seq === latestSeq) options.onViewportApplied?.(viewport)
       })
       .catch(() => undefined)
   }
@@ -67,8 +78,7 @@ export function createBrowserViewportScheduler(options: {
   }
   const hide = (): void => {
     if (disposed) return
-    if (frameId !== null) options.cancelFrame(frameId)
-    frameId = null
+    cancelPending()
     send(null)
   }
 
@@ -77,6 +87,7 @@ export function createBrowserViewportScheduler(options: {
       if (disposed || frameId !== null) return
       frameId = options.requestFrame(measure)
     },
+    cancelPending,
     hide,
     dispose: () => {
       if (disposed) return
@@ -143,18 +154,28 @@ export function browserViewportBlockedByOverlayRects(
   return overlayRects.some((overlay) => browserViewportRectsOverlap(viewport, overlay))
 }
 
+const FREEZE_FRAME_FALLBACK_TIMEOUT_MS = 120
+
 export function useBrowserViewport(options: {
   bridge: BrowserRendererBridge
   sessionId: string | null
   sessionGeneration: number
   tabId: string | null
   enabled: boolean
+  canCaptureFreezeFrame?: boolean
+  onFrozenFrameChange?: (src: string | null) => void
 }): RefObject<HTMLDivElement | null> {
   const contentRef = useRef<HTMLDivElement | null>(null)
+  const onFrozenFrameChangeRef = useRef(options.onFrozenFrameChange)
+  onFrozenFrameChangeRef.current = options.onFrozenFrameChange
 
   useLayoutEffect(() => {
-    if (!options.sessionId || !options.tabId) return
+    if (!options.sessionId || !options.tabId) {
+      onFrozenFrameChangeRef.current?.(null)
+      return
+    }
     if (!options.enabled) {
+      onFrozenFrameChangeRef.current?.(null)
       void options.bridge
         .setViewport({
           sessionId: options.sessionId,
@@ -164,6 +185,25 @@ export function useBrowserViewport(options: {
         })
         .catch(() => undefined)
       return
+    }
+
+    const activeTabId = options.tabId
+    let disposed = false
+    let wasVisible = false
+    let occluded = false
+    let captureGeneration = 0
+    let hideFallbackTimer: ReturnType<typeof setTimeout> | null = null
+    let hideFrameId: number | null = null
+
+    const clearPendingCaptureTimers = (): void => {
+      if (hideFallbackTimer !== null) {
+        clearTimeout(hideFallbackTimer)
+        hideFallbackTimer = null
+      }
+      if (hideFrameId !== null) {
+        window.cancelAnimationFrame(hideFrameId)
+        hideFrameId = null
+      }
     }
 
     // Full-window dialogs hide the native WebContentsView unconditionally; non-dialog popovers
@@ -192,13 +232,73 @@ export function useBrowserViewport(options: {
       bridge: options.bridge,
       sessionId: options.sessionId,
       sessionGeneration: options.sessionGeneration,
-      tabId: options.tabId,
+      tabId: activeTabId,
       // Recheck at frame delivery so a newly placed popover cannot be
       // covered by a viewport update queued before it appeared.
       getRect: getUnobstructedRect,
       requestFrame: (callback) => window.requestAnimationFrame(callback),
-      cancelFrame: (id) => window.cancelAnimationFrame(id)
+      cancelFrame: (id) => window.cancelAnimationFrame(id),
+      onViewportApplied: (viewport) => {
+        if (disposed) return
+        if (viewport !== null) {
+          wasVisible = true
+          if (!occluded) onFrozenFrameChangeRef.current?.(null)
+        } else {
+          wasVisible = false
+        }
+      }
     })
+    const hideNativeView = (): void => {
+      wasVisible = false
+      scheduler.hide()
+    }
+    const hideWithFreezeFrame = (): void => {
+      if (occluded) return
+      occluded = true
+      scheduler.cancelPending()
+      clearPendingCaptureTimers()
+      const gen = ++captureGeneration
+      const captureFreezeFrame = options.bridge.captureFreezeFrame
+      if (
+        !wasVisible ||
+        !options.canCaptureFreezeFrame ||
+        !onFrozenFrameChangeRef.current ||
+        !captureFreezeFrame
+      ) {
+        hideNativeView()
+        return
+      }
+      let hidden = false
+      const commitHide = (): void => {
+        if (hidden || disposed || !occluded || captureGeneration !== gen) return
+        hidden = true
+        clearPendingCaptureTimers()
+        hideNativeView()
+      }
+      hideFallbackTimer = setTimeout(commitHide, FREEZE_FRAME_FALLBACK_TIMEOUT_MS)
+      void captureFreezeFrame({
+        sessionId: options.sessionId!,
+        sessionGeneration: options.sessionGeneration,
+        tabId: activeTabId
+      })
+        .then((dataUrl) => {
+          if (disposed || !occluded || captureGeneration !== gen) return
+          if (dataUrl) {
+            onFrozenFrameChangeRef.current?.(dataUrl)
+            if (!hidden) {
+              hideFrameId = window.requestAnimationFrame(() => {
+                hideFrameId = null
+                commitHide()
+              })
+            }
+          } else {
+            commitHide()
+          }
+        })
+        .catch(() => {
+          commitHide()
+        })
+    }
     const observedOverlays = new Set<Element>()
     let observer: ResizeObserver | null = null
     const updateForTrustedOverlay = (): void => {
@@ -213,8 +313,16 @@ export function useBrowserViewport(options: {
         observer?.observe(overlay)
         observedOverlays.add(overlay)
       }
-      if (getUnobstructedRect() === null) scheduler.hide()
-      else scheduler.schedule()
+      if (getUnobstructedRect() === null) {
+        hideWithFreezeFrame()
+      } else {
+        if (occluded) {
+          occluded = false
+          captureGeneration += 1
+          clearPendingCaptureTimers()
+        }
+        scheduler.schedule()
+      }
     }
     observer =
       typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(updateForTrustedOverlay)
@@ -236,13 +344,24 @@ export function useBrowserViewport(options: {
     updateForTrustedOverlay()
 
     return () => {
+      disposed = true
+      captureGeneration += 1
+      clearPendingCaptureTimers()
+      onFrozenFrameChangeRef.current?.(null)
       observer?.disconnect()
       observedOverlays.clear()
       overlayObserver?.disconnect()
       window.removeEventListener('resize', onWindowResize)
       scheduler.dispose()
     }
-  }, [options.bridge, options.enabled, options.sessionGeneration, options.sessionId, options.tabId])
+  }, [
+    options.bridge,
+    options.canCaptureFreezeFrame,
+    options.enabled,
+    options.sessionGeneration,
+    options.sessionId,
+    options.tabId
+  ])
 
   return contentRef
 }

@@ -77,6 +77,7 @@ export const IPC = {
     status: 'auth:status'
   },
   browser: {
+    captureFreezeFrame: 'browser:captureFreezeFrame',
     event: 'browser:event',
     execute: 'browser:execute',
     setViewport: 'browser:setViewport',

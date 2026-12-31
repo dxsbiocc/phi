@@ -39,6 +39,7 @@ const slideTrackItemSx = {
   width: '100%',
   minWidth: 0,
   maxHeight: '55vh',
+  overflowX: 'hidden',
   overflowY: 'auto',
   '@media (prefers-reduced-motion: reduce)': { transition: 'none' }
 } as const
@@ -283,11 +284,13 @@ function StatusDockPillBar({
             ...composerPillGlassStyles(theme),
             pointerEvents: 'auto',
             minWidth: 0,
+            maxWidth: '100%',
+            overflow: 'hidden',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
             gap: 0.75,
-            width: `min(${STATUS_DOCK_PILL_WIDTH}px, calc(100vw - 180px))`,
+            width: `min(${STATUS_DOCK_PILL_WIDTH}px, calc(100cqw - 112px), calc(100vw - 180px))`,
             height: 28,
             px: 1.25,
             borderRadius: 14,
@@ -367,7 +370,7 @@ function StatusDockPopover({
         sx={{
           position: 'relative',
           pb: 1,
-          width: `min(${STATUS_DOCK_POPOVER_MAX_WIDTH}px, calc(100vw - 32px))`
+          width: `min(${STATUS_DOCK_POPOVER_MAX_WIDTH}px, calc(100cqw - 32px), calc(100vw - 32px))`
         }}
       >
         <Paper elevation={0} sx={STATUS_DOCK_POPOVER_PAPER_SX}>

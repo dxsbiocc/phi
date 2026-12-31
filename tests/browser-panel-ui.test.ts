@@ -167,6 +167,8 @@ test('browser tabs expose compact accessible multi-page controls without close p
   assert.match(closedMultiMarkup, /aria-label="选择标签页"/)
   assert.match(closedMultiMarkup, /aria-haspopup="menu"/)
   assert.match(closedMultiMarkup, /data-phi-panel-item-count="true"[^>]*>3</)
+  assert.match(closedMultiMarkup, /data-phi-browser-close-active-tab="true"/)
+  assert.match(closedMultiMarkup, /aria-label="关闭 Documentation"/)
   assert.match(closedMultiMarkup, /height:32px/)
   assert.match(closedMultiMarkup, /width:28px/)
 

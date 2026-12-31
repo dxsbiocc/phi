@@ -66,6 +66,7 @@ test('a queued browser frame rechecks a preview that moved before delivery', () 
       updates.push(request.viewport)
     }
   }
+  const applied: Array<BrowserViewport | null> = []
   const scheduler = createBrowserViewportScheduler({
     bridge,
     sessionId: 'session',
@@ -76,7 +77,10 @@ test('a queued browser frame rechecks a preview that moved before delivery', () 
       frames.set(++nextId, callback)
       return nextId
     },
-    cancelFrame: (id) => frames.delete(id)
+    cancelFrame: (id) => frames.delete(id),
+    onViewportApplied: (nextViewport) => {
+      applied.push(nextViewport)
+    }
   })
   const runFrame = (): void => {
     const entry = frames.entries().next().value
@@ -165,4 +169,62 @@ test('keepMounted hidden dialogs do not occlude the native browser viewport', ()
   } finally {
     ;(globalThis as { window?: unknown }).window = prevWindow
   }
+})
+
+test('viewport scheduler ignores stale out-of-order setViewport resolutions and supports cancelPending', async () => {
+  const pending: Array<{ viewport: BrowserViewport | null; resolve: () => void }> = []
+  const frames = new Map<number, (time: number) => void>()
+  let nextId = 0
+  const bridge: BrowserRendererBridge = {
+    snapshot: async () => {
+      throw new Error('not used')
+    },
+    execute: async () => {
+      throw new Error('not used')
+    },
+    onEvent: () => () => undefined,
+    setViewport: (request) =>
+      new Promise<void>((resolve) => {
+        pending.push({ viewport: request.viewport, resolve })
+      })
+  }
+  const applied: Array<BrowserViewport | null> = []
+  const scheduler = createBrowserViewportScheduler({
+    bridge,
+    sessionId: 'session',
+    sessionGeneration: 1,
+    tabId: 'tab',
+    getRect: () => viewport,
+    requestFrame: (callback) => {
+      frames.set(++nextId, callback)
+      return nextId
+    },
+    cancelFrame: (id) => frames.delete(id),
+    onViewportApplied: (nextViewport) => {
+      applied.push(nextViewport)
+    }
+  })
+
+  scheduler.schedule()
+  scheduler.cancelPending()
+  assert.equal(frames.size, 0)
+  assert.equal(pending.length, 0)
+
+  // First send(null) via hide(), then schedule() + runFrame() to send(viewport).
+  scheduler.hide()
+  scheduler.schedule()
+  const entry = frames.entries().next().value
+  assert.ok(entry)
+  frames.delete(entry[0])
+  entry[1](0)
+  assert.equal(pending.length, 2)
+
+  // Resolve the newer viewport request first, then the stale hide request.
+  pending[1]!.resolve()
+  await Promise.resolve()
+  pending[0]!.resolve()
+  await Promise.resolve()
+
+  assert.deepEqual(applied, [viewport])
+  scheduler.dispose()
 })

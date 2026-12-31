@@ -140,6 +140,7 @@ const BrowserPanel = memo(function BrowserPanel(props: BrowserPanelProps): React
     workspace.snapshot?.sessionId === props.activePhiSessionId ? workspace.snapshot : null
   const activeTab = activeBrowserTab(currentSnapshot)
   const [address, setAddress] = useState('')
+  const [frozenFrameSrc, setFrozenFrameSrc] = useState<string | null>(null)
   const editingAddressRef = useRef(false)
   const nativeEnabled = Boolean(
     currentSnapshot?.capabilities.presentation === 'native' &&
@@ -150,7 +151,9 @@ const BrowserPanel = memo(function BrowserPanel(props: BrowserPanelProps): React
     sessionId: props.activePhiSessionId,
     sessionGeneration: props.activeSessionGeneration,
     tabId: activeTab?.id ?? null,
-    enabled: nativeEnabled
+    enabled: nativeEnabled,
+    canCaptureFreezeFrame: Boolean(currentSnapshot?.capabilities.screenshot),
+    onFrozenFrameChange: setFrozenFrameSrc
   })
 
   useEffect(() => {
@@ -250,6 +253,25 @@ const BrowserPanel = memo(function BrowserPanel(props: BrowserPanelProps): React
           borderRadius: 1.5
         }}
       >
+        {frozenFrameSrc && nativeEnabled ? (
+          <Box
+            component="img"
+            src={frozenFrameSrc}
+            alt=""
+            aria-hidden="true"
+            data-phi-browser-frozen-frame="true"
+            sx={{
+              position: 'absolute',
+              inset: 0,
+              width: '100%',
+              height: '100%',
+              display: 'block',
+              objectFit: 'fill',
+              pointerEvents: 'none',
+              userSelect: 'none'
+            }}
+          />
+        ) : null}
         <BrowserStatusPane
           activePhiSessionId={props.activePhiSessionId}
           loading={workspace.loading}

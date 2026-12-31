@@ -239,5 +239,10 @@ export interface BrowserRendererBridge {
     tabId: string
     viewport: BrowserViewport | null
   }): Promise<void>
+  captureFreezeFrame?(input: {
+    sessionId: string
+    sessionGeneration: number
+    tabId: string
+  }): Promise<string | null>
   onEvent(cb: (envelope: BrowserRendererEventEnvelope) => void): () => void
 }

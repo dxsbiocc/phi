@@ -3,7 +3,6 @@ import { useUiLanguage } from '../../lib/i18n'
 import {
   Box,
   ButtonBase,
-  Chip,
   CircularProgress,
   ClickAwayListener,
   IconButton,
@@ -32,8 +31,9 @@ import { useWallClockNow } from '../../lib/wallClockTicker'
 
 const StopIcon = PhiIcons.action.stop
 const AGENT_RUNS_PAPER_SX = composerPopupPaperSx({
-  width: 'min(420px, calc(100vw - 32px))',
+  width: 'min(420px, calc(100cqw - 32px), calc(100vw - 32px))',
   maxHeight: '60vh',
+  overflowX: 'hidden',
   overflowY: 'auto',
   borderRadius: 2
 })
@@ -125,14 +125,16 @@ export const AgentRunRow = memo(function AgentRunRow({
   const displayName = agentDisplayLabel(run.agentName)
 
   return (
-    <Box component="li" sx={{ listStyle: 'none', minWidth: 0 }}>
+    <Box component="li" sx={{ listStyle: 'none', width: '100%', minWidth: 0 }}>
       <Box
         data-phi-agent-run-row={run.id}
         sx={{
           position: 'relative',
           display: 'flex',
           alignItems: 'center',
+          width: '100%',
           minWidth: 0,
+          overflow: 'hidden',
           borderRadius: 1,
           transition: 'background-color 120ms ease',
           '&:hover, &:focus-within': {
@@ -157,38 +159,32 @@ export const AgentRunRow = memo(function AgentRunRow({
           aria-label={chatCopy.openAgentSession(run.agentName)}
           sx={{
             width: '100%',
+            maxWidth: '100%',
             minWidth: 0,
+            overflow: 'hidden',
             display: 'flex',
             alignItems: 'center',
+            justifyContent: 'flex-start',
             gap: 1,
             px: 1,
             py: 0.75,
             pr: stopping && run.control ? 4.5 : 1,
             borderRadius: 1,
             textAlign: 'left',
+            transition: 'padding-right 120ms ease',
             '&:focus-visible': { outline: '2px solid', outlineColor: 'primary.main' }
           }}
         >
           <AgentAvatar displayName={run.agentName} decorative />
-          <Box sx={{ flex: 1, minWidth: 0 }}>
-            <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.75, minWidth: 0 }}>
-              <Typography
-                variant="body2"
-                noWrap
-                data-agent-name={run.agentName}
-                sx={{ fontWeight: 600, color: 'text.primary' }}
-              >
-                {displayName}
-              </Typography>
-              {run.background ? (
-                <Chip
-                  label={chatCopy.background}
-                  size="small"
-                  variant="outlined"
-                  sx={{ height: 18, fontSize: 11 }}
-                />
-              ) : null}
-            </Box>
+          <Box sx={{ flex: 1, minWidth: 0, overflow: 'hidden' }}>
+            <Typography
+              variant="body2"
+              noWrap
+              data-agent-name={run.agentName}
+              sx={{ fontWeight: 600, color: 'text.primary', minWidth: 0 }}
+            >
+              {displayName}
+            </Typography>
             <AgentRunDetailLine
               startedAt={run.startedAt}
               stepCount={run.stepCount}
@@ -234,7 +230,11 @@ export const AgentRunRow = memo(function AgentRunRow({
         ) : null}
       </Box>
       {error ? (
-        <Typography variant="caption" component="div" sx={{ px: 1, color: 'error.main' }}>
+        <Typography
+          variant="caption"
+          component="div"
+          sx={{ px: 1, color: 'error.main', overflowWrap: 'anywhere' }}
+        >
           {error}
         </Typography>
       ) : null}
@@ -269,7 +269,7 @@ export function AgentRunsPillContent({ count }: { count: number }): ReactNode {
           '@media (prefers-reduced-motion: reduce)': { animation: 'none' }
         }}
       />
-      <Typography variant="caption" noWrap sx={{ fontWeight: 600, lineHeight: 1 }}>
+      <Typography variant="caption" noWrap sx={{ fontWeight: 600, lineHeight: 1.3, minWidth: 0 }}>
         {agentRunOverviewLabel(count)}
       </Typography>
     </>
@@ -337,8 +337,19 @@ export function AgentRunsListContent({
   }, [open, wrapperRunIdsKey])
 
   return (
-    <Box sx={{ p: 0.75, textAlign: 'left' }}>
-      <Box component="ul" sx={{ m: 0, p: 0, display: 'flex', flexDirection: 'column', gap: 0.25 }}>
+    <Box sx={{ p: 0.75, minWidth: 0, overflow: 'hidden', textAlign: 'left' }}>
+      <Box
+        component="ul"
+        sx={{
+          m: 0,
+          p: 0,
+          width: '100%',
+          minWidth: 0,
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 0.25
+        }}
+      >
         {runs.map((run) => (
           <AgentRunRow
             key={run.id}
@@ -422,7 +433,9 @@ function AgentRunsOverview({ runs, onOpenSession }: AgentRunsOverviewProps): Rea
             ...composerPillGlassStyles(theme),
             pointerEvents: 'auto',
             flexShrink: 0,
+            minWidth: 0,
             maxWidth: '100%',
+            overflow: 'hidden',
             display: 'flex',
             alignItems: 'center',
             gap: 0.75,
