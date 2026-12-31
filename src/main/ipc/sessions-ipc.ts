@@ -177,8 +177,9 @@ export interface SessionsIpcOptions {
   status: {
     runnerGetActiveRun: (sessionId: string) => unknown
     runnerGetQueuePosition?: (sessionId: string) => number | undefined
-    activePromptEntries: () =>
-      Array<[string, { phiSessionId: string; cancelled?: boolean; done?: Promise<unknown> }]>
+    activePromptEntries: () => Array<
+      [string, { phiSessionId: string; cancelled?: boolean; done?: Promise<unknown> }]
+    >
     stopPromptRun: (sessionKey: string, run: unknown) => Promise<void>
     getSessionStatusPayload: (sessionKey: string, path: string | undefined, cwd: string) => object
     notifySessionChanged: () => void
@@ -607,8 +608,7 @@ export function registerSessionsIpc(options: SessionsIpcOptions): void {
           .find(([, run]) => run.phiSessionId === manifest?.sessionId)
         const activeRunnerRun = manifest?.sessionId
           ? (status.runnerGetActiveRun(manifest.sessionId) as
-              | { done?: Promise<unknown> }
-              | undefined)
+              { done?: Promise<unknown> } | undefined)
           : undefined
         if (activeEntry) {
           await status.stopPromptRun(activeEntry[0], activeEntry[1])

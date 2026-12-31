@@ -408,16 +408,13 @@ async function executeChildScenario(scenario: string): Promise<void> {
   }
 
   if (scenario === 'desktop-broker-kernel-e2e') {
-    const { createDesktopBrokerModelAccess } = await import(
-      '../src/kernel/model-access/desktop-broker'
-    )
+    const { createDesktopBrokerModelAccess } =
+      await import('../src/kernel/model-access/desktop-broker')
     const { requireAvailableModel } = await import('../src/kernel/worker/model-access-handlers')
-    const { createModelAccessBroker } = await import(
-      '../src/main/agent/engine/kernel-host/model-access-broker'
-    )
-    const { WORKBUDDY_CN_PROVIDER_ID } = await import(
-      '../src/main/agent/engine/providers/adapters/workbuddy'
-    )
+    const { createModelAccessBroker } =
+      await import('../src/main/agent/engine/kernel-host/model-access-broker')
+    const { WORKBUDDY_CN_PROVIDER_ID } =
+      await import('../src/main/agent/engine/providers/adapters/workbuddy')
     const { classifyProviderError } = await import('../src/shared/providerErrors')
 
     const ctx = await getContext(agentDir)
@@ -476,7 +473,9 @@ async function executeChildScenario(scenario: string): Promise<void> {
       })
       const found = modelAccess.modelRegistry.find(WORKBUDDY_CN_PROVIDER_ID, 'hy4.1-flash')
       assert.ok(found, 'local kernel ModelRegistry must discover live WorkBuddy models')
-      const status = modelAccess.status().find((entry) => entry.provider === WORKBUDDY_CN_PROVIDER_ID)
+      const status = modelAccess
+        .status()
+        .find((entry) => entry.provider === WORKBUDDY_CN_PROVIDER_ID)
       assert.equal(status?.status, 'available')
       const resolvedKey = await modelAccess.authStorage.keys.get(WORKBUDDY_CN_PROVIDER_ID)
       assert.ok(
@@ -540,15 +539,15 @@ async function executeChildScenario(scenario: string): Promise<void> {
           }
         )
         const authClassified = classifyProviderError({
-          message: '[PHI_KERNEL:MODEL_UNAUTHENTICATED] WorkBuddy 登录会话已失效 (code 12153)，请重新登录。'
+          message:
+            '[PHI_KERNEL:MODEL_UNAUTHENTICATED] WorkBuddy 登录会话已失效 (code 12153)，请重新登录。'
         })
         assert.equal(authClassified?.kind, 'authentication')
 
         // Verify adapter.refreshToken maps WorkBuddyRefreshError -> OMP OAuthError with exact definitive verdict:
         const { isDefinitiveOAuthFailure } = await import('@oh-my-pi/pi-ai/error')
-        const { createWorkBuddyAdapter } = await import(
-          '../src/main/agent/engine/providers/adapters/workbuddy'
-        )
+        const { createWorkBuddyAdapter } =
+          await import('../src/main/agent/engine/providers/adapters/workbuddy')
         const transientAdapter = createWorkBuddyAdapter('cn', {
           agentDir,
           fetchImpl: (async () =>

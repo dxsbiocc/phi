@@ -239,7 +239,10 @@ export function createWorkBuddyAdapter(
         )
       } catch (error) {
         if (error instanceof WorkBuddyRefreshError) {
-          if (!error.definitive && credentials.expires > Date.now() + REFRESH_STILL_VALID_MARGIN_MS) {
+          if (
+            !error.definitive &&
+            credentials.expires > Date.now() + REFRESH_STILL_VALID_MARGIN_MS
+          ) {
             return credentials
           }
           throw new OAuthError(error.message, {
@@ -334,7 +337,10 @@ export function createWorkBuddyAdapter(
             ? init.body
             : ArrayBuffer.isView(init?.body)
               ? new TextDecoder().decode(init.body)
-              : isRequestInput && !input.bodyUsed && input.method !== 'GET' && input.method !== 'HEAD'
+              : isRequestInput &&
+                  !input.bodyUsed &&
+                  input.method !== 'GET' &&
+                  input.method !== 'HEAD'
                 ? await input
                     .clone()
                     .text()
@@ -434,7 +440,11 @@ export function createWorkBuddyAdapter(
 
         let retriedNeutralHead = false
         let retriedPerturbation = false
-        if (kind === 'channel_reject' && typeof initialBodyJson === 'string' && !requestSignal?.aborted) {
+        if (
+          kind === 'channel_reject' &&
+          typeof initialBodyJson === 'string' &&
+          !requestSignal?.aborted
+        ) {
           let rescueBody = initialBodyJson
           const neutralBody = applyWorkBuddyNeutralHead(rescueBody)
           if (neutralBody) {

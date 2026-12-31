@@ -151,7 +151,8 @@ test('keepMounted hidden dialogs do not occlude the native browser viewport', ()
     })
     assert.equal(
       hasVisibleBlockingDialog({
-        querySelectorAll: () => [closedKeepMountedRoot, closedKeepMountedPaper] as unknown as NodeListOf<Element>
+        querySelectorAll: () =>
+          [closedKeepMountedRoot, closedKeepMountedPaper] as unknown as NodeListOf<Element>
       }),
       false
     )
@@ -162,7 +163,8 @@ test('keepMounted hidden dialogs do not occlude the native browser viewport', ()
     })
     assert.equal(
       hasVisibleBlockingDialog({
-        querySelectorAll: () => [closedKeepMountedRoot, openDialogRoot] as unknown as NodeListOf<Element>
+        querySelectorAll: () =>
+          [closedKeepMountedRoot, openDialogRoot] as unknown as NodeListOf<Element>
       }),
       true
     )

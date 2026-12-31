@@ -18,10 +18,7 @@ import {
   computeNextSubagentBinding,
   splitCrossEcosystemSshBinding
 } from '../src/main/agent/engine/phi-extension/lib/eval-env-guard'
-import {
-  extractNormalizedSpecName,
-  specsSatisfied
-} from '../src/main/agent/envs/spec-satisfaction'
+import { extractNormalizedSpecName, specsSatisfied } from '../src/main/agent/envs/spec-satisfaction'
 import { enforceGroupedL0Budget } from '../src/main/agent/engine/phi-extension/lib/capabilities-block-budget'
 import {
   CAPABILITY_INDEX_SCHEMA_VERSION,
@@ -37,17 +34,32 @@ import {
 import { listParsedEnvironmentMarkers } from '../src/main/agent/remote-runtime/superset-reuse'
 
 test('fileTreeDirectoryCache isolates identical paths across remote host scopes', () => {
-  const listingA = { path: '/', entries: [{ name: 'host-a', path: '/host-a', kind: 'directory' as const }] }
-  const listingB = { path: '/', entries: [{ name: 'host-b', path: '/host-b', kind: 'directory' as const }] }
+  const listingA = {
+    path: '/',
+    entries: [{ name: 'host-a', path: '/host-a', kind: 'directory' as const }]
+  }
+  const listingB = {
+    path: '/',
+    entries: [{ name: 'host-b', path: '/host-b', kind: 'directory' as const }]
+  }
   rememberDirectoryListing('/', listingA, 'remote-project:host-a')
   rememberDirectoryListing('/', listingB, 'remote-project:host-b')
 
-  assert.equal(getRememberedDirectoryListing('/', 'remote-project:host-a')?.listing.entries[0]?.name, 'host-a')
-  assert.equal(getRememberedDirectoryListing('/', 'remote-project:host-b')?.listing.entries[0]?.name, 'host-b')
+  assert.equal(
+    getRememberedDirectoryListing('/', 'remote-project:host-a')?.listing.entries[0]?.name,
+    'host-a'
+  )
+  assert.equal(
+    getRememberedDirectoryListing('/', 'remote-project:host-b')?.listing.entries[0]?.name,
+    'host-b'
+  )
 
   invalidateDirectoryCacheForSubtree('/', 'remote-project:host-a')
   assert.equal(getRememberedDirectoryListing('/', 'remote-project:host-a'), undefined)
-  assert.equal(getRememberedDirectoryListing('/', 'remote-project:host-b')?.listing.entries[0]?.name, 'host-b')
+  assert.equal(
+    getRememberedDirectoryListing('/', 'remote-project:host-b')?.listing.entries[0]?.name,
+    'host-b'
+  )
   invalidateDirectoryCacheForSubtree('/', 'remote-project:host-b')
 })
 

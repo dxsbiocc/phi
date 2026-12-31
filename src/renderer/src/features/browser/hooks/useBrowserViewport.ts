@@ -167,7 +167,9 @@ export function useBrowserViewport(options: {
 }): RefObject<HTMLDivElement | null> {
   const contentRef = useRef<HTMLDivElement | null>(null)
   const onFrozenFrameChangeRef = useRef(options.onFrozenFrameChange)
-  onFrozenFrameChangeRef.current = options.onFrozenFrameChange
+  useLayoutEffect(() => {
+    onFrozenFrameChangeRef.current = options.onFrozenFrameChange
+  })
 
   useLayoutEffect(() => {
     if (!options.sessionId || !options.tabId) {
@@ -218,11 +220,7 @@ export function useBrowserViewport(options: {
         overlayRects.push(overlay.getBoundingClientRect())
       }
       if (
-        browserViewportBlockedByOverlayRects(
-          rect,
-          hasVisibleBlockingDialog(document),
-          overlayRects
-        )
+        browserViewportBlockedByOverlayRects(rect, hasVisibleBlockingDialog(document), overlayRects)
       ) {
         return null
       }

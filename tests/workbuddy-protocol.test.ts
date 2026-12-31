@@ -347,10 +347,9 @@ test('chat headers, payload normalization, error classification, and CN gateway 
     (noneChoice.messages as Array<Record<string, unknown>>)[1]?.reasoning,
     'chain of thought'
   )
-  const toolParams = (
-    (noneChoice.tools as Array<{ function: { parameters: Record<string, unknown> } }>)[0]?.function
-      .parameters ?? {}
-  ) as Record<string, unknown>
+  const toolParams = ((
+    noneChoice.tools as Array<{ function: { parameters: Record<string, unknown> } }>
+  )[0]?.function.parameters ?? {}) as Record<string, unknown>
   const props = toolParams.properties as Record<string, Record<string, unknown>>
   assert.equal(props.limit?.exclusiveMinimum, 1)
   assert.equal(props.limit?.minimum, undefined)
@@ -404,18 +403,20 @@ test('chat headers, payload normalization, error classification, and CN gateway 
 })
 
 test('billing credits headers match chat attribution/device identity and Global catalog omits SaaS', async () => {
-  const { fetchWorkBuddyCredits, fetchWorkBuddyModels } = await import(
-    '../src/main/agent/engine/providers/adapters/workbuddy-catalog'
-  )
+  const { fetchWorkBuddyCredits, fetchWorkBuddyModels } =
+    await import('../src/main/agent/engine/providers/adapters/workbuddy-catalog')
   const capturedBillingHeaders: Record<string, string> = {}
   await fetchWorkBuddyCredits(
     { accessToken: 'tok-1', uid: 'u-1', domain: 'www.codebuddy.cn' },
     (async (_url, init) => {
       Object.assign(capturedBillingHeaders, init?.headers as Record<string, string>)
-      return new Response(JSON.stringify({ code: 0, data: { Response: { Data: { Accounts: [] } } } }), {
-        status: 200,
-        headers: { 'content-type': 'application/json' }
-      })
+      return new Response(
+        JSON.stringify({ code: 0, data: { Response: { Data: { Accounts: [] } } } }),
+        {
+          status: 200,
+          headers: { 'content-type': 'application/json' }
+        }
+      )
     }) as typeof fetch,
     undefined,
     { deviceSalt: 'b'.repeat(64) }
@@ -453,9 +454,8 @@ test('billing credits headers match chat attribution/device identity and Global 
 })
 
 test('refreshWorkBuddyToken distinguishes definitive 12153 revocation from transient APISIX HTML 401', async () => {
-  const { WorkBuddyRefreshError, refreshWorkBuddyToken } = await import(
-    '../src/main/agent/engine/providers/adapters/workbuddy-protocol'
-  )
+  const { WorkBuddyRefreshError, refreshWorkBuddyToken } =
+    await import('../src/main/agent/engine/providers/adapters/workbuddy-protocol')
 
   await assert.rejects(
     () =>
@@ -502,16 +502,17 @@ test('refreshWorkBuddyToken distinguishes definitive 12153 revocation from trans
 })
 
 test('conversation id fallback uses dashed UUID format and disabledCause preserves inline slashes while redacting paths', async () => {
-  const { deriveWorkBuddyStableConversationId } = await import(
-    '../src/main/agent/engine/providers/adapters/workbuddy-protocol'
-  )
+  const { deriveWorkBuddyStableConversationId } =
+    await import('../src/main/agent/engine/providers/adapters/workbuddy-protocol')
   const { normalizeHandlerError } = await import('../src/kernel/protocol/errors')
 
   const dashedUuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
   assert.match(deriveWorkBuddyStableConversationId('not-json'), dashedUuidRe)
   assert.match(deriveWorkBuddyStableConversationId(JSON.stringify({ messages: [] })), dashedUuidRe)
   assert.match(
-    deriveWorkBuddyStableConversationId(JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] })),
+    deriveWorkBuddyStableConversationId(
+      JSON.stringify({ messages: [{ role: 'user', content: 'hi' }] })
+    ),
     dashedUuidRe
   )
 
@@ -519,20 +520,15 @@ test('conversation id fallback uses dashed UUID format and disabledCause preserv
     code: 'MODEL_UNAUTHENTICATED',
     message: 'ignored',
     detail: {
-      disabledCause:
-        'WorkBuddy 账号积分/额度异常 (HTTP 401/403)，详情见 /Users/alice/.phi/agent.db'
+      disabledCause: 'WorkBuddy 账号积分/额度异常 (HTTP 401/403)，详情见 /Users/alice/.phi/agent.db'
     }
   })
-  assert.equal(
-    normalized?.message,
-    'WorkBuddy 账号积分/额度异常 (HTTP 401/403)，详情见 <path>'
-  )
+  assert.equal(normalized?.message, 'WorkBuddy 账号积分/额度异常 (HTTP 401/403)，详情见 <path>')
 })
 
 test('applyWorkBuddyNeutralHead prepends in-place on system and perturbWorkBuddyChannelFingerprints inserts zero-width breaks', async () => {
-  const { applyWorkBuddyNeutralHead, perturbWorkBuddyChannelFingerprints } = await import(
-    '../src/main/agent/engine/providers/adapters/workbuddy-protocol'
-  )
+  const { applyWorkBuddyNeutralHead, perturbWorkBuddyChannelFingerprints } =
+    await import('../src/main/agent/engine/providers/adapters/workbuddy-protocol')
   const raw = JSON.stringify({
     messages: [
       { role: 'system', content: 'You are Phi. Follow instructions carefully.' },
