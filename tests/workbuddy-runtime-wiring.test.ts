@@ -81,7 +81,12 @@ async function executeChildScenario(scenario: string): Promise<void> {
       providers: Array<{
         id: string
         name: string
-        auth: { oauth: boolean; apiKey: boolean; oauthTimeoutSeconds?: number }
+        auth: {
+          oauth: boolean
+          apiKey: boolean
+          oauthTimeoutSeconds?: number
+          riskWarning?: string
+        }
       }>
       models: Array<{ provider: string; id: string }>
     }
@@ -96,6 +101,8 @@ async function executeChildScenario(scenario: string): Promise<void> {
     assert.equal(global.auth.oauth, true)
     assert.equal(cn.auth.oauthTimeoutSeconds, 300)
     assert.equal(global.auth.oauthTimeoutSeconds, 300)
+    assert.ok(cn.auth.riskWarning && cn.auth.riskWarning.includes('WorkBuddy'))
+    assert.ok(global.auth.riskWarning && global.auth.riskWarning.includes('WorkBuddy'))
     assert.ok(snapshot.models.some((m) => m.provider === WORKBUDDY_CN_PROVIDER_ID))
     assert.ok(snapshot.models.some((m) => m.provider === WORKBUDDY_GLOBAL_PROVIDER_ID))
 

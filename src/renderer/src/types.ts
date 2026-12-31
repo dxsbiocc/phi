@@ -442,6 +442,7 @@ export interface ProviderAuthStatus {
   hasApiKey: boolean
   hasOAuth: boolean
   oauthTimeoutSeconds?: number
+  riskWarning?: string
   customConfig?: SavedCustomProviderConfig
   modelKinds?: Array<'chat' | 'decision'>
   hasConfigError: boolean

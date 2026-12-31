@@ -303,6 +303,7 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
         credentials.some((credential) => credential.providerId === id)
       const authError = !configured ? disabledCauseByProvider.get(id) : undefined
 
+      const subscriptionAdapter = getSubscriptionProvider(id)
       return {
         id,
         name: providerName(id),
@@ -315,6 +316,9 @@ export async function modelRuntimeSnapshot(params: unknown): Promise<unknown> {
           oauth: hasOAuth(policy, id),
           ...(isPollingSubscriptionProvider(id)
             ? { oauthTimeoutSeconds: Math.round(MODEL_DEVICE_CODE_TIMEOUT_MS / 1000) }
+            : {}),
+          ...(subscriptionAdapter?.riskWarning
+            ? { riskWarning: subscriptionAdapter.riskWarning }
             : {})
         },
         status: {

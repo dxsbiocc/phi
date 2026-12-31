@@ -279,6 +279,7 @@ export interface RuntimeProvider {
     apiKey?: boolean
     oauth?: boolean
     oauthTimeoutSeconds?: number
+    riskWarning?: string
   }
 }
 

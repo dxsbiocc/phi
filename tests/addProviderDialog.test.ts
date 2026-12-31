@@ -129,4 +129,30 @@ test('confirm prompt renders a one-click confirm button without a text input', (
   assert.match(markup, /风险提示文案/)
   assert.match(markup, />确认并继续<\/button>/)
   assert.doesNotMatch(markup, /placeholder="yes"/)
+  assert.doesNotMatch(markup, /授权交互输入/)
+
+  const inlineRiskMarkup = renderToStaticMarkup(
+    createElement(
+      ThemeProvider,
+      { theme },
+      createElement(AddProviderDialog, {
+        open: true,
+        providers: [{ ...provider, riskWarning: 'WorkBuddy 风险提示内容' }],
+        initialProviderId: provider.providerId,
+        activePrompts: [],
+        providerHint: '',
+        isProcessing: false,
+        onClose: () => undefined,
+        onSelectProvider: () => undefined,
+        onBackToList: () => undefined,
+        onSubmitApiKey: async () => undefined,
+        onStartOAuth: async () => undefined,
+        onCancelOAuth: () => undefined,
+        onSubmitPrompt: async () => undefined,
+        onUpdatePromptValue: () => undefined
+      })
+    )
+  )
+  assert.match(inlineRiskMarkup, /WorkBuddy 风险提示内容/)
+  assert.doesNotMatch(inlineRiskMarkup, /授权交互输入/)
 })

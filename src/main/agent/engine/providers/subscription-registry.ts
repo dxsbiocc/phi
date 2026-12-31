@@ -7,7 +7,6 @@ import { createWorkBuddyAdapter } from './adapters/workbuddy'
 const DYNAMIC_MODELS_TIMEOUT_MS = 15_000
 const DEFAULT_USAGE_TIMEOUT_MS = 5_000
 const DEFAULT_USAGE_TTL_MS = 60_000
-const ACCEPTED_RISK_ANSWERS = new Set(['yes', 'y', '确认', '继续', 'ok'])
 
 const registeredAdapters = new Map<string, SubscriptionProviderAdapter>()
 const usageCache = new Map<
@@ -77,19 +76,7 @@ export function registerSubscriptionProviders(
         ...(adapter.usage ? { usage: adapter.usage } : {}),
         oauth: {
           name: adapter.displayName,
-          login: async (callbacks) => {
-            if (adapter.riskWarning) {
-              const answer = await callbacks.onPrompt({
-                message: `⚠ ${adapter.displayName} 风险提示\n\n${adapter.riskWarning}`,
-                placeholder: 'yes',
-                riskAcknowledgement: true
-              })
-              if (!ACCEPTED_RISK_ANSWERS.has(answer.trim().toLowerCase())) {
-                throw new Error('已取消登录')
-              }
-            }
-            return adapter.login(callbacks)
-          },
+          login: (callbacks) => adapter.login(callbacks),
           refreshToken: (credentials) => adapter.refreshToken(credentials),
           getApiKey: (credentials) => adapter.getApiKey(credentials)
         }

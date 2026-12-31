@@ -263,10 +263,12 @@ function formatCountdownSeconds(seconds: number): string {
 function OAuthWaitingStatusCard({
   totalSeconds,
   hasActivePrompts,
+  confirmOnlyPrompts = false,
   providerHint
 }: {
   totalSeconds: number
   hasActivePrompts: boolean
+  confirmOnlyPrompts?: boolean
   providerHint?: string
 }): React.JSX.Element {
   useUiLanguage()
@@ -279,7 +281,9 @@ function OAuthWaitingStatusCard({
   }, [])
 
   const primaryText = hasActivePrompts
-    ? settingsUi.authorizationInput
+    ? confirmOnlyPrompts
+      ? providerManagementUi.confirmAndContinue
+      : settingsUi.authorizationInput
     : settingsUi.waitingForOAuthWithCountdown(formatCountdownSeconds(remaining))
 
   return (
@@ -344,6 +348,7 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
   provider,
   isProcessing,
   hasActivePrompts,
+  confirmOnlyPrompts = false,
   providerHint,
   activeAction,
   onTriggerOAuth,
@@ -352,6 +357,7 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
   provider: ProviderAuthStatus
   isProcessing: boolean
   hasActivePrompts: boolean
+  confirmOnlyPrompts?: boolean
   providerHint?: string
   activeAction: PendingAuthAction
   onTriggerOAuth: (providerId: string, kind: 'oauth' | 'device') => void
@@ -383,6 +389,7 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
           key={deviceLoading ? 'device' : 'oauth'}
           totalSeconds={timeoutSec}
           hasActivePrompts={hasActivePrompts}
+          confirmOnlyPrompts={confirmOnlyPrompts}
           providerHint={providerHint}
         />
         {onCancelOAuth ? (
@@ -437,6 +444,11 @@ const ProviderOAuthSection = memo(function ProviderOAuthSection({
           {settingsUi.codexDeviceCodeHint}
         </Typography>
       ) : null}
+      {provider.riskWarning ? (
+        <Alert severity="warning" sx={{ mt: 0.25 }}>
+          {provider.riskWarning}
+        </Alert>
+      ) : null}
     </Stack>
   )
 })
@@ -452,11 +464,14 @@ const ProviderPromptSection = memo(function ProviderPromptSection({
 }): React.JSX.Element | null {
   useUiLanguage()
   if (!activePrompts.length) return null
+  const confirmOnly = activePrompts.every((item) => item.prompt.type === 'confirm')
   return (
     <Box sx={{ mt: 2 }}>
-      <Typography variant="subtitle2" sx={{ mb: 1 }}>
-        {settingsUi.authorizationInput}
-      </Typography>
+      {confirmOnly ? null : (
+        <Typography variant="subtitle2" sx={{ mb: 1 }}>
+          {settingsUi.authorizationInput}
+        </Typography>
+      )}
       <Stack spacing={1.5}>
         {activePrompts.map((item) => (
           <Paper key={item.requestId} variant="outlined" sx={{ p: 2 }}>
@@ -787,6 +802,10 @@ const AddProviderDialog = memo(function AddProviderDialog({
               provider={selectedProvider}
               isProcessing={isProcessing}
               hasActivePrompts={activePrompts.length > 0}
+              confirmOnlyPrompts={
+                activePrompts.length > 0 &&
+                activePrompts.every((item) => item.prompt.type === 'confirm')
+              }
               providerHint={providerHint}
               activeAction={effectiveAction}
               onTriggerOAuth={handleTriggerOAuth}

@@ -31,6 +31,7 @@ export interface AuthProviderStatusItem {
   hasApiKey: boolean
   hasOAuth: boolean
   oauthTimeoutSeconds?: number
+  riskWarning?: string
   customConfig?: SavedCustomProviderConfig
   hasConfigError: boolean
   statusText: string
@@ -176,6 +177,7 @@ export class AuthManager {
         ...(typeof provider.auth?.oauthTimeoutSeconds === 'number'
           ? { oauthTimeoutSeconds: provider.auth.oauthTimeoutSeconds }
           : {}),
+        ...(provider.auth?.riskWarning ? { riskWarning: provider.auth.riskWarning } : {}),
         ...(customConfig ? { customConfig } : {}),
         hasConfigError,
         statusText
