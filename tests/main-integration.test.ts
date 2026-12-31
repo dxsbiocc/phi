@@ -8062,6 +8062,7 @@ test('main startup callback delegates its named phases in order', () => {
 const expectedStartupRegistrationOrder = [
   'browser:execute',
   'browser:snapshot',
+  'browser:captureFreezeFrame',
   'browser:setViewport',
   'remote:micromamba',
   'window:close',
